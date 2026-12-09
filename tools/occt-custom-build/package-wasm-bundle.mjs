@@ -131,9 +131,9 @@ if (dtsFile) {
   const required = [
     'FwcKernelFacade',
     'FwcBooleanResult',
+    'ComputeFaceNormals',
     'SetFuzzyValue',
     'SetUseOBB',
-    'BRepLib_ToolTriangulatedShape',
     'Message_ProgressRange',
     'TopTools_IndexedMapOfShape',
   ];

@@ -65,6 +65,7 @@ const forbiddenTokens = [
   '-sDISABLE_EXCEPTION_CATCHING=1',
   'StdPrs_ToolTriangulatedShape',
   '- symbol: Standard_Version',
+  '- symbol: BRepLib_ToolTriangulatedShape',
 ];
 for (const forbidden of forbiddenTokens) {
   if (ymlRaw.includes(forbidden)) {
