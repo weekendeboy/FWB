@@ -1,0 +1,123 @@
+/**
+ * Playwright Node 端標準 STEP 唯讀量測輔助器
+ * File: FreeWebCad/e2e/helpers/stepTruthNode.ts
+ *
+ * 直接於 Node 測試端透過 OCCT WASM 計算 Ground Truth `.stp` 之精確 B-Rep 體積，
+ * 搭配 inspectStepFileContent 取得拓撲面數與包圍盒，避免每支 E2E 開頭在瀏覽器內重複
+ * 透過 OpenFileDialog 讀檔＋Three.js 全模三角化＋立即開新檔清場之冗餘開銷。
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { createRequire } from 'node:module';
+import { inspectStepFileContent, StepInspectionReport } from './fullUiCadHelper';
+import { OCCTScope } from '../../src/workers/cad/OCCTScope';
+import { readStepStream } from '../../src/workers/cad/io/stepReader';
+import type { OpenCascadeInstance } from '../../src/types/occ';
+
+export interface NodeStepGroundTruth {
+  volume: number;
+  report: StepInspectionReport;
+  boundingBox: {
+    min: { x: number; y: number; z: number };
+    max: { x: number; y: number; z: number };
+    spanX: number;
+    spanY: number;
+    spanZ: number;
+  };
+}
+
+let cachedOCPromise: Promise<OpenCascadeInstance> | null = null;
+let cachedWasmBuffer: ArrayBuffer | null = null;
+
+async function getNodeOCCT(): Promise<OpenCascadeInstance> {
+  if (cachedOCPromise) return cachedOCPromise;
+
+  cachedOCPromise = (async () => {
+    const occDir = path.resolve(process.cwd(), 'public/occ');
+    if (!cachedWasmBuffer) {
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(occDir, 'manifest.json'), 'utf8')
+      ) as { totalSize: number; parts: string[] };
+      const stitched = new Uint8Array(manifest.totalSize);
+      let offset = 0;
+      for (const partName of manifest.parts) {
+        const partBuf = fs.readFileSync(path.join(occDir, partName));
+        stitched.set(new Uint8Array(partBuf.buffer, partBuf.byteOffset, partBuf.byteLength), offset);
+        offset += partBuf.byteLength;
+      }
+      cachedWasmBuffer = stitched.buffer;
+    }
+
+    const g = globalThis as unknown as {
+      self?: typeof globalThis;
+      initOpenCascade?: (opts: { wasmBinary: ArrayBuffer }) => { ready: Promise<OpenCascadeInstance> };
+    };
+    if (typeof g.self === 'undefined') {
+      g.self = globalThis;
+    }
+    if (typeof g.initOpenCascade !== 'function') {
+      const gluePath = path.join(occDir, 'opencascade.wasm.js');
+      const glueScript = fs.readFileSync(gluePath, 'utf8');
+      const localRequire =
+        typeof require === 'function' ? require : createRequire(path.join(process.cwd(), 'package.json'));
+      const runner = new Function('self', '__dirname', '__filename', 'require', glueScript);
+      runner.call(globalThis, globalThis, occDir, gluePath, localRequire);
+    }
+    if (typeof g.initOpenCascade !== 'function') {
+      throw new Error('stepTruthNode: failed to load initOpenCascade');
+    }
+
+    const ocResult = g.initOpenCascade({ wasmBinary: cachedWasmBuffer }) as unknown as
+      | { ready?: Promise<OpenCascadeInstance> }
+      | Promise<OpenCascadeInstance>;
+    return ocResult && 'ready' in ocResult && ocResult.ready instanceof Promise
+      ? await ocResult.ready
+      : await (ocResult as Promise<OpenCascadeInstance>);
+  })();
+
+  return cachedOCPromise;
+}
+
+/**
+ * 唯讀量測標準 .step/.stp 檔案之 B-Rep 體積、包圍盒與拓撲統計（不觸發瀏覽器渲染）
+ */
+export async function measureGroundTruthStepNode(stepPath: string): Promise<NodeStepGroundTruth> {
+  const stepContent = fs.readFileSync(stepPath, 'utf8');
+  const report = inspectStepFileContent(stepContent);
+  const oc = await getNodeOCCT();
+  const scope = new OCCTScope();
+
+  try {
+    const shape = scope.track(readStepStream(oc, new Uint8Array(Buffer.from(stepContent, 'utf8'))));
+    const props = scope.track(new oc.GProp_GProps_1());
+    try {
+      oc.BRepGProp.VolumeProperties_1(shape, props, false, false, false);
+    } catch {
+      oc.BRepGProp.VolumeProperties_1(shape, props, false, false);
+    }
+    const volume = Math.abs(props.Mass());
+
+    scope.track(new oc.BRepMesh_IncrementalMesh_2(shape, 0.05, false, 0.5, false));
+    const box = scope.track(new oc.Bnd_Box_1());
+    oc.BRepBndLib.Add(shape, box, true);
+    const minPnt = scope.track(box.CornerMin());
+    const maxPnt = scope.track(box.CornerMax());
+    const min = { x: minPnt.X(), y: minPnt.Y(), z: minPnt.Z() };
+    const max = { x: maxPnt.X(), y: maxPnt.Y(), z: maxPnt.Z() };
+
+    return {
+      volume,
+      report,
+      boundingBox: {
+        min,
+        max,
+        spanX: max.x - min.x,
+        spanY: max.y - min.y,
+        spanZ: max.z - min.z,
+      },
+    };
+  } finally {
+    scope.dispose();
+  }
+}

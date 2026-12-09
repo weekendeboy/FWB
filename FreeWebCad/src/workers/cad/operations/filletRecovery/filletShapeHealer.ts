@@ -1,0 +1,740 @@
+/**
+ * 圓角幾何癒合、ShapeFix / STEP Round-Trip 與平滑 B-Spline 合併輔助
+ * File: FreeWebCad/src/workers/cad/operations/filletRecovery/filletShapeHealer.ts
+ */
+
+/**
+ * 4. Stage D — 水密縫合、實體重建、法向翻正與 ShapeFix / XSAlgo STEP 退化極邊癒合驗證。
+ *
+ * 嚴格遵守 GEMINI.md 鐵律一、二、三：
+ * - 零硬編碼題目座標或特定面數
+ * - 嚴格模式，零 any
+ * - 100% 透過內部 OCCTScope 釋放所有暫存 C++ 實例
+ */
+
+import {
+  OpenCascadeInstance,
+  TopoDS_Shape,
+  TopoDS_Edge,
+  TopoDS_Face,
+  Handle_Geom_BSplineCurve,
+  Handle_Message_ProgressIndicator,
+} from '../../../../types/occ';
+import { Vector3D } from '../../../../types/math';
+import { OCCTScope } from '../../OCCTScope';
+import {
+  collectFaces,
+  collectSolids,
+  orientAllSolids,
+} from '../makeSurfaceOps';
+import { exportStepFromShapes } from '../../io/stepWriter';
+import { readStepStream } from '../../io/stepReader';
+import {
+  measureMaxVertexEdgeTolerance,
+  sanitizeInflatedBooleanTolerances,
+} from '../booleanOps';
+import {
+  assembleSolidsFromClosedShells,
+  collectUniqueShellsFromShape,
+  combineSolidsIntoShape,
+} from '../shellAssembly';
+
+export interface EdgeGeometrySummary {
+  edge: TopoDS_Edge;
+  length: number;
+  mid: Vector3D;
+  start: Vector3D;
+  end: Vector3D;
+}
+
+export interface RailSample {
+  p: Vector3D;
+  n: Vector3D;
+}
+
+export interface OrientedRail {
+  samples: RailSample[];
+  supportFaceIndex: number;
+}
+
+export interface ToTrimSupportEntry {
+  face: TopoDS_Face;
+  isExclBsp: boolean;
+  removedEdges: EdgeGeometrySummary[];
+}
+
+export function isSameShape(a: TopoDS_Shape, b: TopoDS_Shape): boolean {
+  return typeof a.IsSame === 'function' ? a.IsSame(b) : a === b;
+}
+
+export function vecSub(a: Vector3D, b: Vector3D): Vector3D {
+  return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
+}
+
+export function vecAdd(a: Vector3D, b: Vector3D): Vector3D {
+  return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z };
+}
+
+export function vecScale(v: Vector3D, s: number): Vector3D {
+  return { x: v.x * s, y: v.y * s, z: v.z * s };
+}
+
+export function vecLen(v: Vector3D): number {
+  return Math.hypot(v.x, v.y, v.z);
+}
+
+export function vecNorm(v: Vector3D): Vector3D {
+  const len = vecLen(v);
+  if (len <= 1e-12) return { x: 0, y: 1, z: 0 };
+  return { x: v.x / len, y: v.y / len, z: v.z / len };
+}
+
+export function vecCross(a: Vector3D, b: Vector3D): Vector3D {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  };
+}
+
+export function vecDist(a: Vector3D, b: Vector3D): number {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+export function collectUniqueEdges(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Edge[] {
+  const edges: TopoDS_Edge[] = [];
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      shape,
+      oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (exp.More()) {
+    const cur = scope.track(oc.TopoDS.Edge_1(scope.track(exp.Current())));
+    if (!edges.some((x) => isSameShape(x, cur))) {
+      edges.push(cur);
+    }
+    exp.Next();
+  }
+  return edges;
+}
+
+export function summarizeEdge(
+  oc: OpenCascadeInstance,
+  edge: TopoDS_Edge,
+  scope: OCCTScope
+): EdgeGeometrySummary {
+  const curve = scope.track(new oc.BRepAdaptor_Curve_2(edge));
+  const u1 = curve.FirstParameter();
+  const u2 = curve.LastParameter();
+  const p1 = scope.track(curve.Value(u1));
+  const pm = scope.track(curve.Value(0.5 * (u1 + u2)));
+  const p2 = scope.track(curve.Value(u2));
+  const props = scope.track(new oc.GProp_GProps_1());
+  oc.BRepGProp.LinearProperties(edge, props, false, false);
+  return {
+    edge,
+    length: props.Mass(),
+    start: { x: p1.X(), y: p1.Y(), z: p1.Z() },
+    mid: { x: pm.X(), y: pm.Y(), z: pm.Z() },
+    end: { x: p2.X(), y: p2.Y(), z: p2.Z() },
+  };
+}
+
+export function measureFaceAreaAndCentroid(
+  oc: OpenCascadeInstance,
+  face: TopoDS_Face,
+  scope: OCCTScope
+): { area: number; centroid: Vector3D } {
+  const props = scope.track(new oc.GProp_GProps_1());
+  oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
+  const c = scope.track(props.CentreOfMass());
+  return {
+    area: props.Mass(),
+    centroid: { x: c.X(), y: c.Y(), z: c.Z() },
+  };
+}
+
+export function measurePointToShapeDist(
+  oc: OpenCascadeInstance,
+  pt: Vector3D,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): number {
+  if (
+    typeof oc.BRepExtrema_DistShapeShape_2 !== 'function' ||
+    !oc.Extrema_ExtFlag ||
+    !oc.Extrema_ExtAlgo
+  ) {
+    return Infinity;
+  }
+  const gpPt = scope.track(new oc.gp_Pnt_3(pt.x, pt.y, pt.z));
+  const mkV = scope.track(new oc.BRepBuilderAPI_MakeVertex(gpPt));
+  const vtx = scope.track(mkV.Vertex());
+  const dss = scope.track(
+    new oc.BRepExtrema_DistShapeShape_2(
+      vtx,
+      shape,
+      oc.Extrema_ExtFlag.Extrema_ExtFlag_MINMAX,
+      oc.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad
+    )
+  );
+  if (!dss.IsDone()) return Infinity;
+  return dss.Value();
+}
+
+export function createProgressIndicator(
+  oc: OpenCascadeInstance,
+  scope: OCCTScope
+): Handle_Message_ProgressIndicator | undefined {
+  if (typeof oc.Handle_Message_ProgressIndicator_1 === 'function') {
+    return scope.track(new oc.Handle_Message_ProgressIndicator_1());
+  }
+  return undefined;
+}
+
+export function healShapeWithShapeFix(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  precision?: number
+): TopoDS_Shape {
+  if (typeof oc.ShapeFix_Shape_2 !== 'function') {
+    return shape;
+  }
+  try {
+    const sfs = scope.track(new oc.ShapeFix_Shape_2(shape));
+    if (precision !== undefined && typeof sfs.SetPrecision === 'function') {
+      sfs.SetPrecision(precision);
+    }
+    const prog = createProgressIndicator(oc, scope);
+    sfs.Perform(prog);
+    const fixed = sfs.Shape();
+    if (fixed && !fixed.IsNull()) {
+      return scope.track(fixed);
+    }
+  } catch {
+    // 忽略修復失敗並保留原形體
+  }
+  return shape;
+}
+
+export function promoteClosedShellToSolid(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape {
+  const solids = collectSolids(oc, shape, scope);
+  if (solids.length > 0) {
+    orientAllSolids(oc, shape, scope);
+    return shape;
+  }
+  const shells = collectUniqueShellsFromShape(oc, shape, scope);
+  if (shells.length === 0) {
+    return shape;
+  }
+  const built = assembleSolidsFromClosedShells(oc, shells, scope);
+  if (built.length === 0) {
+    return shape;
+  }
+  for (const s of built) {
+    scope.track(s);
+  }
+  const combined = combineSolidsIntoShape(oc, built, scope);
+  if (!combined || combined.IsNull()) {
+    return shape;
+  }
+  if (combined !== built[0]) {
+    scope.track(combined);
+  }
+  return combined;
+}
+
+/**
+ * 將圓角結果上膨脹之頂點/邊容差（例如 Stage D 遺留之 > 0.05 mm 容差）安全收斂回 <= targetMaxTol。
+ * 回傳值若與輸入 `shape` 不同，則為**未納入呼叫端 `scope`** 之全新形體。
+ */
+export function sanitizeFilletTolerance(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  targetMaxTol: number = 0.05
+): TopoDS_Shape {
+  if (!shape || shape.IsNull()) return shape;
+  const curTol = measureMaxVertexEdgeTolerance(oc, shape);
+  if (!Number.isFinite(curTol) || curTol <= targetMaxTol) {
+    return shape;
+  }
+
+  // 1. 先嘗試純記憶體 LimitTolerance / ShapeFix_Shape_2
+  const memCleaned = sanitizeInflatedBooleanTolerances(oc, shape, [], scope, {
+    forceTriggerThreshold: targetMaxTol,
+  });
+  if (memCleaned !== shape) {
+    const newTol = measureMaxVertexEdgeTolerance(oc, memCleaned);
+    if (Number.isFinite(newTol) && newTol <= targetMaxTol) {
+      return memCleaned;
+    }
+    scope.track(memCleaned);
+  }
+
+  // 2. 若單純 LimitTolerance 無法在 BRepCheck 有效下壓低膨脹容差，走 STEP XSAlgo 重新修剪還原
+  const localScope = new OCCTScope();
+  try {
+    const origSolids = collectSolids(oc, shape, localScope).length;
+    const origGp = localScope.track(new oc.GProp_GProps_1());
+    oc.BRepGProp.VolumeProperties_1(shape, origGp, true, false, false);
+    const origMass = origGp.Mass();
+
+    const stepBytes = exportStepFromShapes(oc, [shape]);
+    if (stepBytes.length === 0) return shape;
+    const rtShape = readStepStream(oc, stepBytes);
+    if (!rtShape || rtShape.IsNull()) return shape;
+
+    const rtChk = localScope.track(new oc.BRepCheck_Analyzer(rtShape, true));
+    if (!rtChk.IsValid_1(rtShape)) {
+      localScope.track(rtShape);
+      return shape;
+    }
+
+    const rtSolids = collectSolids(oc, rtShape, localScope).length;
+    if (origSolids > 0 && rtSolids !== origSolids) {
+      localScope.track(rtShape);
+      return shape;
+    }
+
+    if (Math.abs(origMass) > 1e-3) {
+      const rtGp = localScope.track(new oc.GProp_GProps_1());
+      oc.BRepGProp.VolumeProperties_1(rtShape, rtGp, true, false, false);
+      const rtMass = rtGp.Mass();
+      if (!Number.isFinite(rtMass) || Math.abs(rtMass - origMass) / Math.abs(origMass) > 0.01) {
+        localScope.track(rtShape);
+        return shape;
+      }
+    }
+
+    const rtTol = measureMaxVertexEdgeTolerance(oc, rtShape);
+    if (Number.isFinite(rtTol) && rtTol < curTol && rtTol <= Math.max(targetMaxTol, 0.1)) {
+      return rtShape;
+    }
+
+    localScope.track(rtShape);
+    return shape;
+  } catch {
+    return shape;
+  } finally {
+    localScope.dispose();
+  }
+}
+
+export function healViaStepRoundTrip(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  try {
+    const stepBytes = exportStepFromShapes(oc, [shape]);
+    if (stepBytes.length === 0) return null;
+    const rtShape = scope.track(readStepStream(oc, stepBytes));
+    if (!rtShape || rtShape.IsNull()) return null;
+
+    let candidate: TopoDS_Shape = rtShape;
+    const rtChecker = scope.track(new oc.BRepCheck_Analyzer(candidate, true));
+    if (!rtChecker.IsValid_1(candidate) || collectSolids(oc, candidate, scope).length === 0) {
+      // 經 STEPControl XSAlgo 癒合後之各面以緊緻公差 (0.001 mm) 重建封閉殼層，再升格為實體
+      const rtFaces = collectFaces(oc, candidate, scope);
+      if (rtFaces.length > 0 && typeof oc.BRepBuilderAPI_Sewing === 'function') {
+        const prog = createProgressIndicator(oc, scope);
+        const reSewer = scope.track(new oc.BRepBuilderAPI_Sewing(1e-3, true, true, true, false));
+        for (const f of rtFaces) {
+          reSewer.Add(f);
+        }
+        reSewer.Perform(prog);
+        if (reSewer.NbFreeEdges() === 0) {
+          const sewed = scope.track(reSewer.SewedShape());
+          if (sewed && !sewed.IsNull()) {
+            candidate = promoteClosedShellToSolid(oc, sewed, scope);
+          }
+        }
+      }
+      if (collectSolids(oc, candidate, scope).length === 0) {
+        candidate = promoteClosedShellToSolid(oc, rtShape, scope);
+      }
+    }
+
+    const checker = scope.track(new oc.BRepCheck_Analyzer(candidate, true));
+    if (!checker.IsValid_1(candidate)) {
+      return null;
+    }
+    const sanitized = sanitizeFilletTolerance(oc, candidate, scope, 0.05);
+    if (sanitized !== candidate) {
+      return scope.track(sanitized);
+    }
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 對圓角運算產出的實體執行 ShapeFix_Shape_2 與 STEP XSAlgo 拓撲容差修復
+ */
+export function healFilletedSolidIfInvalid(
+  oc: OpenCascadeInstance,
+  rawResult: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  void scope;
+  const internalScope = new OCCTScope();
+  try {
+    const fixed = healShapeWithShapeFix(oc, rawResult, internalScope);
+    if (fixed !== rawResult) {
+      const check1 = internalScope.track(new oc.BRepCheck_Analyzer(fixed, true));
+      if (check1.IsValid_1(fixed)) {
+        internalScope.untrack(fixed);
+        return fixed;
+      }
+    }
+    const stepHealed = healViaStepRoundTrip(oc, rawResult, internalScope);
+    if (stepHealed) {
+      internalScope.untrack(stepHealed);
+      return stepHealed;
+    }
+    return null;
+  } finally {
+    internalScope.dispose();
+  }
+}
+
+export function fitPointsToBSplineHandle(
+  oc: OpenCascadeInstance,
+  pts: Vector3D[],
+  scope: OCCTScope
+): Handle_Geom_BSplineCurve | null {
+  const arr = scope.track(new oc.TColgp_Array1OfPnt_2(1, pts.length));
+  for (let i = 0; i < pts.length; i++) {
+    const gpP = scope.track(new oc.gp_Pnt_3(pts[i].x, pts[i].y, pts[i].z));
+    arr.SetValue(i + 1, gpP);
+  }
+  const c2Enum = oc.GeomAbs_Shape?.GeomAbs_C2 ?? 2;
+  const builder = scope.track(new oc.GeomAPI_PointsToBSpline_2(arr, 3, 8, c2Enum, 1e-4));
+  if (!builder.IsDone()) {
+    return null;
+  }
+  const curveHandle = builder.Curve();
+  scope.track(curveHandle as unknown as { delete(): void });
+  return curveHandle as unknown as Handle_Geom_BSplineCurve;
+}
+
+export function buildBladeFaceFromSamples(
+  oc: OpenCascadeInstance,
+  samples: RailSample[],
+  extLen: number,
+  halfWidth: number,
+  scope: OCCTScope
+): TopoDS_Face | null {
+  if (
+    samples.length < 2 ||
+    typeof oc.GeomFill_BSplineCurves_1 !== 'function' ||
+    typeof oc.BRepBuilderAPI_MakeFace_8 !== 'function'
+  ) {
+    return null;
+  }
+  const tStart = vecNorm(vecSub(samples[1].p, samples[0].p));
+  const tEnd = vecNorm(vecSub(samples[samples.length - 1].p, samples[samples.length - 2].p));
+  const extSamples: RailSample[] = [
+    { p: vecSub(samples[0].p, vecScale(tStart, extLen)), n: samples[0].n },
+    ...samples,
+    {
+      p: vecAdd(samples[samples.length - 1].p, vecScale(tEnd, extLen)),
+      n: samples[samples.length - 1].n,
+    },
+  ];
+  const cMinus = fitPointsToBSplineHandle(
+    oc,
+    extSamples.map((s) => vecSub(s.p, vecScale(s.n, halfWidth))),
+    scope
+  );
+  const cPlus = fitPointsToBSplineHandle(
+    oc,
+    extSamples.map((s) => vecAdd(s.p, vecScale(s.n, halfWidth))),
+    scope
+  );
+  if (!cMinus || !cPlus) return null;
+
+  const stretchStyle = oc.GeomFill_FillingStyle?.GeomFill_StretchStyle ?? 0;
+  const gf = scope.track(new oc.GeomFill_BSplineCurves_1());
+  gf.Init_3(cMinus, cPlus, stretchStyle);
+  const rawSurf = gf.Surface();
+  if (typeof rawSurf.delete === 'function') {
+    scope.track(rawSurf as unknown as { delete(): void });
+  }
+  const hSurf = scope.track(new oc.Handle_Geom_Surface_2(rawSurf.get()));
+  const mkBlade = scope.track(new oc.BRepBuilderAPI_MakeFace_8(hSurf, 1e-5));
+  if (!mkBlade.IsDone()) return null;
+  const bladeFace = scope.track(mkBlade.Face());
+  if (!bladeFace || bladeFace.IsNull()) return null;
+  return bladeFace;
+}
+
+export function extractIsoRailSamples(
+  oc: OpenCascadeInstance,
+  adaptor: InstanceType<OpenCascadeInstance['BRepAdaptor_Surface_2']>,
+  isUFixed: boolean,
+  fixedParam: number,
+  pMin: number,
+  pMax: number,
+  fallbackParam: number,
+  nPts: number,
+  scope: OCCTScope
+): RailSample[] {
+  const out: RailSample[] = [];
+  if (typeof adaptor.D1 !== 'function') {
+    return out;
+  }
+  for (let k = 0; k < nPts; k++) {
+    const s = pMin + (pMax - pMin) * (k / (nPts - 1));
+    const u = isUFixed ? fixedParam : s;
+    const v = isUFixed ? s : fixedParam;
+    const gpP = scope.track(new oc.gp_Pnt_1());
+    const gpDu = scope.track(new oc.gp_Vec_1());
+    const gpDv = scope.track(new oc.gp_Vec_1());
+    adaptor.D1(u, v, gpP, gpDu, gpDv);
+    let nVec = vecCross(
+      { x: gpDu.X(), y: gpDu.Y(), z: gpDu.Z() },
+      { x: gpDv.X(), y: gpDv.Y(), z: gpDv.Z() }
+    );
+    if (vecLen(nVec) <= 1e-7) {
+      const fu = isUFixed ? fallbackParam : s;
+      const fv = isUFixed ? s : fallbackParam;
+      const fpP = scope.track(new oc.gp_Pnt_1());
+      const fDu = scope.track(new oc.gp_Vec_1());
+      const fDv = scope.track(new oc.gp_Vec_1());
+      adaptor.D1(fu, fv, fpP, fDu, fDv);
+      nVec = vecCross(
+        { x: fDu.X(), y: fDu.Y(), z: fDu.Z() },
+        { x: fDv.X(), y: fDv.Y(), z: fDv.Z() }
+      );
+    }
+    out.push({
+      p: { x: gpP.X(), y: gpP.Y(), z: gpP.Z() },
+      n: vecNorm(nVec),
+    });
+  }
+  for (let k = 1; k < out.length; k++) {
+    const prev = out[k - 1].n;
+    const cur = out[k].n;
+    if (prev.x * cur.x + prev.y * cur.y + prev.z * cur.z < 0) {
+      out[k].n = vecScale(cur, -1);
+    }
+  }
+  return out;
+}
+
+export function consolidateSmoothSplitBSplineFaces(
+  oc: OpenCascadeInstance,
+  bspFaces: TopoDS_Face[],
+  scope: OCCTScope
+): TopoDS_Face[] {
+  if (bspFaces.length < 2 || typeof oc.BRepOffsetAPI_MakeFilling !== 'function') {
+    return bspFaces;
+  }
+
+  const remaining = [...bspFaces];
+  const mergedOut: TopoDS_Face[] = [];
+  const c0Order = oc.GeomAbs_Shape?.GeomAbs_C0 ?? 0;
+
+  while (remaining.length > 0) {
+    const baseFace = remaining.shift()!;
+    const baseEdges = collectUniqueEdges(oc, baseFace, scope);
+    let partnerIdx = -1;
+    let sharedEdge: TopoDS_Edge | null = null;
+    let partnerEdges: TopoDS_Edge[] = [];
+
+    for (let j = 0; j < remaining.length; j++) {
+      const candEdges = collectUniqueEdges(oc, remaining[j], scope);
+      const shared = baseEdges.filter((a) => candEdges.some((b) => isSameShape(a, b)));
+      if (shared.length === 1) {
+        partnerIdx = j;
+        sharedEdge = shared[0];
+        partnerEdges = candEdges;
+        break;
+      }
+    }
+
+    if (partnerIdx < 0 || !sharedEdge) {
+      mergedOut.push(baseFace);
+      continue;
+    }
+
+    const partnerFace = remaining[partnerIdx];
+    const sumBefore =
+      measureFaceAreaAndCentroid(oc, baseFace, scope).area +
+      measureFaceAreaAndCentroid(oc, partnerFace, scope).area;
+    const outerEdges = [
+      ...baseEdges.filter((e) => !isSameShape(e, sharedEdge!)),
+      ...partnerEdges.filter((e) => !isSameShape(e, sharedEdge!)),
+    ];
+
+    try {
+      const mkFill = scope.track(
+        new oc.BRepOffsetAPI_MakeFilling(3, 15, 2, false, 1e-4, 1e-4, 1e-2, 0.1, 8, 9)
+      );
+      for (const oe of outerEdges) {
+        mkFill.Add_1(oe, c0Order, true);
+      }
+
+      for (const bf of [baseFace, partnerFace]) {
+        const ad = scope.track(new oc.BRepAdaptor_Surface_2(bf, true));
+        if (
+          typeof ad.FirstUParameter !== 'function' ||
+          typeof ad.LastUParameter !== 'function' ||
+          typeof ad.FirstVParameter !== 'function' ||
+          typeof ad.LastVParameter !== 'function' ||
+          typeof ad.Value !== 'function'
+        ) {
+          continue;
+        }
+        const uA = ad.FirstUParameter();
+        const uB = ad.LastUParameter();
+        const vA = ad.FirstVParameter();
+        const vB = ad.LastVParameter();
+        for (const tu of [0.2, 0.4, 0.6, 0.8]) {
+          for (const tv of [0.2, 0.4, 0.6, 0.8]) {
+            const p = scope.track(ad.Value(uA + (uB - uA) * tu, vA + (vB - vA) * tv));
+            const dist = measurePointToShapeDist(
+              oc,
+              { x: p.X(), y: p.Y(), z: p.Z() },
+              bf,
+              scope
+            );
+            if (dist < 1e-2) {
+              mkFill.Add_4(p);
+            }
+          }
+        }
+      }
+
+      const ca = scope.track(new oc.BRepAdaptor_Curve_2(sharedEdge));
+      const cA = ca.FirstParameter();
+      const cB = ca.LastParameter();
+      for (const t of [0.2, 0.4, 0.6, 0.8]) {
+        mkFill.Add_4(scope.track(ca.Value(cA + (cB - cA) * t)));
+      }
+
+      mkFill.Build();
+      if (mkFill.IsDone()) {
+        const fillShape = scope.track(mkFill.Shape());
+        if (fillShape && !fillShape.IsNull()) {
+          const mergedFace = scope.track(oc.TopoDS.Face_1(fillShape));
+          const mergedArea = measureFaceAreaAndCentroid(oc, mergedFace, scope).area;
+          if (sumBefore > 1e-4 && Math.abs(mergedArea - sumBefore) / sumBefore < 0.03) {
+            remaining.splice(partnerIdx, 1);
+            mergedOut.push(mergedFace);
+            continue;
+          }
+        }
+      }
+    } catch {
+      // 合併失敗時安全保留原分割雙面
+    }
+
+    mergedOut.push(baseFace);
+  }
+
+  return mergedOut;
+}
+
+/**
+ * 檢查實例容差預修復與 SetParams 調整後之原生圓角快速路徑
+ */
+export function tryPreconditionedNativeFillet(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  activeEdges: TopoDS_Edge[],
+  radius: number,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  void scope;
+  const internalScope = new OCCTScope();
+  try {
+    let workShape = baseShape;
+    let workEdges = activeEdges;
+
+    const analyzer = internalScope.track(new oc.BRepCheck_Analyzer(baseShape, true));
+    if (!analyzer.IsValid_1(baseShape) && typeof oc.ShapeFix_Shape_2 === 'function') {
+      const healed = healShapeWithShapeFix(oc, baseShape, internalScope);
+      if (healed !== baseShape) {
+        const healedEdges = collectUniqueEdges(oc, healed, internalScope).map((e) =>
+          summarizeEdge(oc, e, internalScope)
+        );
+        const mapped: TopoDS_Edge[] = [];
+        for (const srcEdge of activeEdges) {
+          const sInfo = summarizeEdge(oc, srcEdge, internalScope);
+          let best: EdgeGeometrySummary | null = null;
+          let bestDist = 2e-2;
+          for (const cand of healedEdges) {
+            if (Math.abs(cand.length - sInfo.length) > 5e-2) continue;
+            const d = vecDist(cand.mid, sInfo.mid);
+            if (d < bestDist) {
+              bestDist = d;
+              best = cand;
+            }
+          }
+          if (best) mapped.push(best.edge);
+        }
+        if (mapped.length === activeEdges.length) {
+          workShape = healed;
+          workEdges = mapped;
+        }
+      }
+    }
+
+    const rationalMode = oc.ChFi3d_FilletShape.ChFi3d_Rational;
+    const candidateModes = [
+      rationalMode,
+      oc.ChFi3d_FilletShape.ChFi3d_Polynomial ?? rationalMode,
+    ];
+
+    for (const mode of candidateModes) {
+      for (const useTunedParams of [true, false]) {
+        if (!useTunedParams && workShape === baseShape) continue;
+        try {
+          const mkFillet = internalScope.track(new oc.BRepFilletAPI_MakeFillet(workShape, mode));
+          if (useTunedParams && typeof mkFillet.SetParams === 'function') {
+            mkFillet.SetParams(0.05, 1e-3, 1e-4, 1e-3, 1e-4, 5e-3);
+          }
+          for (const edge of workEdges) {
+            mkFillet.Add_2(radius, edge);
+          }
+          mkFillet.Build();
+          if (mkFillet.IsDone()) {
+            const res = internalScope.track(mkFillet.Shape());
+            if (res && !res.IsNull()) {
+              const outCheck = internalScope.track(new oc.BRepCheck_Analyzer(res, true));
+              if (outCheck.IsValid_1(res)) {
+                internalScope.untrack(res);
+                return res;
+              }
+            }
+          }
+        } catch {
+          // 繼續下一個參數或容差組態
+        }
+      }
+    }
+
+    return null;
+  } finally {
+    internalScope.dispose();
+  }
+}
+
+/**
+ * 4 階段分治子殼層 + ComputedSurface + 逐支撐面連續導軌法向刀片混合圓角重建
+ */

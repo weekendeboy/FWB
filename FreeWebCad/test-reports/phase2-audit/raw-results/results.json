@@ -1,0 +1,2524 @@
+{
+  "config": {
+    "argv": [
+      "C:\\Users\\RD093\\.gemini\\antigravity\\scratch\\cn-bilingual-subtitle-tool\\node-v24.21.0-win-x64\\node.exe",
+      "D:\\AI test\\FWC\\FreeWebCad\\node_modules\\@playwright\\test\\cli.js",
+      "test",
+      "--reporter=json,list",
+      "--workers=2"
+    ],
+    "configFile": "D:\\AI test\\FWC\\FreeWebCad\\playwright.config.ts",
+    "rootDir": "D:/AI test/FWC/FreeWebCad/e2e",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 2
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "D:/AI test/FWC/FreeWebCad/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 2
+        },
+        "id": "chromium",
+        "name": "chromium",
+        "testDir": "D:/AI test/FWC/FreeWebCad/e2e",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "D:\\AI test\\FWC\\FreeWebCad\\test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 2
+        },
+        "name": "chromium",
+        "testDir": "D:\\AI test\\FWC\\FreeWebCad\\e2e",
+        "snapshotDir": "D:\\AI test\\FWC\\FreeWebCad\\e2e",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "baseURL": "http://localhost:3000",
+          "headless": true,
+          "viewport": {
+            "width": 1280,
+            "height": 720
+          },
+          "screenshot": "only-on-failure",
+          "video": "retain-on-failure",
+          "trace": "retain-on-failure",
+          "launchOptions": {
+            "args": [
+              "--use-gl=angle",
+              "--use-angle=swiftshader",
+              "--enable-webgl",
+              "--ignore-gpu-blocklist"
+            ]
+          },
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.4 Safari/537.36",
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "chromium"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "json"
+      ],
+      [
+        "list"
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.64.1",
+    "workers": 2,
+    "webServer": {
+      "command": "\"C:\\Users\\RD093\\.gemini\\antigravity\\scratch\\cn-bilingual-subtitle-tool\\node-v24.21.0-win-x64\\node.exe\" ./node_modules/vite/bin/vite.js --port 3000",
+      "url": "http://localhost:3000",
+      "reuseExistingServer": true,
+      "timeout": 120000
+    }
+  },
+  "suites": [
+    {
+      "title": "audit-group-a-lifecycle.spec.ts",
+      "file": "audit-group-a-lifecycle.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Audit Group A: 草圖生命週期 (Sketch Lifecycle)",
+          "file": "audit-group-a-lifecycle.spec.ts",
+          "line": 20,
+          "column": 6,
+          "specs": [
+            {
+              "title": "A1: 應支援從不同基準面 (前/上/右) 建立草圖，StatusBar 應正確顯示所選基準面",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2532,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:43.117Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "ba6f44842a8368ff6314-a5082b3cf17916a5f9ca",
+              "file": "audit-group-a-lifecycle.spec.ts",
+              "line": 21,
+              "column": 3
+            },
+            {
+              "title": "A2: 繪製實體後點擊確認綠勾應正常離開草圖，且特徵樹應產生對應草圖特徵節點",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2621,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:45.785Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "ba6f44842a8368ff6314-0d6d21c6232692770f37",
+              "file": "audit-group-a-lifecycle.spec.ts",
+              "line": 49,
+              "column": 3
+            },
+            {
+              "title": "A3: 點擊放棄紅叉 (Cancel) 應退出草圖且不新增特徵節點",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1609,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:48.413Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "ba6f44842a8368ff6314-e91ae61ab4b5e2c12003",
+              "file": "audit-group-a-lifecycle.spec.ts",
+              "line": 73,
+              "column": 3
+            },
+            {
+              "title": "A4: 特徵樹中草圖特徵之顯隱按鈕 (Hide/Show) 應正常切換且無執行階段錯誤",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1918,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:50.035Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "ba6f44842a8368ff6314-46c84597192b400fd5ae",
+              "file": "audit-group-a-lifecycle.spec.ts",
+              "line": 93,
+              "column": 3
+            },
+            {
+              "title": "A5: 雙擊或選取已存在的草圖特徵並點擊編輯草圖應能重新進入草圖模式",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2356,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:51.960Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "ba6f44842a8368ff6314-4525741cc43a6ad32a6b",
+              "file": "audit-group-a-lifecycle.spec.ts",
+              "line": 124,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "audit-group-b-drawing.spec.ts",
+      "file": "audit-group-b-drawing.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Audit Group B: 基本繪圖 (Basic Drawing Tools)",
+          "file": "audit-group-b-drawing.spec.ts",
+          "line": 21,
+          "column": 6,
+          "specs": [
+            {
+              "title": "B1: 草圖點 (Point) 繪製與 DOF 增長",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 2262,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:43.117Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "2b2c4b41d503fac8d802-b25f747b3f2c0723a790",
+              "file": "audit-group-b-drawing.spec.ts",
+              "line": 22,
+              "column": 3
+            },
+            {
+              "title": "B2: 直線與連續多段線 (Line & Polyline) 及快捷相切弧 (A 鍵切換)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 2044,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:45.518Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "2b2c4b41d503fac8d802-a29e62dce233a86954c4",
+              "file": "audit-group-b-drawing.spec.ts",
+              "line": 38,
+              "column": 3
+            },
+            {
+              "title": "B3: 圓形 (Circle) - 圓心圓與三點圓下拉選單及繪製",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1898,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:47.571Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "2b2c4b41d503fac8d802-e21e6c3293b26571db62",
+              "file": "audit-group-b-drawing.spec.ts",
+              "line": 60,
+              "column": 3
+            },
+            {
+              "title": "B4: 圓弧 (Arc) - 三點弧、圓心弧與相切弧選單與繪製",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1457,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:49.478Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "2b2c4b41d503fac8d802-25e0c33c6ac7b28fbfdc",
+              "file": "audit-group-b-drawing.spec.ts",
+              "line": 89,
+              "column": 3
+            },
+            {
+              "title": "B5: 矩形 (Rectangle) - 邊角矩形、中心矩形、三點矩形與平行四邊形",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 1,
+                      "status": "failed",
+                      "duration": 12421,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('footer')\nExpected substring: \u001b[32m\"欠定義\"\u001b[39m\nReceived string:    \u001b[31m\"幾何核心已就緒過度定義 (Over Defined)GridGrid SnapSnapAuto-ConstrainX: 84.68Y: 0.00Z: 0.00MMGS\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('footer') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('footer')\u001b[22m\n\u001b[2m    3 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m      - unexpected value \"已建立中心矩形: 56.45 × 34.75 mm (自動約束)過度定義 (Over Defined)GridGrid SnapSnapAuto-ConstrainX: 84.68Y: 0.00Z: 0.00MMGS\"\u001b[22m\n\u001b[2m    21 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m       - unexpected value \"幾何核心已就緒過度定義 (Over Defined)GridGrid SnapSnapAuto-ConstrainX: 84.68Y: 0.00Z: 0.00MMGS\"\u001b[22m\n",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('footer')\nExpected substring: \u001b[32m\"欠定義\"\u001b[39m\nReceived string:    \u001b[31m\"幾何核心已就緒過度定義 (Over Defined)GridGrid SnapSnapAuto-ConstrainX: 84.68Y: 0.00Z: 0.00MMGS\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('footer') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('footer')\u001b[22m\n\u001b[2m    3 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m      - unexpected value \"已建立中心矩形: 56.45 × 34.75 mm (自動約束)過度定義 (Over Defined)GridGrid SnapSnapAuto-ConstrainX: 84.68Y: 0.00Z: 0.00MMGS\"\u001b[22m\n\u001b[2m    21 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m       - unexpected value \"幾何核心已就緒過度定義 (Over Defined)GridGrid SnapSnapAuto-ConstrainX: 84.68Y: 0.00Z: 0.00MMGS\"\u001b[22m\n\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-b-drawing.spec.ts:128:29",
+                        "location": {
+                          "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-b-drawing.spec.ts",
+                          "column": 29,
+                          "line": 128
+                        },
+                        "snippet": "\u001b[0m \u001b[90m 126 |\u001b[39m\n \u001b[90m 127 |\u001b[39m     \u001b[36mconst\u001b[39m statusBar \u001b[33m=\u001b[39m page\u001b[33m.\u001b[39mlocator(\u001b[32m'footer'\u001b[39m)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 128 |\u001b[39m     \u001b[36mawait\u001b[39m expect(statusBar)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'欠定義'\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m     |\u001b[39m                             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 129 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 130 |\u001b[39m\n \u001b[90m 131 |\u001b[39m   test(\u001b[32m'B6: 正多邊形 (Polygon) - 邊數調整與繪製'\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ page }) \u001b[33m=>\u001b[39m {\u001b[0m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-b-drawing.spec.ts",
+                            "column": 29,
+                            "line": 128
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('footer')\nExpected substring: \u001b[32m\"欠定義\"\u001b[39m\nReceived string:    \u001b[31m\"幾何核心已就緒過度定義 (Over Defined)GridGrid SnapSnapAuto-ConstrainX: 84.68Y: 0.00Z: 0.00MMGS\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('footer') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('footer')\u001b[22m\n\u001b[2m    3 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m      - unexpected value \"已建立中心矩形: 56.45 × 34.75 mm (自動約束)過度定義 (Over Defined)GridGrid SnapSnapAuto-ConstrainX: 84.68Y: 0.00Z: 0.00MMGS\"\u001b[22m\n\u001b[2m    21 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m       - unexpected value \"幾何核心已就緒過度定義 (Over Defined)GridGrid SnapSnapAuto-ConstrainX: 84.68Y: 0.00Z: 0.00MMGS\"\u001b[22m\n\n\n  126 |\n  127 |     const statusBar = page.locator('footer');\n> 128 |     await expect(statusBar).toContainText('欠定義');\n      |                             ^\n  129 |   });\n  130 |\n  131 |   test('B6: 正多邊形 (Polygon) - 邊數調整與繪製', async ({ page }) => {\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-b-drawing.spec.ts:128:29"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:50.942Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-b-drawing-Audi-160db-ngle---邊角矩形、中心矩形、三點矩形與平行四邊形-chromium\\test-failed-1.png"
+                        },
+                        {
+                          "name": "video",
+                          "contentType": "video/webm",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-b-drawing-Audi-160db-ngle---邊角矩形、中心矩形、三點矩形與平行四邊形-chromium\\video.webm"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-b-drawing-Audi-160db-ngle---邊角矩形、中心矩形、三點矩形與平行四邊形-chromium\\error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-b-drawing-Audi-160db-ngle---邊角矩形、中心矩形、三點矩形與平行四邊形-chromium\\trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-b-drawing.spec.ts",
+                        "column": 29,
+                        "line": 128
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "2b2c4b41d503fac8d802-3b6a880acb5a76caf827",
+              "file": "audit-group-b-drawing.spec.ts",
+              "line": 106,
+              "column": 3
+            },
+            {
+              "title": "B6: 正多邊形 (Polygon) - 邊數調整與繪製",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 2350,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:04.190Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "2b2c4b41d503fac8d802-c8f607cdba0f301ebb6f",
+              "file": "audit-group-b-drawing.spec.ts",
+              "line": 131,
+              "column": 3
+            },
+            {
+              "title": "B7: 槽口 (Slot) - 直槽口、中心槽口、圓弧槽口與三點圓弧槽口",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1530,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:06.668Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "2b2c4b41d503fac8d802-f058472cc69b6e793c87",
+              "file": "audit-group-b-drawing.spec.ts",
+              "line": 147,
+              "column": 3
+            },
+            {
+              "title": "B8: 建構線 (Construction Geometry) 模式切換與屬性切換",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1517,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:08.206Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "2b2c4b41d503fac8d802-27adc0b719761d91ca70",
+              "file": "audit-group-b-drawing.spec.ts",
+              "line": 164,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "audit-group-c-editing.spec.ts",
+      "file": "audit-group-c-editing.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Audit Group C: 幾何編輯 (Geometry Editing Tools)",
+          "file": "audit-group-c-editing.spec.ts",
+          "line": 21,
+          "column": 6,
+          "specs": [
+            {
+              "title": "C1: 剪裁圖元 (Trim)、延伸邊線 (Extend) 與分割圖元 (Split) 工具切換與面板提示",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 11366,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('footer')\nExpected substring: \u001b[32m\"剪裁圖元\"\u001b[39m\nReceived string:    \u001b[31m\"幾何核心已就緒欠定義 (DOF: 0 | 0/0 完全約束)GridGrid SnapSnapAuto-ConstrainX: 0.00Y: 0.00Z: 0.00MMGS\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('footer') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('footer')\u001b[22m\n\u001b[2m    6 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m      - unexpected value \"已在 前基準面 建立草圖欠定義 (DOF: 0 | 0/0 完全約束)GridGrid SnapSnapAuto-ConstrainX: 0.00Y: 0.00Z: 0.00MMGS\"\u001b[22m\n\u001b[2m    18 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m       - unexpected value \"幾何核心已就緒欠定義 (DOF: 0 | 0/0 完全約束)GridGrid SnapSnapAuto-ConstrainX: 0.00Y: 0.00Z: 0.00MMGS\"\u001b[22m\n",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('footer')\nExpected substring: \u001b[32m\"剪裁圖元\"\u001b[39m\nReceived string:    \u001b[31m\"幾何核心已就緒欠定義 (DOF: 0 | 0/0 完全約束)GridGrid SnapSnapAuto-ConstrainX: 0.00Y: 0.00Z: 0.00MMGS\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('footer') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('footer')\u001b[22m\n\u001b[2m    6 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m      - unexpected value \"已在 前基準面 建立草圖欠定義 (DOF: 0 | 0/0 完全約束)GridGrid SnapSnapAuto-ConstrainX: 0.00Y: 0.00Z: 0.00MMGS\"\u001b[22m\n\u001b[2m    18 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m       - unexpected value \"幾何核心已就緒欠定義 (DOF: 0 | 0/0 完全約束)GridGrid SnapSnapAuto-ConstrainX: 0.00Y: 0.00Z: 0.00MMGS\"\u001b[22m\n\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts:30:29",
+                        "location": {
+                          "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                          "column": 29,
+                          "line": 30
+                        },
+                        "snippet": "\u001b[0m \u001b[90m 28 |\u001b[39m     \u001b[36mconst\u001b[39m trimBtn \u001b[33m=\u001b[39m header\u001b[33m.\u001b[39mlocator(\u001b[32m'button:has-text(\"剪裁圖元\"), button:has-text(\"修剪圖元\")'\u001b[39m)\u001b[33m.\u001b[39mfirst()\u001b[33m;\u001b[39m\n \u001b[90m 29 |\u001b[39m     \u001b[36mawait\u001b[39m trimBtn\u001b[33m.\u001b[39mclick()\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 30 |\u001b[39m     \u001b[36mawait\u001b[39m expect(statusBar)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'剪裁圖元'\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 31 |\u001b[39m\n \u001b[90m 32 |\u001b[39m     \u001b[90m// 下拉選單切換至延伸邊線\u001b[39m\n \u001b[90m 33 |\u001b[39m     \u001b[36mconst\u001b[39m trimChevron \u001b[33m=\u001b[39m header\u001b[33m.\u001b[39mlocator(\u001b[32m'button:has(svg.lucide-chevron-down)'\u001b[39m)\u001b[33m.\u001b[39mlast()\u001b[33m;\u001b[39m\u001b[0m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                            "column": 29,
+                            "line": 30
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('footer')\nExpected substring: \u001b[32m\"剪裁圖元\"\u001b[39m\nReceived string:    \u001b[31m\"幾何核心已就緒欠定義 (DOF: 0 | 0/0 完全約束)GridGrid SnapSnapAuto-ConstrainX: 0.00Y: 0.00Z: 0.00MMGS\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('footer') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('footer')\u001b[22m\n\u001b[2m    6 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m      - unexpected value \"已在 前基準面 建立草圖欠定義 (DOF: 0 | 0/0 完全約束)GridGrid SnapSnapAuto-ConstrainX: 0.00Y: 0.00Z: 0.00MMGS\"\u001b[22m\n\u001b[2m    18 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m       - unexpected value \"幾何核心已就緒欠定義 (DOF: 0 | 0/0 完全約束)GridGrid SnapSnapAuto-ConstrainX: 0.00Y: 0.00Z: 0.00MMGS\"\u001b[22m\n\n\n  28 |     const trimBtn = header.locator('button:has-text(\"剪裁圖元\"), button:has-text(\"修剪圖元\")').first();\n  29 |     await trimBtn.click();\n> 30 |     await expect(statusBar).toContainText('剪裁圖元');\n     |                             ^\n  31 |\n  32 |     // 下拉選單切換至延伸邊線\n  33 |     const trimChevron = header.locator('button:has(svg.lucide-chevron-down)').last();\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts:30:29"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:46:54.346Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-3a09b-xtend-與分割圖元-Split-工具切換與面板提示-chromium\\test-failed-1.png"
+                        },
+                        {
+                          "name": "video",
+                          "contentType": "video/webm",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-3a09b-xtend-與分割圖元-Split-工具切換與面板提示-chromium\\video.webm"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-3a09b-xtend-與分割圖元-Split-工具切換與面板提示-chromium\\error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-3a09b-xtend-與分割圖元-Split-工具切換與面板提示-chromium\\trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                        "column": 29,
+                        "line": 30
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "26beff424b04c28b7f4e-8e470cc59e49002b650c",
+              "file": "audit-group-c-editing.spec.ts",
+              "line": 22,
+              "column": 3
+            },
+            {
+              "title": "C2: 草圖圓角 (Fillet) 與草圖倒角 (Chamfer) 參數面板設定與驗收",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 3,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3188,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:06.513Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "26beff424b04c28b7f4e-03507c41b7ad2079dc28",
+              "file": "audit-group-c-editing.spec.ts",
+              "line": 44,
+              "column": 3
+            },
+            {
+              "title": "C3: 鏡射圖元 (Mirror) 面板與參數切換 (複製開關、對稱中心線)",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 3,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 11825,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('aside').first()\nExpected substring: \u001b[32m\"鏡射基準軸\"\u001b[39m\nReceived string:    \u001b[31m\"特徵樹屬性鏡射圖元 (Mirror)要鏡射的圖元 (Entities to mirror)0 個圖元請在視埠中點選或框選要鏡射的圖元...鏡射依基準 / 對稱軸 (Mirror about)未選擇點擊此處以選取對稱軸複製 (Copy)保留原圖元並建立對稱鏡射複本SolidWorks 操作提示：1. 點選來源圖元與對稱軸線。2. 按下鍵盤 Enter 鍵或上方綠勾即可完成鏡射並自動附加 SYMMETRIC 對稱約束。\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('aside').first() with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('aside').first()\u001b[22m\n\u001b[2m    23 × locator resolved to <aside class=\"w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg\">…</aside>\u001b[22m\n\u001b[2m       - unexpected value \"特徵樹屬性鏡射圖元 (Mirror)要鏡射的圖元 (Entities to mirror)0 個圖元請在視埠中點選或框選要鏡射的圖元...鏡射依基準 / 對稱軸 (Mirror about)未選擇點擊此處以選取對稱軸複製 (Copy)保留原圖元並建立對稱鏡射複本SolidWorks 操作提示：1. 點選來源圖元與對稱軸線。2. 按下鍵盤 Enter 鍵或上方綠勾即可完成鏡射並自動附加 SYMMETRIC 對稱約束。\"\u001b[22m\n",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('aside').first()\nExpected substring: \u001b[32m\"鏡射基準軸\"\u001b[39m\nReceived string:    \u001b[31m\"特徵樹屬性鏡射圖元 (Mirror)要鏡射的圖元 (Entities to mirror)0 個圖元請在視埠中點選或框選要鏡射的圖元...鏡射依基準 / 對稱軸 (Mirror about)未選擇點擊此處以選取對稱軸複製 (Copy)保留原圖元並建立對稱鏡射複本SolidWorks 操作提示：1. 點選來源圖元與對稱軸線。2. 按下鍵盤 Enter 鍵或上方綠勾即可完成鏡射並自動附加 SYMMETRIC 對稱約束。\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('aside').first() with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('aside').first()\u001b[22m\n\u001b[2m    23 × locator resolved to <aside class=\"w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg\">…</aside>\u001b[22m\n\u001b[2m       - unexpected value \"特徵樹屬性鏡射圖元 (Mirror)要鏡射的圖元 (Entities to mirror)0 個圖元請在視埠中點選或框選要鏡射的圖元...鏡射依基準 / 對稱軸 (Mirror about)未選擇點擊此處以選取對稱軸複製 (Copy)保留原圖元並建立對稱鏡射複本SolidWorks 操作提示：1. 點選來源圖元與對稱軸線。2. 按下鍵盤 Enter 鍵或上方綠勾即可完成鏡射並自動附加 SYMMETRIC 對稱約束。\"\u001b[22m\n\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts:77:28",
+                        "location": {
+                          "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                          "column": 28,
+                          "line": 77
+                        },
+                        "snippet": "\u001b[0m \u001b[90m 75 |\u001b[39m     \u001b[36mawait\u001b[39m expect(leftDock)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'鏡射圖元 (Mirror)'\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m 76 |\u001b[39m     \u001b[36mawait\u001b[39m expect(leftDock)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'要鏡射的圖元'\u001b[39m)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 77 |\u001b[39m     \u001b[36mawait\u001b[39m expect(leftDock)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'鏡射基準軸'\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 78 |\u001b[39m     \u001b[36mawait\u001b[39m expect(leftDock)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'複製 (Copy)'\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m 79 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 80 |\u001b[39m\u001b[0m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                            "column": 28,
+                            "line": 77
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('aside').first()\nExpected substring: \u001b[32m\"鏡射基準軸\"\u001b[39m\nReceived string:    \u001b[31m\"特徵樹屬性鏡射圖元 (Mirror)要鏡射的圖元 (Entities to mirror)0 個圖元請在視埠中點選或框選要鏡射的圖元...鏡射依基準 / 對稱軸 (Mirror about)未選擇點擊此處以選取對稱軸複製 (Copy)保留原圖元並建立對稱鏡射複本SolidWorks 操作提示：1. 點選來源圖元與對稱軸線。2. 按下鍵盤 Enter 鍵或上方綠勾即可完成鏡射並自動附加 SYMMETRIC 對稱約束。\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('aside').first() with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('aside').first()\u001b[22m\n\u001b[2m    23 × locator resolved to <aside class=\"w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg\">…</aside>\u001b[22m\n\u001b[2m       - unexpected value \"特徵樹屬性鏡射圖元 (Mirror)要鏡射的圖元 (Entities to mirror)0 個圖元請在視埠中點選或框選要鏡射的圖元...鏡射依基準 / 對稱軸 (Mirror about)未選擇點擊此處以選取對稱軸複製 (Copy)保留原圖元並建立對稱鏡射複本SolidWorks 操作提示：1. 點選來源圖元與對稱軸線。2. 按下鍵盤 Enter 鍵或上方綠勾即可完成鏡射並自動附加 SYMMETRIC 對稱約束。\"\u001b[22m\n\n\n  75 |     await expect(leftDock).toContainText('鏡射圖元 (Mirror)');\n  76 |     await expect(leftDock).toContainText('要鏡射的圖元');\n> 77 |     await expect(leftDock).toContainText('鏡射基準軸');\n     |                            ^\n  78 |     await expect(leftDock).toContainText('複製 (Copy)');\n  79 |   });\n  80 |\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts:77:28"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:09.860Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-47403--Mirror-面板與參數切換-複製開關、對稱中心線--chromium\\test-failed-1.png"
+                        },
+                        {
+                          "name": "video",
+                          "contentType": "video/webm",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-47403--Mirror-面板與參數切換-複製開關、對稱中心線--chromium\\video.webm"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-47403--Mirror-面板與參數切換-複製開關、對稱中心線--chromium\\error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-47403--Mirror-面板與參數切換-複製開關、對稱中心線--chromium\\trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                        "column": 28,
+                        "line": 77
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "26beff424b04c28b7f4e-fc6028fda05c7a9669c8",
+              "file": "audit-group-c-editing.spec.ts",
+              "line": 69,
+              "column": 3
+            },
+            {
+              "title": "C4: 草圖陣列 (Pattern) 面板 - 線性陣列 (1D/2D) 與環狀陣列切換",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 4,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 12290,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('aside').first()\nExpected substring: \u001b[32m\"方向 1 (Direction 1)\"\u001b[39m\nReceived string:    \u001b[31m\"特徵樹屬性草圖陣列 (Pattern)線性陣列環狀陣列要陣列的圖元0 個已選取請在視埠中點選或框選要陣列的草圖圖元...方向與間距 (Direction & Spacing)X 軸正向Y 軸正向角度間距 (Spacing):mm實例數量 (Count):啟用方向 2 (Direction 2 / Rows)陣列操作提示：1. 支援在間距與角度輸入欄鍵入四則算式 (如 100/4, 25.4*2)。2. 按 Enter 鍵或左上角綠勾確認執行。\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('aside').first() with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('aside').first()\u001b[22m\n\u001b[2m    24 × locator resolved to <aside class=\"w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg\">…</aside>\u001b[22m\n\u001b[2m       - unexpected value \"特徵樹屬性草圖陣列 (Pattern)線性陣列環狀陣列要陣列的圖元0 個已選取請在視埠中點選或框選要陣列的草圖圖元...方向與間距 (Direction & Spacing)X 軸正向Y 軸正向角度間距 (Spacing):mm實例數量 (Count):啟用方向 2 (Direction 2 / Rows)陣列操作提示：1. 支援在間距與角度輸入欄鍵入四則算式 (如 100/4, 25.4*2)。2. 按 Enter 鍵或左上角綠勾確認執行。\"\u001b[22m\n",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('aside').first()\nExpected substring: \u001b[32m\"方向 1 (Direction 1)\"\u001b[39m\nReceived string:    \u001b[31m\"特徵樹屬性草圖陣列 (Pattern)線性陣列環狀陣列要陣列的圖元0 個已選取請在視埠中點選或框選要陣列的草圖圖元...方向與間距 (Direction & Spacing)X 軸正向Y 軸正向角度間距 (Spacing):mm實例數量 (Count):啟用方向 2 (Direction 2 / Rows)陣列操作提示：1. 支援在間距與角度輸入欄鍵入四則算式 (如 100/4, 25.4*2)。2. 按 Enter 鍵或左上角綠勾確認執行。\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('aside').first() with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('aside').first()\u001b[22m\n\u001b[2m    24 × locator resolved to <aside class=\"w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg\">…</aside>\u001b[22m\n\u001b[2m       - unexpected value \"特徵樹屬性草圖陣列 (Pattern)線性陣列環狀陣列要陣列的圖元0 個已選取請在視埠中點選或框選要陣列的草圖圖元...方向與間距 (Direction & Spacing)X 軸正向Y 軸正向角度間距 (Spacing):mm實例數量 (Count):啟用方向 2 (Direction 2 / Rows)陣列操作提示：1. 支援在間距與角度輸入欄鍵入四則算式 (如 100/4, 25.4*2)。2. 按 Enter 鍵或左上角綠勾確認執行。\"\u001b[22m\n\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts:89:28",
+                        "location": {
+                          "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                          "column": 28,
+                          "line": 89
+                        },
+                        "snippet": "\u001b[0m \u001b[90m 87 |\u001b[39m     \u001b[36mawait\u001b[39m expect(leftDock)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'草圖陣列 (Pattern)'\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m 88 |\u001b[39m     \u001b[36mawait\u001b[39m expect(leftDock)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'線性陣列'\u001b[39m)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 89 |\u001b[39m     \u001b[36mawait\u001b[39m expect(leftDock)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'方向 1 (Direction 1)'\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 90 |\u001b[39m\n \u001b[90m 91 |\u001b[39m     \u001b[90m// 切換至環狀陣列\u001b[39m\n \u001b[90m 92 |\u001b[39m     \u001b[36mconst\u001b[39m circularPatternBtn \u001b[33m=\u001b[39m leftDock\u001b[33m.\u001b[39mgetByRole(\u001b[32m'button'\u001b[39m\u001b[33m,\u001b[39m { name\u001b[33m:\u001b[39m \u001b[32m'環狀陣列'\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                            "column": 28,
+                            "line": 89
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('aside').first()\nExpected substring: \u001b[32m\"方向 1 (Direction 1)\"\u001b[39m\nReceived string:    \u001b[31m\"特徵樹屬性草圖陣列 (Pattern)線性陣列環狀陣列要陣列的圖元0 個已選取請在視埠中點選或框選要陣列的草圖圖元...方向與間距 (Direction & Spacing)X 軸正向Y 軸正向角度間距 (Spacing):mm實例數量 (Count):啟用方向 2 (Direction 2 / Rows)陣列操作提示：1. 支援在間距與角度輸入欄鍵入四則算式 (如 100/4, 25.4*2)。2. 按 Enter 鍵或左上角綠勾確認執行。\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('aside').first() with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('aside').first()\u001b[22m\n\u001b[2m    24 × locator resolved to <aside class=\"w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg\">…</aside>\u001b[22m\n\u001b[2m       - unexpected value \"特徵樹屬性草圖陣列 (Pattern)線性陣列環狀陣列要陣列的圖元0 個已選取請在視埠中點選或框選要陣列的草圖圖元...方向與間距 (Direction & Spacing)X 軸正向Y 軸正向角度間距 (Spacing):mm實例數量 (Count):啟用方向 2 (Direction 2 / Rows)陣列操作提示：1. 支援在間距與角度輸入欄鍵入四則算式 (如 100/4, 25.4*2)。2. 按 Enter 鍵或左上角綠勾確認執行。\"\u001b[22m\n\n\n  87 |     await expect(leftDock).toContainText('草圖陣列 (Pattern)');\n  88 |     await expect(leftDock).toContainText('線性陣列');\n> 89 |     await expect(leftDock).toContainText('方向 1 (Direction 1)');\n     |                            ^\n  90 |\n  91 |     // 切換至環狀陣列\n  92 |     const circularPatternBtn = leftDock.getByRole('button', { name: '環狀陣列' });\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts:89:28"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:22.603Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-ecfdc-ern-面板---線性陣列-1D-2D-與環狀陣列切換-chromium\\test-failed-1.png"
+                        },
+                        {
+                          "name": "video",
+                          "contentType": "video/webm",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-ecfdc-ern-面板---線性陣列-1D-2D-與環狀陣列切換-chromium\\video.webm"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-ecfdc-ern-面板---線性陣列-1D-2D-與環狀陣列切換-chromium\\error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-ecfdc-ern-面板---線性陣列-1D-2D-與環狀陣列切換-chromium\\trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                        "column": 28,
+                        "line": 89
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "26beff424b04c28b7f4e-a0fcf8680f2502f96573",
+              "file": "audit-group-c-editing.spec.ts",
+              "line": 81,
+              "column": 3
+            },
+            {
+              "title": "C5: 等距圖元 (Offset) 面板 - 距離調整、雙向等距與封閉端點選項",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 5,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2665,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:35.723Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "26beff424b04c28b7f4e-94b72963370eadc5f32f",
+              "file": "audit-group-c-editing.spec.ts",
+              "line": 100,
+              "column": 3
+            },
+            {
+              "title": "C6: 移動/旋轉/縮放 (Transform) 面板切換與算式輸入",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 5,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 11636,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('aside').first()\nExpected substring: \u001b[32m\"\u001b[7m移動圖元 (Move\u001b[27m)\"\u001b[39m\nReceived string:    \u001b[31m\"\u001b[7m特徵樹屬性移動圖元平移旋轉縮放要變換的圖元 (Entities)0 個已選取請在視埠中點選或框選要變換的圖元...平移位移量 (Delta)ΔX (公釐 mm)ΔY (公釐 mm)複製圖元 (Copy Entities)保留幾何關係 (Keep Relations\u001b[27m)\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('aside').first() with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('aside').first()\u001b[22m\n\u001b[2m    23 × locator resolved to <aside class=\"w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg\">…</aside>\u001b[22m\n\u001b[2m       - unexpected value \"特徵樹屬性移動圖元平移旋轉縮放要變換的圖元 (Entities)0 個已選取請在視埠中點選或框選要變換的圖元...平移位移量 (Delta)ΔX (公釐 mm)ΔY (公釐 mm)複製圖元 (Copy Entities)保留幾何關係 (Keep Relations)\"\u001b[22m\n",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('aside').first()\nExpected substring: \u001b[32m\"\u001b[7m移動圖元 (Move\u001b[27m)\"\u001b[39m\nReceived string:    \u001b[31m\"\u001b[7m特徵樹屬性移動圖元平移旋轉縮放要變換的圖元 (Entities)0 個已選取請在視埠中點選或框選要變換的圖元...平移位移量 (Delta)ΔX (公釐 mm)ΔY (公釐 mm)複製圖元 (Copy Entities)保留幾何關係 (Keep Relations\u001b[27m)\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('aside').first() with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('aside').first()\u001b[22m\n\u001b[2m    23 × locator resolved to <aside class=\"w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg\">…</aside>\u001b[22m\n\u001b[2m       - unexpected value \"特徵樹屬性移動圖元平移旋轉縮放要變換的圖元 (Entities)0 個已選取請在視埠中點選或框選要變換的圖元...平移位移量 (Delta)ΔX (公釐 mm)ΔY (公釐 mm)複製圖元 (Copy Entities)保留幾何關係 (Keep Relations)\"\u001b[22m\n\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts:119:28",
+                        "location": {
+                          "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                          "column": 28,
+                          "line": 119
+                        },
+                        "snippet": "\u001b[0m \u001b[90m 117 |\u001b[39m     \u001b[90m// 啟動移動圖元\u001b[39m\n \u001b[90m 118 |\u001b[39m     \u001b[36mawait\u001b[39m header\u001b[33m.\u001b[39mgetByRole(\u001b[32m'button'\u001b[39m\u001b[33m,\u001b[39m { name\u001b[33m:\u001b[39m \u001b[32m'移動圖元'\u001b[39m\u001b[33m,\u001b[39m exact\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m })\u001b[33m.\u001b[39mclick()\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 119 |\u001b[39m     \u001b[36mawait\u001b[39m expect(leftDock)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'移動圖元 (Move)'\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m     |\u001b[39m                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 120 |\u001b[39m     \u001b[36mawait\u001b[39m expect(leftDock)\u001b[33m.\u001b[39mtoContainText(\u001b[32m'位移 ΔX'\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m 121 |\u001b[39m\n \u001b[90m 122 |\u001b[39m     \u001b[90m// 切換為旋轉圖元\u001b[39m\u001b[0m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                            "column": 28,
+                            "line": 119
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('aside').first()\nExpected substring: \u001b[32m\"\u001b[7m移動圖元 (Move\u001b[27m)\"\u001b[39m\nReceived string:    \u001b[31m\"\u001b[7m特徵樹屬性移動圖元平移旋轉縮放要變換的圖元 (Entities)0 個已選取請在視埠中點選或框選要變換的圖元...平移位移量 (Delta)ΔX (公釐 mm)ΔY (公釐 mm)複製圖元 (Copy Entities)保留幾何關係 (Keep Relations\u001b[27m)\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('aside').first() with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('aside').first()\u001b[22m\n\u001b[2m    23 × locator resolved to <aside class=\"w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg\">…</aside>\u001b[22m\n\u001b[2m       - unexpected value \"特徵樹屬性移動圖元平移旋轉縮放要變換的圖元 (Entities)0 個已選取請在視埠中點選或框選要變換的圖元...平移位移量 (Delta)ΔX (公釐 mm)ΔY (公釐 mm)複製圖元 (Copy Entities)保留幾何關係 (Keep Relations)\"\u001b[22m\n\n\n  117 |     // 啟動移動圖元\n  118 |     await header.getByRole('button', { name: '移動圖元', exact: true }).click();\n> 119 |     await expect(leftDock).toContainText('移動圖元 (Move)');\n      |                            ^\n  120 |     await expect(leftDock).toContainText('位移 ΔX');\n  121 |\n  122 |     // 切換為旋轉圖元\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts:119:28"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:38.511Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-b3bd7-動-旋轉-縮放-Transform-面板切換與算式輸入-chromium\\test-failed-1.png"
+                        },
+                        {
+                          "name": "video",
+                          "contentType": "video/webm",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-b3bd7-動-旋轉-縮放-Transform-面板切換與算式輸入-chromium\\video.webm"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-b3bd7-動-旋轉-縮放-Transform-面板切換與算式輸入-chromium\\error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-c-editing-Audi-b3bd7-動-旋轉-縮放-Transform-面板切換與算式輸入-chromium\\trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-c-editing.spec.ts",
+                        "column": 28,
+                        "line": 119
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "26beff424b04c28b7f4e-c035be8387e5da1551e7",
+              "file": "audit-group-c-editing.spec.ts",
+              "line": 112,
+              "column": 3
+            },
+            {
+              "title": "C7: 草圖剪貼簿快捷鍵 (Ctrl+A 全選 -> Ctrl+C 複製 -> Ctrl+V 貼上 -> Ctrl+X 剪下)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3020,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:50.880Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "26beff424b04c28b7f4e-b7651d4b8cc6d917316d",
+              "file": "audit-group-c-editing.spec.ts",
+              "line": 139,
+              "column": 3
+            },
+            {
+              "title": "C8: 合併端點 (Join Curves) 檢查",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1569,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:54.009Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "26beff424b04c28b7f4e-a3fec288911bf9d8b074",
+              "file": "audit-group-c-editing.spec.ts",
+              "line": 166,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "audit-group-d-constraints.spec.ts",
+      "file": "audit-group-d-constraints.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Audit Group D: 幾何約束 (Geometric Constraints)",
+          "file": "audit-group-d-constraints.spec.ts",
+          "line": 21,
+          "column": 6,
+          "specs": [
+            {
+              "title": "D1: 對單一直線套用「水平」約束，驗證 DOF 計數減少且約束加入現有清單",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1832,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:09.753Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "783451fcadd5716249c9-a027f3495847c154a5bc",
+              "file": "audit-group-d-constraints.spec.ts",
+              "line": 22,
+              "column": 3
+            },
+            {
+              "title": "D2: 繪製兩條直線並套用「垂直」或「正交」約束",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 2344,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:11.593Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "783451fcadd5716249c9-91595c8e4017004c77f3",
+              "file": "audit-group-d-constraints.spec.ts",
+              "line": 47,
+              "column": 3
+            },
+            {
+              "title": "D3: 繪製兩個圓形並套用「同心」或「等半徑」約束",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 2319,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:13.945Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "783451fcadd5716249c9-07b0284621c97f12a267",
+              "file": "audit-group-d-constraints.spec.ts",
+              "line": 79,
+              "column": 3
+            },
+            {
+              "title": "D4: 約束分類篩選 (ALL / GEOMETRIC / DIMENSION) 與約束停用/啟用 (Toggle Active)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1637,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:16.273Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "783451fcadd5716249c9-7657073a0d14f1d66dca",
+              "file": "audit-group-d-constraints.spec.ts",
+              "line": 110,
+              "column": 3
+            },
+            {
+              "title": "D5: 刪除約束垃圾桶按鈕 (Delete Constraint) 應能正確移除約束並重算求解狀態",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1635,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:17.916Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "783451fcadd5716249c9-9700c1aa0f713ef1f5fc",
+              "file": "audit-group-d-constraints.spec.ts",
+              "line": 144,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "audit-group-e-dimensions.spec.ts",
+      "file": "audit-group-e-dimensions.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Audit Group E: 尺寸與參數 (Dimensions & Parameters)",
+          "file": "audit-group-e-dimensions.spec.ts",
+          "line": 21,
+          "column": 6,
+          "specs": [
+            {
+              "title": "E1: 啟動智慧型尺寸工具 (Smart Dimension) 應連動 StatusBar 與工具狀態",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1308,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:19.562Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "ae26219892478996668a-230bb856d7c4c548542e",
+              "file": "audit-group-e-dimensions.spec.ts",
+              "line": 22,
+              "column": 3
+            },
+            {
+              "title": "E2: 對線段標註尺寸應彈出「修改尺寸」視窗 (DimensionInputPopover)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1353,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:20.878Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "ae26219892478996668a-eaf8c6367588faa8f494",
+              "file": "audit-group-e-dimensions.spec.ts",
+              "line": 34,
+              "column": 3
+            },
+            {
+              "title": "E3: 尺寸輸入框支援數學算式求值 (如 100/2 + 10) 並能以 Enter 確認",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1144,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:22.238Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "ae26219892478996668a-994fc2c7ce9c820e3d42",
+              "file": "audit-group-e-dimensions.spec.ts",
+              "line": 61,
+              "column": 3
+            },
+            {
+              "title": "E4: 尺寸輸入負值或語法錯誤時應顯示警示阻擋",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1396,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:23.387Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "ae26219892478996668a-c627ae5dbe9f0d56d571",
+              "file": "audit-group-e-dimensions.spec.ts",
+              "line": 84,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "audit-group-f-solver-diag.spec.ts",
+      "file": "audit-group-f-solver-diag.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Audit Group F: 求解與診斷 (Solver & Diagnostics)",
+          "file": "audit-group-f-solver-diag.spec.ts",
+          "line": 21,
+          "column": 6,
+          "specs": [
+            {
+              "title": "F1: 欠定義草圖即時更新 StatusBar DOF 計數，且支援點擊一鍵選取欠定義圖元",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 2070,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:24.799Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "33ce854f05418b7e1d52-30351e6aae8e3841d6ec",
+              "file": "audit-group-f-solver-diag.spec.ts",
+              "line": 22,
+              "column": 3
+            },
+            {
+              "title": "F2: 欠定義圖元端點滑鼠拖曳能更新幾何座標並重新求解",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1542,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:26.876Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "33ce854f05418b7e1d52-b255031f9e6313175655",
+              "file": "audit-group-f-solver-diag.spec.ts",
+              "line": 40,
+              "column": 3
+            },
+            {
+              "title": "F3: 過度定義/矛盾約束衝突偵測與狀態顯示",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1904,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:28.424Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "33ce854f05418b7e1d52-df54d8274c250763c685",
+              "file": "audit-group-f-solver-diag.spec.ts",
+              "line": 63,
+              "column": 3
+            },
+            {
+              "title": "F4: SketchRelationsPanel 草圖輪廓驗證按鈕檢測",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1545,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:30.334Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "33ce854f05418b7e1d52-c6030b61841acc1b83fa",
+              "file": "audit-group-f-solver-diag.spec.ts",
+              "line": 95,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "audit-group-g-interaction.spec.ts",
+      "file": "audit-group-g-interaction.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Audit Group G: 草圖互動與顯示 (Sketch Interaction & Display)",
+          "file": "audit-group-g-interaction.spec.ts",
+          "line": 21,
+          "column": 6,
+          "specs": [
+            {
+              "title": "G1: StatusBar 右側 4 顆輔助按鈕 (Grid, Grid Snap, Snap, Auto-Constrain) 切換開關",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1603,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:31.901Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "d72ccde6a1645f35eb86-10c998f6841db5812021",
+              "file": "audit-group-g-interaction.spec.ts",
+              "line": 22,
+              "column": 3
+            },
+            {
+              "title": "G2: SolidWorks 框選機制：左至右完全包含 (藍框) 與右至左碰觸即選 (綠框)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1903,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:33.510Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "d72ccde6a1645f35eb86-e3a6dde3b4896a564c29",
+              "file": "audit-group-g-interaction.spec.ts",
+              "line": 43,
+              "column": 3
+            },
+            {
+              "title": "G3: Undo (Ctrl+Z) 與 Redo (Ctrl+Y) 歷程復原與重做",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1129,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:35.423Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "d72ccde6a1645f35eb86-0ab7a3191960d0596168",
+              "file": "audit-group-g-interaction.spec.ts",
+              "line": 70,
+              "column": 3
+            },
+            {
+              "title": "G4: Esc 鍵階梯式狀態機 (Drawing Tool -> SELECT -> Deselect)",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 1,
+                      "status": "failed",
+                      "duration": 12761,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('footer')\nExpected pattern: \u001b[32m/取消圖元選取|草圖編輯/\u001b[39m\nReceived string:  \u001b[31m\"幾何核心已就緒欠定義 (DOF: 3 | 0/1 完全約束)GridGrid SnapSnapAuto-ConstrainX: 28.23Y: 17.29Z: 0.00MMGS\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('footer') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('footer')\u001b[22m\n\u001b[2m    4 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m      - unexpected value \"已退出繪圖工具欠定義 (DOF: 3 | 0/1 完全約束)GridGrid SnapSnapAuto-ConstrainX: 28.23Y: 17.29Z: 0.00MMGS\"\u001b[22m\n\u001b[2m    20 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m       - unexpected value \"幾何核心已就緒欠定義 (DOF: 3 | 0/1 完全約束)GridGrid SnapSnapAuto-ConstrainX: 28.23Y: 17.29Z: 0.00MMGS\"\u001b[22m\n",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('footer')\nExpected pattern: \u001b[32m/取消圖元選取|草圖編輯/\u001b[39m\nReceived string:  \u001b[31m\"幾何核心已就緒欠定義 (DOF: 3 | 0/1 完全約束)GridGrid SnapSnapAuto-ConstrainX: 28.23Y: 17.29Z: 0.00MMGS\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('footer') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('footer')\u001b[22m\n\u001b[2m    4 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m      - unexpected value \"已退出繪圖工具欠定義 (DOF: 3 | 0/1 完全約束)GridGrid SnapSnapAuto-ConstrainX: 28.23Y: 17.29Z: 0.00MMGS\"\u001b[22m\n\u001b[2m    20 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m       - unexpected value \"幾何核心已就緒欠定義 (DOF: 3 | 0/1 完全約束)GridGrid SnapSnapAuto-ConstrainX: 28.23Y: 17.29Z: 0.00MMGS\"\u001b[22m\n\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-g-interaction.spec.ts:112:29",
+                        "location": {
+                          "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-g-interaction.spec.ts",
+                          "column": 29,
+                          "line": 112
+                        },
+                        "snippet": "\u001b[0m \u001b[90m 110 |\u001b[39m     \u001b[90m// 第二次按 Esc：取消選取\u001b[39m\n \u001b[90m 111 |\u001b[39m     \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mkeyboard\u001b[33m.\u001b[39mpress(\u001b[32m'Escape'\u001b[39m)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 112 |\u001b[39m     \u001b[36mawait\u001b[39m expect(statusBar)\u001b[33m.\u001b[39mtoContainText(\u001b[35m/取消圖元選取|草圖編輯/\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m     |\u001b[39m                             \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 113 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 114 |\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 115 |\u001b[39m\u001b[0m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-g-interaction.spec.ts",
+                            "column": 29,
+                            "line": 112
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('footer')\nExpected pattern: \u001b[32m/取消圖元選取|草圖編輯/\u001b[39m\nReceived string:  \u001b[31m\"幾何核心已就緒欠定義 (DOF: 3 | 0/1 完全約束)GridGrid SnapSnapAuto-ConstrainX: 28.23Y: 17.29Z: 0.00MMGS\"\u001b[39m\nTimeout: 10000ms\n\nCall log:\n\u001b[2m  - Expect \"toContainText\" locator('footer') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for locator('footer')\u001b[22m\n\u001b[2m    4 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m      - unexpected value \"已退出繪圖工具欠定義 (DOF: 3 | 0/1 完全約束)GridGrid SnapSnapAuto-ConstrainX: 28.23Y: 17.29Z: 0.00MMGS\"\u001b[22m\n\u001b[2m    20 × locator resolved to <footer class=\"w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20\">…</footer>\u001b[22m\n\u001b[2m       - unexpected value \"幾何核心已就緒欠定義 (DOF: 3 | 0/1 完全約束)GridGrid SnapSnapAuto-ConstrainX: 28.23Y: 17.29Z: 0.00MMGS\"\u001b[22m\n\n\n  110 |     // 第二次按 Esc：取消選取\n  111 |     await page.keyboard.press('Escape');\n> 112 |     await expect(statusBar).toContainText(/取消圖元選取|草圖編輯/);\n      |                             ^\n  113 |   });\n  114 | });\n  115 |\n    at D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-g-interaction.spec.ts:112:29"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:36.557Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-g-interaction--6333c-g-Tool---SELECT---Deselect--chromium\\test-failed-1.png"
+                        },
+                        {
+                          "name": "video",
+                          "contentType": "video/webm",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-g-interaction--6333c-g-Tool---SELECT---Deselect--chromium\\video.webm"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-g-interaction--6333c-g-Tool---SELECT---Deselect--chromium\\error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "D:\\AI test\\FWC\\FreeWebCad\\test-results\\audit-group-g-interaction--6333c-g-Tool---SELECT---Deselect--chromium\\trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "D:\\AI test\\FWC\\FreeWebCad\\e2e\\audit-group-g-interaction.spec.ts",
+                        "column": 29,
+                        "line": 112
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "d72ccde6a1645f35eb86-4c5124b8450b027ba2be",
+              "file": "audit-group-g-interaction.spec.ts",
+              "line": 87,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "audit-group-h-io.spec.ts",
+      "file": "audit-group-h-io.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Audit Group H: 草圖管理與資料交換 (Sketch Management & Data Exchange)",
+          "file": "audit-group-h-io.spec.ts",
+          "line": 3,
+          "column": 6,
+          "specs": [
+            {
+              "title": "H1: 點擊頂部「開啟」按鈕應彈出開啟檔案對話框 (OpenFileDialog) 並顯示支援格式",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 2085,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:50.226Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "1095fc8329d3e34478cf-b6b54ff20f4f74ba5458",
+              "file": "audit-group-h-io.spec.ts",
+              "line": 4,
+              "column": 3
+            },
+            {
+              "title": "H2: 點擊頂部「匯出」按鈕應彈出匯出模型對話框 (ExportDialog) 並支援 2D DXF 與 WCAD",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1889,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:52.427Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "1095fc8329d3e34478cf-4c3ac3485668924a7b63",
+              "file": "audit-group-h-io.spec.ts",
+              "line": 24,
+              "column": 3
+            },
+            {
+              "title": "H3: DXF 與 WCAD 模組純函式資料序列化與反序列化往返正確性",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 891,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:54.324Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "1095fc8329d3e34478cf-5b02981e09ccadfb9c94",
+              "file": "audit-group-h-io.spec.ts",
+              "line": 50,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "audit-group-i-3d-and-edges.spec.ts",
+      "file": "audit-group-i-3d-and-edges.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Audit Group I & Stage 4: 2D/3D 銜接、邊界情境與 Phase 3 延後特性 (Edge Cases & Boundaries)",
+          "file": "audit-group-i-3d-and-edges.spec.ts",
+          "line": 21,
+          "column": 6,
+          "specs": [
+            {
+              "title": "I1: 封閉四邊形輪廓確認離開草圖後應產生草圖特徵與成面網格",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 2933,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:55.231Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "59c2adeca202642ddb26-bb0c574ba95d5efcd0bc",
+              "file": "audit-group-i-3d-and-edges.spec.ts",
+              "line": 22,
+              "column": 3
+            },
+            {
+              "title": "I2: 特徵工具列之「伸長填料」與「旋轉填料」應開啟 PropertyManager 介面 (Phase 3 邊界: 3D 核心尚未成形，歸類 DEFERRED)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1372,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:58.172Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "59c2adeca202642ddb26-c4899348cf6151b0c75d",
+              "file": "audit-group-i-3d-and-edges.spec.ts",
+              "line": 43,
+              "column": 3
+            },
+            {
+              "title": "Edge Case E1: 繪製直線途中按 Esc 應取消當前未完成線段而不破壞既有圖元",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 1469,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:59.551Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "59c2adeca202642ddb26-528c0d6c5d3de40a5ba6",
+              "file": "audit-group-i-3d-and-edges.spec.ts",
+              "line": 65,
+              "column": 3
+            },
+            {
+              "title": "Edge Case E2: 快速連續切換工具 (Line -> Circle -> Rect -> Slot -> Select) 不應引發 Crash 或渲染錯誤",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 2374,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:48:01.029Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "59c2adeca202642ddb26-82764b5c42468f2914de",
+              "file": "audit-group-i-3d-and-edges.spec.ts",
+              "line": 83,
+              "column": 3
+            },
+            {
+              "title": "Edge Case E3: 連續 10 次 Undo 與 Redo 壓力測試不崩潰",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 3354,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:48:03.412Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "59c2adeca202642ddb26-a003831c863f20b62293",
+              "file": "audit-group-i-3d-and-edges.spec.ts",
+              "line": 99,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "sketch-drawing-and-panels.spec.ts",
+      "file": "sketch-drawing-and-panels.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Phase 2 Sketch Drawing Tools & PropertyPanels E2E (Task 2.14 ~ 2.19)",
+          "file": "sketch-drawing-and-panels.spec.ts",
+          "line": 14,
+          "column": 6,
+          "specs": [
+            {
+              "title": "點擊各繪圖與編輯工具應連動切換左側 PropertyManager 對應面板 (A6, A7, A8, A9, B4, B5, B7, B8, B9, B13)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2757,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:55.607Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "6bd4d6507581d81190b5-3d7c54424290ccbd1b03",
+              "file": "sketch-drawing-and-panels.spec.ts",
+              "line": 15,
+              "column": 3
+            },
+            {
+              "title": "繪製直線後應更新底部 StatusBar 欠定義 DOF 計數，且支援點擊一鍵選取欠定義藍色圖元 (D2)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1608,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:58.372Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "6bd4d6507581d81190b5-6af0d8c5322e06f61102",
+              "file": "sketch-drawing-and-panels.spec.ts",
+              "line": 77,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "sketch-lifecycle-and-statusbar.spec.ts",
+      "file": "sketch-lifecycle-and-statusbar.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Phase 2 Sketch Lifecycle & StatusBar E2E (Task 2.14 ~ 2.19)",
+          "file": "sketch-lifecycle-and-statusbar.spec.ts",
+          "line": 28,
+          "column": 6,
+          "specs": [
+            {
+              "title": "應支援基準面開啟草圖、StatusBar 顯示定義狀態與 4 顆草圖輔助按鈕切換，並於確認離開後於特徵樹建立草圖節點與切換顯隱 (E1, E2, E8, F3)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3539,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:47:59.997Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "6bc56b7c71b3000175ad-7d1f43d4f653f75eb41c",
+              "file": "sketch-lifecycle-and-statusbar.spec.ts",
+              "line": 29,
+              "column": 3
+            },
+            {
+              "title": "應支援放棄草圖變更紅叉按鈕 (ConfirmationCorner Cancel)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1498,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:48:03.543Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "6bc56b7c71b3000175ad-13aa86b2d040529426ff",
+              "file": "sketch-lifecycle-and-statusbar.spec.ts",
+              "line": 94,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "sketch-relations-and-transform.spec.ts",
+      "file": "sketch-relations-and-transform.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Phase 2 Sketch Relations, Diagnostics & Transform Tools E2E (Task 2.14 ~ 2.19)",
+          "file": "sketch-relations-and-transform.spec.ts",
+          "line": 14,
+          "column": 6,
+          "specs": [
+            {
+              "title": "應支援移動/旋轉/縮放變形面板切換，以及清除全部草圖二次確認流程 (B10, B11, B12, B17)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2347,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:48:05.058Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "5a4fce845bbcb7ff05fb-0e1a69df7f6ae521867f",
+              "file": "sketch-relations-and-transform.spec.ts",
+              "line": 15,
+              "column": 3
+            },
+            {
+              "title": "SketchRelationsPanel 應具備約束分類篩選器 (ALL/GEOMETRIC/DIMENSIONAL/REFERENCE)、草圖驗證與一鍵選取欠定義按鈕 (C9, D1, D2, D3)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1652,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:48:07.412Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "5a4fce845bbcb7ff05fb-ea613e3c3ca5f1c0f15b",
+              "file": "sketch-relations-and-transform.spec.ts",
+              "line": 64,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "smoke.spec.ts",
+      "file": "smoke.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "FreeWebCad 核心介面與 3D 視埠端對端測試 (E2E)",
+          "file": "smoke.spec.ts",
+          "line": 3,
+          "column": 6,
+          "specs": [
+            {
+              "title": "1. 頁面標題與根節點應正確載入",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 836,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:48:06.788Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "4219922fea2e2bd3c691-c224a631395e9b2d1591",
+              "file": "smoke.spec.ts",
+              "line": 9,
+              "column": 3
+            },
+            {
+              "title": "2. 3D Viewport (Three.js WebGL Canvas) 應成功渲染",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 896,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:48:07.632Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "4219922fea2e2bd3c691-8be815bac09f4b1933d2",
+              "file": "smoke.spec.ts",
+              "line": 18,
+              "column": 3
+            },
+            {
+              "title": "3. SolidWorks 工程風格 CommandManager 標籤與工具列應正常切換",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 870,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:48:08.534Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "4219922fea2e2bd3c691-f2038cf698e3efe283f3",
+              "file": "smoke.spec.ts",
+              "line": 30,
+              "column": 3
+            },
+            {
+              "title": "4. 底部 StatusBar 狀態列應顯示 MMGS 單位與就緒狀態",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 1,
+                      "status": "passed",
+                      "duration": 583,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-04T08:48:09.413Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "4219922fea2e2bd3c691-6e817607639079323b25",
+              "file": "smoke.spec.ts",
+              "line": 48,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-04T08:46:42.652Z",
+    "duration": 87489.15400000001,
+    "expected": 50,
+    "skipped": 0,
+    "unexpected": 6,
+    "flaky": 0
+  }
+}

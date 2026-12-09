@@ -1,0 +1,399 @@
+import {
+  type CadSlice,
+  type CadState,
+  type CadActions,
+  createDefaultDocument,
+  notifyGlobalVariablesChanged,
+  syncParametricDependentsAfterVariableChange,
+} from './cadStoreHelpers';
+import { isSolidFeature } from '../../types/features';
+import {
+  evaluateVariableTable,
+  RESERVED_IDENTIFIERS,
+  syncSketchConstraintExpressions,
+} from '../../utils/mathExpressionParser';
+import { useUIStore } from '../useUIStore';
+import { useHistoryStore } from '../useHistoryStore';
+import { workerPool } from '../../workers/workerPool';
+
+let activeRecomputeCount = 0;
+
+export type CadDocumentSlice = CadState & Pick<
+  CadActions,
+  | 'setStatusMessage'
+  | 'setDocument'
+  | 'setMeshPayloads'
+  | 'addMeshPayload'
+  | 'clearMeshPayloads'
+  | 'createNewDocument'
+  | 'recomputeDocument'
+  | 'setGlobalVariable'
+  | 'removeGlobalVariable'
+>;
+
+export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => ({
+    document: createDefaultDocument(),
+    meshPayloads: [],
+    previewMeshPayload: null,
+    featureErrors: {},
+    solidCatalog: {},
+    highlightedSolidKey: null,
+    isPickingScopeSolid: false,
+    candidateContourRegions: [],
+    hoveredContourId: null,
+    activeContourSketchId: null,
+    selectedContourIds: [],
+    isContourPickingActive: false,
+    selectedIds: [],
+    selectedSubShapes: [],
+    selectionMode: 'FACE',
+    activeFeatureId: null,
+    rollbackIndex: -1,
+    isRecomputing: false,
+    statusMessage: 'Ready',
+    setStatusMessage: (msg: string) =>
+      set((state) => {
+        state.statusMessage = msg;
+        useUIStore.getState().setStatusMessage(msg);
+      }),
+    setDocument: (doc) => {
+      set((state) => {
+        state.document = doc;
+        state.meshPayloads = [];
+        state.previewMeshPayload = null;
+        state.featureErrors = {};
+        state.solidCatalog = {};
+        state.highlightedSolidKey = null;
+        state.isPickingScopeSolid = false;
+        state.candidateContourRegions = [];
+        state.hoveredContourId = null;
+        state.activeContourSketchId = null;
+        state.selectedContourIds = [];
+        state.isContourPickingActive = false;
+        state.selectedIds = [];
+        state.selectedSubShapes = [];
+        state.activeFeatureId = null;
+        state.rollbackIndex = doc ? doc.rollbackIndex : -1;
+      });
+      if (doc && typeof Worker !== 'undefined') {
+        get().recomputeDocument().catch(() => {});
+      }
+    },
+
+    setMeshPayloads: (payloads) =>
+      set((state) => {
+        state.meshPayloads = payloads;
+      }),
+
+    addMeshPayload: (payload) =>
+      set((state) => {
+        const idx = state.meshPayloads.findIndex((p) => p.featureId === payload.featureId);
+        if (idx >= 0) {
+          state.meshPayloads[idx] = payload;
+        } else {
+          state.meshPayloads.push(payload);
+        }
+      }),
+
+    clearMeshPayloads: () =>
+      set((state) => {
+        state.meshPayloads = [];
+      }),
+
+    createNewDocument: (name = 'Part1') => {
+      const doc = createDefaultDocument(name);
+      set((state) => {
+        state.document = doc;
+        state.meshPayloads = [];
+        state.previewMeshPayload = null;
+        state.featureErrors = {};
+        state.solidCatalog = {};
+        state.highlightedSolidKey = null;
+        state.isPickingScopeSolid = false;
+        state.candidateContourRegions = [];
+        state.hoveredContourId = null;
+        state.activeContourSketchId = null;
+        state.selectedContourIds = [];
+        state.isContourPickingActive = false;
+        state.selectedIds = [];
+        state.selectedSubShapes = [];
+        state.activeFeatureId = null;
+        state.rollbackIndex = -1;
+      });
+
+      // 全量專案重置：清空歷史快照堆疊與 Worker 形體快取 (P13-BOUND-02)
+      useHistoryStore.getState().clearHistory();
+      if (typeof Worker !== 'undefined') {
+        try {
+          workerPool.getCADWorker().disposeAll().catch((err) => {
+            console.warn('Failed to disposeAll in cad worker during createNewDocument:', err);
+          });
+        } catch (err) {
+          console.warn('workerPool.getCADWorker error in createNewDocument:', err);
+        }
+      }
+
+      return doc;
+    },
+    recomputeDocument: async () => {
+      const doc = get().document;
+      if (!doc) return;
+      activeRecomputeCount++;
+      set((state) => {
+        state.isRecomputing = true;
+      });
+      try {
+        let cadWorker: ReturnType<typeof workerPool.getCADWorker>;
+        try {
+          cadWorker = workerPool.getCADWorker();
+        } catch (workerErr) {
+          if (typeof Worker === 'undefined') return;
+          throw workerErr;
+        }
+        const payloads = await cadWorker.recomputeDocument(doc);
+        if (get().document !== doc) return;
+
+        const meta =
+          typeof cadWorker.getLastRecomputeMetadata === 'function'
+            ? await cadWorker.getLastRecomputeMetadata()
+            : null;
+        if (get().document !== doc) return;
+
+        const nextFeatureErrors: Record<string, string> = meta?.featureErrors ?? {};
+        const hasFeatureErrors = Object.keys(nextFeatureErrors).length > 0;
+
+        if (payloads.length > 0) {
+          get().setMeshPayloads(payloads);
+        } else {
+          // 若 Worker 回傳空網格，檢查是否具備對應未抑制實體特徵之預載快取 (例如 .wcad 網格快取)
+          const activeSolidIds = new Set<string>();
+          const activeBody = doc.bodies.find((b) => b.id === doc.activeBodyId) ?? doc.bodies[0];
+          for (const body of doc.bodies) {
+            const isActiveBody = activeBody ? body.id === activeBody.id : false;
+            const features =
+              isActiveBody && doc.rollbackIndex >= 0 && doc.rollbackIndex < body.features.length
+                ? body.features.slice(0, doc.rollbackIndex + 1)
+                : body.features;
+            for (const f of features) {
+              if (!f.isSuppressed && isSolidFeature(f)) {
+                activeSolidIds.add(f.id);
+              }
+            }
+          }
+          const currentPayloads = get().meshPayloads;
+          const hasValidPreloadedCache =
+            activeSolidIds.size > 0 &&
+            currentPayloads.some((p) => activeSolidIds.has(p.featureId));
+
+          if (!hasValidPreloadedCache || (meta !== null && hasFeatureErrors)) {
+            get().setMeshPayloads([]);
+          }
+        }
+
+        if (meta) {
+          set((state) => {
+            if (!state.document) return;
+            state.featureErrors = { ...nextFeatureErrors };
+            if (meta.solidCatalog) {
+              state.solidCatalog = meta.solidCatalog;
+              const targetBodyId =
+                state.document.activeBodyId ?? state.document.bodies[0]?.id;
+              if (targetBodyId && state.highlightedSolidKey) {
+                const bodyCatalog = meta.solidCatalog[targetBodyId] ?? [];
+                if (!bodyCatalog.some((entry) => entry.solidKey === state.highlightedSolidKey)) {
+                  state.highlightedSolidKey = null;
+                }
+              }
+            } else {
+              state.solidCatalog = {};
+              state.highlightedSolidKey = null;
+            }
+            if (meta.bodyTips) {
+              for (const b of state.document.bodies) {
+                if (b.id in meta.bodyTips) {
+                  b.tipFeatureId = meta.bodyTips[b.id];
+                }
+              }
+            } else {
+              const body =
+                state.document.bodies.find((b) => b.id === meta.bodyId) ?? state.document.bodies[0];
+              if (body) {
+                body.tipFeatureId = meta.tipFeatureId;
+              }
+            }
+            for (const upd of meta.repairedFeatures) {
+              for (const b of state.document.bodies) {
+                const feat = b.features.find((f) => f.id === upd.featureId);
+                if (feat) {
+                  Object.assign(feat, upd);
+                  break;
+                }
+              }
+            }
+          });
+
+          if (!meta.solidCatalog) {
+            await get().refreshSolidCatalog();
+          }
+
+          if (hasFeatureErrors) {
+            const firstEntry = Object.entries(nextFeatureErrors)[0];
+            if (firstEntry) {
+              const [failedId, failedMsg] = firstEntry;
+              let failedName = failedId;
+              for (const b of doc.bodies) {
+                const found = b.features.find((f) => f.id === failedId);
+                if (found) {
+                  failedName = found.name;
+                  break;
+                }
+              }
+              const errCount = Object.keys(nextFeatureErrors).length;
+              const prefix = errCount > 1 ? `共有 ${errCount} 個特徵重算失敗 — ` : '';
+              get().setStatusMessage?.(`${prefix}特徵「${failedName}」失敗: ${failedMsg}`);
+            }
+          }
+        } else {
+          set((state) => {
+            state.featureErrors = {};
+            state.solidCatalog = {};
+            state.highlightedSolidKey = null;
+          });
+        }
+      } catch (err) {
+        console.warn('cadStore.recomputeDocument error:', err);
+      } finally {
+        activeRecomputeCount = Math.max(0, activeRecomputeCount - 1);
+        if (activeRecomputeCount === 0) {
+          set((state) => {
+            state.isRecomputing = false;
+          });
+        }
+      }
+    },
+
+    setGlobalVariable: (name, expression, unit = 'mm', description) => {
+      const trimmedName = name.trim();
+      if (!trimmedName || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(trimmedName)) {
+        return {
+          success: false,
+          error: '變數名稱必須以英文字母或底線開頭，且僅包含英數字與底線',
+        };
+      }
+      if (RESERVED_IDENTIFIERS.has(trimmedName.toLowerCase())) {
+        return {
+          success: false,
+          error: `"${trimmedName}" 為系統保留常數、函式或單位名稱`,
+        };
+      }
+
+      const doc = get().document;
+      if (!doc) {
+        return { success: false, error: '目前無開啟的文件' };
+      }
+
+      const rawTable: Record<string, string> = {};
+      const unitTable: Record<string, 'mm' | 'deg'> = {};
+      for (const [k, v] of Object.entries(doc.variables ?? {})) {
+        rawTable[k] = v.expression;
+        unitTable[k] = v.unit ?? 'mm';
+      }
+      rawTable[trimmedName] = expression.trim();
+      unitTable[trimmedName] = unit;
+
+      const { values, errors } = evaluateVariableTable(rawTable, {}, unitTable);
+      if (errors[trimmedName]) {
+        return { success: false, error: errors[trimmedName] };
+      }
+      if (Object.keys(errors).length > 0) {
+        return { success: false, error: Object.values(errors)[0] };
+      }
+
+      const evaluatedVal = values[trimmedName];
+      if (evaluatedVal === undefined || !isFinite(evaluatedVal)) {
+        return { success: false, error: '變數公式求值失敗' };
+      }
+
+      const affectedSketchIds: string[] = [];
+
+      set((state) => {
+        if (!state.document) return;
+        if (!state.document.variables) {
+          state.document.variables = {};
+        }
+        state.document.variables[trimmedName] = {
+          expression: expression.trim(),
+          value: evaluatedVal,
+          unit,
+          description,
+        };
+        for (const [k, val] of Object.entries(values)) {
+          if (state.document.variables[k]) {
+            state.document.variables[k].value = val;
+          }
+        }
+
+        // 同步更新文件中所有已儲存草圖特徵之公式約束
+        for (const body of state.document.bodies) {
+          for (const feat of body.features) {
+            if (feat.type === 'SKETCH') {
+              const syncRes = syncSketchConstraintExpressions(
+                feat.constraints,
+                state.document.variables
+              );
+              if (syncRes.updated) {
+                affectedSketchIds.push(feat.id);
+              }
+            }
+          }
+        }
+      });
+
+      notifyGlobalVariablesChanged();
+
+      void syncParametricDependentsAfterVariableChange(affectedSketchIds, get, set);
+
+      return { success: true };
+    },
+
+    removeGlobalVariable: (name) => {
+      const trimmedName = name.trim();
+      const affectedSketchIds: string[] = [];
+
+      set((state) => {
+        if (!state.document?.variables) return;
+        delete state.document.variables[trimmedName];
+
+        const rawTable: Record<string, string> = {};
+        const unitTable: Record<string, 'mm' | 'deg'> = {};
+        for (const [k, v] of Object.entries(state.document.variables)) {
+          rawTable[k] = v.expression;
+          unitTable[k] = v.unit ?? 'mm';
+        }
+        const { values } = evaluateVariableTable(rawTable, {}, unitTable);
+        for (const [k, val] of Object.entries(values)) {
+          if (state.document.variables[k]) {
+            state.document.variables[k].value = val;
+          }
+        }
+
+        for (const body of state.document.bodies) {
+          for (const feat of body.features) {
+            if (feat.type === 'SKETCH') {
+              const syncRes = syncSketchConstraintExpressions(
+                feat.constraints,
+                state.document.variables
+              );
+              if (syncRes.updated) {
+                affectedSketchIds.push(feat.id);
+              }
+            }
+          }
+        }
+      });
+
+      notifyGlobalVariablesChanged();
+
+      void syncParametricDependentsAfterVariableChange(affectedSketchIds, get, set);
+    },
+});

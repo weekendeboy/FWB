@@ -1,0 +1,298 @@
+/**
+ * 模型檔案匯出對話框 (ExportDialog)
+ * File: FreeWebCad/src/ui/Dialogs/ExportDialog.tsx
+ *
+ * 支援匯出格式：
+ * 1. STEP AP214 (.step) - 標準 B-Rep 實體交換格式
+ * 2. STL (.stl) - 3D 列印二進位三角網格 (支援精度調整)
+ * 3. 2D DXF (.dxf) - AutoCAD 草圖輪廓交換格式
+ * 4. FreeWebCad (.wcad) - 原生高速暫存格式 (含網格快取)
+ */
+
+import React, { useState } from 'react';
+import { Download, X, Layers, Box, CheckCircle2, Sliders, AlertCircle, FileCode } from 'lucide-react';
+import { useUIStore } from '../../store/useUIStore';
+import { useCadStore } from '../../store/useCadStore';
+import { useSketchStore } from '../../store/useSketchStore';
+import { workerPool } from '../../workers/workerPool';
+import { WCADWriter } from '../../io/wcad/WCADWriter';
+import { DxfWriter } from '../../io/dxf/DxfWriter';
+import { SvgWriter } from '../../io/svg/SvgWriter';
+import { SupportedFormat } from '../../types/io';
+import { SketchEntity } from '../../types/sketch';
+import { DocumentTree } from '../../types/document';
+
+export function serializeDocumentToWcad(document: DocumentTree): Uint8Array {
+  return WCADWriter.serialize(document, useCadStore.getState().meshPayloads);
+}
+
+export const ExportDialog: React.FC = () => {
+  const { activeDialog, closeDialog, setStatusMessage } = useUIStore();
+  const { document } = useCadStore();
+  const { entities: sketchEntities } = useSketchStore();
+
+  const [selectedFormat, setSelectedFormat] = useState<SupportedFormat>('STEP');
+  const [fileName, setFileName] = useState<string>(document?.name || 'Part1');
+  const [linearDeflection, setLinearDeflection] = useState<number>(0.1);
+  const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  if (activeDialog !== 'EXPORT') return null;
+
+  const triggerDownload = (blob: Blob, downloadFileName: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = window.document.createElement('a');
+    link.href = url;
+    link.download = downloadFileName;
+    window.document.body.appendChild(link);
+    link.click();
+    window.document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleExport = async () => {
+    if (!document) {
+      setErrorMsg('當前無有效開啟的文件模型');
+      return;
+    }
+
+    setIsExporting(true);
+    setErrorMsg(null);
+
+    const safeBaseName = (fileName.trim() || 'Model').replace(/[\\/:*?"<>|]/g, '_');
+
+    try {
+      if (selectedFormat === 'STEP') {
+        setStatusMessage('正在透過 CAD Worker 產生 STEP AP214 實體檔案...');
+        const cadWorker = workerPool.getCADWorker();
+        const stepBuffer = await cadWorker.exportSTEP(document);
+
+        if (!stepBuffer || stepBuffer.byteLength === 0) {
+          throw new Error('CAD 核心未產出有效的 STEP 資料 (請確認模型是否具有實體)');
+        }
+
+        const blob = new Blob([stepBuffer], { type: 'application/step' });
+        triggerDownload(blob, `${safeBaseName}.step`);
+        setStatusMessage(`已成功匯出 STEP 檔案: ${safeBaseName}.step`);
+      } else if (selectedFormat === 'STL') {
+        setStatusMessage('正在細分網格並建立二進位 STL 檔案...');
+        const cadWorker = workerPool.getCADWorker();
+        const stlBuffer = await cadWorker.exportSTL(document, linearDeflection);
+
+        if (!stlBuffer || stlBuffer.byteLength === 0) {
+          throw new Error('STL 網格匯出失敗，產出資料長度為 0');
+        }
+
+        const blob = new Blob([stlBuffer], { type: 'model/stl' });
+        triggerDownload(blob, `${safeBaseName}.stl`);
+        setStatusMessage(`已成功匯出 STL 檔案: ${safeBaseName}.stl`);
+      } else if (selectedFormat === 'WCAD') {
+        setStatusMessage('正在打包 FreeWebCad 原生格式 (.wcad)...');
+        const wcadBytes = serializeDocumentToWcad(document);
+        const blob = new Blob([wcadBytes.buffer as ArrayBuffer], { type: 'application/octet-stream' });
+        triggerDownload(blob, `${safeBaseName}.wcad`);
+        setStatusMessage(`已成功匯出 WCAD 專案: ${safeBaseName}.wcad`);
+      } else if (selectedFormat === 'DXF') {
+        setStatusMessage('正在匯出 2D DXF 草圖輪廓...');
+        // 優先收集當前草圖或特徵樹內的第一個草圖圖元
+        let entitiesToExport: Record<string, SketchEntity> = { ...sketchEntities };
+
+        if (Object.keys(entitiesToExport).length === 0) {
+          for (const body of document.bodies) {
+            for (const feat of body.features) {
+              if (feat.type === 'SKETCH' && 'entities' in feat) {
+                entitiesToExport = { ...entitiesToExport, ...feat.entities };
+              }
+            }
+          }
+        }
+
+        const dxfString = DxfWriter.exportSketch(entitiesToExport);
+        const blob = new Blob([dxfString], { type: 'image/vnd.dxf' });
+        triggerDownload(blob, `${safeBaseName}.dxf`);
+        setStatusMessage(`已成功匯出 DXF 草圖: ${safeBaseName}.dxf`);
+      } else if (selectedFormat === 'SVG') {
+        setStatusMessage('正在匯出 2D SVG 向量草圖輪廓...');
+        let entitiesToExport: Record<string, SketchEntity> = { ...sketchEntities };
+
+        if (Object.keys(entitiesToExport).length === 0) {
+          for (const body of document.bodies) {
+            for (const feat of body.features) {
+              if (feat.type === 'SKETCH' && 'entities' in feat) {
+                entitiesToExport = { ...entitiesToExport, ...feat.entities };
+              }
+            }
+          }
+        }
+
+        const svgString = SvgWriter.exportSketch(entitiesToExport);
+        const blob = new Blob([svgString], { type: 'image/svg+xml' });
+        triggerDownload(blob, `${safeBaseName}.svg`);
+        setStatusMessage(`已成功匯出 SVG 向量圖: ${safeBaseName}.svg`);
+      }
+
+      closeDialog();
+    } catch (err) {
+      console.error('匯出失敗:', err);
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setStatusMessage('匯出失敗');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const formats: { id: SupportedFormat; label: string; desc: string }[] = [
+    {
+      id: 'STEP',
+      label: 'STEP AP214 (.step)',
+      desc: '標準 3D CAD B-Rep 幾何實體交換格式，相容各大專業 CAD',
+    },
+    {
+      id: 'STL',
+      label: 'STL 三角網格 (.stl)',
+      desc: '二進位三角網格格式，專供 3D 列印切片與 CAE 網格應用',
+    },
+    {
+      id: 'WCAD',
+      label: 'FreeWebCad 原生 (.wcad)',
+      desc: '專案原生封裝格式，包含完整特徵樹與預細分網格快取',
+    },
+    {
+      id: 'DXF',
+      label: 'AutoCAD DXF (.dxf)',
+      desc: '2D 草圖輪廓向量格式，適用於雷射切割與 2D 工程圖繪圖',
+    },
+    {
+      id: 'SVG',
+      label: 'SVG 2D 向量圖 (.svg)',
+      desc: '標準 1:1 mm 向量圖案，適用於雷射切割、向量排版與網頁檢視',
+    },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 select-none">
+      <div className="w-full max-w-lg bg-slate-800 border border-slate-700 rounded-lg shadow-2xl flex flex-col overflow-hidden text-slate-100">
+        {/* 標題列 */}
+        <div className="flex items-center justify-between px-4 py-2.5 bg-slate-900 border-b border-slate-700">
+          <div className="flex items-center gap-2 text-sm font-semibold text-blue-400">
+            <Download className="w-4 h-4 text-blue-400" />
+            <span>匯出模型 (Export CAD Model)</span>
+          </div>
+          <button
+            type="button"
+            onClick={closeDialog}
+            className="text-slate-400 hover:text-white rounded p-1 hover:bg-slate-800 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* 內容區塊 */}
+        <div className="p-5 flex flex-col gap-4">
+          {/* 檔名輸入 */}
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              匯出檔案名稱 (File Name)
+            </label>
+            <input
+              type="text"
+              value={fileName}
+              onChange={(e) => setFileName(e.target.value)}
+              placeholder="輸入檔案名稱..."
+              className="w-full bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-xs text-white focus:outline-hidden focus:border-blue-500"
+            />
+          </div>
+
+          {/* 格式選擇器 */}
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              選擇匯出檔案格式 (Export Format)
+            </label>
+            <div className="grid grid-cols-1 gap-2">
+              {formats.map((fmt) => (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  onClick={() => setSelectedFormat(fmt.id)}
+                  className={`flex items-start gap-3 p-2.5 rounded-lg border text-left transition-colors ${
+                    selectedFormat === fmt.id
+                      ? 'border-blue-500 bg-blue-500/10 text-white'
+                      : 'border-slate-700 bg-slate-850 hover:bg-slate-750 text-slate-300'
+                  }`}
+                >
+                  <div className="p-1 rounded bg-slate-800 border border-slate-700 shrink-0 mt-0.5">
+                    {fmt.id === 'STEP' && <Box className="w-4 h-4 text-blue-400" />}
+                    {fmt.id === 'STL' && <Layers className="w-4 h-4 text-amber-400" />}
+                    {fmt.id === 'WCAD' && <Download className="w-4 h-4 text-purple-400" />}
+                    {fmt.id === 'DXF' && <Sliders className="w-4 h-4 text-emerald-400" />}
+                    {fmt.id === 'SVG' && <FileCode className="w-4 h-4 text-teal-400" />}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-semibold">{fmt.label}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">{fmt.desc}</div>
+                  </div>
+                  {selectedFormat === fmt.id && (
+                    <CheckCircle2 className="w-4 h-4 text-blue-400 shrink-0 self-center" />
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* STL 專用細分精度設定 */}
+          {selectedFormat === 'STL' && (
+            <div className="p-3 bg-slate-900/80 rounded border border-slate-700/80 flex flex-col gap-2">
+              <div className="flex justify-between items-center text-xs">
+                <span className="text-slate-300 font-medium">弦高誤差 (Deflection)</span>
+                <span className="text-blue-400 font-semibold">{linearDeflection} mm</span>
+              </div>
+              <input
+                type="range"
+                min="0.01"
+                max="0.5"
+                step="0.01"
+                value={linearDeflection}
+                onChange={(e) => setLinearDeflection(parseFloat(e.target.value))}
+                className="w-full accent-blue-500 cursor-pointer"
+              />
+              <div className="flex justify-between text-[10px] text-slate-400">
+                <span>0.01 mm (超細緻)</span>
+                <span>0.1 mm (標準)</span>
+                <span>0.5 mm (快速)</span>
+              </div>
+            </div>
+          )}
+
+          {/* 錯誤回報訊息 */}
+          {errorMsg && (
+            <div className="flex items-center gap-2 p-2.5 bg-red-900/30 border border-red-700/60 rounded text-red-300 text-xs">
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+        </div>
+
+        {/* 底部按鈕列 */}
+        <div className="flex items-center justify-end gap-2 px-4 py-3 bg-slate-900 border-t border-slate-700">
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={closeDialog}
+            className="px-4 py-1.5 rounded text-xs font-medium text-slate-300 hover:bg-slate-800 border border-slate-600 transition-colors"
+          >
+            取消 (Cancel)
+          </button>
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={handleExport}
+            className="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 shadow-md shadow-blue-900/30 transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{isExporting ? '匯出運算中...' : '確認匯出 (Export)'}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,554 @@
+/**
+ * Worker 網格資料 (TransferableMeshPayload) 與 Three.js BufferGeometry/Mesh 映射同步與 GPU 釋放 Hook
+ * File: FreeWebCad/src/viewport/hooks/useMeshSync.ts
+ */
+
+import React, { useEffect, useRef, useMemo } from 'react';
+import * as THREE from 'three';
+import { ViewportController } from '../ViewportController';
+import { SelectionRaycaster } from '../SelectionRaycaster';
+import { PreviewMeshRenderer } from '../PreviewMeshRenderer';
+import { DatumPlaneRenderer } from '../DatumPlaneRenderer';
+import { DatumGeometryRenderer } from '../scene/DatumGeometryRenderer';
+import {
+  createModelMeshGroup,
+  disposeModelGroup,
+  applyViewportStyleToGroup,
+  applySelectionModeToGroup,
+  ModelMeshGroup,
+} from '../RenderPipeline';
+import { useCadStore } from '../../store/useCadStore';
+import { useUIStore } from '../../store/useUIStore';
+import { useSketchStore } from '../../store/useSketchStore';
+import { SketchPlaneDefinition } from '../../utils/sketchPlaneMath';
+import { TransferableMeshPayload } from '../../types/worker-rpc';
+import {
+  DatumPlaneFeature,
+  DatumLineFeature,
+  DatumPointFeature,
+  CoordinateSystemFeature,
+  SketchFeature,
+} from '../../types/features';
+import { tessellateSketchWireframe } from '../../workers/cad/operations/tesselate';
+import {
+  computeSketchBoundingBox,
+  computeSceneBoundingBox,
+} from '../utils/viewportBoundingBox';
+
+export interface UseMeshSyncProps {
+  sceneRef: React.RefObject<THREE.Scene | null>;
+  controllerRef: React.RefObject<ViewportController | null>;
+  modelGroupsRef: React.MutableRefObject<Map<string, ModelMeshGroup>>;
+  raycasterRef: React.RefObject<SelectionRaycaster | null>;
+  previewRendererRef: React.RefObject<PreviewMeshRenderer | null>;
+  datumPlaneRendererRef: React.RefObject<DatumPlaneRenderer | null>;
+  datumGeometryRendererRef?: React.RefObject<DatumGeometryRenderer | null>;
+  activePayloads: TransferableMeshPayload[];
+  activePreview: TransferableMeshPayload | null | undefined;
+  activeSketchPlane: SketchPlaneDefinition;
+}
+
+export function useMeshSync({
+  sceneRef,
+  controllerRef,
+  modelGroupsRef,
+  raycasterRef,
+  previewRendererRef,
+  datumPlaneRendererRef,
+  datumGeometryRendererRef,
+  activePayloads,
+  activePreview,
+  activeSketchPlane,
+}: UseMeshSyncProps) {
+  const {
+    selectionMode,
+    selectedIds,
+    selectedSubShapes,
+    highlightedSolidKey,
+    activeContourSketchId,
+    document,
+  } = useCadStore();
+
+  const {
+    viewportStyle,
+    cameraProjection,
+    visibleItems,
+    activePropertyManager,
+  } = useUIStore();
+
+  const { isSketching } = useSketchStore();
+
+  const tempAxisSketchRef = useRef<{
+    sketchId: string;
+    isTemporaryGroup: boolean;
+    prevVisible: boolean;
+  } | null>(null);
+
+  const savedPreviewOpacityRef = useRef<
+    WeakMap<
+      ModelMeshGroup,
+      {
+        faceTransparent: boolean;
+        faceOpacity: number;
+        faceDepthWrite: boolean;
+        edgeTransparent: boolean;
+        edgeOpacity: number;
+        edgeDepthWrite: boolean;
+      }
+    >
+  >(new WeakMap());
+
+  // 模型資料熱替換連動：payload 集合變更時，先釋放舊群組資源再建立新群組
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+
+    tempAxisSketchRef.current = null;
+
+    // 1. 釋放現存所有舊模型群組 (GPU geometry, material, boundsTree)
+    modelGroupsRef.current.forEach((group) => {
+      scene.remove(group);
+      disposeModelGroup(group);
+    });
+    modelGroupsRef.current.clear();
+
+    // 2. 建立新群組並加入場景
+    if (activePayloads && activePayloads.length > 0) {
+      const visibilityMap = new Map<string, boolean>();
+      const sketchMap = new Map<string, SketchFeature>();
+      if (document) {
+        for (const body of document.bodies) {
+          for (const feat of body.features) {
+            visibilityMap.set(feat.id, feat.isVisible ?? true);
+            if (feat.type === 'SKETCH') {
+              sketchMap.set(feat.id, feat as SketchFeature);
+            }
+          }
+        }
+      }
+
+      activePayloads.forEach((payload) => {
+        const sketchFeat = sketchMap.get(payload.featureId);
+        let effectivePayload = payload;
+        let edgeEntityIds: string[] | undefined;
+
+        if (sketchFeat && sketchFeat.plane) {
+          const wf = tessellateSketchWireframe(
+            sketchFeat.id,
+            sketchFeat.entities,
+            sketchFeat.plane
+          );
+          effectivePayload = {
+            ...payload,
+            edgePositions: wf.payload.edgePositions,
+            edgeIdMap: wf.payload.edgeIdMap,
+            vertexPositions:
+              wf.payload.vertexPositions.length > 0
+                ? wf.payload.vertexPositions
+                : payload.vertexPositions,
+          };
+          edgeEntityIds = wf.edgeEntityIds;
+        }
+
+        const group = createModelMeshGroup(effectivePayload);
+        const isCurvePayload = effectivePayload.bodyKind === 'CURVE';
+        if (sketchFeat) {
+          group.userData.isSketchProfile = true;
+          group.faceMesh.visible = false;
+          group.edgeLines.material.color.setHex(0x0ea5e9);
+        } else if (isCurvePayload) {
+          group.userData.isReferenceCurve = true;
+        }
+        if (edgeEntityIds) {
+          group.edgeLines.geometry.userData.edgeEntityIds = edgeEntityIds;
+        }
+        applyViewportStyleToGroup(group, viewportStyle);
+        applySelectionModeToGroup(group, selectionMode);
+        if (isCurvePayload) {
+          group.faceMesh.visible = false;
+          group.edgeLines.visible = true;
+          group.edgeLines.material.color.setHex(0x14b8a6);
+        }
+        const isVis = visibilityMap.get(payload.featureId) ?? true;
+        group.visible = isVis;
+        scene.add(group);
+        modelGroupsRef.current.set(payload.featureId, group);
+      });
+      controllerRef.current?.zoomToFit();
+    }
+  }, [activePayloads, document, sceneRef, controllerRef, modelGroupsRef, viewportStyle, selectionMode]);
+
+  // 3D 參考曲線 (HELIX) 選取高亮顏色連動
+  useEffect(() => {
+    modelGroupsRef.current.forEach((group, featId) => {
+      if (group.userData?.isReferenceCurve) {
+        const isSelected = selectedIds.includes(featId);
+        group.edgeLines.material.color.setHex(isSelected ? 0x38bdf8 : 0x14b8a6);
+      }
+    });
+  }, [selectedIds, activePayloads, modelGroupsRef]);
+
+  // 解析旋轉填料/除料、3D 陣列或共用草圖輪廓拾取期間所需顯示線框之草圖特徵
+  const targetAxisSketch = useMemo(() => {
+    if (!document || !activePropertyManager) {
+      return null;
+    }
+    const activeBody =
+      document.bodies.find((b) => b.id === document.activeBodyId) ?? document.bodies[0];
+    if (!activeBody) return null;
+    const sketches = activeBody.features.filter(
+      (f): f is SketchFeature => f.type === 'SKETCH'
+    );
+    if (sketches.length === 0) return null;
+
+    if (activeContourSketchId) {
+      const activeContourSketch = sketches.find((s) => s.id === activeContourSketchId);
+      if (activeContourSketch) return activeContourSketch;
+    }
+
+    const fType = activePropertyManager.featureType;
+    if (
+      fType !== 'REVOLVE' &&
+      fType !== 'GROOVE' &&
+      fType !== 'LINEAR_PATTERN' &&
+      fType !== 'CIRCULAR_PATTERN'
+    ) {
+      return null;
+    }
+
+    if (activePropertyManager.editingFeatureId) {
+      const feat = activeBody.features.find(
+        (f) => f.id === activePropertyManager.editingFeatureId
+      );
+      if (feat && 'profileSketchId' in feat && typeof feat.profileSketchId === 'string') {
+        const found = sketches.find((s) => s.id === feat.profileSketchId);
+        if (found) return found;
+      }
+    }
+    return sketches[sketches.length - 1];
+  }, [document, activePropertyManager, activeContourSketchId]);
+
+  // 當開啟旋轉或陣列面板時，若輪廓草圖為隱藏狀態，暫時將該草圖線條顯示以供拾取旋轉軸/方向
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+
+    const cleanupTempSketch = () => {
+      const info = tempAxisSketchRef.current;
+      if (!info) return;
+      const group = modelGroupsRef.current.get(info.sketchId);
+      if (group) {
+        if (info.isTemporaryGroup) {
+          scene.remove(group);
+          disposeModelGroup(group);
+          modelGroupsRef.current.delete(info.sketchId);
+        } else {
+          group.visible = info.prevVisible;
+          applyViewportStyleToGroup(group, viewportStyle);
+        }
+      }
+      tempAxisSketchRef.current = null;
+    };
+
+    if (!targetAxisSketch) {
+      cleanupTempSketch();
+      return;
+    }
+
+    const existingGroup = modelGroupsRef.current.get(targetAxisSketch.id);
+    if (existingGroup) {
+      if (!tempAxisSketchRef.current) {
+        tempAxisSketchRef.current = {
+          sketchId: targetAxisSketch.id,
+          isTemporaryGroup: false,
+          prevVisible: existingGroup.visible,
+        };
+      }
+      existingGroup.visible = true;
+      existingGroup.edgeLines.visible = true;
+    } else {
+      cleanupTempSketch();
+      if (targetAxisSketch.plane) {
+        const wf = tessellateSketchWireframe(
+          targetAxisSketch.id,
+          targetAxisSketch.entities,
+          targetAxisSketch.plane
+        );
+        const group = createModelMeshGroup({
+          ...wf.payload,
+          facePositions: new Float32Array(0),
+          faceNormals: new Float32Array(0),
+          faceIndices: new Uint32Array(0),
+        });
+        group.userData.isSketchProfile = true;
+        group.faceMesh.visible = false;
+        group.edgeLines.visible = true;
+        group.edgeLines.material.color.setHex(0x0ea5e9);
+        if (wf.edgeEntityIds) {
+          group.edgeLines.geometry.userData.edgeEntityIds = wf.edgeEntityIds;
+        }
+        scene.add(group);
+        modelGroupsRef.current.set(targetAxisSketch.id, group);
+        tempAxisSketchRef.current = {
+          sketchId: targetAxisSketch.id,
+          isTemporaryGroup: true,
+          prevVisible: false,
+        };
+      }
+    }
+
+    return cleanupTempSketch;
+  }, [targetAxisSketch, activePayloads, viewportStyle, sceneRef, modelGroupsRef]);
+
+  // 即時預覽網格更新連動 (SolidWorks 黃色半透明特徵預覽)
+  const isTransformPreviewActive =
+    Boolean(activePreview) &&
+    (activePropertyManager?.featureType === 'LINEAR_PATTERN' ||
+      activePropertyManager?.featureType === 'CIRCULAR_PATTERN' ||
+      activePropertyManager?.featureType === 'MIRRORED' ||
+      activePropertyManager?.featureType === 'MOVE_BODY');
+
+  useEffect(() => {
+    previewRendererRef.current?.setPreviewPayload(activePreview ?? null);
+  }, [activePreview, previewRendererRef]);
+
+  // 3D 陣列/鏡射預覽期間半透明化原有不透明本體與減淡舊接縫邊（保留邊線可見供拾取方向/軸線）
+  useEffect(() => {
+    const restoreAllGroups = () => {
+      modelGroupsRef.current.forEach((group, featId) => {
+        if (group.userData?.isSketchProfile) return;
+        const saved = savedPreviewOpacityRef.current.get(group);
+        if (saved) {
+          const faceMat = group.faceMesh.material;
+          const edgeMat = group.edgeLines.material;
+          faceMat.transparent = saved.faceTransparent;
+          faceMat.opacity = saved.faceOpacity;
+          faceMat.depthWrite = saved.faceDepthWrite;
+          faceMat.needsUpdate = true;
+          edgeMat.transparent = saved.edgeTransparent;
+          edgeMat.opacity = saved.edgeOpacity;
+          edgeMat.depthWrite = saved.edgeDepthWrite;
+          edgeMat.needsUpdate = true;
+          savedPreviewOpacityRef.current.delete(group);
+        }
+        applyViewportStyleToGroup(group, viewportStyle);
+        if (tempAxisSketchRef.current?.sketchId === featId) {
+          group.edgeLines.visible = true;
+        }
+        applySelectionModeToGroup(group, selectionMode);
+      });
+    };
+
+    if (!isTransformPreviewActive) {
+      restoreAllGroups();
+      return;
+    }
+
+    modelGroupsRef.current.forEach((group) => {
+      if (group.userData?.isSketchProfile) return;
+      const faceMat = group.faceMesh.material;
+      const edgeMat = group.edgeLines.material;
+      if (!savedPreviewOpacityRef.current.has(group)) {
+        savedPreviewOpacityRef.current.set(group, {
+          faceTransparent: faceMat.transparent,
+          faceOpacity: faceMat.opacity,
+          faceDepthWrite: faceMat.depthWrite,
+          edgeTransparent: edgeMat.transparent,
+          edgeOpacity: edgeMat.opacity,
+          edgeDepthWrite: edgeMat.depthWrite,
+        });
+      }
+      faceMat.transparent = true;
+      faceMat.opacity = 0.22;
+      faceMat.depthWrite = false;
+      faceMat.needsUpdate = true;
+      edgeMat.transparent = true;
+      edgeMat.opacity = 0.12;
+      edgeMat.depthWrite = false;
+      edgeMat.needsUpdate = true;
+      group.edgeLines.visible = true;
+    });
+
+    return () => {
+      restoreAllGroups();
+    };
+  }, [
+    isTransformPreviewActive,
+    activePayloads,
+    viewportStyle,
+    selectionMode,
+    modelGroupsRef,
+  ]);
+
+  // 基準面與參考幾何特徵集合萃取
+  const { datumPlanes, datumLines, datumPoints, coordSystems } = useMemo(() => {
+    const planes: DatumPlaneFeature[] = [];
+    const lines: DatumLineFeature[] = [];
+    const points: DatumPointFeature[] = [];
+    const css: CoordinateSystemFeature[] = [];
+    if (!document) {
+      return { datumPlanes: planes, datumLines: lines, datumPoints: points, coordSystems: css };
+    }
+    const activeBodyId = document.activeBodyId ?? document.bodies[0]?.id;
+    const rIdx = document.rollbackIndex ?? -1;
+    for (const body of document.bodies) {
+      const effective =
+        body.id === activeBodyId && rIdx >= 0 && rIdx < body.features.length
+          ? body.features.slice(0, rIdx + 1)
+          : body.features;
+      for (const feat of effective) {
+        if (feat.type === 'DATUM_PLANE') {
+          planes.push(feat as DatumPlaneFeature);
+        } else if (feat.type === 'DATUM_LINE') {
+          lines.push(feat as DatumLineFeature);
+        } else if (feat.type === 'DATUM_POINT') {
+          points.push(feat as DatumPointFeature);
+        } else if (feat.type === 'COORDINATE_SYSTEM') {
+          css.push(feat as CoordinateSystemFeature);
+        }
+      }
+    }
+    return { datumPlanes: planes, datumLines: lines, datumPoints: points, coordSystems: css };
+  }, [document]);
+
+  // 計算全域實體包圍盒以自適應縮放基準面大小
+  const combinedBoundingBox = useMemo(() => {
+    if (!activePayloads || activePayloads.length === 0) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
+    for (const p of activePayloads) {
+      if (p.boundingBox) {
+        minX = Math.min(minX, p.boundingBox.min.x);
+        minY = Math.min(minY, p.boundingBox.min.y);
+        minZ = Math.min(minZ, p.boundingBox.min.z);
+        maxX = Math.max(maxX, p.boundingBox.max.x);
+        maxY = Math.max(maxY, p.boundingBox.max.y);
+        maxZ = Math.max(maxZ, p.boundingBox.max.z);
+      }
+    }
+    if (!Number.isFinite(minX)) return null;
+    return { min: { x: minX, y: minY, z: minZ }, max: { x: maxX, y: maxY, z: maxZ } };
+  }, [activePayloads]);
+
+  // 3D 視埠基準面渲染與可見性連動
+  useEffect(() => {
+    const renderer = datumPlaneRendererRef.current;
+    if (!renderer) return;
+    const isGlobalVis = visibleItems?.datumPlanes ?? true;
+    renderer.updatePlanes(datumPlanes, isGlobalVis, combinedBoundingBox);
+  }, [datumPlanes, visibleItems?.datumPlanes, combinedBoundingBox, datumPlaneRendererRef]);
+
+  // 3D 視埠基準面選取高亮狀態連動
+  useEffect(() => {
+    datumPlaneRendererRef.current?.setSelectedPlaneIds(selectedIds);
+  }, [selectedIds, datumPlaneRendererRef]);
+
+  // 3D 視埠基準軸/基準點/局部座標系渲染與可見性連動
+  useEffect(() => {
+    const renderer = datumGeometryRendererRef?.current;
+    if (!renderer) return;
+    renderer.updateGeometries({
+      lines: datumLines,
+      points: datumPoints,
+      coordSystems,
+      visibleAxes: visibleItems?.axes ?? true,
+      visiblePoints: visibleItems?.datumPoints ?? true,
+      visibleCoordSystems: visibleItems?.coordSystems ?? true,
+      boundingBox: combinedBoundingBox,
+    });
+  }, [
+    datumLines,
+    datumPoints,
+    coordSystems,
+    visibleItems?.axes,
+    visibleItems?.datumPoints,
+    visibleItems?.coordSystems,
+    combinedBoundingBox,
+    datumGeometryRendererRef,
+  ]);
+
+  // 3D 視埠參考幾何選取高亮狀態連動
+  useEffect(() => {
+    datumGeometryRendererRef?.current?.setSelectedIds(selectedIds);
+  }, [selectedIds, datumGeometryRendererRef]);
+
+  // 特徵與實體顯隱連動 (F3)：當 feature.isVisible 改變時，即時同步更新對應 ModelMeshGroup.visible
+  useEffect(() => {
+    if (!document) return;
+    const visibilityMap = new Map<string, boolean>();
+    for (const body of document.bodies) {
+      for (const feat of body.features) {
+        visibilityMap.set(feat.id, feat.isVisible ?? true);
+      }
+    }
+    modelGroupsRef.current.forEach((group, featId) => {
+      const isVis = visibilityMap.get(featId) ?? true;
+      group.visible = tempAxisSketchRef.current?.sketchId === featId ? true : isVis;
+    });
+  }, [document, modelGroupsRef]);
+
+  // 持久選取子圖元天藍亮顯連動 (SolidWorks #0284c7)：同步 selectedSubShapes 與模型更新
+  useEffect(() => {
+    const raycaster = raycasterRef.current;
+    if (!raycaster) return;
+    const groups = Array.from(modelGroupsRef.current.values());
+    raycaster.syncSelectedSubShapes(selectedSubShapes, groups);
+  }, [selectedSubShapes, activePayloads, document, raycasterRef, modelGroupsRef]);
+
+  // 多實體 Solid Bodies 單體高亮連動 (青綠色 #06b6d4)：同步 highlightedSolidKey 與模型更新
+  useEffect(() => {
+    const raycaster = raycasterRef.current;
+    if (!raycaster) return;
+    const groups = Array.from(modelGroupsRef.current.values());
+    raycaster.highlightSolid(groups, highlightedSolidKey);
+  }, [highlightedSolidKey, activePayloads, document, raycasterRef, modelGroupsRef]);
+
+  // 進入草圖模式時清除懸停預覽高亮
+  useEffect(() => {
+    if (isSketching) {
+      raycasterRef.current?.clearHighlight();
+    }
+  }, [isSketching, raycasterRef]);
+
+  // 視埠樣式與選取模式更新連動
+  useEffect(() => {
+    modelGroupsRef.current.forEach((group, featId) => {
+      applyViewportStyleToGroup(group, viewportStyle);
+      if (tempAxisSketchRef.current?.sketchId === featId) {
+        group.edgeLines.visible = true;
+      }
+      applySelectionModeToGroup(group, selectionMode);
+    });
+  }, [viewportStyle, selectionMode, modelGroupsRef]);
+
+  // 視埠相機投影模式 (透視 / 正交) 連動
+  useEffect(() => {
+    controllerRef.current?.setProjectionMode(cameraProjection);
+  }, [cameraProjection, controllerRef]);
+
+  // 動態包圍盒提供器：供 F 鍵最適縮放即時取得草圖圖元或 3D 實體模型範圍
+  useEffect(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+
+    controller.setBoundingBoxProvider(() => {
+      const sketchState = useSketchStore.getState();
+      if (sketchState.isSketching) {
+        const effectivePlane = sketchState.plane ?? activeSketchPlane;
+        return computeSketchBoundingBox(sketchState.entities, effectivePlane);
+      }
+      if (sceneRef.current) {
+        return computeSceneBoundingBox(sceneRef.current);
+      }
+      return null;
+    });
+  }, [activeSketchPlane, controllerRef, sceneRef]);
+
+  return {
+    tempAxisSketchRef,
+  };
+}

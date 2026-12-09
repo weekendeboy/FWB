@@ -1,0 +1,505 @@
+/**
+ * 草圖 Ribbon 工具列下拉按鈕子元件群 (SketchRibbonDropdowns)
+ * File: FreeWebCad/src/ui/CommandManager/sketchRibbon/SketchRibbonDropdowns.tsx
+ */
+
+import React from 'react';
+import {
+  Circle,
+  CircleDot,
+  Spline,
+  Maximize2,
+  Scissors,
+  Disc,
+  Sliders,
+  Maximize,
+} from 'lucide-react';
+import { useSketchStore } from '../../../store/useSketchStore';
+import { useUIStore } from '../../../store/useUIStore';
+import { RibbonDropdownButton } from './RibbonDropdownButton';
+import {
+  CornerRectangleIcon,
+  CenterRectangleIcon,
+  EllipseRibbonIcon,
+} from './ribbonToolsConfig';
+import { tryStartSketch } from './sketchStarter';
+
+export const RectDropdownButton: React.FC = () => {
+  const isSketching = useSketchStore((state) => state.isSketching);
+  const activeTool = useSketchStore((state) => state.activeTool);
+  const rectMode = useSketchStore((state) => state.rectMode);
+  const setActiveTool = useSketchStore((state) => state.setActiveTool);
+  const setRectMode = useSketchStore((state) => state.setRectMode);
+
+  const handleRectToolClick = () => {
+    if (!isSketching) {
+      if (!tryStartSketch('RECT')) return;
+      return;
+    }
+    if (activeTool === 'RECT') {
+      setRectMode(rectMode === 'CORNER' ? 'CENTER' : 'CORNER');
+    } else {
+      setActiveTool('RECT');
+    }
+  };
+
+  return (
+    <RibbonDropdownButton
+      label={
+        rectMode === 'CENTER'
+          ? '中心矩形'
+          : rectMode === '3POINT'
+          ? '三點矩形'
+          : rectMode === 'PARALLELOGRAM'
+          ? '平行四邊形'
+          : '邊角矩形'
+      }
+      icon={
+        rectMode === 'CENTER' ? (
+          <CenterRectangleIcon className="w-5 h-5 text-blue-400" />
+        ) : (
+          <CornerRectangleIcon className="w-5 h-5 text-slate-200" />
+        )
+      }
+      active={activeTool === 'RECT'}
+      title={`${rectMode === 'CENTER' ? '中心矩形' : '邊角矩形'} (點擊啟用或切換模式)`}
+      dropdownTitle="選擇矩形類型"
+      onClick={handleRectToolClick}
+      items={[
+        {
+          key: 'CORNER',
+          label: '邊角矩形',
+          description: '兩對角點定義',
+          icon: <CornerRectangleIcon className="w-5 h-5 shrink-0" />,
+          active: rectMode === 'CORNER' && activeTool === 'RECT',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('RECT');
+            else setActiveTool('RECT');
+            setRectMode('CORNER');
+          },
+        },
+        {
+          key: 'CENTER',
+          label: '中心矩形',
+          description: '中心點向外擴展',
+          icon: <CenterRectangleIcon className="w-5 h-5 shrink-0" />,
+          active: rectMode === 'CENTER' && activeTool === 'RECT',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('RECT');
+            else setActiveTool('RECT');
+            setRectMode('CENTER');
+          },
+        },
+        {
+          key: '3POINT',
+          label: '三點矩形',
+          description: '兩點定基準邊，一點定高',
+          icon: <Maximize2 className="w-5 h-5 shrink-0 rotate-45" />,
+          active: rectMode === '3POINT' && activeTool === 'RECT',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('RECT');
+            else setActiveTool('RECT');
+            setRectMode('3POINT');
+          },
+        },
+        {
+          key: 'PARALLELOGRAM',
+          label: '平行四邊形',
+          description: '兩點定底邊，一點定斜邊',
+          icon: <Maximize2 className="w-5 h-5 shrink-0 skew-x-12" />,
+          active: rectMode === 'PARALLELOGRAM' && activeTool === 'RECT',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('RECT');
+            else setActiveTool('RECT');
+            setRectMode('PARALLELOGRAM');
+          },
+        },
+      ]}
+    />
+  );
+};
+
+export const CircleDropdownButton: React.FC = () => {
+  const isSketching = useSketchStore((state) => state.isSketching);
+  const activeTool = useSketchStore((state) => state.activeTool);
+  const circleMode = useSketchStore((state) => state.circleMode);
+  const setActiveTool = useSketchStore((state) => state.setActiveTool);
+  const setCircleMode = useSketchStore((state) => state.setCircleMode);
+
+  return (
+    <RibbonDropdownButton
+      label={circleMode === '3POINT' ? '三點圓' : '圓形'}
+      icon={<Circle className="w-5 h-5 text-slate-200" />}
+      active={activeTool === 'CIRCLE'}
+      title={`${circleMode === '3POINT' ? '三點圓' : '圓心圓'} (點擊切換)`}
+      dropdownTitle="選擇圓形類型"
+      onClick={() => {
+        if (!isSketching) {
+          if (!tryStartSketch('CIRCLE')) return;
+          return;
+        }
+        setActiveTool(activeTool === 'CIRCLE' ? 'SELECT' : 'CIRCLE');
+      }}
+      items={[
+        {
+          key: 'CENTER',
+          label: '圓心圓',
+          description: '中心點 + 半徑點',
+          icon: <Circle className="w-5 h-5 shrink-0" />,
+          active: circleMode === 'CENTER' && activeTool === 'CIRCLE',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('CIRCLE');
+            else setActiveTool('CIRCLE');
+            setCircleMode('CENTER');
+          },
+        },
+        {
+          key: '3POINT',
+          label: '三點圓',
+          description: '圓周上任三點確定圓',
+          icon: <Circle className="w-5 h-5 shrink-0 stroke-dashed" />,
+          active: circleMode === '3POINT' && activeTool === 'CIRCLE',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('CIRCLE');
+            else setActiveTool('CIRCLE');
+            setCircleMode('3POINT');
+          },
+        },
+      ]}
+    />
+  );
+};
+
+export const EllipseDropdownButton: React.FC = () => {
+  const isSketching = useSketchStore((state) => state.isSketching);
+  const activeTool = useSketchStore((state) => state.activeTool);
+  const setActiveTool = useSketchStore((state) => state.setActiveTool);
+
+  return (
+    <RibbonDropdownButton
+      label={activeTool === 'ARC_OF_ELLIPSE' ? '部分橢圓' : activeTool === 'PARABOLA' ? '拋物線' : '橢圓'}
+      icon={<EllipseRibbonIcon className="w-5 h-5 text-slate-200" />}
+      active={activeTool === 'ELLIPSE' || activeTool === 'ARC_OF_ELLIPSE' || activeTool === 'PARABOLA'}
+      title="橢圓與圓錐曲線 (包含橢圓、部分橢圓弧與拋物線)"
+      dropdownTitle="選擇圓錐曲線類型"
+      onClick={() => {
+        if (!isSketching) {
+          if (!tryStartSketch('ELLIPSE')) return;
+        } else {
+          setActiveTool('ELLIPSE');
+        }
+      }}
+      items={[
+        {
+          key: 'ELLIPSE',
+          label: '橢圓',
+          description: '中心 + 長短軸端點',
+          icon: <EllipseRibbonIcon className="w-5 h-5 shrink-0" />,
+          active: activeTool === 'ELLIPSE',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('ELLIPSE');
+            else setActiveTool('ELLIPSE');
+          },
+        },
+        {
+          key: 'ARC_OF_ELLIPSE',
+          label: '部分橢圓弧',
+          description: '中心 + 長短軸 + 掃掠角',
+          icon: <CircleDot className="w-5 h-5 shrink-0" />,
+          active: activeTool === 'ARC_OF_ELLIPSE',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('ARC_OF_ELLIPSE');
+            else setActiveTool('ARC_OF_ELLIPSE');
+          },
+        },
+        {
+          key: 'PARABOLA',
+          label: '拋物線',
+          description: '頂點 + 焦距 + 開口寬',
+          icon: <Spline className="w-5 h-5 shrink-0" />,
+          active: activeTool === 'PARABOLA',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('PARABOLA');
+            else setActiveTool('PARABOLA');
+          },
+        },
+      ]}
+    />
+  );
+};
+
+export const ArcDropdownButton: React.FC = () => {
+  const isSketching = useSketchStore((state) => state.isSketching);
+  const activeTool = useSketchStore((state) => state.activeTool);
+  const arcMode = useSketchStore((state) => state.arcMode);
+  const setActiveTool = useSketchStore((state) => state.setActiveTool);
+  const setArcMode = useSketchStore((state) => state.setArcMode);
+
+  return (
+    <RibbonDropdownButton
+      label={arcMode === 'CENTER' ? '圓心弧' : arcMode === 'TANGENT' ? '相切弧' : '三點弧'}
+      icon={<Spline className="w-5 h-5 text-slate-200" />}
+      active={activeTool === 'ARC'}
+      title={`${arcMode === 'CENTER' ? '圓心弧' : arcMode === 'TANGENT' ? '相切弧' : '三點弧'}`}
+      dropdownTitle="選擇圓弧類型"
+      onClick={() => {
+        if (!isSketching) {
+          if (!tryStartSketch('ARC')) return;
+          return;
+        }
+        setActiveTool(activeTool === 'ARC' ? 'SELECT' : 'ARC');
+      }}
+      items={[
+        {
+          key: '3POINT',
+          label: '三點定弧',
+          description: '起點、終點、弧上點',
+          icon: <Spline className="w-5 h-5 shrink-0" />,
+          active: arcMode === '3POINT' && activeTool === 'ARC',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('ARC');
+            else setActiveTool('ARC');
+            setArcMode('3POINT');
+          },
+        },
+        {
+          key: 'CENTER',
+          label: '圓心起訖弧',
+          description: '圓心、起點、掃過終點',
+          icon: <Circle className="w-5 h-5 shrink-0 stroke-dashed" />,
+          active: arcMode === 'CENTER' && activeTool === 'ARC',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('ARC');
+            else setActiveTool('ARC');
+            setArcMode('CENTER');
+          },
+        },
+        {
+          key: 'TANGENT',
+          label: '相切弧',
+          description: '端點相切平滑過渡',
+          icon: <Disc className="w-5 h-5 shrink-0" />,
+          active: arcMode === 'TANGENT' && activeTool === 'ARC',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('ARC');
+            else setActiveTool('ARC');
+            setArcMode('TANGENT');
+          },
+        },
+      ]}
+    />
+  );
+};
+
+export const SlotDropdownButton: React.FC = () => {
+  const isSketching = useSketchStore((state) => state.isSketching);
+  const activeTool = useSketchStore((state) => state.activeTool);
+  const slotMode = useSketchStore((state) => state.slotMode);
+  const setActiveTool = useSketchStore((state) => state.setActiveTool);
+  const setSlotMode = useSketchStore((state) => state.setSlotMode);
+
+  const selectSlot = () => {
+    if (!isSketching) {
+      if (!tryStartSketch('SLOT')) return;
+      return;
+    }
+    setActiveTool(activeTool === 'SLOT' ? 'SELECT' : 'SLOT');
+    useUIStore.getState().setLeftPanelMode('PROPERTY_MANAGER');
+  };
+
+  return (
+    <RibbonDropdownButton
+      label={
+        slotMode === 'CENTER_STRAIGHT'
+          ? '中心槽口'
+          : slotMode === 'ARC'
+          ? '圓弧槽口'
+          : slotMode === '3POINT_ARC'
+          ? '3點弧槽'
+          : '直槽口'
+      }
+      icon={<Maximize2 className="w-5 h-5 text-slate-200" />}
+      active={activeTool === 'SLOT'}
+      title={
+        slotMode === 'CENTER_STRAIGHT'
+          ? '中心點直槽口 (中心點 + 端點圓心 + 半徑)'
+          : slotMode === 'ARC'
+          ? '圓弧槽口 (圓心起訖弧 + 槽寬半徑)'
+          : slotMode === '3POINT_ARC'
+          ? '三點圓弧槽口 (三點定弧 + 槽寬半徑)'
+          : '直槽口 (兩中心點 + 槽寬半徑)'
+      }
+      dropdownTitle="選擇槽口類型"
+      menuWidth="w-48"
+      onClick={selectSlot}
+      items={[
+        {
+          key: 'STRAIGHT',
+          label: '直槽口',
+          description: '兩端圓心 + 槽寬半徑',
+          icon: <Maximize2 className="w-5 h-5 shrink-0" />,
+          active: slotMode === 'STRAIGHT' && activeTool === 'SLOT',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('SLOT');
+            else setActiveTool('SLOT');
+            setSlotMode('STRAIGHT');
+            useUIStore.getState().setLeftPanelMode('PROPERTY_MANAGER');
+          },
+        },
+        {
+          key: 'CENTER_STRAIGHT',
+          label: '中心點直槽口',
+          description: '中心點 + 端點圓心 + 半徑',
+          icon: <Maximize className="w-5 h-5 shrink-0" />,
+          active: slotMode === 'CENTER_STRAIGHT' && activeTool === 'SLOT',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('SLOT');
+            else setActiveTool('SLOT');
+            setSlotMode('CENTER_STRAIGHT');
+            useUIStore.getState().setLeftPanelMode('PROPERTY_MANAGER');
+          },
+        },
+        {
+          key: 'ARC',
+          label: '圓弧槽口',
+          description: '圓心起訖弧 + 槽寬半徑',
+          icon: <Spline className="w-5 h-5 shrink-0" />,
+          active: slotMode === 'ARC' && activeTool === 'SLOT',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('SLOT');
+            else setActiveTool('SLOT');
+            setSlotMode('ARC');
+            useUIStore.getState().setLeftPanelMode('PROPERTY_MANAGER');
+          },
+        },
+        {
+          key: '3POINT_ARC',
+          label: '三點圓弧槽口',
+          description: '三點定弧 + 槽寬半徑',
+          icon: <Spline className="w-5 h-5 shrink-0" />,
+          active: slotMode === '3POINT_ARC' && activeTool === 'SLOT',
+          onClick: () => {
+            if (!isSketching) tryStartSketch('SLOT');
+            else setActiveTool('SLOT');
+            setSlotMode('3POINT_ARC');
+            useUIStore.getState().setLeftPanelMode('PROPERTY_MANAGER');
+          },
+        },
+      ]}
+    />
+  );
+};
+
+export interface FilletChamferProps {
+  onFilletClick: () => void;
+  onChamferClick: () => void;
+}
+
+export const FilletChamferDropdownButton: React.FC<FilletChamferProps> = ({
+  onFilletClick,
+  onChamferClick,
+}) => {
+  const activeTool = useSketchStore((state) => state.activeTool);
+
+  return (
+    <RibbonDropdownButton
+      label={activeTool === 'CHAMFER' ? '草圖倒角' : '草圖圓角'}
+      icon={
+        activeTool === 'CHAMFER' ? (
+          <Sliders className="w-5 h-5 text-amber-400" />
+        ) : (
+          <Disc className="w-5 h-5 text-amber-400" />
+        )
+      }
+      active={activeTool === 'FILLET' || activeTool === 'CHAMFER'}
+      title="草圖圓角 / 倒角"
+      dropdownTitle="選擇圓角或倒角"
+      onClick={onFilletClick}
+      items={[
+        {
+          key: 'FILLET',
+          label: '草圖圓角',
+          description: '兩相交線平滑導圓',
+          icon: <Disc className="w-5 h-5 shrink-0 text-amber-400" />,
+          active: activeTool === 'FILLET',
+          onClick: onFilletClick,
+        },
+        {
+          key: 'CHAMFER',
+          label: '草圖倒角',
+          description: '角隅斜切切除',
+          icon: <Sliders className="w-5 h-5 shrink-0 text-amber-400" />,
+          active: activeTool === 'CHAMFER',
+          onClick: onChamferClick,
+        },
+      ]}
+    />
+  );
+};
+
+export interface TrimDropdownProps {
+  onExtendClick: () => void;
+  onSplitClick: () => void;
+}
+
+export const TrimDropdownButton: React.FC<TrimDropdownProps> = ({
+  onExtendClick,
+  onSplitClick,
+}) => {
+  const isSketching = useSketchStore((state) => state.isSketching);
+  const activeTool = useSketchStore((state) => state.activeTool);
+  const setActiveTool = useSketchStore((state) => state.setActiveTool);
+
+  const handleTrimClick = () => {
+    if (!isSketching) {
+      if (!tryStartSketch('TRIM')) return;
+      return;
+    }
+    const nextTool = activeTool === 'TRIM' ? 'SELECT' : 'TRIM';
+    setActiveTool(nextTool);
+    if (nextTool === 'TRIM') {
+      useUIStore
+        .getState()
+        .setStatusMessage('剪裁圖元：請按住滑鼠左鍵劃過欲修剪之實體線段 (Power Trim)，或單擊修剪至最近交點');
+    } else {
+      useUIStore.getState().setStatusMessage('已切換為選取模式');
+    }
+  };
+
+  return (
+    <RibbonDropdownButton
+      label={activeTool === 'SPLIT' ? '分割邊線' : '剪裁圖元'}
+      icon={<Scissors className="w-5 h-5 text-rose-400" />}
+      active={activeTool === 'TRIM' || activeTool === 'SPLIT'}
+      title={activeTool === 'SPLIT' ? '分割圖元' : '剪裁圖元'}
+      dropdownTitle="選擇修剪或分割類型"
+      onClick={handleTrimClick}
+      items={[
+        {
+          key: 'TRIM',
+          label: '剪裁圖元',
+          description: 'Power Trim 劃過修剪',
+          icon: <Scissors className="w-5 h-5 shrink-0 text-rose-400" />,
+          active: activeTool === 'TRIM',
+          onClick: handleTrimClick,
+        },
+        {
+          key: 'EXTEND',
+          label: '延伸邊線',
+          description: '延伸至鄰近實體邊界',
+          icon: <Maximize className="w-5 h-5 shrink-0 text-emerald-400" />,
+          active: activeTool === 'EXTEND',
+          onClick: onExtendClick,
+        },
+        {
+          key: 'SPLIT',
+          label: '分割圖元',
+          description: '一點切斷為兩子圖元',
+          icon: <Scissors className="w-5 h-5 shrink-0 text-amber-400 stroke-dashed" />,
+          active: activeTool === 'SPLIT',
+          onClick: onSplitClick,
+        },
+      ]}
+    />
+  );
+};

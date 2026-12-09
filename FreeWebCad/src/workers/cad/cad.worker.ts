@@ -1,0 +1,467 @@
+/**
+ * OpenCASCADE.js CAD 幾何建模工作執行緒 (CAD Worker)
+ * File: FreeWebCad/src/workers/cad/cad.worker.ts
+ *
+ * 嚴格遵守 GEMINI.md 鐵律三：
+ * 主執行緒（UI 層）嚴禁直接 import opencascade.js，所有幾何建模封裝於此。
+ * 透過 Comlink 暴露 CADWorkerAPI，並以 Transferable ArrayBuffer 零拷貝傳遞網格。
+ */
+
+import * as Comlink from 'comlink';
+import {
+  CADWorkerAPI,
+  TransferableMeshPayload,
+  DAGRecomputeMetadata,
+  DAGRepairedFeatureUpdate,
+  WorkerMemoryTelemetry,
+} from '../../types/worker-rpc';
+import { DocumentTree, PartBody } from '../../types/document';
+import {
+  FeatureNode,
+  SketchFeature,
+  SolidCatalogEntry,
+  isSolidFeature,
+} from '../../types/features';
+import {
+  SketchEntity,
+  type ContourRegion,
+  type ContourResolveDiagnostics,
+} from '../../types/sketch';
+import { resolveSketchContours2D } from '../../utils/contourResolver2D';
+import { SketchPlaneDefinition } from '../../utils/sketchPlaneMath';
+import { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
+import { initOCCT, isOCCTLoaded, getOC } from './OCCTLoader';
+import { shapeRegistry } from './ShapeRegistry';
+import { OCCTScope } from './OCCTScope';
+import {
+  DAGEngine,
+} from './DAGEngine';
+import { makeWireFaces } from './operations/makeWireFace';
+import {
+  ensureCompoundConstructors,
+} from './operations/makeTransform';
+import {
+  tesselateShape,
+} from './operations/tesselate';
+import { readBrepStream } from './io/brepReader';
+import { loadStepToMesh } from './io/stepReader';
+import { exportStepFromDoc } from './io/stepWriter';
+import { exportStlFromDoc } from './io/stlWriter';
+
+export { tesselateShape };
+
+import {
+  type SplitPreviewMeshPayload,
+  runFeaturePreviewCore,
+  evaluateDatumPreviewCore,
+} from './previewCoordinator';
+export { type SplitPreviewMeshPayload };
+export function transferMeshPayload(payload: TransferableMeshPayload): TransferableMeshPayload {
+  return Comlink.transfer(payload, [
+    payload.facePositions.buffer,
+    payload.faceNormals.buffer,
+    payload.faceIndices.buffer,
+    payload.faceIdMap.buffer,
+    payload.edgePositions.buffer,
+    payload.edgeIdMap.buffer,
+    payload.vertexPositions.buffer,
+  ]);
+}
+
+export function transferMeshPayloads(payloads: TransferableMeshPayload[]): TransferableMeshPayload[] {
+  const buffers: Transferable[] = [];
+  for (const p of payloads) {
+    if (p.facePositions?.buffer) buffers.push(p.facePositions.buffer);
+    if (p.faceNormals?.buffer) buffers.push(p.faceNormals.buffer);
+    if (p.faceIndices?.buffer) buffers.push(p.faceIndices.buffer);
+    if (p.faceIdMap?.buffer) buffers.push(p.faceIdMap.buffer);
+    if (p.edgePositions?.buffer) buffers.push(p.edgePositions.buffer);
+    if (p.edgeIdMap?.buffer) buffers.push(p.edgeIdMap.buffer);
+    if (p.vertexPositions?.buffer) buffers.push(p.vertexPositions.buffer);
+  }
+  return Comlink.transfer(payloads, buffers);
+}
+
+const dagEngine = new DAGEngine(shapeRegistry);
+
+function createEmptyMeshPayload(featureId: string = ''): TransferableMeshPayload {
+  return {
+    featureId,
+    boundingBox: { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 } },
+    facePositions: new Float32Array(0),
+    faceNormals: new Float32Array(0),
+    faceIndices: new Uint32Array(0),
+    faceIdMap: new Uint32Array(0),
+    edgePositions: new Float32Array(0),
+    edgeIdMap: new Uint32Array(0),
+    vertexPositions: new Float32Array(0),
+  };
+}
+
+/**
+ * 智慧基底實體查找器 (Task 3.7 / P3-FAIL-03 修復)
+ * 嚴格排除 SKETCH 與 DATUM_PLANE，從當前回溯棒以前的特徵倒序尋找最後一個未被抑制的有效 3D 實體
+ */
+export function resolveBaseSolidShape(
+  activeBody: PartBody | undefined,
+  rollbackIndex: number | undefined,
+  activeFeatureId?: string,
+  registry: { get(id: string): TopoDS_Shape | undefined } = shapeRegistry
+): TopoDS_Shape | undefined {
+  if (!activeBody) return undefined;
+  const rIdx = rollbackIndex ?? -1;
+  const effective = rIdx >= 0 ? activeBody.features.slice(0, rIdx + 1) : activeBody.features;
+
+  // 若 activeFeatureId 已存在於清單中（編輯既有特徵模式），僅搜尋該特徵之前的節點
+  const existingIdx = activeFeatureId ? effective.findIndex((f) => f.id === activeFeatureId) : -1;
+  const searchLimit = existingIdx >= 0 ? existingIdx : effective.length;
+
+  for (let i = searchLimit - 1; i >= 0; i--) {
+    const f = effective[i];
+    if (!f.isSuppressed && isSolidFeature(f)) {
+      const s = registry.get(f.id);
+      if (s && !s.IsNull()) return s;
+    }
+  }
+
+  // 若特徵清單中未找到（例如外部直接指定 tipFeatureId 或單元測試中的 mockDoc），退回嘗試 activeBody.tipFeatureId
+  // 僅在非編輯既有特徵（existingIdx < 0）時才退回至 tipFeatureId，避免在編輯首個實體時誤取其下游實體
+  if (existingIdx < 0 && activeBody.tipFeatureId) {
+    const isNonSolid = activeBody.features.some(
+      (f) => f.id === activeBody.tipFeatureId && !isSolidFeature(f)
+    );
+    if (!isNonSolid) {
+      const s = registry.get(activeBody.tipFeatureId);
+      if (s && !s.IsNull()) return s;
+    }
+  }
+
+  return undefined;
+}
+
+let latestPreviewSeq = 0;
+let workerRecomputeCount = 0;
+
+const cadWorkerAPI: CADWorkerAPI = {
+  /**
+   * 初始化 OpenCASCADE WASM 核心
+   */
+  async initKernel(wasmBinary?: ArrayBuffer, onProgress?: (progress: number) => void): Promise<boolean> {
+    try {
+      await initOCCT(wasmBinary, {
+        onProgress: onProgress ? (progress: number) => onProgress(progress) : undefined,
+      });
+      return isOCCTLoaded();
+    } catch (err) {
+      console.error('cad.worker: initKernel failed:', err);
+      throw err;
+    }
+  },
+
+  /**
+   * 依據 DocumentTree DAG 特徵序列執行重算，回傳網格清單
+   * (由 Task 3.1 接入 DAGEngine 完整增量重算管線)
+   */
+  async recomputeDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]> {
+    try {
+      const oc = getOC();
+      const payloads = dagEngine.recomputeDocument(doc, oc);
+      workerRecomputeCount += 1;
+      return transferMeshPayloads(payloads);
+    } catch (err) {
+      console.error('cad.worker: recomputeDocument error:', err);
+      // 特徵重算非預期例外後備防護 (P13-BOUND-03)：
+      // 嘗試自 ShapeRegistry 取出最近一個有效的實體形體網格，保證視埠渲染上游既有實體，防止視埠模型蒸發黑屏
+      try {
+        const oc = getOC();
+        const activeBody = doc.bodies.find((b) => b.id === doc.activeBodyId) ?? doc.bodies[0];
+        const lastSolid = resolveBaseSolidShape(activeBody, doc.rollbackIndex);
+        if (lastSolid && !lastSolid.IsNull()) {
+          const fallbackFeatureId = activeBody?.tipFeatureId ?? 'fallback-solid';
+          const fallbackPayload = tesselateShape(oc, lastSolid, fallbackFeatureId, {
+            quality: 'QUALITY',
+          });
+          return transferMeshPayloads([fallbackPayload]);
+        }
+      } catch (fallbackErr) {
+        console.warn('cad.worker: fallback mesh generation failed:', fallbackErr);
+      }
+      return [];
+    }
+  },
+
+  /**
+   * 雙 Worker 熱回收後之文件快速重水合
+   */
+  async rehydrateDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]> {
+    dagEngine.clearFingerprints();
+    dagEngine.clearFeatureTools();
+    shapeRegistry.clear();
+    return this.recomputeDocument(doc);
+  },
+
+  /**
+   * 回報當前 WASM Heap 與幾何快取記憶體遙測
+   */
+  async getMemoryTelemetry(): Promise<WorkerMemoryTelemetry> {
+    let wasmHeapBytes = 0;
+    if (isOCCTLoaded()) {
+      const oc = getOC() as OpenCascadeInstance & { HEAPU8?: Uint8Array };
+      wasmHeapBytes = oc.HEAPU8?.byteLength ?? 0;
+    }
+    const lastDoc = dagEngine.getLastDocument();
+    let solidRegistryCount = 0;
+    if (lastDoc) {
+      for (const body of lastDoc.bodies) {
+        solidRegistryCount += dagEngine.getSolidCatalog(body.id).length;
+      }
+    }
+    return {
+      wasmHeapBytes,
+      cachedShapeCount: shapeRegistry.size,
+      solidRegistryCount,
+      recomputeCount: workerRecomputeCount,
+    };
+  },
+
+  /**
+   * 特徵建立/編輯即時預覽 (產生黃色半透明網格，不寫入 ShapeRegistry 快取)
+   * 內建 Latest-wins 預覽序號防阻塞保護 (Edge Case D)：若佇列已有更新請求則略過舊請求
+   */
+  async generateFeaturePreview(
+    doc: DocumentTree,
+    activeFeature: FeatureNode,
+    requestSeq?: number
+  ): Promise<TransferableMeshPayload | null> {
+    const myPreviewSeq = requestSeq !== undefined ? requestSeq : ++latestPreviewSeq;
+    if (myPreviewSeq < latestPreviewSeq) {
+      return null;
+    }
+    latestPreviewSeq = myPreviewSeq;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (myPreviewSeq < latestPreviewSeq) {
+      return null;
+    }
+
+    try {
+      return runFeaturePreviewCore(doc, activeFeature, dagEngine, resolveBaseSolidShape, transferMeshPayload);
+    } catch (err) {
+      console.warn('cad.worker: generateFeaturePreview failed:', err);
+      return null;
+    }
+  },
+
+  /**
+   * 預覽計算參考基準幾何 (基準軸 / 基準點 / 局部座標系) 之空間姿態
+   */
+  async evaluateDatumPreview(
+    doc: DocumentTree,
+    activeFeature: FeatureNode
+  ): Promise<DAGRepairedFeatureUpdate | null> {
+    try {
+      return evaluateDatumPreviewCore(doc, activeFeature, resolveBaseSolidShape);
+    } catch (err) {
+      console.warn('cad.worker: evaluateDatumPreview failed:', err);
+      return null;
+    }
+  },
+  /**
+   * 從 .brp 二進位串流還原實體並網格化
+   */
+  async loadBrepStream(featureId: string, brepBuffer: ArrayBuffer): Promise<TransferableMeshPayload> {
+    try {
+      const oc = getOC();
+      const payload = readBrepStream(oc, featureId, brepBuffer, true);
+      return transferMeshPayload(payload);
+    } catch (err) {
+      console.error(`cad.worker: loadBrepStream failed for ${featureId}:`, err);
+      const empty = createEmptyMeshPayload(featureId);
+      return transferMeshPayload(empty);
+    }
+  },
+
+  /**
+   * 從 STEP 檔案串流還原實體並網格化
+   */
+  async loadStepStream(featureId: string, stepBuffer: ArrayBuffer): Promise<TransferableMeshPayload> {
+    try {
+      const oc = getOC();
+      const payload = loadStepToMesh(oc, featureId, stepBuffer, true);
+      return transferMeshPayload(payload);
+    } catch (err) {
+      console.error(`cad.worker: loadStepStream failed for ${featureId}:`, err);
+      const empty = createEmptyMeshPayload(featureId);
+      return transferMeshPayload(empty);
+    }
+  },
+
+  /**
+   * 匯出 STEP AP214 實體檔案
+   */
+  async exportSTEP(doc: DocumentTree): Promise<ArrayBuffer> {
+    try {
+      const oc = getOC();
+      const stepBytes = exportStepFromDoc(oc, doc);
+      const buf = stepBytes.buffer.slice(
+        stepBytes.byteOffset,
+        stepBytes.byteOffset + stepBytes.byteLength
+      ) as ArrayBuffer;
+      return buf;
+    } catch (err) {
+      console.error('cad.worker: exportSTEP failed:', err);
+      return new ArrayBuffer(0);
+    }
+  },
+
+  /**
+   * 匯出 STL 二進位網格檔案
+   */
+  async exportSTL(doc: DocumentTree, linearDeflection: number): Promise<ArrayBuffer> {
+    try {
+      const oc = getOC();
+      return exportStlFromDoc(oc, doc, linearDeflection);
+    } catch (err) {
+      console.error('cad.worker: exportSTL failed:', err);
+      return new ArrayBuffer(0);
+    }
+  },
+
+  /**
+   * 查詢指定 Body 當前持久化多實體目錄
+   */
+  async getSolidCatalog(bodyId: string): Promise<SolidCatalogEntry[]> {
+    return dagEngine.getSolidCatalog(bodyId);
+  },
+
+  /**
+   * 匯出指定 Body 內單一 solidKey 為獨立 STEP AP214 ArrayBuffer（Comlink 零拷貝傳輸）
+   */
+  async exportSolidSTEP(bodyId: string, solidKey: string): Promise<ArrayBuffer> {
+    const oc = getOC();
+    ensureCompoundConstructors(oc);
+    const buf = dagEngine.exportSolidSTEP(bodyId, solidKey, oc);
+    return Comlink.transfer(buf, [buf]);
+  },
+
+  /**
+   * 匯出指定 Body 內單一 solidKey 為獨立 Binary STL ArrayBuffer（Comlink 零拷貝傳輸）
+   */
+  async exportSolidSTL(
+    bodyId: string,
+    solidKey: string,
+    linearDeflection: number
+  ): Promise<ArrayBuffer> {
+    const oc = getOC();
+    ensureCompoundConstructors(oc);
+    const buf = dagEngine.exportSolidSTL(bodyId, solidKey, linearDeflection, oc);
+    return Comlink.transfer(buf, [buf]);
+  },
+
+  /**
+   * 將草圖圖元轉為 TopoDS_Wire / TopoDS_Face，存入 ShapeRegistry 並細分回傳網格
+   */
+  async tessellateSketchProfile(
+    sketchId: string,
+    entities: Record<string, SketchEntity>,
+    plane: SketchPlaneDefinition
+  ): Promise<TransferableMeshPayload> {
+    try {
+      const oc = getOC();
+      ensureCompoundConstructors(oc);
+      const scope = new OCCTScope();
+      try {
+        const faces = makeWireFaces(oc, entities, plane, scope);
+        if (faces.length === 0) {
+          const empty = createEmptyMeshPayload(sketchId);
+          return transferMeshPayload(empty);
+        }
+
+        let compoundOrFace: TopoDS_Shape;
+        if (faces.length === 1) {
+          compoundOrFace = faces[0];
+          scope.untrack(compoundOrFace);
+        } else {
+          const compBuilder = scope.track(new oc.BRep_Builder_1());
+          const comp = scope.track(new oc.TopoDS_Compound_1());
+          compBuilder.MakeCompound(comp);
+          for (const face of faces) {
+            compBuilder.Add(comp, face);
+            scope.untrack(face);
+          }
+          scope.untrack(comp);
+          compoundOrFace = comp;
+        }
+
+        // 存入 ShapeRegistry 快取池
+        shapeRegistry.set(sketchId, compoundOrFace);
+
+        // 細分形體回傳網格
+        const payload = tesselateShape(oc, compoundOrFace, sketchId);
+        return transferMeshPayload(payload);
+      } finally {
+        scope.dispose();
+      }
+    } catch (err) {
+      console.error(`cad.worker: tessellateSketchProfile failed for ${sketchId}:`, err);
+      const empty = createEmptyMeshPayload(sketchId);
+      return transferMeshPayload(empty);
+    }
+  },
+
+  /**
+   * 解析草圖所有閉合輪廓區域（純 2D 拓撲計算，支援以 sketchId 查詢最新文件或直接傳入 entities）
+   */
+  async resolveSketchContours(
+    sketchIdOrEntities: string | SketchEntity[] | Record<string, SketchEntity>,
+    entitiesArg?: SketchEntity[] | Record<string, SketchEntity>
+  ): Promise<{ regions: ContourRegion[]; diagnostics: ContourResolveDiagnostics }> {
+    let targetEntities = entitiesArg;
+    if (typeof sketchIdOrEntities === 'string') {
+      if (!targetEntities) {
+        const lastDoc = dagEngine.getLastDocument();
+        const sk = lastDoc?.bodies
+          .flatMap((b) => b.features)
+          .find((f): f is SketchFeature => f.type === 'SKETCH' && f.id === sketchIdOrEntities);
+        if (!sk) {
+          throw new Error(`resolveSketchContours: 找不到草圖 (${sketchIdOrEntities})`);
+        }
+        targetEntities = sk.entities;
+      }
+    } else {
+      targetEntities = sketchIdOrEntities;
+    }
+    return resolveSketchContours2D(targetEntities ?? {});
+  },
+
+  /**
+   * 釋放指定特徵的形體快取與工具體快取
+   */
+  async disposeFeatureShape(featureId: string): Promise<void> {
+    shapeRegistry.delete(featureId);
+    dagEngine.deleteFeatureTool(featureId);
+  },
+
+  /**
+   * 釋放所有特徵快取形體與工具體快取
+   */
+  async disposeAll(): Promise<void> {
+    shapeRegistry.clear();
+    dagEngine.clearFeatureTools();
+    dagEngine.clearFingerprints();
+    dagEngine.resetStats();
+  },
+
+  /**
+   * 取得最近一次 recomputeDocument 之 TNP 修復元資料與實體 Tip ID
+   */
+  async getLastRecomputeMetadata(): Promise<DAGRecomputeMetadata | null> {
+    return dagEngine.getLastRecomputeMetadata();
+  },
+};
+
+if (typeof self !== 'undefined' && 'addEventListener' in self) {
+  Comlink.expose(cadWorkerAPI);
+}
+
+export { cadWorkerAPI };
+export type CADWorkerType = typeof cadWorkerAPI;

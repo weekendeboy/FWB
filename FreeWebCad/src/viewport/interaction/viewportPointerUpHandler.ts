@@ -1,0 +1,511 @@
+import React from 'react';
+import * as THREE from 'three';
+import {
+  computeMeshSubShapeFingerprint,
+  computeWorldPickThreshold,
+  resolveSolidKeyFromFaceIndex,
+  type SelectionRaycaster,
+} from '../SelectionRaycaster';
+import { DatumGeometryRenderer } from '../scene/DatumGeometryRenderer';
+import { ContourRegionOverlay } from '../scene/ContourRegionOverlay';
+import {
+  VariableFilletOverlay,
+  getVariableFilletOverlayState,
+  emitVariableFilletStationClick,
+  computeEdgeParamAtWorldPoint,
+} from '../scene/VariableFilletOverlay';
+import { BoxSelectionState } from '../BoxSelectionOverlay';
+import { useCadStore } from '../../store/useCadStore';
+import { useUIStore } from '../../store/useUIStore';
+import { useSketchStore } from '../../store/useSketchStore';
+import { useAssemblyStore } from '../../store/useAssemblyStore';
+import { resolveSketchLineEntityIdFromEdge } from '../../workers/cad/operations/tesselate';
+import { getSketchPlaneFromId, extractSketchPlaneFromMeshFace } from '../../utils/sketchPlaneMath';
+import { MeshSolidSubRange } from '../../types/worker-rpc';
+import { TopoSubShapeRef } from '../../types/tnp';
+import { SketchFeature } from '../../types/features';
+import { executeBoxSelection } from '../utils/boxSelectionUtils';
+import type { useContextToolbarState } from '../hooks/useContextToolbarState';
+import type { ViewportController } from '../ViewportController';
+import type { DatumPlaneRenderer } from '../DatumPlaneRenderer';
+import type { ModelMeshGroup } from '../RenderPipeline';
+import type { SelectionMode } from '../../types/viewport';
+import type { FeatureType } from '../../types/features';
+
+export function getEffectiveSelectionMode(
+  baseMode: SelectionMode,
+  isWaitingForSketchPlane: boolean,
+  featureType?: FeatureType,
+  isPickingScopeSolid = false
+): SelectionMode {
+  if (isWaitingForSketchPlane || isPickingScopeSolid) return 'FACE';
+  if (
+    baseMode === 'CONTOUR_REGION' &&
+    (featureType === 'PAD' ||
+      featureType === 'POCKET' ||
+      featureType === 'REVOLVE' ||
+      featureType === 'GROOVE')
+  ) {
+    return 'CONTOUR_REGION';
+  }
+  if (featureType === 'FILLET') {
+    if (baseMode === 'VERTEX' || baseMode === 'FACE') {
+      return baseMode;
+    }
+    return 'EDGE';
+  }
+  if (
+    featureType === 'CHAMFER' ||
+    featureType === 'REVOLVE' ||
+    featureType === 'GROOVE' ||
+    featureType === 'LINEAR_PATTERN' ||
+    featureType === 'CIRCULAR_PATTERN'
+  ) {
+    return 'EDGE';
+  }
+  if (featureType === 'THICK_SOLID' || featureType === 'MIRRORED') {
+    return 'FACE';
+  }
+  return baseMode;
+}
+
+type ContextToolbarSetter = ReturnType<typeof useContextToolbarState>['setContextToolbarState'];
+
+export interface ViewportClickAndBoxSelectParams {
+  e: React.PointerEvent<HTMLDivElement>;
+  containerEl: HTMLDivElement;
+  activeCam: THREE.Camera;
+  controllerRef: React.MutableRefObject<ViewportController | null>;
+  datumPlaneRendererRef: React.MutableRefObject<DatumPlaneRenderer | null>;
+  datumGeometryRendererRef: React.MutableRefObject<DatumGeometryRenderer | null>;
+  contourRegionOverlayRef: React.MutableRefObject<ContourRegionOverlay | null>;
+  variableFilletOverlayRef: React.MutableRefObject<VariableFilletOverlay | null>;
+  isSketching: boolean;
+  modelGroupsRef: React.MutableRefObject<Map<string, ModelMeshGroup>>;
+  raycasterRef: React.MutableRefObject<SelectionRaycaster | null>;
+  isMouseDownRef: React.MutableRefObject<boolean>;
+  dragStartRef: React.MutableRefObject<{ x: number; y: number } | null>;
+  hasMovedRef: React.MutableRefObject<boolean>;
+  selectionMode: ReturnType<typeof useCadStore.getState>['selectionMode'];
+  select: ReturnType<typeof useCadStore.getState>['select'];
+  onMeshSelect?: (pickedId: string, subIndex?: number) => void;
+  setContextToolbarState: ContextToolbarSetter;
+  setBoxSelection: React.Dispatch<React.SetStateAction<BoxSelectionState>>;
+}
+
+export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSelectParams): void {
+  const {
+    e,
+    containerEl,
+    activeCam,
+    controllerRef,
+    datumPlaneRendererRef,
+    datumGeometryRendererRef,
+    contourRegionOverlayRef,
+    variableFilletOverlayRef,
+    isSketching,
+    modelGroupsRef,
+    raycasterRef,
+    isMouseDownRef,
+    dragStartRef,
+    hasMovedRef,
+    selectionMode,
+    select,
+    onMeshSelect,
+    setContextToolbarState,
+    setBoxSelection,
+  } = params;
+  const containerRef = { current: containerEl };
+
+      try {
+        const rect = containerRef.current.getBoundingClientRect();
+        const currentPos = {
+          x: e.clientX - rect.left,
+          y: e.clientY - rect.top,
+        };
+
+        if (!hasMovedRef.current) {
+          // 單擊拾取 (Click Select)
+          const mouseNDC = new THREE.Vector2(
+            (currentPos.x / rect.width) * 2 - 1,
+            -(currentPos.y / rect.height) * 2 + 1
+          );
+
+          const isWaiting = useUIStore.getState().isWaitingForSketchPlane;
+          const activeProp = useUIStore.getState().activePropertyManager;
+          const isPickingScopeSolid = useCadStore.getState().isPickingScopeSolid;
+          const effectiveMode = getEffectiveSelectionMode(
+            selectionMode,
+            isWaiting,
+            activeProp?.featureType,
+            isPickingScopeSolid
+          );
+          const groups = Array.from(modelGroupsRef.current.values());
+          let hit = raycasterRef.current?.castRay(
+            mouseNDC,
+            activeCam,
+            groups,
+            effectiveMode,
+            rect.height
+          );
+          if (
+            !hit &&
+            (activeProp?.featureType === 'LINEAR_PATTERN' ||
+              activeProp?.featureType === 'CIRCULAR_PATTERN')
+          ) {
+            hit = raycasterRef.current?.castRay(
+              mouseNDC,
+              activeCam,
+              groups,
+              'FACE',
+              rect.height
+            );
+          }
+
+          // 基準面與參考基準幾何射線求交拾取
+          const threeRaycaster = new THREE.Raycaster();
+          threeRaycaster.setFromCamera(mouseNDC, activeCam);
+
+          // 共用草圖閉合區域點選切換 (Selected Contours)
+          if (!isSketching && useCadStore.getState().isContourPickingActive) {
+            const contourHit = contourRegionOverlayRef.current?.raycast(threeRaycaster.ray) ?? null;
+            if (contourHit) {
+              useCadStore.getState().toggleSelectedContourId(contourHit.id);
+              const updatedCount = useCadStore.getState().selectedContourIds.length;
+              useUIStore
+                .getState()
+                .setStatusMessage(
+                  `已更新所選輪廓（面積 ${contourHit.area.toFixed(1)} mm²，共選 ${updatedCount} 區）`
+                );
+              return;
+            }
+          }
+
+          // 變化半徑圓角控制站點球標優先拾取與邊線上快速新增站點
+          const curVarFilletState = getVariableFilletOverlayState();
+          if (activeProp?.featureType === 'FILLET' && curVarFilletState?.active) {
+            const markerHit = variableFilletOverlayRef.current?.raycastMarkers(threeRaycaster);
+            if (markerHit) {
+              emitVariableFilletStationClick({
+                edgePersistentId: markerHit.edgePersistentId,
+                stationType: markerHit.stationType,
+                controlIndex: markerHit.controlIndex,
+                u: markerHit.u,
+              });
+              return;
+            }
+            if (hit && hit.target.type === 'EDGE') {
+              const rawParts = hit.target.id.split(':');
+              const hitFeatId = hit.meshGroup?.userData?.featureId || rawParts[0] || '';
+              const hitLocalIdx =
+                hit.target.subIndex ?? (rawParts.length >= 3 ? parseInt(rawParts[2], 10) : -1);
+              const existingSpec = curVarFilletState.specs.find(
+                (s) =>
+                  s.edgeRef.localIndex === hitLocalIdx &&
+                  (!hitFeatId || s.edgeRef.sourceFeatureId === hitFeatId)
+              );
+              if (existingSpec) {
+                const u = computeEdgeParamAtWorldPoint(
+                  existingSpec.edgeRef,
+                  hit.point,
+                  modelGroupsRef.current
+                );
+                emitVariableFilletStationClick({
+                  edgePersistentId: existingSpec.edgeRef.persistentId,
+                  stationType: 'ADD_ON_EDGE',
+                  u: u ?? 0.5,
+                });
+                return;
+              }
+            }
+          }
+
+          const datumHit = datumPlaneRendererRef.current?.raycast(threeRaycaster);
+          const pickRefDist = hit?.point ?? controllerRef.current?.target ?? new THREE.Vector3(0, 0, 0);
+          const geoLineTol = computeWorldPickThreshold(activeCam, pickRefDist, 7, rect.height);
+          const geoPointTol = computeWorldPickThreshold(activeCam, pickRefDist, 9, rect.height);
+          const datumGeoHit = datumGeometryRendererRef.current?.raycast(
+            threeRaycaster,
+            geoLineTol,
+            geoPointTol
+          );
+
+          const isDatumGeoHit = Boolean(
+            datumGeoHit && (!hit || (hit.distance !== undefined && datumGeoHit.distance <= hit.distance + geoLineTol))
+          );
+
+          // 判定是否命中基準面（無實體模型命中，或基準面距離小於實體模型）
+          const isDatumHit = Boolean(
+            !isDatumGeoHit &&
+            datumHit &&
+            (!hit || (hit.distance !== undefined && datumHit.distance < hit.distance))
+          );
+
+          if (isWaiting) {
+            if (isDatumHit && datumHit) {
+              const doc = useCadStore.getState().document;
+              const plane = getSketchPlaneFromId(datumHit.planeId, doc);
+              if (plane) {
+                useUIStore.getState().setIsWaitingForSketchPlane(false);
+                useUIStore.getState().setActiveRibbonTab('SKETCH');
+                useSketchStore
+                  .getState()
+                  .startSketch(`sketch-${Date.now()}`, plane.id, plane, undefined);
+                controllerRef.current?.setNormalToPlane(plane);
+                useUIStore.getState().setStatusMessage(`已於基準面 [${plane.name}] 開啟草圖`);
+                setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
+                return;
+              }
+            }
+            if (hit && hit.target.type === 'FACE') {
+              const featureId = hit.meshGroup?.userData?.featureId || 'unknown';
+              const localIndex = hit.target.subIndex ?? 0;
+              const payload = useCadStore
+                .getState()
+                .meshPayloads.find((p) => p.featureId === featureId);
+              if (payload) {
+                const plane = extractSketchPlaneFromMeshFace(payload, localIndex, featureId);
+                if (plane) {
+                  useUIStore.getState().setIsWaitingForSketchPlane(false);
+                  useUIStore.getState().setActiveRibbonTab('SKETCH');
+                  const fingerprint = computeMeshSubShapeFingerprint(
+                    hit.meshGroup,
+                    'FACE',
+                    localIndex,
+                    plane.origin,
+                    plane.normal
+                  );
+                  const supportFaceRef: TopoSubShapeRef = {
+                    persistentId: `${featureId}:Face:${localIndex}`,
+                    sourceFeatureId: featureId,
+                    subType: 'FACE',
+                    localIndex,
+                    fingerprint,
+                  };
+                  useSketchStore
+                    .getState()
+                    .startSketch(
+                      `sketch-${Date.now()}`,
+                      plane.id,
+                      plane,
+                      supportFaceRef
+                    );
+                  controllerRef.current?.setNormalToPlane(plane);
+                  useUIStore.getState().setStatusMessage(`已於實體平面 [${plane.name}] 開啟草圖`);
+                  setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
+                  return;
+                } else {
+                  useUIStore.getState().setStatusMessage('請選取平坦表面或基準面以建立草圖');
+                  return;
+                }
+              }
+            }
+            return;
+          }
+
+          // 常規點擊選取（非等待選面狀態）
+          if (isDatumGeoHit && datumGeoHit) {
+            const multi = Boolean(e.ctrlKey || e.shiftKey);
+            const pickedId = datumGeoHit.subRefId ?? datumGeoHit.featureId;
+            select(pickedId, multi);
+            if (!multi) {
+              useCadStore.getState().setSelectedSubShapes([]);
+            }
+            onMeshSelect?.(pickedId);
+            setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
+            const typeLabel =
+              datumGeoHit.datumType === 'DATUM_LINE'
+                ? '基準軸'
+                : datumGeoHit.datumType === 'DATUM_POINT'
+                ? '基準點'
+                : '局部座標系';
+            useUIStore.getState().setStatusMessage(`已選取${typeLabel} [${pickedId}]`);
+          } else if (isDatumHit && datumHit) {
+            const multi = Boolean(e.ctrlKey || e.shiftKey);
+            select(datumHit.planeId, multi);
+            if (!multi) {
+              useCadStore.getState().setSelectedSubShapes([]);
+            }
+            onMeshSelect?.(datumHit.planeId);
+
+            if (!multi && !activeProp) {
+              const doc = useCadStore.getState().document;
+              const plane = getSketchPlaneFromId(datumHit.planeId, doc);
+              if (plane) {
+                const tbX = Math.min(Math.max(10, currentPos.x + 12), rect.width - 240);
+                const tbY = Math.max(10, currentPos.y - 42);
+                setContextToolbarState({
+                  visible: true,
+                  position: { x: tbX, y: tbY },
+                  planeDef: plane,
+                  featureId: datumHit.planeId,
+                });
+                useUIStore.getState().setStatusMessage(`已選取基準面 [${plane.name}]`);
+              }
+            } else {
+              setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
+            }
+          } else if (hit) {
+            if (isPickingScopeSolid && hit.target.type === 'FACE') {
+              const solidRanges = hit.meshGroup?.userData?.solidSubRanges as
+                | MeshSolidSubRange[]
+                | undefined;
+              const localFaceIdx = hit.target.subIndex ?? 0;
+              const solidKey = resolveSolidKeyFromFaceIndex(solidRanges, localFaceIdx);
+              if (solidKey) {
+                useCadStore.getState().notifyScopeSolidPicked(solidKey);
+                useUIStore
+                  .getState()
+                  .setStatusMessage(`已選取特徵作用實體 [${solidKey}]`);
+                return;
+              }
+            }
+
+            const isMultiSubShapeOp =
+              activeProp?.featureType === 'FILLET' ||
+              activeProp?.featureType === 'CHAMFER' ||
+              activeProp?.featureType === 'THICK_SOLID' ||
+              activeProp?.featureType === 'DRAFT' ||
+              activeProp?.featureType === 'SURFACE_OFFSET' ||
+              activeProp?.featureType === 'REPLACE_FACE';
+            const multi = Boolean(e.ctrlKey || e.shiftKey || isMultiSubShapeOp);
+            select(hit.target.id, multi);
+            onMeshSelect?.(hit.target.id, hit.target.subIndex);
+
+            // 若處於 Assembly 組裝模式，同步選取對應零件實例以啟用 3D Triad 預擺位 Gizmo
+            const assemState = useAssemblyStore.getState();
+            if (assemState.isAssemblyMode) {
+              const hitFeatId = hit.meshGroup?.userData?.featureId || hit.target.id.split(':')[0];
+              const matchedInst = Object.values(assemState.instances).find(
+                (inst) => inst.instanceId === hitFeatId || inst.partDocumentId === hitFeatId
+              );
+              if (matchedInst) {
+                assemState.selectInstance(matchedInst.instanceId, Boolean(e.ctrlKey || e.shiftKey));
+              }
+            }
+
+            if (hit.target.type === 'FACE' || hit.target.type === 'EDGE' || hit.target.type === 'VERTEX') {
+              const rawParts = hit.target.id.split(':');
+              const featureId = hit.meshGroup?.userData?.featureId || rawParts[0] || 'unknown';
+              const subType: 'FACE' | 'EDGE' | 'VERTEX' =
+                hit.target.type === 'FACE'
+                  ? 'FACE'
+                  : hit.target.type === 'EDGE'
+                  ? 'EDGE'
+                  : 'VERTEX';
+              const localIndex = hit.target.subIndex ?? (rawParts.length >= 3 ? parseInt(rawParts[2], 10) : 0);
+
+              const fingerprint = computeMeshSubShapeFingerprint(
+                hit.meshGroup,
+                subType,
+                localIndex,
+                hit.point,
+                hit.normal
+              );
+
+              let persistentId = `${featureId}:${subType === 'FACE' ? 'Face' : subType === 'EDGE' ? 'Edge' : 'Vertex'}:${localIndex}`;
+              if (subType === 'EDGE') {
+                const doc = useCadStore.getState().document;
+                let sketchFeat: SketchFeature | undefined;
+                if (doc) {
+                  for (const body of doc.bodies) {
+                    const found = body.features.find(
+                      (f): f is SketchFeature => f.id === featureId && f.type === 'SKETCH'
+                    );
+                    if (found) {
+                      sketchFeat = found;
+                      break;
+                    }
+                  }
+                }
+                if (sketchFeat) {
+                  const edgeEntityIds = hit.meshGroup?.edgeLines?.geometry?.userData?.edgeEntityIds as
+                    | string[]
+                    | undefined;
+                  const lineEntityId = resolveSketchLineEntityIdFromEdge(
+                    sketchFeat,
+                    edgeEntityIds,
+                    localIndex,
+                    fingerprint.centroid,
+                    fingerprint.normalOrDirection
+                  );
+                  if (lineEntityId) {
+                    persistentId = lineEntityId;
+                  }
+                }
+              }
+
+              const subShapeRef: TopoSubShapeRef = {
+                persistentId,
+                sourceFeatureId: featureId,
+                subType,
+                localIndex,
+                fingerprint,
+              };
+              useCadStore.getState().addSubShapeSelection(subShapeRef, multi);
+
+              // 若為單選平坦表面 (FACE) 且無多選、非特徵次級圖元拾取模式，彈出 FaceContextToolbar
+              if (subType === 'FACE' && !multi && !activeProp) {
+                const payload = useCadStore
+                  .getState()
+                  .meshPayloads.find((p) => p.featureId === featureId);
+                if (payload) {
+                  const plane = extractSketchPlaneFromMeshFace(payload, localIndex, featureId);
+                  if (plane) {
+                    const tbX = Math.min(Math.max(10, currentPos.x + 12), rect.width - 240);
+                    const tbY = Math.max(10, currentPos.y - 42);
+                    setContextToolbarState({
+                      visible: true,
+                      position: { x: tbX, y: tbY },
+                      planeDef: plane,
+                      featureId,
+                    });
+                  } else {
+                    setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
+                  }
+                } else {
+                  setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
+                }
+              } else {
+                setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
+              }
+            }
+          } else if (!e.ctrlKey && !e.shiftKey && !activeProp) {
+            // 點擊空白處取消選取
+            useCadStore.getState().clearSelection();
+            useCadStore.getState().setSelectedSubShapes([]);
+            datumPlaneRendererRef.current?.setSelectedPlaneIds([]);
+            datumGeometryRendererRef.current?.setSelectedIds([]);
+            setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
+          }
+        } else {
+          // 框選結束 (Box Selection Finished)
+          if (dragStartRef.current) {
+            const selectedFeatureIds = executeBoxSelection(
+              dragStartRef.current.x,
+              dragStartRef.current.y,
+              currentPos.x,
+              currentPos.y,
+              rect,
+              activeCam,
+              modelGroupsRef.current
+            );
+            if (selectedFeatureIds.length > 0) {
+              selectedFeatureIds.forEach((id) => select(id, true));
+            }
+          }
+        }
+      } finally {
+        // 重設框選狀態：放開滑鼠時無論任何分支或早退，100% 重設框選狀態，徹底杜絕後續滑鼠移動誤判為框選拖曳
+        isMouseDownRef.current = false;
+        dragStartRef.current = null;
+        hasMovedRef.current = false;
+        setBoxSelection({
+          isActive: false,
+          startX: 0,
+          startY: 0,
+          currentX: 0,
+          currentY: 0,
+        });
+      }
+}

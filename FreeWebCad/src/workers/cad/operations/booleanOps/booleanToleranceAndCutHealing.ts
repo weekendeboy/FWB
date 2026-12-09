@@ -1,0 +1,534 @@
+/**
+ * 布林結果同域合併、無效除料幾何醫療與公差膨脹淨化
+ * File: FreeWebCad/src/workers/cad/operations/booleanOps/booleanToleranceAndCutHealing.ts
+ */
+
+import {
+  OpenCascadeInstance,
+  TopoDS_Shape,
+} from '../../../../types/occ';
+import { OCCTScope } from '../../OCCTScope';
+import { captureActiveBuilderEvolution, TopoHistoryProvider } from '../../TNPEngine';
+import {
+  assembleSolidsFromClosedShells,
+  collectUniqueShellsFromShape,
+  combineSolidsIntoShape,
+} from '../shellAssembly';
+import {
+  type UnifySameDomainOptions,
+  type BooleanOpWithSimplify,
+  type UnifySameDomainCtor,
+  isShapeTopologicallyValid,
+  shouldFillBooleanHistory,
+  measureSignedVolume,
+  measureSolidVolume,
+  filterDegenerateSliverSolids,
+} from './booleanTypesAndConfig';
+
+export function trySimplifyBooleanOp(op: unknown): void {
+  if (!op || typeof op !== 'object') return;
+  const simplifyOp = op as BooleanOpWithSimplify;
+  if (typeof simplifyOp.SimplifyResult === 'function') {
+    try {
+      simplifyOp.SimplifyResult(true, true, 1e-4);
+    } catch {
+      // 若退化拓撲不支援 SimplifyResult，交由後續 UnifySameDomain 接手處理
+    }
+  }
+}
+
+/**
+ * 執行 OCCT 同域面與共線邊統一 (`ShapeUpgrade_UnifySameDomain_2`)。
+ * 預設開啟 `SetSafeInputMode(true)` 防止就地修改輸入 `TShape`，並支援 `keepShapes` 保護關鍵子形體。
+ */
+export function unifySameDomain(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  unifyEdgesOrOptions: boolean | UnifySameDomainOptions = true,
+  unifyFaces = true,
+  concatBSplines = false
+): TopoDS_Shape {
+  if (!shape || shape.IsNull()) {
+    return shape;
+  }
+
+  const opts: UnifySameDomainOptions =
+    typeof unifyEdgesOrOptions === 'object' && unifyEdgesOrOptions !== null
+      ? unifyEdgesOrOptions
+      : {
+          unifyEdges: unifyEdgesOrOptions,
+          unifyFaces,
+          concatBSplines,
+        };
+
+  const doUnifyEdges = opts.unifyEdges !== false;
+  const doUnifyFaces = opts.unifyFaces !== false;
+  const doConcatBSplines = opts.concatBSplines === true;
+  const safeInputMode = opts.safeInputMode !== false;
+
+  const ocRecord = oc as unknown as Record<string, unknown>;
+  const UnifierCtor = (ocRecord.ShapeUpgrade_UnifySameDomain_2 ??
+    ocRecord.ShapeUpgrade_UnifySameDomain_1) as UnifySameDomainCtor | undefined;
+
+  if (typeof UnifierCtor !== 'function') {
+    return shape;
+  }
+
+  try {
+    const unifier = scope.track(
+      new UnifierCtor(shape, doUnifyEdges, doUnifyFaces, doConcatBSplines)
+    );
+    if (typeof unifier.SetSafeInputMode === 'function') {
+      unifier.SetSafeInputMode(safeInputMode);
+    }
+    if (
+      opts.allowInternalEdges !== undefined &&
+      typeof unifier.AllowInternalEdges === 'function'
+    ) {
+      unifier.AllowInternalEdges(opts.allowInternalEdges);
+    }
+    if (opts.keepShapes && typeof unifier.KeepShape === 'function') {
+      for (const ks of opts.keepShapes) {
+        if (ks && !ks.IsNull()) {
+          unifier.KeepShape(ks);
+        }
+      }
+    }
+    if (typeof unifier.SetLinearTolerance === 'function') {
+      unifier.SetLinearTolerance(opts.linearTolerance ?? 1e-4);
+    }
+    if (typeof unifier.SetAngularTolerance === 'function') {
+      unifier.SetAngularTolerance(opts.angularTolerance ?? 1e-4);
+    }
+    if (typeof unifier.Build === 'function') {
+      unifier.Build();
+    }
+    if (typeof unifier.Shape === 'function') {
+      const unified = unifier.Shape();
+      if (unified && !unified.IsNull()) {
+        if (shouldFillBooleanHistory(undefined)) {
+          let histObj: TopoHistoryProvider | undefined;
+          let histHandle: { get?: () => TopoHistoryProvider; delete?: () => void } | undefined;
+          try {
+            histHandle = typeof unifier.History_1 === 'function' ? unifier.History_1() : undefined;
+            histObj = histHandle && typeof histHandle.get === 'function' ? histHandle.get() : undefined;
+            captureActiveBuilderEvolution(oc, shape, unified, histObj, scope);
+          } catch {
+            // UnifySameDomain 歷史擷取例外不得放棄已成功統一之幾何形體
+          } finally {
+            histHandle?.delete?.();
+          }
+        }
+        return unified;
+      }
+    }
+  } catch {
+    // 若遇非典型拓撲例外則保持既有合法形體，不中斷特徵重算
+  }
+
+  return shape;
+}
+
+export function countFaces(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): number {
+  if (!shape || shape.IsNull()) return 0;
+  let count = 0;
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      shape,
+      oc.TopAbs_ShapeEnum.TopAbs_FACE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (exp.More()) {
+    count++;
+    exp.Next();
+  }
+  return count;
+}
+
+export function runShapeFix(
+  oc: OpenCascadeInstance,
+  src: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  if (typeof oc.ShapeFix_Shape_2 !== 'function') {
+    return null;
+  }
+  try {
+    const sfs = scope.track(new oc.ShapeFix_Shape_2(src));
+    const prog =
+      typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
+        ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
+        : undefined;
+    sfs.Perform(prog);
+    const fixed = sfs.Shape();
+    if (fixed && !fixed.IsNull()) {
+      return fixed;
+    }
+  } catch {
+    // 忽略 ShapeFix 例外，交由後續縫合路徑處理
+  }
+  return null;
+}
+
+/**
+ * 當自由曲面或 OffsetSurface 布林差集因 SimplifyResult / UnifySameDomain 遺留錯向殼層面時，
+ * 自動回退 preSimplifyRaw、ShapeFix_Shape_2 或逐面複製縫合重建為合法正向實體。
+ */
+export function healInvalidBooleanCut(
+  oc: OpenCascadeInstance,
+  candidate: TopoDS_Shape,
+  preSimplifyRaw: TopoDS_Shape,
+  rawShape: TopoDS_Shape,
+  baseVol: number,
+  scope: OCCTScope
+): TopoDS_Shape {
+  const isValidVolume = (sh: TopoDS_Shape): boolean => {
+    const signedVol = measureSignedVolume(oc, sh, scope);
+    if (signedVol <= 0) return false;
+    if (baseVol > 1e-3 && signedVol > baseVol + 1e-2) return false;
+    return true;
+  };
+
+  const isHealthyCut = (sh: TopoDS_Shape): boolean => {
+    if (!sh || sh.IsNull()) return false;
+    if (!isValidVolume(sh)) return false;
+    try {
+      const chk = scope.track(new oc.BRepCheck_Analyzer(sh, true));
+      return chk.IsValid_1(sh);
+    } catch {
+      return false;
+    }
+  };
+
+  const trackIfUnused = (sh: TopoDS_Shape, winner: TopoDS_Shape): void => {
+    if (sh && !sh.IsNull() && sh !== winner) {
+      scope.track(sh);
+    }
+  };
+
+  if (isHealthyCut(candidate)) {
+    trackIfUnused(preSimplifyRaw, candidate);
+    trackIfUnused(rawShape, candidate);
+    return candidate;
+  }
+
+  // Fallback 1: 未簡化 / 未 Unify 之原始差集形體
+  for (const fallbackRaw of [rawShape, preSimplifyRaw]) {
+    if (fallbackRaw && !fallbackRaw.IsNull() && isHealthyCut(fallbackRaw)) {
+      const cleaned = filterDegenerateSliverSolids(oc, fallbackRaw, scope);
+      trackIfUnused(candidate, cleaned);
+      trackIfUnused(rawShape, cleaned);
+      trackIfUnused(preSimplifyRaw, cleaned);
+      trackIfUnused(fallbackRaw, cleaned);
+      return cleaned;
+    }
+  }
+
+  // Fallback 2: 依序對 candidate、rawShape 與 preSimplifyRaw 執行 ShapeFix_Shape_2
+  let bestVolumeFallback: TopoDS_Shape | null = null;
+  for (const src of [candidate, rawShape, preSimplifyRaw]) {
+    if (!src || src.IsNull()) continue;
+    const fixed = runShapeFix(oc, src, scope);
+    if (!fixed) continue;
+    if (isHealthyCut(fixed)) {
+      trackIfUnused(candidate, fixed);
+      trackIfUnused(rawShape, fixed);
+      trackIfUnused(preSimplifyRaw, fixed);
+      if (bestVolumeFallback) scope.track(bestVolumeFallback);
+      return fixed;
+    }
+    if (!bestVolumeFallback && isValidVolume(fixed)) {
+      bestVolumeFallback = fixed;
+    } else {
+      scope.track(fixed);
+    }
+  }
+
+  // Fallback 3: 逐面 Copy + Sewing(5e-3) + MakeSolid + OrientClosedSolid + ShapeFix_Shape_2
+  if (
+    typeof oc.BRepBuilderAPI_Sewing === 'function' &&
+    typeof oc.BRepBuilderAPI_MakeSolid_3 === 'function' &&
+    typeof oc.BRepBuilderAPI_Copy_2 === 'function'
+  ) {
+    for (const src of [preSimplifyRaw, rawShape, candidate]) {
+      if (!src || src.IsNull()) continue;
+      try {
+        const sewer = scope.track(new oc.BRepBuilderAPI_Sewing(5e-3, true, true, true, false));
+        const faceExp = scope.track(
+          new oc.TopExp_Explorer_2(
+            src,
+            oc.TopAbs_ShapeEnum.TopAbs_FACE,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        let faceCount = 0;
+        while (faceExp.More()) {
+          const curFace = scope.track(faceExp.Current());
+          const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(curFace, false, false));
+          const copied = scope.track(copier.Shape());
+          if (copied && !copied.IsNull()) {
+            sewer.Add(copied);
+            faceCount++;
+          }
+          faceExp.Next();
+        }
+        if (faceCount === 0) continue;
+        const prog =
+          typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
+            ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
+            : undefined;
+        sewer.Perform(prog);
+        if (sewer.NbFreeEdges() !== 0) continue;
+        const sewed = scope.track(sewer.SewedShape());
+        const shells = collectUniqueShellsFromShape(oc, sewed, scope);
+        if (shells.length === 0) continue;
+
+        const rebuiltSolids = assembleSolidsFromClosedShells(oc, shells, scope);
+        if (rebuiltSolids.length === 0) continue;
+        for (const rs of rebuiltSolids) {
+          scope.track(rs);
+        }
+        const combined = combineSolidsIntoShape(oc, rebuiltSolids, scope);
+        if (!combined || combined.IsNull()) continue;
+        if (combined !== rebuiltSolids[0]) {
+          scope.track(combined);
+        }
+        const rebuilt = runShapeFix(oc, combined, scope) ?? combined;
+        if (rebuilt === combined) {
+          scope.untrack(combined);
+        }
+        if (isHealthyCut(rebuilt)) {
+          trackIfUnused(candidate, rebuilt);
+          trackIfUnused(rawShape, rebuilt);
+          trackIfUnused(preSimplifyRaw, rebuilt);
+          if (bestVolumeFallback) scope.track(bestVolumeFallback);
+          return rebuilt;
+        }
+        if (!bestVolumeFallback && isValidVolume(rebuilt)) {
+          bestVolumeFallback = rebuilt;
+        } else {
+          scope.track(rebuilt);
+        }
+      } catch {
+        // 繼續下一個修復來源
+      }
+    }
+  }
+
+  if (bestVolumeFallback && !isValidVolume(candidate)) {
+    trackIfUnused(candidate, bestVolumeFallback);
+    trackIfUnused(rawShape, bestVolumeFallback);
+    trackIfUnused(preSimplifyRaw, bestVolumeFallback);
+    return bestVolumeFallback;
+  }
+  if (bestVolumeFallback) {
+    scope.track(bestVolumeFallback);
+  }
+  trackIfUnused(preSimplifyRaw, candidate);
+  trackIfUnused(rawShape, candidate);
+  return candidate;
+}
+
+
+export function measureMaxVertexEdgeTolerance(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape
+): number {
+  if (!shape || shape.IsNull() || !oc.BRep_Tool) return 0;
+  const localScope = new OCCTScope();
+  try {
+    let maxTol = 0;
+    if (typeof oc.BRep_Tool.Tolerance_3 === 'function') {
+      const ev = localScope.track(
+        new oc.TopExp_Explorer_2(
+          shape,
+          oc.TopAbs_ShapeEnum.TopAbs_VERTEX,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (ev.More()) {
+        try {
+          const v = localScope.track(oc.TopoDS.Vertex_1(localScope.track(ev.Current())));
+          const t = oc.BRep_Tool.Tolerance_3(v);
+          if (typeof t === 'number' && Number.isFinite(t) && t > maxTol) {
+            maxTol = t;
+          }
+        } catch {
+          // 忽略不完整頂點容差查詢
+        }
+        ev.Next();
+      }
+    }
+    if (typeof oc.BRep_Tool.Tolerance_2 === 'function') {
+      const ee = localScope.track(
+        new oc.TopExp_Explorer_2(
+          shape,
+          oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (ee.More()) {
+        try {
+          const e = localScope.track(oc.TopoDS.Edge_1(localScope.track(ee.Current())));
+          const t = oc.BRep_Tool.Tolerance_2(e);
+          if (typeof t === 'number' && Number.isFinite(t) && t > maxTol) {
+            maxTol = t;
+          }
+        } catch {
+          // 忽略不完整邊線容差查詢
+        }
+        ee.Next();
+      }
+    }
+    return maxTol;
+  } finally {
+    localScope.dispose();
+  }
+}
+
+export interface SanitizeToleranceOptions {
+  /** 強制觸發閾值（主要用於前置異常輸入搶救），未指定時採 max(0.05, maxInputTol * 10) */
+  forceTriggerThreshold?: number;
+  /** 允許 ShapeFix 回退容差高於 0.1 mm，只要低於原最大容差之 25%（用於已損毀舊檔輸入搶救） */
+  allowReductionRatioFallback?: boolean;
+}
+
+/**
+ * 清理 OCCT 布林運算（如近切面圓柱/環面交線）產生之異常頂點/邊線容差膨脹。
+ * 僅在輸出容差遠高於輸入容差且超過 0.05 mm 時複製並以 LimitTolerance 收斂，
+ * 全程經 BRepCheck_Analyzer、面數不變與 <= 0.01% 體積守衛驗證；任一守衛失敗安全回退原形體。
+ */
+export function sanitizeInflatedBooleanTolerances(
+  oc: OpenCascadeInstance,
+  resultShape: TopoDS_Shape,
+  inputShapes: TopoDS_Shape[],
+  scope: OCCTScope,
+  options?: SanitizeToleranceOptions
+): TopoDS_Shape {
+  void scope;
+  if (
+    !resultShape ||
+    resultShape.IsNull() ||
+    typeof oc.ShapeFix_ShapeTolerance !== 'function' ||
+    typeof oc.BRepBuilderAPI_Copy_2 !== 'function'
+  ) {
+    return resultShape;
+  }
+
+  const maxOutTol = measureMaxVertexEdgeTolerance(oc, resultShape);
+  const maxInputTol = inputShapes.reduce(
+    (maxVal, s) => (s && !s.IsNull() ? Math.max(maxVal, measureMaxVertexEdgeTolerance(oc, s)) : maxVal),
+    0
+  );
+  const triggerThreshold = options?.forceTriggerThreshold ?? Math.max(0.05, maxInputTol * 10);
+  if (maxOutTol <= triggerThreshold) {
+    return resultShape;
+  }
+
+  const innerScope = new OCCTScope();
+  try {
+    const origFaces = countFaces(oc, resultShape, innerScope);
+    const origVol = measureSolidVolume(oc, resultShape, innerScope);
+
+    const isAcceptableCandidate = (cand: TopoDS_Shape | null | undefined): cand is TopoDS_Shape => {
+      if (!cand || cand.IsNull()) return false;
+      if (!isShapeTopologicallyValid(oc, cand, innerScope)) return false;
+      if (countFaces(oc, cand, innerScope) !== origFaces) return false;
+      if (origVol > 1e-3) {
+        const candVol = measureSolidVolume(oc, cand, innerScope);
+        if (Math.abs(candVol - origVol) / origVol > 1e-4) return false;
+      }
+      return true;
+    };
+
+    const sft = innerScope.track(new oc.ShapeFix_ShapeTolerance());
+    const baseLimit = Math.max(1e-3, Math.min(0.05, Math.max(maxInputTol * 2, 1e-3)));
+    const candidates = Array.from(new Set([baseLimit, 1e-2, 5e-2])).filter(
+      (tol) => tol < maxOutTol * 0.25
+    );
+
+    for (const targetTol of candidates) {
+      const copyOp = innerScope.track(new oc.BRepBuilderAPI_Copy_2(resultShape, true, false));
+      const copied = copyOp.Shape();
+      if (!copied || copied.IsNull()) {
+        if (copied) innerScope.track(copied);
+        continue;
+      }
+      sft.LimitTolerance(copied, 0, targetTol, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+      if (isAcceptableCandidate(copied)) {
+        return copied;
+      }
+      innerScope.track(copied);
+    }
+
+    // 若單純 LimitTolerance 未通過 BRepCheck（代表邊線 PCurve 也曾受上游寬容差影響），
+    // 以深複製 + LimitTolerance(1e-3) + ShapeFix_Shape_2 重算交線容差並嚴格驗證
+    if (typeof oc.ShapeFix_Shape_2 === 'function') {
+      const copyOp = innerScope.track(new oc.BRepBuilderAPI_Copy_2(resultShape, true, false));
+      const copied = innerScope.track(copyOp.Shape());
+      if (copied && !copied.IsNull()) {
+        sft.LimitTolerance(copied, 0, 1e-3, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+        const sf = innerScope.track(new oc.ShapeFix_Shape_2(copied));
+        sf.SetPrecision?.(1e-3);
+        sf.SetMaxTolerance?.(1e-2);
+        const prog =
+          typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
+            ? innerScope.track(new oc.Handle_Message_ProgressIndicator_1())
+            : undefined;
+        sf.Perform(prog);
+        const fixed = sf.Shape();
+        if (fixed && !fixed.IsNull()) {
+          const fixedMaxTol = measureMaxVertexEdgeTolerance(oc, fixed);
+          const maxAllowedAfterFix = options?.allowReductionRatioFallback
+            ? Math.max(0.1, maxOutTol * 0.25)
+            : 0.1;
+          if (fixedMaxTol <= maxAllowedAfterFix && isAcceptableCandidate(fixed)) {
+            return fixed;
+          }
+          if (fixed !== copied) {
+            innerScope.track(fixed);
+          }
+        }
+      }
+    }
+
+    return resultShape;
+  } catch {
+    return resultShape;
+  } finally {
+    innerScope.dispose();
+  }
+}
+
+/**
+ * 若進入布林運算之上游/匯入形體已帶有 > 0.5 mm 病態大容差，先行於複本上安全收斂，
+ * 避免 OCCT BOPAlgo 將小型相交特徵靜默吞併或發生體積潰縮。
+ */
+export function normalizeInputIfBloated(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape {
+  if (!shape || shape.IsNull() || measureMaxVertexEdgeTolerance(oc, shape) <= 0.1) {
+    return shape;
+  }
+  const normalized = sanitizeInflatedBooleanTolerances(oc, shape, [], scope, {
+    forceTriggerThreshold: 0.1,
+    allowReductionRatioFallback: true,
+  });
+  if (normalized !== shape) {
+    scope.track(normalized);
+  }
+  return normalized;
+}
+
+/**
+ * 實體布林聯集 (Fuse)
+ * 對應 FreeCAD Part::Fuse / BRepAlgoAPI_Fuse_3，並自動消除共面與共線接縫
+ */

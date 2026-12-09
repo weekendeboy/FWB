@@ -1,0 +1,575 @@
+/**
+ * OpenCASCADE 3D 旋轉特徵建模核心 (Revolve Boss & Groove Engine)
+ * File: FreeWebCad/src/workers/cad/operations/makeRevol.ts
+ *
+ * 嚴格遵守 GEMINI.md 鐵律二與鐵律三：
+ * 1. 封裝 BRepPrimAPI_MakeRevol_1 (指定弧度角) 與 BRepPrimAPI_MakeRevol_2 (完整 360 度)。
+ * 2. 支援多類旋轉軸來源：
+ *    - 草圖內部線段 ID (優先自動選取草圖內 isConstruction === true 之中心線)
+ *    - 跨草圖線段參照 (${sketchId}:${lineId} 或 ${sketchId}:SketchEntity:${lineId}，支援首特徵無 baseShape P1-13)
+ *    - 標準基準軸 ('axis-x', 'axis-y', 'axis-z') 或草圖局部軸 ('u-axis', 'v-axis')
+ *    - 3D 實體直線邊或圓弧/圓邊參照 (${featureId}:Edge:${localIndex} 或 Edge:${localIndex})，圓弧/圓邊透過 Circle().Axis() 提取圓心法向軸 (N-04 / P2-11)
+ * 3. 實作頂點與曲線段 24 點等距採樣跨越旋轉軸自相交防呆檢查 (P0-09 / N-05)。
+ * 4. 嚴格使用 OCCTScope RAII Disposer 管理所有臨時 C++ 實例，確保記憶體零洩漏。
+ * 5. 嚴格模式，零 any。
+ */
+
+import { Vector3D } from '../../../types/math';
+import {
+  OpenCascadeInstance,
+  TopoDS_Shape,
+} from '../../../types/occ';
+import { FeatureNode, SketchFeature, DatumLineFeature, CoordinateSystemFeature } from '../../../types/features';
+import { SketchPlaneDefinition, project2Dto3D, normalizeVec, rotateVecByQuaternion } from '../../../utils/sketchPlaneMath';
+import {
+  EvaluatedDatumLinePose,
+  EvaluatedCoordSystemPose,
+} from '../../../types/worker-rpc';
+import { SketchEntity, SketchLineEntity } from '../../../types/sketch';
+import { OCCTScope } from '../OCCTScope';
+import {
+  buildSubShapeIndex,
+  getSubShape,
+  resolveSketchLineEntityIdFromEdge,
+} from './tesselate';
+
+export interface MakeRevolParams {
+  /** 2D 草圖輪廓形體 (單一 TopoDS_Face 或多重外框 TopoDS_Compound) */
+  profileShape: TopoDS_Shape;
+  /** 旋轉軸參照字串 (草圖線段 ID、跨草圖線段 ID、標準軸 'axis-x'|'axis-y'|'axis-z'、草圖局部軸 'u-axis'|'v-axis'、或 3D 實體邊參照) */
+  axisRef: string;
+  /** 旋轉角度 (角度 deg，0 < angle <= 360) */
+  angle: number;
+  /** 是否反轉旋轉方向 */
+  isReversed?: boolean;
+  /** 草圖平面幾何定義 (供 2D 轉 3D 與局部軸定位) */
+  sketchPlane?: SketchPlaneDefinition;
+  /** 草圖圖元字典 (供根據線段 ID 解析軸線) */
+  sketchEntities?: Record<string, SketchEntity>;
+  /** 基礎實體形體 (供解析 3D 邊線參照) */
+  baseShape?: TopoDS_Shape;
+  /** 當前 Body 所有特徵節點 (供首特徵無 baseShape 時跨草圖查找旋轉軸 P1-13) */
+  allFeatures?: FeatureNode[];
+  /** 已求值之草圖平面映射表 (供跨草圖查找旋轉軸 P1-13) */
+  evaluatedSketchPlanes?: Map<string, SketchPlaneDefinition>;
+  /** 已求值之獨立基準軸映射表 */
+  evaluatedDatumLines?: Map<string, EvaluatedDatumLinePose>;
+  /** 已求值之局部座標系映射表 */
+  evaluatedCoordSystems?: Map<string, EvaluatedCoordSystemPose>;
+}
+
+export interface RevolutionAxis {
+  origin: Vector3D;
+  direction: Vector3D;
+}
+
+function getEnumNumericValue(
+  enumObj: Record<string, unknown> | undefined,
+  key: string
+): number | undefined {
+  if (!enumObj) return undefined;
+  const entry = enumObj[key];
+  if (typeof entry === 'number') return entry;
+  if (typeof entry === 'object' && entry !== null && 'value' in entry) {
+    const val = (entry as { value: unknown }).value;
+    if (typeof val === 'number') return val;
+  }
+  return undefined;
+}
+
+function projectSketchLineToAxis(
+  line: SketchLineEntity,
+  sketchPlane: SketchPlaneDefinition | undefined
+): RevolutionAxis {
+  const p1: Vector3D = sketchPlane
+    ? project2Dto3D(line.start, sketchPlane)
+    : { x: line.start.x, y: line.start.y, z: 0 };
+  const p2: Vector3D = sketchPlane
+    ? project2Dto3D(line.end, sketchPlane)
+    : { x: line.end.x, y: line.end.y, z: 0 };
+
+  return {
+    origin: p1,
+    direction: {
+      x: p2.x - p1.x,
+      y: p2.y - p1.y,
+      z: p2.z - p1.z,
+    },
+  };
+}
+
+function findLineInAllSketches(
+  lineEntityId: string,
+  allFeatures: FeatureNode[] | undefined,
+  evaluatedSketchPlanes: Map<string, SketchPlaneDefinition> | undefined,
+  preferredSketchId?: string
+): RevolutionAxis | null {
+  if (!allFeatures || allFeatures.length === 0) return null;
+  const sketches = allFeatures.filter((f): f is SketchFeature => f.type === 'SKETCH');
+  const orderedSketches = preferredSketchId
+    ? [
+        ...sketches.filter((s) => s.id === preferredSketchId),
+        ...sketches.filter((s) => s.id !== preferredSketchId),
+      ]
+    : sketches;
+
+  for (const sk of orderedSketches) {
+    if (preferredSketchId && sk.id !== preferredSketchId) {
+      continue;
+    }
+    const ent = sk.entities?.[lineEntityId];
+    if (ent && ent.type === 'LINE') {
+      const plane = evaluatedSketchPlanes?.get(sk.id) ?? sk.plane;
+      return projectSketchLineToAxis(ent as SketchLineEntity, plane);
+    }
+  }
+  return null;
+}
+
+/**
+ * 解析旋轉軸參照並建構空間起點與方向向量
+ */
+export function resolveRevolutionAxis(
+  oc: OpenCascadeInstance,
+  axisRef: string,
+  sketchPlane: SketchPlaneDefinition | undefined,
+  sketchEntities: Record<string, SketchEntity> | undefined,
+  baseShape: TopoDS_Shape | undefined,
+  scope: OCCTScope,
+  allFeatures?: FeatureNode[],
+  evaluatedSketchPlanes?: Map<string, SketchPlaneDefinition>,
+  evaluatedDatumLines?: Map<string, EvaluatedDatumLinePose>,
+  evaluatedCoordSystems?: Map<string, EvaluatedCoordSystemPose>
+): RevolutionAxis {
+  const normRef = (axisRef || '').trim();
+
+  // 0. 獨立基準軸 (DatumLine) 或局部座標系軸向 (CS_ID:X / :Y / :Z)
+  if (normRef) {
+    const evalLine = evaluatedDatumLines?.get(normRef);
+    if (evalLine) {
+      return { origin: { ...evalLine.origin }, direction: { ...evalLine.direction } };
+    }
+    const datumLineFeat = allFeatures?.find(
+      (f): f is DatumLineFeature => f.type === 'DATUM_LINE' && f.id === normRef
+    );
+    if (datumLineFeat && !datumLineFeat.isSuppressed) {
+      return {
+        origin: { ...datumLineFeat.origin },
+        direction: { ...datumLineFeat.direction },
+      };
+    }
+
+    const csAxisMatch = normRef.match(/^(.+):(X|Y|Z)$/i);
+    if (csAxisMatch) {
+      const csId = csAxisMatch[1];
+      const axisKey = csAxisMatch[2].toUpperCase();
+      const evalCs = evaluatedCoordSystems?.get(csId);
+      if (evalCs) {
+        const dir =
+          axisKey === 'X' ? evalCs.xDir : axisKey === 'Y' ? evalCs.yDir : evalCs.zDir;
+        return { origin: { ...evalCs.placement.position }, direction: { ...dir } };
+      }
+      const csFeat = allFeatures?.find(
+        (f): f is CoordinateSystemFeature => f.type === 'COORDINATE_SYSTEM' && f.id === csId
+      );
+      if (csFeat && !csFeat.isSuppressed) {
+        const baseAxis =
+          axisKey === 'X'
+            ? { x: 1, y: 0, z: 0 }
+            : axisKey === 'Y'
+            ? { x: 0, y: 1, z: 0 }
+            : { x: 0, y: 0, z: 1 };
+        const dir =
+          axisKey === 'X' && csFeat.xDir
+            ? csFeat.xDir
+            : axisKey === 'Y' && csFeat.yDir
+            ? csFeat.yDir
+            : axisKey === 'Z' && csFeat.zDir
+            ? csFeat.zDir
+            : normalizeVec(rotateVecByQuaternion(baseAxis, csFeat.placement.rotation));
+        return { origin: { ...csFeat.placement.position }, direction: { ...dir } };
+      }
+    }
+  }
+
+  // 1a. 草圖內部線段 ID
+  if (sketchEntities && normRef in sketchEntities) {
+    const entity = sketchEntities[normRef];
+    if (entity.type === 'LINE') {
+      return projectSketchLineToAxis(entity as SketchLineEntity, sketchPlane);
+    }
+  }
+
+  // 1b. 跨草圖線段參照 (${sketchId}:SketchEntity:${lineId} 或 ${sketchId}:${lineId})
+  const sketchEntityMatch = normRef.match(/^([^:]+):SketchEntity:(.+)$/);
+  if (sketchEntityMatch) {
+    const [, refSketchId, lineId] = sketchEntityMatch;
+    if (sketchEntities && lineId in sketchEntities && sketchEntities[lineId].type === 'LINE') {
+      return projectSketchLineToAxis(sketchEntities[lineId] as SketchLineEntity, sketchPlane);
+    }
+    const crossSketchAxis = findLineInAllSketches(
+      lineId,
+      allFeatures,
+      evaluatedSketchPlanes,
+      refSketchId
+    );
+    if (crossSketchAxis) return crossSketchAxis;
+  }
+
+  const colonSketchMatch = normRef.match(/^([^:]+):([^:]+)$/);
+  if (
+    colonSketchMatch &&
+    !/^(Edge|Face)$/i.test(colonSketchMatch[1]) &&
+    !/^\d+$/.test(colonSketchMatch[2])
+  ) {
+    const [, refSketchId, lineId] = colonSketchMatch;
+    const crossSketchAxis = findLineInAllSketches(
+      lineId,
+      allFeatures,
+      evaluatedSketchPlanes,
+      refSketchId
+    );
+    if (crossSketchAxis) return crossSketchAxis;
+  }
+
+  // 2. 標準基準軸或草圖平面局部軸
+  if (normRef === 'axis-x') {
+    return { origin: { x: 0, y: 0, z: 0 }, direction: { x: 1, y: 0, z: 0 } };
+  }
+  if (normRef === 'axis-y') {
+    return { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 1, z: 0 } };
+  }
+  if (normRef === 'axis-z') {
+    return { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } };
+  }
+  if (normRef === 'u-axis') {
+    return {
+      origin: sketchPlane ? sketchPlane.origin : { x: 0, y: 0, z: 0 },
+      direction: sketchPlane ? sketchPlane.xDir : { x: 1, y: 0, z: 0 },
+    };
+  }
+  if (normRef === 'v-axis') {
+    return {
+      origin: sketchPlane ? sketchPlane.origin : { x: 0, y: 0, z: 0 },
+      direction: sketchPlane ? sketchPlane.yDir : { x: 0, y: 1, z: 0 },
+    };
+  }
+
+  // 3. 3D 實體邊線或跨草圖 Edge 索引參照 (${featureId}:Edge:${localIndex} 或 Edge:${localIndex})
+  const edgeMatch = normRef.match(/^(?:([^:]+):)?Edge:(\d+)$/i);
+  if (edgeMatch) {
+    const refFeatureId = edgeMatch[1];
+    const localIndex = parseInt(edgeMatch[2], 10);
+
+    // 若前綴為另一草圖特徵 ID，從該草圖線段反查 (P1-13)
+    if (refFeatureId && allFeatures) {
+      const targetSketch = allFeatures.find(
+        (f): f is SketchFeature => f.type === 'SKETCH' && f.id === refFeatureId
+      );
+      if (targetSketch) {
+        const lineId = resolveSketchLineEntityIdFromEdge(
+          targetSketch,
+          undefined,
+          localIndex
+        );
+        if (lineId && targetSketch.entities[lineId]?.type === 'LINE') {
+          const plane = evaluatedSketchPlanes?.get(targetSketch.id) ?? targetSketch.plane;
+          return projectSketchLineToAxis(targetSketch.entities[lineId] as SketchLineEntity, plane);
+        }
+      }
+    }
+
+    if (baseShape && !baseShape.IsNull()) {
+      const subIndex = buildSubShapeIndex(oc, baseShape, scope);
+      if (localIndex >= 0 && localIndex < subIndex.edgeCount) {
+        const edgeShape = getSubShape(oc, subIndex, 'EDGE', localIndex);
+        const topoEdge = scope.track(oc.TopoDS.Edge_1(edgeShape));
+        const curveAdaptor = scope.track(new oc.BRepAdaptor_Curve_2(topoEdge));
+        const curveEnum = oc.GeomAbs_CurveType as Record<string, unknown> | undefined;
+        const circleVal = getEnumNumericValue(curveEnum, 'GeomAbs_Circle');
+        const lineVal = getEnumNumericValue(curveEnum, 'GeomAbs_Line');
+        const curveTypeVal =
+          typeof curveAdaptor.GetType === 'function' ? curveAdaptor.GetType()?.value : undefined;
+
+        if (
+          circleVal !== undefined &&
+          curveTypeVal === circleVal &&
+          typeof curveAdaptor.Circle === 'function'
+        ) {
+          const circ = scope.track(curveAdaptor.Circle());
+          const ax = scope.track(circ.Axis());
+          const loc = scope.track(ax.Location());
+          const dir = scope.track(ax.Direction());
+          return {
+            origin: { x: loc.X(), y: loc.Y(), z: loc.Z() },
+            direction: { x: dir.X(), y: dir.Y(), z: dir.Z() },
+          };
+        }
+
+        if (
+          curveTypeVal !== undefined &&
+          lineVal !== undefined &&
+          curveTypeVal !== lineVal
+        ) {
+          throw new Error(
+            'makeRevol: Selected 3D edge must be a straight line or circular arc/circle to serve as a revolution axis.'
+          );
+        }
+
+        const u1 = curveAdaptor.FirstParameter();
+        const u2 = curveAdaptor.LastParameter();
+        const p1 = scope.track(curveAdaptor.Value(u1));
+        const p2 = scope.track(curveAdaptor.Value(u2));
+        return {
+          origin: { x: p1.X(), y: p1.Y(), z: p1.Z() },
+          direction: {
+            x: p2.X() - p1.X(),
+            y: p2.Y() - p1.Y(),
+            z: p2.Z() - p1.Z(),
+          },
+        };
+      }
+    }
+  }
+
+  // 3b. 若 normRef 為純線段 ID 且存在於其他草圖特徵 (P1-13)
+  if (normRef && allFeatures) {
+    const otherSketchAxis = findLineInAllSketches(
+      normRef,
+      allFeatures,
+      evaluatedSketchPlanes
+    );
+    if (otherSketchAxis) return otherSketchAxis;
+  }
+
+  // 4. 若未指定或未匹配，優先自動尋找草圖第一條建構中心線 (isConstruction === true)
+  if (sketchEntities) {
+    const firstConstructionLine = Object.values(sketchEntities).find(
+      (e): e is SketchLineEntity => e.type === 'LINE' && e.isConstruction
+    );
+    if (firstConstructionLine) {
+      return projectSketchLineToAxis(firstConstructionLine, sketchPlane);
+    }
+  }
+
+  // 5. 預設 Fallback：草圖 V 軸 (垂直軸) 或世界 Y 軸
+  if (sketchPlane) {
+    return {
+      origin: sketchPlane.origin,
+      direction: sketchPlane.yDir,
+    };
+  }
+
+  return {
+    origin: { x: 0, y: 0, z: 0 },
+    direction: { x: 0, y: 1, z: 0 },
+  };
+}
+
+/**
+ * 輪廓跨越旋轉軸自相交防呆檢查 (N-05)
+ * 遍歷輪廓所有 TopAbs_VERTEX 與 TopAbs_EDGE (每邊於參數域等距採樣 24 個區間，共 25 點)，
+ * 攔截端點在同側但弧肚跨軸、整圓跨軸等自相交幾何。
+ */
+export function checkProfileCrossesAxis(
+  oc: OpenCascadeInstance,
+  profileShape: TopoDS_Shape,
+  axisOrigin: Vector3D,
+  axisDir: Vector3D,
+  sketchPlane: SketchPlaneDefinition | undefined,
+  scope: OCCTScope
+): void {
+  if (!sketchPlane) return;
+
+  const normal = sketchPlane.normal;
+  // 檢查旋轉軸是否與草圖平面共面或近乎平行 (|axisDir · normal| <= 0.05)
+  const dotWithNormal =
+    axisDir.x * normal.x + axisDir.y * normal.y + axisDir.z * normal.z;
+
+  if (Math.abs(dotWithNormal) > 0.05) {
+    // 軸線不與草圖平面平行/共面 (例如斜穿或垂直穿透平面)，跳過平面符號距離檢驗
+    return;
+  }
+
+  // 計算草圖平面內垂直於旋轉軸之法向向量 inPlaneNormal = normal × axisDir
+  const nx = normal.y * axisDir.z - normal.z * axisDir.y;
+  const ny = normal.z * axisDir.x - normal.x * axisDir.z;
+  const nz = normal.x * axisDir.y - normal.y * axisDir.x;
+  const nLen = Math.hypot(nx, ny, nz);
+  if (nLen < 1e-6) return;
+
+  const unx = nx / nLen;
+  const uny = ny / nLen;
+  const unz = nz / nLen;
+
+  let minSignedDist = Infinity;
+  let maxSignedDist = -Infinity;
+
+  const recordPoint = (px: number, py: number, pz: number) => {
+    const dist =
+      (px - axisOrigin.x) * unx +
+      (py - axisOrigin.y) * uny +
+      (pz - axisOrigin.z) * unz;
+    if (dist < minSignedDist) minSignedDist = dist;
+    if (dist > maxSignedDist) maxSignedDist = dist;
+  };
+
+  // 1. 掃描所有拓撲頂點 (TopAbs_VERTEX)
+  const vertExp = scope.track(
+    new oc.TopExp_Explorer_2(
+      profileShape,
+      oc.TopAbs_ShapeEnum.TopAbs_VERTEX,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+
+  while (vertExp.More()) {
+    const vShape = vertExp.Current();
+    const topoV = oc.TopoDS.Vertex_1(vShape);
+    const pnt = oc.BRep_Tool.Pnt(topoV);
+    try {
+      recordPoint(pnt.X(), pnt.Y(), pnt.Z());
+    } finally {
+      pnt.delete();
+      topoV.delete();
+      vShape.delete();
+    }
+    vertExp.Next();
+  }
+
+  // 2. 掃描所有拓撲邊線並進行參數域等距採樣 (TopAbs_EDGE, 24 等分區間)
+  const edgeExp = scope.track(
+    new oc.TopExp_Explorer_2(
+      profileShape,
+      oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+
+  const EDGE_SAMPLE_STEPS = 24;
+  while (edgeExp.More()) {
+    const eShape = scope.track(edgeExp.Current());
+    const topoEdge = scope.track(oc.TopoDS.Edge_1(eShape));
+    const curve = scope.track(new oc.BRepAdaptor_Curve_2(topoEdge));
+    const u1 = curve.FirstParameter();
+    const u2 = curve.LastParameter();
+
+    if (Number.isFinite(u1) && Number.isFinite(u2) && u2 > u1) {
+      for (let i = 0; i <= EDGE_SAMPLE_STEPS; i++) {
+        const u = u1 + ((u2 - u1) * i) / EDGE_SAMPLE_STEPS;
+        const pnt = curve.Value(u);
+        try {
+          recordPoint(pnt.X(), pnt.Y(), pnt.Z());
+        } finally {
+          pnt.delete();
+        }
+      }
+    }
+
+    edgeExp.Next();
+  }
+
+  // 若兩側均有超過 10^-5 的點，代表輪廓跨越旋轉軸造成實體自相交
+  if (minSignedDist < -1e-5 && maxSignedDist > 1e-5) {
+    throw new Error(
+      'makeRevol: The sketch profile crosses the axis of revolution, which causes self-intersection. Please adjust the sketch to lie completely on one side of the axis.'
+    );
+  }
+}
+
+/**
+ * 建立 3D 旋轉實體 (Revolve 填料實體 或 Groove 切削工具實體)
+ */
+export function makeRevol(
+  oc: OpenCascadeInstance,
+  params: MakeRevolParams,
+  scope: OCCTScope
+): TopoDS_Shape {
+  const {
+    profileShape,
+    axisRef,
+    angle,
+    isReversed = false,
+    sketchPlane,
+    sketchEntities,
+    baseShape,
+    allFeatures,
+    evaluatedSketchPlanes,
+    evaluatedDatumLines,
+    evaluatedCoordSystems,
+  } = params;
+
+  if (!profileShape || profileShape.IsNull()) {
+    throw new Error('makeRevol: profileShape is null or empty');
+  }
+
+  if (angle <= 0 || angle > 360) {
+    throw new Error(`makeRevol: invalid angle (${angle}). Angle must be between 0 and 360 degrees.`);
+  }
+
+  // 1. 解析旋轉軸起點與方向向量
+  const axis = resolveRevolutionAxis(
+    oc,
+    axisRef,
+    sketchPlane,
+    sketchEntities,
+    baseShape,
+    scope,
+    allFeatures,
+    evaluatedSketchPlanes,
+    evaluatedDatumLines,
+    evaluatedCoordSystems
+  );
+
+  const len = Math.hypot(axis.direction.x, axis.direction.y, axis.direction.z);
+  if (len < 1e-12) {
+    throw new Error('makeRevol: revolution axis has zero length');
+  }
+
+  // 正規化方向向量，若 isReversed === true 則反轉
+  const dirSign = isReversed ? -1 : 1;
+  const dirX = (axis.direction.x / len) * dirSign;
+  const dirY = (axis.direction.y / len) * dirSign;
+  const dirZ = (axis.direction.z / len) * dirSign;
+
+  const normalizedAxisDir: Vector3D = { x: dirX, y: dirY, z: dirZ };
+
+  // 2. 輪廓跨越旋轉軸防呆檢查
+  checkProfileCrossesAxis(
+    oc,
+    profileShape,
+    axis.origin,
+    normalizedAxisDir,
+    sketchPlane,
+    scope
+  );
+
+  // 3. 建構 gp_Ax1
+  const pnt = scope.track(new oc.gp_Pnt_3(axis.origin.x, axis.origin.y, axis.origin.z));
+  const dir = scope.track(new oc.gp_Dir_4(dirX, dirY, dirZ));
+  const ax1 = scope.track(new oc.gp_Ax1_2(pnt, dir));
+
+  // 4. 呼叫 OCCT BRepPrimAPI_MakeRevol
+  let revolShape: TopoDS_Shape;
+
+  if (Math.abs(angle - 360) < 1e-6) {
+    // 完整 360 度旋轉
+    const mkRevol = scope.track(new oc.BRepPrimAPI_MakeRevol_2(profileShape, ax1, false));
+    mkRevol.Build();
+    if (!mkRevol.IsDone()) {
+      throw new Error('makeRevol: 360-degree BRepPrimAPI_MakeRevol_2 failed');
+    }
+    revolShape = mkRevol.Shape();
+  } else {
+    // 部分角度旋轉 (轉弧度)
+    const angleRad = (angle * Math.PI) / 180;
+    const mkRevol = scope.track(new oc.BRepPrimAPI_MakeRevol_1(profileShape, ax1, angleRad, false));
+    mkRevol.Build();
+    if (!mkRevol.IsDone()) {
+      throw new Error(`makeRevol: partial-angle (${angle} deg) BRepPrimAPI_MakeRevol_1 failed`);
+    }
+    revolShape = mkRevol.Shape();
+  }
+
+  return revolShape;
+}

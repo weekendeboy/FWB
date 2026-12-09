@@ -1,0 +1,49 @@
+import React from 'react';
+import ReactDOM from 'react-dom/client';
+import { App } from './App';
+import './index.css';
+import { useCadStore } from './store/useCadStore';
+import { useSketchStore } from './store/useSketchStore';
+import { useUIStore } from './store/useUIStore';
+import { useHistoryStore } from './store/useHistoryStore';
+import type { ViewportController } from './viewport/ViewportController';
+import type { DatumPlaneRenderer } from './viewport/DatumPlaneRenderer';
+import type { ModelMeshGroup } from './viewport/RenderPipeline';
+import type { SelectionRaycaster } from './viewport/SelectionRaycaster';
+import type * as THREE from 'three';
+
+declare global {
+  interface Window {
+    __test_bridge__?: {
+      useCadStore: typeof useCadStore;
+      useSketchStore: typeof useSketchStore;
+      useUIStore: typeof useUIStore;
+      useHistoryStore: typeof useHistoryStore;
+      viewportController?: ViewportController | null;
+      viewportScene?: THREE.Scene | null;
+      datumPlaneRenderer?: DatumPlaneRenderer | null;
+      modelGroups?: Map<string, ModelMeshGroup> | null;
+      selectionRaycaster?: SelectionRaycaster | null;
+    };
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.__test_bridge__ = {
+    useCadStore,
+    useSketchStore,
+    useUIStore,
+    useHistoryStore,
+  };
+}
+
+const rootElement = document.getElementById('root');
+if (!rootElement) {
+  throw new Error('Failed to find the root element');
+}
+
+ReactDOM.createRoot(rootElement).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);

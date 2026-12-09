@@ -1,0 +1,30 @@
+# C++ Reference Repositories (GEMINI.md Iron Rule 1.4 — DO NOT REMOVE)
+FreeCAD-main/
+refs/
+
+# Bundled Node runtime & dependencies
+node_modules/
+FreeWebCad/node-v24.21.0-win-x64/
+
+# Build & Vite caches
+dist/
+.vite/
+*.tsbuildinfo
+
+# Test & Playwright outputs
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+coverage/
+**/traces/
+
+# Local scratch, temp & editor/OS files
+scratch/
+scan_output.json
+test.ipynb
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db

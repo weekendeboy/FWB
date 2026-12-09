@@ -1,0 +1,745 @@
+/**
+ * 參數化特徵樹有向無環圖 (DAG) 重算執行引擎
+ * File: FreeWebCad/src/workers/cad/DAGEngine.ts
+ *
+ * 嚴格遵守 GEMINI.md 五大鐵律：
+ * 1. 隔離於背景 CAD Worker 執行緒運算，UI 主執行緒零重度運算。
+ * 2. 嚴格使用 OCCTScope RAII 管理所有臨時 C++ 實例，形體覆寫/清空時明確呼叫 .delete()。
+ * 3. 嚴格模式，零 any。
+ * 4. 增量重算快取 (Fingerprint) 與 Rollback 回溯棒切片，杜絕無效全樹重算。
+ * 5. TNP 拓撲修復閉環與單特徵例外容錯 (P13-BOUND-03)。
+ */
+
+import {
+  OpenCascadeInstance,
+  TopoDS_Shape,
+} from '../../types/occ';
+import { DocumentTree } from '../../types/document';
+import {
+  FeatureNode,
+  SolidCatalogEntry,
+  SketchFeature,
+  DatumPlaneFeature,
+  DatumLineFeature,
+  DatumPointFeature,
+  CoordinateSystemFeature,
+  isSolidFeature,
+} from '../../types/features';
+import {
+  SketchPlaneDefinition,
+} from '../../utils/sketchPlaneMath';
+import { getDefaultDatumPlanes } from '../../utils/datumPlanes';
+import {
+  DAGRecomputeMetadata,
+  DAGRepairedFeatureUpdate,
+  DAGFeatureStatus,
+  TransferableMeshPayload,
+  EvaluatedDatumLinePose,
+  EvaluatedDatumPointPose,
+  EvaluatedCoordSystemPose,
+} from '../../types/worker-rpc';
+import { getCoordSystemAxesFromPlacement } from './operations/makeDatum';
+import { ShapeRegistry } from './ShapeRegistry';
+import { OCCTScope } from './OCCTScope';
+import {
+  SolidIdentityRegistry,
+  exportSingleSolidSTEP,
+  exportSingleSolidSTL,
+  syncRegistryFromCompoundFallback,
+} from './solidScopeEngine';
+import {
+  ensureCompoundConstructors,
+  FeatureToolItem,
+} from './operations/makeTransform';
+import {
+  extractPlaneFromSolidFace,
+  extractEdgeAxisFromSolid,
+  extractAxisFromSubShapeRef,
+  resolveDirectionFromRef,
+  resolveCircularPatternAxis,
+  RevolutionAxis,
+} from './dagReferenceResolver';
+import {
+  buildDependencyGraph,
+  computeFingerprint,
+  DAGDependencyGraph,
+} from './dagFingerprint';
+import { executeFeature, FeatureExecutionResult } from './dagFeatureExecutor';
+import {
+  EvolutionHistorySession,
+  FeatureTopoEvolution,
+  EvolutionForwardTrace,
+  EvolutionBackwardOrigin,
+  recordBuilderEvolution,
+  runWithEvolutionHistorySession,
+  runWithFeatureEvolutionContext,
+  queryEvolutionForward,
+  queryEvolutionBackward,
+} from './TNPEngine';
+
+export {
+  extractPlaneFromSolidFace,
+  extractEdgeAxisFromSolid,
+  extractAxisFromSubShapeRef,
+  resolveDirectionFromRef,
+  resolveCircularPatternAxis,
+  buildDependencyGraph,
+  computeFingerprint,
+  type RevolutionAxis,
+  type DAGDependencyGraph,
+};
+
+export interface DAGExecutionStats {
+  totalFeatures: number;
+  evaluatedFeatures: number;
+  recomputedCount: number;
+  cacheHitCount: number;
+  skippedSuppressedCount: number;
+  meshCacheHitCount?: number;
+  cleanedHistoryShapesCount?: number;
+}
+
+import {
+  type TipMeshCacheEntry,
+  datumPlaneFeatureToSketchPlane,
+  replayCachedSolidBloodline,
+  tesselateBodyOutputs,
+  cleanInactiveHistoryTriangulations,
+  buildUpstreamRefFingerprint,
+} from './dagMeshAndHistoryHelpers';
+export { datumPlaneFeatureToSketchPlane };
+
+const SELF_MANAGED_SCOPE_FEATURES = new Set<string>([
+  'PAD',
+  'POCKET',
+  'HOLE',
+  'REVOLVE',
+  'GROOVE',
+  'SWEEP',
+  'LOFT',
+  'RIB',
+  'LINEAR_PATTERN',
+  'CIRCULAR_PATTERN',
+  'MIRRORED',
+]);
+
+export class DAGEngine {
+  public shapeRegistry: ShapeRegistry;
+  public featureToolRegistry = new Map<string, FeatureToolItem>();
+  public solidRegistry = new SolidIdentityRegistry();
+  private featureFingerprints = new Map<string, string>();
+  private openSketchIds = new Set<string>();
+  private bodyEffectiveSignatures = new Map<string, string>();
+  private recomputedThisRun = new Set<string>();
+  private recomputeTotals = new Map<string, number>();
+
+  private stats: DAGExecutionStats = {
+    totalFeatures: 0,
+    evaluatedFeatures: 0,
+    recomputedCount: 0,
+    cacheHitCount: 0,
+    skippedSuppressedCount: 0,
+    meshCacheHitCount: 0,
+    cleanedHistoryShapesCount: 0,
+  };
+
+  private lastMetadata: DAGRecomputeMetadata | null = null;
+  private lastDocument: DocumentTree | null = null;
+  private tipMeshCache = new Map<string, TipMeshCacheEntry>();
+  private lastEvolutionSteps: FeatureTopoEvolution[] = [];
+
+  constructor(shapeRegistry: ShapeRegistry) {
+    this.shapeRegistry = shapeRegistry;
+  }
+
+  public getExecutionStats(): DAGExecutionStats {
+    return { ...this.stats };
+  }
+
+  public getRecomputedCount(id: string): number {
+    return this.recomputeTotals.get(id) ?? 0;
+  }
+
+  public wasRecomputed(id: string): boolean {
+    return this.recomputedThisRun.has(id);
+  }
+
+  public resetStats(): void {
+    this.stats = {
+      totalFeatures: 0,
+      evaluatedFeatures: 0,
+      recomputedCount: 0,
+      cacheHitCount: 0,
+      skippedSuppressedCount: 0,
+      meshCacheHitCount: 0,
+      cleanedHistoryShapesCount: 0,
+    };
+    this.recomputedThisRun.clear();
+  }
+
+  public clearFingerprints(): void {
+    this.featureFingerprints.clear();
+    this.openSketchIds.clear();
+    this.solidRegistry.clearAll();
+    this.bodyEffectiveSignatures.clear();
+    this.tipMeshCache.clear();
+    this.lastEvolutionSteps = [];
+  }
+
+  public getLastEvolutionSteps(): readonly FeatureTopoEvolution[] {
+    return this.lastEvolutionSteps;
+  }
+
+  public queryEvolutionForward(
+    sourceFeatureId: string,
+    subType: 'FACE' | 'EDGE',
+    parentLocalIndex: number
+  ): EvolutionForwardTrace {
+    return queryEvolutionForward(this.lastEvolutionSteps, sourceFeatureId, subType, parentLocalIndex);
+  }
+
+  public queryEvolutionBackward(
+    targetFeatureId: string,
+    subType: 'FACE' | 'EDGE',
+    childLocalIndex: number
+  ): EvolutionBackwardOrigin {
+    return queryEvolutionBackward(this.lastEvolutionSteps, targetFeatureId, subType, childLocalIndex);
+  }
+
+  /** 取得指定 Body 當前所有獨立實體目錄（純資料，供查詢與驗收） */
+  public getSolidCatalog(bodyId: string): SolidCatalogEntry[] {
+    return this.solidRegistry.toCatalog(bodyId);
+  }
+
+  /** 匯出指定 Body 內單一 solidKey 為 STEP AP214 ArrayBuffer */
+  public exportSolidSTEP(
+    bodyId: string,
+    solidKey: string,
+    oc: OpenCascadeInstance
+  ): ArrayBuffer {
+    return exportSingleSolidSTEP(oc, this.solidRegistry, bodyId, solidKey);
+  }
+
+  /** 匯出指定 Body 內單一 solidKey 為 Binary STL ArrayBuffer */
+  public exportSolidSTL(
+    bodyId: string,
+    solidKey: string,
+    linearDeflection: number,
+    oc: OpenCascadeInstance
+  ): ArrayBuffer {
+    return exportSingleSolidSTL(oc, this.solidRegistry, bodyId, solidKey, linearDeflection);
+  }
+
+  private replayCachedSolidBloodline(
+    oc: OpenCascadeInstance,
+    bodyId: string,
+    feat: FeatureNode,
+    cachedShape: TopoDS_Shape,
+    hadPriorSolid: boolean
+  ): void {
+    replayCachedSolidBloodline(
+      oc, bodyId, feat, cachedShape, hadPriorSolid, this.solidRegistry, (id) => this.getFeatureTool(id)
+    );
+  }
+
+  public getLastRecomputeMetadata(): DAGRecomputeMetadata | null {
+    return this.lastMetadata;
+  }
+
+  public getLastDocument(): DocumentTree | null {
+    return this.lastDocument;
+  }
+
+  public buildDependencyGraph(features: FeatureNode[]): DAGDependencyGraph {
+    return buildDependencyGraph(features);
+  }
+
+  public setFeatureTool(featureId: string, op: 'FUSE' | 'CUT', shape: TopoDS_Shape): void {
+    const existing = this.featureToolRegistry.get(featureId);
+    if (existing && existing.shape !== shape) {
+      try {
+        if (typeof existing.shape.delete === 'function') {
+          const isDel =
+            typeof existing.shape.isDeleted === 'function'
+              ? existing.shape.isDeleted()
+              : Boolean(existing.shape.isDeleted);
+          if (!isDel) {
+            existing.shape.delete();
+            if (typeof existing.shape.isDeleted !== 'function') {
+              existing.shape.isDeleted = true;
+            }
+          }
+        }
+      } catch (err) {
+        console.warn(`DAGEngine: failed to delete old tool shape for ${featureId}:`, err);
+      }
+    }
+    this.featureToolRegistry.set(featureId, { op, shape });
+  }
+
+  public getFeatureTool(featureId: string): FeatureToolItem | undefined {
+    return this.featureToolRegistry.get(featureId);
+  }
+
+  public deleteFeatureTool(featureId: string): boolean {
+    const existing = this.featureToolRegistry.get(featureId);
+    if (existing) {
+      try {
+        if (typeof existing.shape.delete === 'function') {
+          const isDel =
+            typeof existing.shape.isDeleted === 'function'
+              ? existing.shape.isDeleted()
+              : Boolean(existing.shape.isDeleted);
+          if (!isDel) {
+            existing.shape.delete();
+            if (typeof existing.shape.isDeleted !== 'function') {
+              existing.shape.isDeleted = true;
+            }
+          }
+        }
+      } catch (err) {
+        console.warn(`DAGEngine: failed to delete tool shape for ${featureId}:`, err);
+      }
+      return this.featureToolRegistry.delete(featureId);
+    }
+    return false;
+  }
+
+  public clearFeatureTools(): void {
+    for (const [id, entry] of this.featureToolRegistry.entries()) {
+      try {
+        if (entry.shape && typeof entry.shape.delete === 'function') {
+          const isDel =
+            typeof entry.shape.isDeleted === 'function'
+              ? entry.shape.isDeleted()
+              : Boolean(entry.shape.isDeleted);
+          if (!isDel) {
+            entry.shape.delete();
+            if (typeof entry.shape.isDeleted !== 'function') {
+              entry.shape.isDeleted = true;
+            }
+          }
+        }
+      } catch (err) {
+        console.warn(`DAGEngine: failed to clear tool shape for ${id}:`, err);
+      }
+    }
+    this.featureToolRegistry.clear();
+  }
+
+  public computeFingerprint(feat: FeatureNode, upstreamFingerprint?: string): string {
+    return computeFingerprint(feat, upstreamFingerprint);
+  }
+
+  public recomputeDocument(doc: DocumentTree, oc: OpenCascadeInstance): TransferableMeshPayload[] {
+    ensureCompoundConstructors(oc);
+    this.resetStats();
+    this.lastDocument = doc;
+
+    if (!doc.bodies || doc.bodies.length === 0) {
+      return [];
+    }
+
+    // 1. 孤兒清理器 (Orphan Sweeper)
+    const validIds = new Set(doc.bodies.flatMap((b) => b.features.map((f) => f.id)));
+    for (const key of Array.from(this.shapeRegistry.keys())) {
+      if (!validIds.has(key)) {
+        this.shapeRegistry.delete(key);
+        this.featureFingerprints.delete(key);
+        this.openSketchIds.delete(key);
+      }
+    }
+    for (const key of Array.from(this.openSketchIds)) {
+      if (!validIds.has(key)) {
+        this.featureFingerprints.delete(key);
+        this.openSketchIds.delete(key);
+      }
+    }
+    for (const key of Array.from(this.featureToolRegistry.keys())) {
+      if (!validIds.has(key)) {
+        this.deleteFeatureTool(key);
+      }
+    }
+    const validBodyIds = new Set(doc.bodies.map((b) => b.id));
+    for (const bId of this.solidRegistry.getBodyIds()) {
+      if (!validBodyIds.has(bId)) {
+        this.solidRegistry.clearBody(bId);
+        this.bodyEffectiveSignatures.delete(bId);
+        this.tipMeshCache.delete(bId);
+      }
+    }
+    for (const bId of Array.from(this.tipMeshCache.keys())) {
+      if (!validBodyIds.has(bId)) {
+        this.tipMeshCache.delete(bId);
+      }
+    }
+
+    const payloads: TransferableMeshPayload[] = [];
+    const repairedFeatures: DAGRepairedFeatureUpdate[] = [];
+    const featureErrors: Record<string, string> = {};
+    const featureStatuses: Record<string, DAGFeatureStatus> = {};
+    const bodyTips: Record<string, string | null> = {};
+    const solidCatalog: Record<string, SolidCatalogEntry[]> = {};
+    const allEvaluatedDatumLines: Record<string, EvaluatedDatumLinePose> = {};
+    const allEvaluatedDatumPoints: Record<string, EvaluatedDatumPointPose> = {};
+    const allEvaluatedCoordSystems: Record<string, EvaluatedCoordSystemPose> = {};
+
+    let totalFeatCount = 0;
+    let evalFeatCount = 0;
+    const activeBodyId = doc.activeBodyId ?? doc.bodies[0]?.id;
+    let activeBodyTipId: string | null = null;
+    const evolutionSession = new EvolutionHistorySession();
+
+    runWithEvolutionHistorySession(evolutionSession, () => {
+    for (const body of doc.bodies) {
+      evolutionSession.clear();
+      // 2. 特徵切片 (Rollback Bar Slicing)
+      const allFeatures = body.features;
+      totalFeatCount += allFeatures.length;
+
+      const isBodyActive = body.id === activeBodyId;
+      const rIdx = isBodyActive ? (doc.rollbackIndex ?? -1) : -1;
+      const effectiveFeatures = rIdx >= 0 ? allFeatures.slice(0, rIdx + 1) : allFeatures;
+      evalFeatCount += effectiveFeatures.length;
+
+      const evaluatedSketchPlanes = new Map<string, SketchPlaneDefinition>();
+      const evaluatedDatumPlanes = new Map<string, SketchPlaneDefinition>();
+      const evaluatedDatumLines = new Map<string, EvaluatedDatumLinePose>();
+      const evaluatedDatumPoints = new Map<string, EvaluatedDatumPointPose>();
+      const evaluatedCoordSystems = new Map<string, EvaluatedCoordSystemPose>();
+      for (const defaultPlane of getDefaultDatumPlanes()) {
+        evaluatedDatumPlanes.set(
+          defaultPlane.id,
+          datumPlaneFeatureToSketchPlane(defaultPlane)
+        );
+      }
+
+      let currentSolid: TopoDS_Shape | undefined = undefined;
+      let lastSolidId: string | null = null;
+      let upstreamSolidFingerprint = '';
+      let upstreamChanged = false;
+
+      const bodyEffectiveSig = effectiveFeatures
+        .map((f) => `${f.id}:${f.isSuppressed ? 1 : 0}`)
+        .join('|');
+      const prevBodySig = this.bodyEffectiveSignatures.get(body.id);
+      const isSameOrAppend =
+        prevBodySig !== undefined &&
+        (prevBodySig === bodyEffectiveSig ||
+          (prevBodySig.length > 0 && bodyEffectiveSig.startsWith(`${prevBodySig}|`)));
+      const prevFeatureCount =
+        isSameOrAppend && prevBodySig && prevBodySig.length > 0
+          ? prevBodySig.split('|').length
+          : 0;
+      let bloodlineRebuilt = false;
+      if (!isSameOrAppend) {
+        this.solidRegistry.clearBody(body.id);
+        bloodlineRebuilt = true;
+      }
+      let bodyHasFailedFeature = false;
+
+      const { upstreamMap } = this.buildDependencyGraph(effectiveFeatures);
+
+      // 3. 特徵序列重算走訪
+      for (let i = 0; i < effectiveFeatures.length; i++) {
+        const feat = effectiveFeatures[i];
+
+        if (feat.isSuppressed) {
+          this.stats.skippedSuppressedCount++;
+          featureStatuses[feat.id] = 'SUPPRESSED';
+          continue;
+        }
+
+        // 計算幾何指紋
+        const upstreamDeps = upstreamMap.get(feat.id) ?? [];
+        const upstreamRefFp = buildUpstreamRefFingerprint({
+          feat,
+          upstreamDeps,
+          upstreamSolidFingerprint,
+          featureFingerprints: this.featureFingerprints,
+          evaluatedSketchPlanes,
+          evaluatedDatumPlanes,
+          evaluatedDatumLines,
+          evaluatedDatumPoints,
+          evaluatedCoordSystems,
+        });
+
+        const currentFp = this.computeFingerprint(feat, upstreamRefFp);
+        const cachedFp = this.featureFingerprints.get(feat.id);
+        const hasDirtyUpstream = upstreamDeps.some((uId) => this.recomputedThisRun.has(uId));
+
+        const isNonShapeDatum =
+          feat.type === 'DATUM_PLANE' ||
+          feat.type === 'DATUM_LINE' ||
+          feat.type === 'DATUM_POINT' ||
+          feat.type === 'COORDINATE_SYSTEM';
+
+        const isCached =
+          !hasDirtyUpstream &&
+          !upstreamChanged &&
+          cachedFp === currentFp &&
+          (isNonShapeDatum ||
+            this.shapeRegistry.has(feat.id) ||
+            (feat.type === 'SKETCH' && this.openSketchIds.has(feat.id)));
+
+        if (isCached) {
+          this.stats.cacheHitCount++;
+          featureStatuses[feat.id] = 'SUCCESS';
+
+        if (feat.type === 'SKETCH') {
+            const sk = feat as SketchFeature;
+            evaluatedSketchPlanes.set(sk.id, sk.plane);
+          } else if (feat.type === 'DATUM_PLANE') {
+            const dp = feat as DatumPlaneFeature;
+            evaluatedDatumPlanes.set(dp.id, datumPlaneFeatureToSketchPlane(dp));
+          } else if (feat.type === 'DATUM_LINE') {
+            const dl = feat as DatumLineFeature;
+            evaluatedDatumLines.set(dl.id, {
+              origin: { ...dl.origin },
+              direction: { ...dl.direction },
+            });
+          } else if (feat.type === 'DATUM_POINT') {
+            const dpt = feat as DatumPointFeature;
+            evaluatedDatumPoints.set(dpt.id, {
+              position: { ...dpt.position },
+            });
+          } else if (feat.type === 'COORDINATE_SYSTEM') {
+            const cs = feat as CoordinateSystemFeature;
+            evaluatedCoordSystems.set(
+              cs.id,
+              getCoordSystemAxesFromPlacement(cs.placement)
+            );
+          } else if (isSolidFeature(feat)) {
+            const cachedShape = this.shapeRegistry.get(feat.id);
+            if (cachedShape && !cachedShape.IsNull()) {
+              const hadPriorSolid = lastSolidId !== null;
+              if (bloodlineRebuilt || (isSameOrAppend && i >= prevFeatureCount)) {
+                this.replayCachedSolidBloodline(oc, body.id, feat, cachedShape, hadPriorSolid);
+              }
+              currentSolid = cachedShape;
+              lastSolidId = feat.id;
+              upstreamSolidFingerprint = currentFp;
+            }
+          }
+          continue;
+        }
+
+        // 若本 Body 先前有特徵命中快取但從此處開始失效重算：
+        // - 若為純尾端追加且前綴皆命中快取，solidRegistry 已完整對應 i-1 狀態，無須清空重放
+        // - 否則從第一個有效實體特徵重建 solidRegistry 血統
+        if (!bloodlineRebuilt) {
+          bloodlineRebuilt = true;
+          if (!(isSameOrAppend && i >= prevFeatureCount)) {
+            this.solidRegistry.clearBody(body.id);
+            let hadPrior = false;
+            for (let j = 0; j < i; j++) {
+              const prevFeat = effectiveFeatures[j];
+              if (
+                prevFeat.isSuppressed ||
+                featureStatuses[prevFeat.id] === 'FAILED' ||
+                !isSolidFeature(prevFeat)
+              ) {
+                continue;
+              }
+              const cachedPrev = this.shapeRegistry.get(prevFeat.id);
+              if (cachedPrev && !cachedPrev.IsNull()) {
+                this.replayCachedSolidBloodline(oc, body.id, prevFeat, cachedPrev, hadPrior);
+                hadPrior = true;
+              }
+            }
+          }
+        }
+
+        // 快取失效或上游變更，必須重算
+        upstreamChanged = true;
+        this.stats.recomputedCount++;
+        this.recomputedThisRun.add(feat.id);
+        this.recomputeTotals.set(feat.id, (this.recomputeTotals.get(feat.id) ?? 0) + 1);
+
+        const scope = new OCCTScope();
+        const prevSolid: TopoDS_Shape | undefined = currentSolid;
+        const prevSolidId: string | null = lastSolidId;
+        try {
+          const evoRun: {
+            result: FeatureExecutionResult;
+            recorded: boolean;
+            inputTipShape?: TopoDS_Shape;
+          } =
+            runWithFeatureEvolutionContext<FeatureExecutionResult>(
+              evolutionSession,
+              feat.id,
+              prevSolidId,
+              prevSolid,
+              () =>
+                executeFeature({
+                  oc,
+                  feat,
+                  allFeatures,
+                  currentSolid,
+                  evaluatedSketchPlanes,
+                  evaluatedDatumPlanes,
+                  evaluatedDatumLines,
+                  evaluatedDatumPoints,
+                  evaluatedCoordSystems,
+                  shapeRegistry: this.shapeRegistry,
+                  getFeatureTool: (id) => this.getFeatureTool(id),
+                  setFeatureTool: (id, op, shape) => this.setFeatureTool(id, op, shape),
+                  scope,
+                  bodyId: body.id,
+                  solidRegistry: this.solidRegistry,
+                })
+            );
+          const execRes: FeatureExecutionResult = evoRun.result;
+          const recorded: boolean = evoRun.recorded;
+
+          if (
+            !recorded &&
+            prevSolid &&
+            prevSolidId &&
+            execRes.newSolid &&
+            execRes.lastSolidId === feat.id
+          ) {
+            recordBuilderEvolution(
+              oc,
+              evolutionSession,
+              feat.id,
+              prevSolidId,
+              evoRun.inputTipShape ?? prevSolid,
+              execRes.newSolid,
+              undefined,
+              scope
+            );
+          }
+
+          if (execRes.repairedFeature) {
+            repairedFeatures.push(execRes.repairedFeature);
+          }
+          if (execRes.newSolid) {
+            currentSolid = execRes.newSolid;
+            if (isSolidFeature(feat) && !SELF_MANAGED_SCOPE_FEATURES.has(feat.type)) {
+              syncRegistryFromCompoundFallback(
+                oc,
+                body.id,
+                feat.id,
+                feat.name,
+                execRes.newSolid,
+                this.solidRegistry,
+                scope
+              );
+            }
+          }
+          if (execRes.lastSolidId) {
+            lastSolidId = execRes.lastSolidId;
+          }
+
+          featureStatuses[feat.id] = 'SUCCESS';
+          const finalFp = execRes.repairedFeature
+            ? this.computeFingerprint(feat, upstreamRefFp)
+            : currentFp;
+          this.featureFingerprints.set(feat.id, finalFp);
+
+        if (feat.type === 'SKETCH') {
+            if (this.shapeRegistry.has(feat.id)) {
+              this.openSketchIds.delete(feat.id);
+            } else {
+              this.openSketchIds.add(feat.id);
+            }
+          }
+          if (isSolidFeature(feat)) {
+            upstreamSolidFingerprint = finalFp;
+          }
+        } catch (featErr) {
+          // 單特徵容錯防護 (P13-BOUND-03)：失敗特徵不得污染上游健康實體，同時清除過期快取
+          if (feat.id !== lastSolidId) {
+            this.shapeRegistry.delete(feat.id);
+          }
+          this.featureFingerprints.delete(feat.id);
+          const errMsg = featErr instanceof Error ? featErr.message : String(featErr);
+          console.warn(`DAGEngine: feature ${feat.id} (${feat.name}) computation failed:`, errMsg);
+          featureErrors[feat.id] = errMsg;
+          featureStatuses[feat.id] = 'FAILED';
+          bodyHasFailedFeature = true;
+        } finally {
+          scope.dispose();
+        }
+      }
+
+      if (bodyHasFailedFeature) {
+        this.bodyEffectiveSignatures.delete(body.id);
+      } else {
+        this.bodyEffectiveSignatures.set(body.id, bodyEffectiveSig);
+      }
+      if (!lastSolidId) {
+        this.solidRegistry.clearBody(body.id);
+      }
+
+      // 4. 更新 Tip 指針
+      try {
+        body.tipFeatureId = lastSolidId;
+      } catch {
+        // Safe against frozen object
+      }
+      bodyTips[body.id] = lastSolidId;
+      if (isBodyActive) {
+        activeBodyTipId = lastSolidId;
+      }
+
+      tesselateBodyOutputs({
+        oc,
+        bodyId: body.id,
+        lastSolidId,
+        bodyHasFailedFeature,
+        effectiveFeatures,
+        featureStatuses,
+        shapeRegistry: this.shapeRegistry,
+        solidRegistry: this.solidRegistry,
+        featureFingerprints: this.featureFingerprints,
+        tipMeshCache: this.tipMeshCache,
+        payloads,
+        onMeshCacheHit: () => {
+          this.stats.meshCacheHitCount = (this.stats.meshCacheHitCount ?? 0) + 1;
+        },
+      });
+      for (const [k, v] of evaluatedDatumLines.entries()) {
+        allEvaluatedDatumLines[k] = v;
+      }
+      for (const [k, v] of evaluatedDatumPoints.entries()) {
+        allEvaluatedDatumPoints[k] = v;
+      }
+      for (const [k, v] of evaluatedCoordSystems.entries()) {
+        allEvaluatedCoordSystems[k] = v;
+      }
+      solidCatalog[body.id] = this.getSolidCatalog(body.id);
+    }
+
+    const cleanedCount = cleanInactiveHistoryTriangulations(
+      oc,
+      doc,
+      bodyTips,
+      this.shapeRegistry,
+      this.solidRegistry
+    );
+    this.stats.cleanedHistoryShapesCount = (this.stats.cleanedHistoryShapesCount ?? 0) + cleanedCount;
+
+    this.lastEvolutionSteps = evolutionSession.cloneSteps();
+    });
+
+    this.stats.totalFeatures = totalFeatCount;
+    this.stats.evaluatedFeatures = evalFeatCount;
+
+    this.lastMetadata = {
+      bodyId: activeBodyId,
+      tipFeatureId: activeBodyTipId,
+      repairedFeatures,
+      featureErrors,
+      featureStatuses,
+      bodyTips,
+      solidCatalog,
+      evaluatedDatumLines: allEvaluatedDatumLines,
+      evaluatedDatumPoints: allEvaluatedDatumPoints,
+      evaluatedCoordSystems: allEvaluatedCoordSystems,
+    };
+
+    return payloads;
+  }
+}

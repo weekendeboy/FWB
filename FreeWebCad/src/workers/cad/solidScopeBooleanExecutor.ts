@@ -1,0 +1,559 @@
+/**
+ * 多實體局部作用域布林運算與單體 STEP / STL 匯出執行器
+ * File: FreeWebCad/src/workers/cad/solidScopeBooleanExecutor.ts
+ */
+
+import type { FeatureScopeConfig } from '../../types/features';
+import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
+import { OCCTScope } from './OCCTScope';
+import {
+  cutShapes,
+  extractSolidsFromShape,
+  fuseShapes,
+  type BooleanOpOptions,
+} from './operations/booleanOps';
+import { combineShapesIntoCompound } from './operations/makeTransform';
+import {
+  SolidIdentityRegistry,
+  SolidIdentityRecord,
+  areBoundingBoxesIntersecting,
+  compareCentroids,
+  computeSolidGeometryMetrics,
+  deepCopyShapeUntracked,
+  deepCopySolid,
+  getNumericEnum,
+  registerStandaloneSolids,
+} from './solidIdentityRegistry';
+import { resolveFeatureScope } from './solidScopeResolver';
+
+/** 局部作用域布林運算參數 */
+export interface ScopedBooleanParams {
+  oc: OpenCascadeInstance;
+  bodyId: string;
+  featureId: string;
+  featureName: string;
+  operation: 'FUSE' | 'CUT';
+  toolShape: TopoDS_Shape;
+  scopeConfig?: FeatureScopeConfig;
+  registry: SolidIdentityRegistry;
+  scope: OCCTScope;
+  booleanOptions?: BooleanOpOptions;
+  /** 可選自訂切除函式（例如放樣除料共面極薄保護 cutLoftWithCoplanarFallback） */
+  cutShapeFn?: (
+    oc: OpenCascadeInstance,
+    baseShape: TopoDS_Shape,
+    toolShape: TopoDS_Shape,
+    scope: OCCTScope
+  ) => TopoDS_Shape;
+}
+
+/** 局部作用域布林運算輸出 */
+export interface ScopedBooleanResult {
+  /** 重組後之最終累積形體（未納入 caller scope，供呼叫端寫入 ShapeRegistry） */
+  resultShape: TopoDS_Shape;
+  /** 本次參與更新或新衍生之 solidKey 清單 */
+  updatedSolidKeys: string[];
+  /** 若發生多進一出融合，記錄被吸收鍵 -> 主鍵對照 */
+  absorbedMap: Record<string, string>;
+  /** 若 targetSolidKeys 因上游吸收發生轉址，回傳更新後陣列 */
+  redirectedTargetKeys?: string[];
+}
+
+function buildFinalResultShape(
+  oc: OpenCascadeInstance,
+  pieces: TopoDS_Shape[],
+  registrySolidsSet: Set<TopoDS_Shape>,
+  scope: OCCTScope
+): TopoDS_Shape {
+  if (pieces.length === 0) {
+    throw new Error('executeScopedBoolean: 重組結果無任何有效 3D 實體');
+  }
+  if (pieces.length === 1) {
+    const single = pieces[0];
+    if (registrySolidsSet.has(single)) {
+      return deepCopyShapeUntracked(oc, single, scope);
+    }
+    scope.untrack(single);
+    return single;
+  }
+  // combineShapesIntoCompound 會回傳 untracked TopoDS_Compound，且不會將未動 Registry solid 放入 scope
+  return combineShapesIntoCompound(oc, pieces, scope);
+}
+
+/**
+ * Extract-Operate-Recombine 核心管線：
+ * - 僅對 targeted 實體執行 fuseShapes / 逐體 AABB 預檢後之 cutShapes（確保 UnifySameDomain 不波及 untouched）
+ * - 自動維護血統演進：1->1 保留原鍵、1->N 依質心排序衍生 `${oldKey}#0..N-1`、N->1 保留主鍵並寫入 absorption
+ * - 將新產出實體與 untouched 實體重組為 TopoDS_Compound（若總數為 1 則回傳單一 Solid）
+ */
+export function executeScopedBoolean(params: ScopedBooleanParams): ScopedBooleanResult {
+  const {
+    oc,
+    bodyId,
+    featureId,
+    featureName,
+    operation,
+    toolShape,
+    scopeConfig,
+    registry,
+    scope,
+    booleanOptions,
+    cutShapeFn,
+  } = params;
+
+  const { targeted, untouched, redirectedTargetKeys } = resolveFeatureScope(
+    oc,
+    bodyId,
+    operation,
+    toolShape,
+    scopeConfig,
+    registry,
+    scope
+  );
+
+  const absorbedMap: Record<string, string> = {};
+  const updatedSolidKeys: string[] = [];
+  const untouchedPieces: TopoDS_Shape[] = untouched.map((u) => u.solid);
+  const registrySolidsSet = new Set<TopoDS_Shape>(untouched.map((u) => u.solid));
+
+  if (operation === 'FUSE') {
+    if (targeted.length === 0) {
+      const addedKeys = registerStandaloneSolids(
+        oc,
+        bodyId,
+        featureId,
+        featureName,
+        toolShape,
+        registry,
+        scope
+      );
+      updatedSolidKeys.push(...addedKeys);
+      const newToolPieces = extractSolidsFromShape(oc, toolShape, scope);
+      const allPieces = [...untouchedPieces, ...newToolPieces];
+      const resultShape = buildFinalResultShape(oc, allPieces, registrySolidsSet, scope);
+      return {
+        resultShape,
+        updatedSolidKeys,
+        absorbedMap,
+        ...(redirectedTargetKeys ? { redirectedTargetKeys } : {}),
+      };
+    }
+
+    const targetBase =
+      targeted.length === 1
+        ? targeted[0].solid
+        : scope.track(
+            combineShapesIntoCompound(
+              oc,
+              targeted.map((t) => t.solid),
+              scope
+            )
+          );
+
+    const fused = fuseShapes(oc, targetBase, toolShape, scope, booleanOptions);
+    const fusedSolids = extractSolidsFromShape(oc, fused, scope);
+    if (fusedSolids.length === 0) {
+      scope.track(fused);
+      throw new Error(`局部融合 (${featureId}) 未產生有效的 3D 實體`);
+    }
+
+    // 選定主鍵：取 targeted 中體積最大者（同體積取字典序較小鍵）
+    const sortedTargets = [...targeted].sort((a, b) => {
+      if (Math.abs(b.volume - a.volume) > 1e-6) return b.volume - a.volume;
+      return a.solidKey < b.solidKey ? -1 : a.solidKey > b.solidKey ? 1 : 0;
+    });
+    const hostRec = sortedTargets[0];
+
+    if (fusedSolids.length === 1) {
+      const s = fusedSolids[0];
+      const metrics = computeSolidGeometryMetrics(oc, s, scope);
+      const copy = deepCopySolid(oc, s, scope);
+      registry.setSolid(bodyId, {
+        solidKey: hostRec.solidKey,
+        sourceFeatureId: featureId,
+        name: hostRec.name,
+        solid: copy,
+        volume: metrics.volume,
+        centroid: metrics.centroid,
+        boundingBox: metrics.boundingBox,
+      });
+      updatedSolidKeys.push(hostRec.solidKey);
+
+      for (const oldRec of targeted) {
+        if (oldRec.solidKey !== hostRec.solidKey) {
+          registry.deleteSolid(bodyId, oldRec.solidKey);
+          registry.recordAbsorption(bodyId, oldRec.solidKey, hostRec.solidKey);
+          absorbedMap[oldRec.solidKey] = hostRec.solidKey;
+        }
+      }
+    } else {
+      // 多實體輸出：按質心穩定排序並配對主鍵或衍生 #idx
+      const measured = fusedSolids.map((s) => ({
+        shape: s,
+        metrics: computeSolidGeometryMetrics(oc, s, scope),
+      }));
+      measured.sort((a, b) => compareCentroids(a.metrics.centroid, b.metrics.centroid));
+
+      for (const oldRec of targeted) {
+        registry.deleteSolid(bodyId, oldRec.solidKey);
+      }
+
+      for (let idx = 0; idx < measured.length; idx++) {
+        const newKey = `${hostRec.solidKey}#${idx}`;
+        const newName = `${hostRec.name}#${idx}`;
+        const copy = deepCopySolid(oc, measured[idx].shape, scope);
+        registry.setSolid(bodyId, {
+          solidKey: newKey,
+          sourceFeatureId: featureId,
+          name: newName,
+          solid: copy,
+          volume: measured[idx].metrics.volume,
+          centroid: measured[idx].metrics.centroid,
+          boundingBox: measured[idx].metrics.boundingBox,
+        });
+        updatedSolidKeys.push(newKey);
+      }
+
+      for (const oldRec of targeted) {
+        if (oldRec.solidKey !== hostRec.solidKey) {
+          registry.recordAbsorption(bodyId, oldRec.solidKey, `${hostRec.solidKey}#0`);
+          absorbedMap[oldRec.solidKey] = `${hostRec.solidKey}#0`;
+        }
+      }
+    }
+
+    let resultShape: TopoDS_Shape;
+    if (untouchedPieces.length === 0) {
+      resultShape = fused;
+    } else {
+      scope.track(fused);
+      resultShape = buildFinalResultShape(
+        oc,
+        [...fusedSolids, ...untouchedPieces],
+        registrySolidsSet,
+        scope
+      );
+    }
+
+    return {
+      resultShape,
+      updatedSolidKeys,
+      absorbedMap,
+      ...(redirectedTargetKeys ? { redirectedTargetKeys } : {}),
+    };
+  }
+
+  // CUT 模式：僅對 targeted 中通過 AABB 重疊預檢之實體逐一執行 cutShapes
+  const toolMetrics = computeSolidGeometryMetrics(oc, toolShape, scope);
+  const operatedPieces: TopoDS_Shape[] = [];
+
+  for (const rec of targeted) {
+    if (!areBoundingBoxesIntersecting(rec.boundingBox, toolMetrics.boundingBox, 1e-4)) {
+      operatedPieces.push(rec.solid);
+      registrySolidsSet.add(rec.solid);
+      continue;
+    }
+
+    const cutRes = cutShapeFn
+      ? cutShapeFn(oc, rec.solid, toolShape, scope)
+      : cutShapes(oc, rec.solid, toolShape, scope, booleanOptions);
+    scope.track(cutRes);
+    const cutSolids = extractSolidsFromShape(oc, cutRes, scope);
+
+    if (cutSolids.length === 0) {
+      registry.deleteSolid(bodyId, rec.solidKey);
+      continue;
+    }
+
+    if (cutSolids.length === 1) {
+      const s = cutSolids[0];
+      const metrics = computeSolidGeometryMetrics(oc, s, scope);
+      const copy = deepCopySolid(oc, s, scope);
+      registry.setSolid(bodyId, {
+        solidKey: rec.solidKey,
+        sourceFeatureId: featureId,
+        name: rec.name,
+        solid: copy,
+        volume: metrics.volume,
+        centroid: metrics.centroid,
+        boundingBox: metrics.boundingBox,
+      });
+      updatedSolidKeys.push(rec.solidKey);
+      operatedPieces.push(s);
+    } else {
+      // 1->N 切斷分裂：按質心 (x, y, z) 穩定排序並衍生 `${oldKey}#0..N-1`
+      const measured = cutSolids.map((s) => ({
+        shape: s,
+        metrics: computeSolidGeometryMetrics(oc, s, scope),
+      }));
+      measured.sort((a, b) => compareCentroids(a.metrics.centroid, b.metrics.centroid));
+
+      registry.deleteSolid(bodyId, rec.solidKey);
+      for (let idx = 0; idx < measured.length; idx++) {
+        const newKey = `${rec.solidKey}#${idx}`;
+        const newName = `${rec.name}#${idx}`;
+        const copy = deepCopySolid(oc, measured[idx].shape, scope);
+        registry.setSolid(bodyId, {
+          solidKey: newKey,
+          sourceFeatureId: featureId,
+          name: newName,
+          solid: copy,
+          volume: measured[idx].metrics.volume,
+          centroid: measured[idx].metrics.centroid,
+          boundingBox: measured[idx].metrics.boundingBox,
+        });
+        updatedSolidKeys.push(newKey);
+        operatedPieces.push(measured[idx].shape);
+      }
+    }
+  }
+
+  const allResultPieces = [...operatedPieces, ...untouchedPieces];
+  if (allResultPieces.length === 0) {
+    throw new Error(`局部除料 (${featureId}) 將所有目標實體完全切除，無法產生有效實體`);
+  }
+
+  const resultShape = buildFinalResultShape(oc, allResultPieces, registrySolidsSet, scope);
+  return {
+    resultShape,
+    updatedSolidKeys,
+    absorbedMap,
+    ...(redirectedTargetKeys ? { redirectedTargetKeys } : {}),
+  };
+}
+
+function getSolidRecordOrThrow(
+  registry: SolidIdentityRegistry,
+  bodyId: string,
+  solidKey: string
+): SolidIdentityRecord {
+  const direct = registry.getSolid(bodyId, solidKey);
+  if (direct) {
+    return direct;
+  }
+  const resolvedKey = registry.resolveAbsorbedKey(bodyId, solidKey);
+  const resolved = registry.getSolid(bodyId, resolvedKey);
+  if (resolved) {
+    return resolved;
+  }
+  throw new Error(`找不到指定的獨立實體 "${solidKey}"（所屬 Body: "${bodyId}"）`);
+}
+
+let stepTempCounter = 0;
+
+/**
+ * 單體 STEP AP214 匯出：
+ * 1. 自 Registry 取出目標 Solid 並 deepCopySolid 隔離；
+ * 2. STEPControl_Writer_1 + STEPControl_AsIs + 檢查 IFSelect_RetDone；
+ * 3. 寫入唯一定名 MEMFS 路徑，讀出獨立 ArrayBuffer，finally 保證 unlink 與 scope.dispose()。
+ */
+export function exportSingleSolidSTEP(
+  oc: OpenCascadeInstance,
+  registry: SolidIdentityRegistry,
+  bodyId: string,
+  solidKey: string
+): ArrayBuffer {
+  const record = getSolidRecordOrThrow(registry, bodyId, solidKey);
+  const scope = new OCCTScope();
+  stepTempCounter = (stepTempCounter + 1) % 1000000;
+  const tempPath = `s_${stepTempCounter}.step`;
+
+  try {
+    const isolatedSolid = scope.track(deepCopySolid(oc, record.solid, scope));
+    const writer = scope.track(new oc.STEPControl_Writer_1());
+    const modelType = oc.STEPControl_StepModelType?.STEPControl_AsIs ?? 0;
+    const doneEnum = getNumericEnum(oc.IFSelect_ReturnStatus?.IFSelect_RetDone) ?? 1;
+
+    const transferStatus = (
+      writer.Transfer as (shape: TopoDS_Shape, mode: unknown, compgraph: boolean) => unknown
+    )(isolatedSolid, modelType, true);
+    const transferVal = getNumericEnum(transferStatus);
+    if (transferVal !== undefined && transferVal !== doneEnum) {
+      throw new Error(`單體 STEP Transfer 失敗，狀態碼: ${transferVal}`);
+    }
+
+    const writeStatus = writer.Write(tempPath);
+    const writeVal = getNumericEnum(writeStatus);
+    if (writeVal !== undefined && writeVal !== doneEnum) {
+      throw new Error(`單體 STEP Write 失敗，狀態碼: ${writeVal}`);
+    }
+
+    const bytes = oc.FS.readFile(tempPath);
+    const copyBytes = new Uint8Array(bytes.byteLength);
+    copyBytes.set(bytes);
+    return copyBytes.buffer;
+  } finally {
+    try {
+      oc.FS.unlink(tempPath);
+    } catch {
+      // 確保 MEMFS 暫存檔移除
+    }
+    scope.dispose();
+  }
+}
+
+/**
+ * 單體 Binary STL 匯出（不依賴 StlAPI_Writer）：
+ * 1. 自 Registry 取出目標 Solid 並 deepCopySolid 隔離；
+ * 2. BRepMesh_IncrementalMesh_2(copy, linearDeflection, false, 0.5, false)（inParallel 必為 false）；
+ * 3. 遍歷 TopAbs_FACE + BRep_Tool.Triangulation，遇 TopAbs_REVERSED 必將 (n1, n2, n3) 翻轉為 (n1, n3, n2)；
+ * 4. 以翻轉後頂點外積計算外法向，直接序列化 84 + N * 50 bytes Little-Endian Binary STL ArrayBuffer。
+ */
+export function exportSingleSolidSTL(
+  oc: OpenCascadeInstance,
+  registry: SolidIdentityRegistry,
+  bodyId: string,
+  solidKey: string,
+  linearDeflection = 0.1
+): ArrayBuffer {
+  const record = getSolidRecordOrThrow(registry, bodyId, solidKey);
+  const scope = new OCCTScope();
+
+  try {
+    const isolatedSolid = scope.track(deepCopySolid(oc, record.solid, scope));
+    const incMesh = scope.track(
+      new oc.BRepMesh_IncrementalMesh_2(isolatedSolid, linearDeflection, false, 0.5, false)
+    );
+    void incMesh;
+
+    const reversedEnumVal =
+      getNumericEnum(oc.TopAbs_Orientation?.TopAbs_REVERSED) ?? 1;
+
+    // 每筆三角形收集 12 個 float32 數值: [nx, ny, nz, v1x..v1z, v2x..v2z, v3x..v3z]
+    const facets: number[] = [];
+
+    const faceExp = scope.track(
+      new oc.TopExp_Explorer_2(
+        isolatedSolid,
+        oc.TopAbs_ShapeEnum.TopAbs_FACE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+
+    while (faceExp.More()) {
+      const faceScope = new OCCTScope();
+      try {
+        const curShape = faceScope.track(faceExp.Current());
+        const face = faceScope.track(oc.TopoDS.Face_1(curShape));
+        const loc = faceScope.track(new oc.TopLoc_Location_1());
+        const triHandle = faceScope.track(oc.BRep_Tool.Triangulation(face, loc));
+
+        if (!triHandle.IsNull()) {
+          const tri = triHandle.get();
+          const nbNodes = tri.NbNodes();
+          const nbTriangles = tri.NbTriangles();
+          const trsf = faceScope.track(loc.Transformation());
+
+          // 依 1-based 節點索引提取並轉換所有頂點座標
+          const nodeCoords = new Float64Array((nbNodes + 1) * 3);
+          for (let i = 1; i <= nbNodes; i++) {
+            const node = tri.Node(i);
+            const pnt = node.Transformed(trsf);
+            nodeCoords[i * 3] = pnt.X();
+            nodeCoords[i * 3 + 1] = pnt.Y();
+            nodeCoords[i * 3 + 2] = pnt.Z();
+            pnt.delete();
+            node.delete();
+          }
+
+          const rawOrientation =
+            typeof face.Orientation_1 === 'function'
+              ? face.Orientation_1()
+              : face.Orientation();
+          const currentOriVal = getNumericEnum(rawOrientation);
+          const isReversed = currentOriVal === reversedEnumVal;
+
+          for (let t = 1; t <= nbTriangles; t++) {
+            const triangle = tri.Triangle(t);
+            const n1 = triangle.Value(1);
+            let n2 = triangle.Value(2);
+            let n3 = triangle.Value(3);
+            triangle.delete?.();
+
+            if (isReversed) {
+              const tmp = n2;
+              n2 = n3;
+              n3 = tmp;
+            }
+
+            const v1x = nodeCoords[n1 * 3];
+            const v1y = nodeCoords[n1 * 3 + 1];
+            const v1z = nodeCoords[n1 * 3 + 2];
+
+            const v2x = nodeCoords[n2 * 3];
+            const v2y = nodeCoords[n2 * 3 + 1];
+            const v2z = nodeCoords[n2 * 3 + 2];
+
+            const v3x = nodeCoords[n3 * 3];
+            const v3y = nodeCoords[n3 * 3 + 1];
+            const v3z = nodeCoords[n3 * 3 + 2];
+
+            const ax = v2x - v1x;
+            const ay = v2y - v1y;
+            const az = v2z - v1z;
+            const bx = v3x - v1x;
+            const by = v3y - v1y;
+            const bz = v3z - v1z;
+
+            const cx = ay * bz - az * by;
+            const cy = az * bx - ax * bz;
+            const cz = ax * by - ay * bx;
+            const len = Math.hypot(cx, cy, cz);
+
+            let nx = 0;
+            let ny = 0;
+            let nz = 1;
+            if (len > 1e-12) {
+              nx = cx / len;
+              ny = cy / len;
+              nz = cz / len;
+            }
+
+            facets.push(nx, ny, nz, v1x, v1y, v1z, v2x, v2y, v2z, v3x, v3y, v3z);
+          }
+        }
+      } finally {
+        faceScope.dispose();
+      }
+      faceExp.Next();
+    }
+
+    const triCount = Math.floor(facets.length / 12);
+    const buffer = new ArrayBuffer(84 + triCount * 50);
+    const view = new DataView(buffer);
+    const uint8 = new Uint8Array(buffer);
+
+    const header = `FreeWebCad Single Solid STL: ${solidKey}`;
+    for (let i = 0; i < 80; i++) {
+      uint8[i] = i < header.length ? header.charCodeAt(i) : 0;
+    }
+    view.setUint32(80, triCount, true);
+
+    let offset = 84;
+    for (let i = 0; i < triCount; i++) {
+      const base = i * 12;
+      view.setFloat32(offset, facets[base], true);
+      view.setFloat32(offset + 4, facets[base + 1], true);
+      view.setFloat32(offset + 8, facets[base + 2], true);
+
+      view.setFloat32(offset + 12, facets[base + 3], true);
+      view.setFloat32(offset + 16, facets[base + 4], true);
+      view.setFloat32(offset + 20, facets[base + 5], true);
+
+      view.setFloat32(offset + 24, facets[base + 6], true);
+      view.setFloat32(offset + 28, facets[base + 7], true);
+      view.setFloat32(offset + 32, facets[base + 8], true);
+
+      view.setFloat32(offset + 36, facets[base + 9], true);
+      view.setFloat32(offset + 40, facets[base + 10], true);
+      view.setFloat32(offset + 44, facets[base + 11], true);
+
+      view.setUint16(offset + 48, 0, true);
+      offset += 50;
+    }
+
+    return buffer;
+  } finally {
+    scope.dispose();
+  }
+}

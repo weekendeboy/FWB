@@ -1,0 +1,105 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { initOCCT, installOCCTExceptionBridge } from '../../cad/OCCTLoader';
+import { OpenCascadeInstance } from '../../../types/occ';
+
+const require = createRequire(import.meta.url);
+
+let realOCCTPromise: Promise<OpenCascadeInstance> | null = null;
+let stitchedBinaryBuffer: ArrayBuffer | null = null;
+
+async function getStitchedWasmBinary(): Promise<ArrayBuffer> {
+  if (stitchedBinaryBuffer) {
+    return stitchedBinaryBuffer;
+  }
+
+  const occDir = path.resolve(process.cwd(), 'public/occ');
+  const manifestPath = path.join(occDir, 'manifest.json');
+  const manifestText = await fs.readFile(manifestPath, 'utf-8');
+  const manifest = JSON.parse(manifestText) as { totalSize: number; parts: string[] };
+
+  const stitchedBuffer = new Uint8Array(manifest.totalSize);
+  let offset = 0;
+
+  for (const partName of manifest.parts) {
+    const partFilePath = path.join(occDir, partName);
+    const partBuf = await fs.readFile(partFilePath);
+    stitchedBuffer.set(new Uint8Array(partBuf.buffer, partBuf.byteOffset, partBuf.byteLength), offset);
+    offset += partBuf.byteLength;
+  }
+
+  if (offset !== manifest.totalSize) {
+    throw new Error(`Stitched WASM binary size mismatch: expected ${manifest.totalSize}, got ${offset}`);
+  }
+
+  stitchedBinaryBuffer = stitchedBuffer.buffer;
+  return stitchedBinaryBuffer;
+}
+
+async function ensureTestGlueLoaded(): Promise<void> {
+  const globalObj = globalThis as unknown as {
+    self?: typeof globalThis;
+    initOpenCascade?: unknown;
+  };
+  if (typeof globalObj.self === 'undefined') {
+    globalObj.self = globalThis;
+  }
+
+  if (typeof globalObj.initOpenCascade === 'function') {
+    return;
+  }
+
+  const occDir = path.resolve(process.cwd(), 'public/occ');
+  const glueFilePath = path.join(occDir, 'opencascade.wasm.js');
+  const glueScript = await fs.readFile(glueFilePath, 'utf-8');
+  const runner = new Function('self', '__dirname', '__filename', 'require', glueScript);
+  runner.call(globalThis, globalThis, occDir, glueFilePath, require);
+
+  if (typeof globalObj.initOpenCascade !== 'function') {
+    throw new Error('Failed to define initOpenCascade from glue script in test helper');
+  }
+}
+
+/**
+ * 載入真實的 OpenCASCADE WASM 模組並在測試環境中快取為單例
+ */
+export async function loadRealOCCT(): Promise<OpenCascadeInstance> {
+  if (realOCCTPromise) {
+    return realOCCTPromise;
+  }
+
+  realOCCTPromise = (async () => {
+    await ensureTestGlueLoaded();
+    const binary = await getStitchedWasmBinary();
+    const oc = await initOCCT(binary, {
+      glueLoader: async () => {},
+    });
+    return oc;
+  })();
+
+  return realOCCTPromise;
+}
+
+/**
+ * 每次回傳全新 OCCT 實例，不經單例快取，確保 WASM 線性堆積為初始狀態
+ */
+export async function loadFreshOCCT(): Promise<OpenCascadeInstance> {
+  await ensureTestGlueLoaded();
+  const binary = await getStitchedWasmBinary();
+  const globalObj = globalThis as unknown as {
+    initOpenCascade: (options: { wasmBinary: ArrayBuffer }) => { ready?: Promise<OpenCascadeInstance> } | Promise<OpenCascadeInstance>;
+  };
+
+  const ocResult = globalObj.initOpenCascade({
+    wasmBinary: binary.slice(0),
+  });
+
+  const oc =
+    ocResult && 'ready' in ocResult && ocResult.ready instanceof Promise
+      ? await ocResult.ready
+      : await (ocResult as Promise<OpenCascadeInstance>);
+
+  installOCCTExceptionBridge(oc);
+  return oc;
+}

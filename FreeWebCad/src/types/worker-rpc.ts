@@ -1,0 +1,288 @@
+import type { BoundingBox3D, Placement, Vector3D } from './math';
+import type { DocumentTree } from './document';
+import type {
+  FeatureNode,
+  LoftEndConstraint,
+  LoftGuideCurveRef,
+  SetbackVertexSpec,
+  SolidCatalogEntry,
+  SurfaceBoundaryEdgeSpec,
+  SurfaceFillBoundaryEdge,
+  SurfaceSweepGuideRef,
+  VariableFilletEdgeSpec,
+} from './features';
+import type { TopoSubShapeRef } from './tnp';
+import type {
+  SketchEntity,
+  SketchConstraint,
+  SketchSolveResult,
+  SketchPlaneDefinition,
+  ContourRegion,
+  ContourResolveDiagnostics,
+} from './sketch';
+import type { AssemblyComponentInstance, AssemblyMate, InterferenceResult } from './assembly';
+
+export interface EvaluatedDatumLinePose {
+  origin: Vector3D;
+  direction: Vector3D;
+}
+
+export interface EvaluatedDatumPointPose {
+  position: Vector3D;
+}
+
+export interface EvaluatedCoordSystemPose {
+  placement: Placement;
+  xDir: Vector3D;
+  yDir: Vector3D;
+  zDir: Vector3D;
+}
+
+/**
+ * DAG 重算時由 TNPEngine 重定位/修復之特徵狀態更新負載
+ */
+export interface DAGRepairedFeatureUpdate {
+  featureId: string;
+  supportFaceRef?: TopoSubShapeRef;
+  plane?: SketchPlaneDefinition;
+  referenceFace?: TopoSubShapeRef;
+  placement?: Placement;
+  origin?: Vector3D;
+  direction?: Vector3D;
+  position?: Vector3D;
+  xDir?: Vector3D;
+  yDir?: Vector3D;
+  zDir?: Vector3D;
+  targetEdges?: TopoSubShapeRef[];
+  variableSpecs?: VariableFilletEdgeSpec[];
+  openingFaces?: TopoSubShapeRef[];
+  mirrorPlaneRef?: string | TopoSubShapeRef;
+  basePlaneOrFaceRef?: TopoSubShapeRef;
+  targetFaces?: TopoSubShapeRef[];
+  targetSurfaceRef?: TopoSubShapeRef;
+  boundaries?: SurfaceFillBoundaryEdge[];
+  boundaryRefs?: Array<TopoSubShapeRef | { sketchId: string; entityId: string }>;
+  guideEdges?: TopoSubShapeRef[];
+  sourceEdgeRefs?: TopoSubShapeRef[];
+  directionRef?: string | TopoSubShapeRef;
+  profileEdgeRefs?: TopoSubShapeRef[];
+  pathEdgeRefs?: TopoSubShapeRef[];
+  guideCurveRefs?: SurfaceSweepGuideRef[];
+  guideCurves?: LoftGuideCurveRef[];
+  startConstraint?: LoftEndConstraint;
+  endConstraint?: LoftEndConstraint;
+  direction1Curves?: SurfaceBoundaryEdgeSpec[];
+  direction2Curves?: SurfaceBoundaryEdgeSpec[];
+  setbackVertices?: SetbackVertexSpec[];
+  targetSolidKeys?: string[];
+}
+
+export type DAGFeatureStatus = 'SUCCESS' | 'FAILED' | 'SUPPRESSED' | 'ROLLED_BACK';
+
+/**
+ * DAG 增量重算完成後之元資料 (含最新實體 Tip ID、TNP 修復特徵清單與特徵級失敗狀態)
+ */
+export interface DAGRecomputeMetadata {
+  bodyId: string;
+  tipFeatureId: string | null;
+  repairedFeatures: DAGRepairedFeatureUpdate[];
+  featureErrors?: Record<string, string>;
+  featureStatuses?: Record<string, DAGFeatureStatus>;
+  bodyTips?: Record<string, string | null>;
+  solidCatalog?: Record<string, SolidCatalogEntry[]>;
+  evaluatedDatumLines?: Record<string, EvaluatedDatumLinePose>;
+  evaluatedDatumPoints?: Record<string, EvaluatedDatumPointPose>;
+  evaluatedCoordSystems?: Record<string, EvaluatedCoordSystemPose>;
+}
+
+export type StepImportHealthStatus = 'HEALTHY_SOLID' | 'HEALED_SOLID' | 'OPEN_SURFACE_FALLBACK';
+
+export interface StepImportHealthReport {
+  status: StepImportHealthStatus;
+  repaired: boolean;
+  solidCount: number;
+  shellCount: number;
+  faceCount: number;
+  freeEdgeCount: number;
+  isValid: boolean;
+  diagnosticMessage: string;
+}
+
+export interface MeshSolidSubRange {
+  solidKey: string;
+  solidIndex: number;
+  faceIndices: number[];
+  triangleStart: number;
+  triangleCount: number;
+}
+
+/** 兩段式網格離散畫質檔位（對齊報告：互動預覽 0.5 rad、靜止高畫質 0.35 rad） */
+export type TessellationQualityPreset = 'PREVIEW' | 'QUALITY';
+
+/**
+ * 連續圖元區間映射（對應 occt-import-js brep_faces 設計）
+ * 嚴格按 first 遞增且互不重疊，支援 O(log F) 二分反查與 O(1) 高亮切片
+ */
+export interface SubShapePrimitiveRange {
+  /** 對應之 0-based 拓撲子圖元編號（FaceIndex 或 EdgeIndex） */
+  id: number;
+  /** 起始圖元索引（Face 為起始三角形索引；Edge 為起始線段索引） */
+  first: number;
+  /** 連續包含的圖元數量 */
+  count: number;
+}
+
+/** 網格離散執行指標（供無頭考卷與效能剖析驗證，不渲染於 UI） */
+export interface TessellationMetrics {
+  quality: TessellationQualityPreset;
+  linearDeflection: number;
+  angularDeflection: number;
+  diagonalLength: number;
+  analyticalNormalFaces: number;
+  fallbackNormalFaces: number;
+  identityTransformFaces: number;
+}
+
+/**
+ * 轉移所有權回傳主執行緒之三角網格與邊線緩衝區
+ * 100% 透過 Transferable ArrayBuffer 零拷貝傳遞，零 JSON 負擔！
+ */
+export interface TransferableMeshPayload {
+  featureId: string;
+  bodyKind?: 'SOLID' | 'SURFACE' | 'CURVE';
+  boundingBox: BoundingBox3D;
+  importHealth?: StepImportHealthReport;
+  solidSubRanges?: MeshSolidSubRange[];
+  /** 按三角形起始位置嚴格排序之拓撲面區間索引（與 faceIdMap 1:1 等價） */
+  faceRanges?: SubShapePrimitiveRange[];
+  /** 按線段起始位置嚴格排序之拓撲邊區間索引（與 edgeIdMap 1:1 等價） */
+  edgeRanges?: SubShapePrimitiveRange[];
+  /** 本次細分採用之偏差參數與法線／快速路徑統計 */
+  tessellationMeta?: TessellationMetrics;
+
+  // 1. 表面 Mesh (Face 三角化)
+  facePositions: Float32Array; // [x0, y0, z0, x1, y1, z1, ...]
+  faceNormals: Float32Array; // [nx0, ny0, nz0, ...]
+  faceIndices: Uint32Array; // [i0, i1, i2, ...]
+  faceIdMap: Uint32Array; // 每個三角形對應之局部 FaceIndex (供 Raycast 快速辨識實體面)
+
+  // 2. 輪廓與邊界 LineSegments (Edge 走訪)
+  edgePositions: Float32Array; // 兩點一線段 [x0, y0, z0, x1, y1, z1, ...]
+  edgeIdMap: Uint32Array; // 每個線段對應之局部 EdgeIndex (供 Edge 拾取高亮)
+
+  // 3. 關鍵頂點 (Vertex Points)
+  vertexPositions: Float32Array; // [x, y, z, ...]
+}
+
+/** CAD Worker WASM Heap 與幾何快取記憶體遙測數據 */
+export interface WorkerMemoryTelemetry {
+  wasmHeapBytes: number;
+  cachedShapeCount: number;
+  solidRegistryCount: number;
+  recomputeCount: number;
+}
+
+/** CAD 幾何運算核心 Worker API (OpenCASCADE.js) */
+export interface CADWorkerAPI {
+  /** 初始化 OpenCASCADE WASM 模組 (可傳入重組後之 WASM 二進位 Buffer，或由加載器自動下載) */
+  initKernel(wasmBinary?: ArrayBuffer, onProgress?: (progress: number) => void): Promise<boolean>;
+
+  /** 依據 DocumentTree DAG 特徵序列執行重算，回傳最新網格清單 */
+  recomputeDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]>;
+
+  /** 熱回收替補 Worker 後以既有 DocumentTree 進行無縫重水合與重算 */
+  rehydrateDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]>;
+
+  /** 取得當前 Worker WASM Heap、快取形體與重算次數遙測（供高水位監測） */
+  getMemoryTelemetry(): Promise<WorkerMemoryTelemetry>;
+
+  /** 特徵建立/編輯即時預覽 (產生黃色半透明網格，不寫入快取；requestSeq 用於搶佔淘汰過期版本) */
+  generateFeaturePreview(
+    doc: DocumentTree,
+    activeFeature: FeatureNode,
+    requestSeq?: number
+  ): Promise<TransferableMeshPayload | null>;
+
+  /** 預覽計算參考基準幾何 (基準軸 / 基準點 / 局部座標系) 之空間姿態 */
+  evaluateDatumPreview?(
+    doc: DocumentTree,
+    activeFeature: FeatureNode
+  ): Promise<DAGRepairedFeatureUpdate | null>;
+
+  /** 從 .brp (BRep) 二進位或文字串流還原 TopoDS_Shape 並網格化 */
+  loadBrepStream(featureId: string, brepBuffer: ArrayBuffer): Promise<TransferableMeshPayload>;
+
+  /** 從 STEP 檔案串流還原實體並網格化 */
+  loadStepStream?(featureId: string, stepBuffer: ArrayBuffer): Promise<TransferableMeshPayload>;
+
+  /** 匯出 STEP AP214 實體檔案 */
+  exportSTEP(doc: DocumentTree): Promise<ArrayBuffer>;
+
+  /** 匯出 STL 二進位網格檔案 */
+  exportSTL(doc: DocumentTree, linearDeflection: number): Promise<ArrayBuffer>;
+
+  /** 查詢指定 Body 當前持久化多實體目錄 */
+  getSolidCatalog?(bodyId: string): Promise<SolidCatalogEntry[]>;
+
+  /** 匯出指定 Body 內單一 solidKey 為 STEP AP214 ArrayBuffer（零拷貝傳輸） */
+  exportSolidSTEP(bodyId: string, solidKey: string): Promise<ArrayBuffer>;
+
+  /** 匯出指定 Body 內單一 solidKey 為 Binary STL ArrayBuffer（零拷貝傳輸） */
+  exportSolidSTL(bodyId: string, solidKey: string, linearDeflection: number): Promise<ArrayBuffer>;
+
+  /** 將草圖圖元轉為 TopoDS_Wire / TopoDS_Face，存入 ShapeRegistry 並細分回傳網格 */
+  tessellateSketchProfile(
+    sketchId: string,
+    entities: Record<string, SketchEntity>,
+    plane: SketchPlaneDefinition
+  ): Promise<TransferableMeshPayload>;
+
+  /** 解析草圖所有閉合輪廓區域 (Regions + 懸掛診斷，供 UI 挑選共用草圖區域) */
+  resolveSketchContours(
+    sketchIdOrEntities: string | SketchEntity[] | Record<string, SketchEntity>,
+    entities?: SketchEntity[] | Record<string, SketchEntity>
+  ): Promise<{ regions: ContourRegion[]; diagnostics: ContourResolveDiagnostics }>;
+
+  /** 清空指定特徵或全部 ShapeRegistry 記憶體快取 */
+  disposeFeatureShape(featureId: string): Promise<void>;
+  disposeAll(): Promise<void>;
+
+  /** 取得最近一次 recomputeDocument 之 TNP 修復元資料與實體 Tip ID */
+  getLastRecomputeMetadata(): Promise<DAGRecomputeMetadata | null>;
+}
+
+/** 2D 草圖幾何約束求解 Worker API (@salusoft89/planegcs) */
+export interface SketchWorkerAPI {
+  /** 求解草圖約束並回傳收斂座標與自由度診斷 */
+  solveSketch(
+    entities: Record<string, SketchEntity>,
+    constraints: Record<string, SketchConstraint>
+  ): Promise<SketchSolveResult>;
+
+  /** 欠定義頂點拖曳動態求解 (即時反饋滑鼠拖拉軌跡) */
+  dragSolve(
+    entities: Record<string, SketchEntity>,
+    constraints: Record<string, SketchConstraint>,
+    draggedEntityId: string,
+    draggedSubIndex: number,
+    targetX: number,
+    targetY: number
+  ): Promise<SketchSolveResult>;
+}
+
+/** 3D 組裝機構與干涉求解 Worker API */
+export interface AssemblyWorkerAPI {
+  /** 6-DOF 剛體約束機構連動求解 */
+  solveKinematics(
+    instances: Record<string, AssemblyComponentInstance>,
+    mates: Record<string, AssemblyMate>,
+    draggedInstanceId?: string,
+    deltaMatrix?: number[]
+  ): Promise<Record<string, number[]>>; // 回傳各 Instance 最新 4x4 矩陣
+
+  /** 執行組件實體干涉檢查 (AABB 快篩 + BRepAlgoAPI_Common) */
+  checkInterference(
+    instance1Mesh: TransferableMeshPayload,
+    instance2Mesh: TransferableMeshPayload
+  ): Promise<InterferenceResult>;
+}

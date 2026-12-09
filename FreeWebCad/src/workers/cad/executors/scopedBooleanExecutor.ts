@@ -1,0 +1,424 @@
+/**
+ * File: FreeWebCad/src/workers/cad/executors/scopedBooleanExecutor.ts
+ */
+
+import { Vector3D } from '../../../types/math';
+import {
+  OpenCascadeInstance,
+  TopoDS_Shape,
+} from '../../../types/occ';
+import {
+  FeatureNode,
+  FeatureScopeConfig,
+  BooleanFeature,
+  isSolidFeature,
+} from '../../../types/features';
+import { OCCTScope } from '../OCCTScope';
+import {
+  FeatureToolItem,
+  cloneShape,
+  combineShapesIntoCompound,
+} from '../operations/makeTransform';
+import {
+  fuseShapes,
+  cutShapes,
+  multiBooleanShapes,
+  extractSolidsFromShape,
+} from '../operations/booleanOps';
+import {
+  SolidIdentityRegistry,
+  SolidIdentityRecord,
+  executeScopedBoolean,
+  registerStandaloneSolids,
+  syncRegistryFromCompoundFallback,
+} from '../solidScopeEngine';
+
+export function computeSolidMassAndCentroid(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): { mass: number; centroid: Vector3D } | null {
+  if (!oc.BRepGProp || typeof oc.BRepGProp.VolumeProperties_1 !== 'function') {
+    return null;
+  }
+  const props = scope.track(new oc.GProp_GProps_1());
+  try {
+    oc.BRepGProp.VolumeProperties_1(shape, props, false, false, false);
+  } catch {
+    oc.BRepGProp.VolumeProperties_1(shape, props, false, false);
+  }
+  const mass = props.Mass();
+  const com = scope.track(props.CentreOfMass());
+  return {
+    mass,
+    centroid: { x: com.X(), y: com.Y(), z: com.Z() },
+  };
+}
+
+
+export function areSolidsMatching(
+  oc: OpenCascadeInstance,
+  a: TopoDS_Shape,
+  b: TopoDS_Shape,
+  scope: OCCTScope
+): boolean {
+  if (a === b) return true;
+  if (typeof a.IsSame === 'function' && a.IsSame(b)) return true;
+
+  const infoA = computeSolidMassAndCentroid(oc, a, scope);
+  const infoB = computeSolidMassAndCentroid(oc, b, scope);
+  if (!infoA || !infoB) return false;
+
+  const maxMass = Math.max(1e-6, Math.abs(infoA.mass), Math.abs(infoB.mass));
+  const relMassDiff = Math.abs(infoA.mass - infoB.mass) / maxMass;
+  const dist = Math.hypot(
+    infoA.centroid.x - infoB.centroid.x,
+    infoA.centroid.y - infoB.centroid.y,
+    infoA.centroid.z - infoB.centroid.z
+  );
+  return relMassDiff < 1e-3 && dist < 1e-2;
+}
+
+/**
+ * 解析特定特徵所產生之獨立 Solid 本體清單（排除其上游已存在的 Compound 分身）
+ */
+
+export function resolveFeatureStandaloneSolids(
+  oc: OpenCascadeInstance,
+  featureId: string,
+  allFeatures: FeatureNode[],
+  getShape: (id: string) => TopoDS_Shape | undefined,
+  getFeatureTool: (id: string) => FeatureToolItem | undefined,
+  scope: OCCTScope
+): TopoDS_Shape[] {
+  const tool = getFeatureTool(featureId);
+  if (tool && tool.op === 'FUSE' && tool.shape && !tool.shape.IsNull()) {
+    const toolSolids = extractSolidsFromShape(oc, tool.shape, scope);
+    if (toolSolids.length > 0) {
+      return toolSolids;
+    }
+  }
+
+  const regShape = getShape(featureId);
+  if (!regShape || regShape.IsNull()) {
+    return [];
+  }
+
+  const regSolids = extractSolidsFromShape(oc, regShape, scope);
+  if (regSolids.length <= 1) {
+    return regSolids;
+  }
+
+  // 若 regShape 是 mergeSolids=false 累積之 Compound，比對前一個實體特徵以剝離出該特徵新增的 Solid
+  const featIdx = allFeatures.findIndex((f) => f.id === featureId);
+  if (featIdx > 0) {
+    for (let i = featIdx - 1; i >= 0; i--) {
+      const prev = allFeatures[i];
+      if (!prev.isSuppressed && isSolidFeature(prev)) {
+        const prevShape = getShape(prev.id);
+        if (prevShape && !prevShape.IsNull()) {
+          const prevSolids = extractSolidsFromShape(oc, prevShape, scope);
+          const addedSolids = regSolids.filter(
+            (s) => !prevSolids.some((ps) => areSolidsMatching(oc, s, ps, scope))
+          );
+          if (addedSolids.length > 0) {
+            return addedSolids;
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  return regSolids;
+}
+
+/**
+ * 執行多實體 BOOLEAN 特徵（供 dagFeatureExecutor 與 cad.worker 預覽共用）
+ * 自動從累積 Compound 中分離基底本體、消費之工具本體與未參與之獨立本體，
+ * 確保工具本體做完布林後不會殘留重複分身。
+ */
+export function executeMultiBodyBooleanFeature(
+  oc: OpenCascadeInstance,
+  bf: BooleanFeature,
+  currentSolid: TopoDS_Shape | undefined,
+  allFeatures: FeatureNode[],
+  getShape: (id: string) => TopoDS_Shape | undefined,
+  getFeatureTool: (id: string) => FeatureToolItem | undefined,
+  scope: OCCTScope
+): TopoDS_Shape {
+  if (!bf.toolBodyFeatureIds || bf.toolBodyFeatureIds.length === 0) {
+    throw new Error(`BOOLEAN ${bf.id}: 至少需要指定一個工具實體 (toolBodyFeatureIds)`);
+  }
+
+  const toolSolids: TopoDS_Shape[] = [];
+  for (const toolId of bf.toolBodyFeatureIds) {
+    if (bf.targetBodyFeatureId && toolId === bf.targetBodyFeatureId) {
+      throw new Error(`BOOLEAN ${bf.id}: 基底實體 (${toolId}) 不可同時作為工具實體`);
+    }
+    const resolved = resolveFeatureStandaloneSolids(
+      oc,
+      toolId,
+      allFeatures,
+      getShape,
+      getFeatureTool,
+      scope
+    );
+    if (resolved.length === 0) {
+      throw new Error(`BOOLEAN ${bf.id}: 找不到工具實體特徵 (${toolId}) 之有效 3D 幾何`);
+    }
+    for (const s of resolved) {
+      if (!toolSolids.some((existing) => areSolidsMatching(oc, existing, s, scope))) {
+        toolSolids.push(s);
+      }
+    }
+  }
+
+  const currentSolids =
+    currentSolid && !currentSolid.IsNull()
+      ? extractSolidsFromShape(oc, currentSolid, scope)
+      : [];
+
+  let targetSolids: TopoDS_Shape[] = [];
+  if (bf.targetBodyFeatureId) {
+    const explicitTargets = resolveFeatureStandaloneSolids(
+      oc,
+      bf.targetBodyFeatureId,
+      allFeatures,
+      getShape,
+      getFeatureTool,
+      scope
+    );
+    if (explicitTargets.length === 0) {
+      throw new Error(
+        `BOOLEAN ${bf.id}: 找不到指定基底實體 (${bf.targetBodyFeatureId}) 之有效 3D 幾何`
+      );
+    }
+    // 優先從 currentSolids 對應最新實體，若無則使用該特徵獨立實體
+    const matchedInCurrent = currentSolids.filter((cs) =>
+      explicitTargets.some((et) => areSolidsMatching(oc, cs, et, scope))
+    );
+    targetSolids = matchedInCurrent.length > 0 ? matchedInCurrent : explicitTargets;
+  } else {
+    // 預設追蹤當前累積實體或複合體內首個非工具之 Solid
+    const nonToolCurrent = currentSolids.filter(
+      (cs) => !toolSolids.some((ts) => areSolidsMatching(oc, cs, ts, scope))
+    );
+    if (nonToolCurrent.length > 0) {
+      targetSolids = [nonToolCurrent[0]];
+    } else if (currentSolids.length > 0) {
+      targetSolids = [currentSolids[0]];
+    } else {
+      throw new Error(`BOOLEAN ${bf.id}: 找不到可用的基底主體 (Base Solid)`);
+    }
+  }
+
+  // 記錄 currentSolids 中既非 target 亦非 tool 的未參與獨立實體，於布林完成後保留
+  const uninvolvedSolids = currentSolids.filter(
+    (cs) =>
+      !targetSolids.some((t) => areSolidsMatching(oc, cs, t, scope)) &&
+      !toolSolids.some((ts) => areSolidsMatching(oc, cs, ts, scope))
+  );
+
+  const targetBaseShape =
+    targetSolids.length === 1
+      ? targetSolids[0]
+      : scope.track(combineShapesIntoCompound(oc, targetSolids, scope));
+
+  const simplify = bf.simplifyResult !== false;
+  const boolOut = multiBooleanShapes(
+    oc,
+    targetBaseShape,
+    toolSolids,
+    bf.operation,
+    simplify,
+    scope
+  );
+
+  if (uninvolvedSolids.length > 0) {
+    scope.track(boolOut);
+    return combineShapesIntoCompound(oc, [boolOut, ...uninvolvedSolids], scope);
+  }
+
+  return boolOut;
+}
+
+interface SelectedScopeResolution {
+  targeted: SolidIdentityRecord[];
+  untouched: SolidIdentityRecord[];
+  redirectedTargetKeys?: string[];
+}
+
+export function resolveSelectedScopeTargets(
+  bodyId: string,
+  featureId: string,
+  scopeConfig: FeatureScopeConfig,
+  solidRegistry: SolidIdentityRegistry
+): SelectedScopeResolution {
+  const allRecords = solidRegistry.getBodySolids(bodyId);
+  const rawKeys = scopeConfig.targetSolidKeys ?? [];
+  if (rawKeys.length === 0) {
+    throw new Error(
+      `特徵 ${featureId} 設定 SELECTED_BODIES，但 targetSolidKeys 為空，無法靜默回退全域實體`
+    );
+  }
+
+  const resolvedKeys: string[] = [];
+  let anyRedirected = false;
+  for (const rawKey of rawKeys) {
+    const resolvedKey = solidRegistry.resolveAbsorbedKey(bodyId, rawKey);
+    if (resolvedKey !== rawKey) anyRedirected = true;
+    if (!solidRegistry.getSolid(bodyId, resolvedKey)) {
+      throw new Error(
+        `特徵 ${featureId} 指定之目標實體「${rawKey}」（轉址後「${resolvedKey}」）不存在或已被上游抑制/刪除`
+      );
+    }
+    if (!resolvedKeys.includes(resolvedKey)) {
+      resolvedKeys.push(resolvedKey);
+    }
+  }
+
+  const targetSet = new Set(resolvedKeys);
+  const targeted: SolidIdentityRecord[] = [];
+  const untouched: SolidIdentityRecord[] = [];
+  for (const rec of allRecords) {
+    if (targetSet.has(rec.solidKey)) targeted.push(rec);
+    else untouched.push(rec);
+  }
+
+  return {
+    targeted,
+    untouched,
+    ...(anyRedirected ? { redirectedTargetKeys: resolvedKeys } : {}),
+  };
+}
+
+/**
+ * 當單一本體內僅有 <= 1 個實體且 scopeMode 為未指定、ALL_BODIES 或 AUTO_SELECTED 時，
+ * 直接走原生 fuseShapes / cutShapes 並保留原始 B-Rep 拓撲與圓柱縫線方位，避免不必要之 deepCopySolid 擾動。
+ */
+
+export function canBypassScopedBooleanForSingleSolid(
+  scopeConfig: FeatureScopeConfig | undefined,
+  solidRegistry: SolidIdentityRegistry,
+  bodyId: string
+): boolean {
+  const mode = scopeConfig?.scopeMode;
+  if (mode === undefined) {
+    return true;
+  }
+  if (mode === 'ALL_BODIES' || mode === 'AUTO_SELECTED') {
+    return solidRegistry.getBodySolids(bodyId).length <= 1;
+  }
+  return false;
+}
+
+/**
+ * 通用增減料特徵作用域執行器（統一接管 solidRegistry 註冊、局部布林、獨立本體登記與吸收轉址回報）
+ * 回傳之 resultSolid 一律為 untracked，供直接存入 ShapeRegistry。
+ */
+
+export function applyScopedSolidBoolean(params: {
+  oc: OpenCascadeInstance;
+  featureId: string;
+  featureName: string;
+  operation: 'FUSE' | 'CUT';
+  toolShape: TopoDS_Shape;
+  currentSolid: TopoDS_Shape | undefined;
+  mergeSolids?: boolean;
+  scopeConfig?: FeatureScopeConfig;
+  bodyId?: string;
+  solidRegistry?: SolidIdentityRegistry;
+  scope: OCCTScope;
+  cutShapeFn?: (
+    oc: OpenCascadeInstance,
+    baseShape: TopoDS_Shape,
+    toolShape: TopoDS_Shape,
+    scope: OCCTScope
+  ) => TopoDS_Shape;
+}): { resultSolid: TopoDS_Shape; redirectedTargetKeys?: string[] } {
+  const {
+    oc,
+    featureId,
+    featureName,
+    operation,
+    toolShape,
+    currentSolid,
+    mergeSolids = true,
+    scopeConfig,
+    bodyId,
+    solidRegistry,
+    scope,
+    cutShapeFn,
+  } = params;
+
+  if (solidRegistry && bodyId) {
+    if (!currentSolid || currentSolid.IsNull()) {
+      if (operation === 'CUT') {
+        throw new Error(`特徵 ${featureId}: No base solid to cut from`);
+      }
+      registerStandaloneSolids(oc, bodyId, featureId, featureName, toolShape, solidRegistry, scope);
+      return { resultSolid: cloneShape(oc, toolShape, scope) };
+    }
+
+    if (operation === 'FUSE' && mergeSolids === false) {
+      registerStandaloneSolids(oc, bodyId, featureId, featureName, toolShape, solidRegistry, scope);
+      return { resultSolid: combineShapesIntoCompound(oc, [currentSolid, toolShape], scope) };
+    }
+
+    if (!canBypassScopedBooleanForSingleSolid(scopeConfig, solidRegistry, bodyId)) {
+      const scopedRes = executeScopedBoolean({
+        oc,
+        bodyId,
+        featureId,
+        featureName,
+        operation,
+        toolShape,
+        scopeConfig,
+        registry: solidRegistry,
+        scope,
+        cutShapeFn,
+      });
+      return {
+        resultSolid: scopedRes.resultShape,
+        redirectedTargetKeys: scopedRes.redirectedTargetKeys,
+      };
+    }
+
+    const resultSolid =
+      operation === 'CUT'
+        ? cutShapeFn
+          ? cutShapeFn(oc, currentSolid, toolShape, scope)
+          : cutShapes(oc, currentSolid, toolShape, scope)
+        : fuseShapes(oc, currentSolid, toolShape, scope);
+    syncRegistryFromCompoundFallback(
+      oc,
+      bodyId,
+      featureId,
+      featureName,
+      resultSolid,
+      solidRegistry,
+      scope
+    );
+    return { resultSolid };
+  }
+
+  if (operation === 'CUT') {
+    if (!currentSolid || currentSolid.IsNull()) {
+      throw new Error(`特徵 ${featureId}: No base solid to cut from`);
+    }
+    return {
+      resultSolid: cutShapeFn
+        ? cutShapeFn(oc, currentSolid, toolShape, scope)
+        : cutShapes(oc, currentSolid, toolShape, scope),
+    };
+  }
+
+  if (currentSolid && !currentSolid.IsNull()) {
+    if (mergeSolids === false) {
+      return { resultSolid: combineShapesIntoCompound(oc, [currentSolid, toolShape], scope) };
+    }
+    return { resultSolid: fuseShapes(oc, currentSolid, toolShape, scope) };
+  }
+  return { resultSolid: cloneShape(oc, toolShape, scope) };
+}

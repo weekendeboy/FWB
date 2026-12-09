@@ -1,0 +1,416 @@
+/**
+ * Three.js 3D CAD 視埠渲染容器 (CADViewport)
+ * File: FreeWebCad/src/viewport/CADViewport.tsx
+ *
+ * 規格：
+ * 1. 封裝 WebGLRenderer 與 ResizeObserver 自適應畫布縮放 (useThreeScene)
+ * 2. 整合 SolidWorks 標準滑鼠導覽控制器 (ViewportController)
+ * 3. 視埠左下角整合 XYZ 座標軸系 (CoordinateGizmo)
+ * 4. 整合 three-mesh-bvh 快速拾取求交器 (SelectionRaycaster)
+ * 5. 整合 SolidWorks 藍綠框選機制 (BoxSelectionOverlay & executeBoxSelection)
+ * 6. 連動 useCadStore 與 useUIStore (樣式切換、選取狀態、座標更新)
+ * 7. 3D 模型資料同步與 GPU 釋放 (useMeshSync)
+ * 8. 表面懸浮快捷迷你工具列 (useContextToolbarState)
+ */
+
+import React, { useRef, useState, useEffect } from 'react';
+import * as THREE from 'three';
+import { DatumGeometryRenderer } from './scene/DatumGeometryRenderer';
+import { ContourRegionOverlay } from './scene/ContourRegionOverlay';
+import {
+  VariableFilletOverlay,
+  VariableFilletOverlayState,
+  getVariableFilletOverlayState,
+  subscribeVariableFilletOverlayState,
+} from './scene/VariableFilletOverlay';
+import {
+  TransformDraggerGizmo,
+  TransformGizmoHUDState,
+  TransformGizmoExternalState,
+  getTransformGizmoExternalState,
+  subscribeTransformGizmoState,
+} from './scene/TransformDraggerGizmo';
+import { BoxSelectionOverlay, BoxSelectionState } from './BoxSelectionOverlay';
+import { FaceContextToolbar } from './FaceContextToolbar';
+import { SketchOverlay } from './SketchOverlay';
+import { SmartDimensionOverlay } from './SmartDimensionOverlay';
+import { DimensionInputPopover } from '../ui/Dialogs/DimensionInputPopover';
+import { useCadStore } from '../store/useCadStore';
+import { useUIStore } from '../store/useUIStore';
+import { useSketchStore } from '../store/useSketchStore';
+import { useAssemblyStore } from '../store/useAssemblyStore';
+import { Vector3D } from '../types/math';
+import {
+  getSketchPlaneFromId,
+} from '../utils/sketchPlaneMath';
+import { TransferableMeshPayload } from '../types/worker-rpc';
+import { SketchFeature } from '../types/features';
+import { useThreeScene } from './hooks/useThreeScene';
+import { useMeshSync } from './hooks/useMeshSync';
+import { useContextToolbarState } from './hooks/useContextToolbarState';
+
+import { useViewportPointerInteraction, type GizmoDragSnapshot } from './hooks/useViewportPointerInteraction';
+export interface CADViewportProps {
+  initialPayloads?: TransferableMeshPayload[];
+  payloads?: TransferableMeshPayload[];
+  previewPayload?: TransferableMeshPayload | null;
+  onMeshSelect?: (targetId: string, subIndex?: number) => void;
+}
+
+ // 螢幕像素防手震閾值 (歐氏距離 >= 4px 才啟動框選)
+
+export { getEffectiveSelectionMode } from './interaction/viewportPointerUpHandler';
+
+export const CADViewport: React.FC<CADViewportProps> = ({
+  initialPayloads = [],
+  payloads,
+  previewPayload,
+  onMeshSelect,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  const {
+    selectionMode,
+    select,
+    meshPayloads,
+    previewMeshPayload,
+    document,
+  } = useCadStore();
+
+  const { setStatusCoordinates } = useUIStore();
+  const activePropertyManager = useUIStore((s) => s.activePropertyManager);
+  const activeContourSketchId = useCadStore((s) => s.activeContourSketchId);
+  const candidateContourRegions = useCadStore((s) => s.candidateContourRegions);
+  const hoveredContourId = useCadStore((s) => s.hoveredContourId);
+  const selectedContourIds = useCadStore((s) => s.selectedContourIds);
+  const { isSketching, plane: storeSketchPlane, supportPlaneId } = useSketchStore();
+  const { isAssemblyMode, instances, selectedInstanceIds } = useAssemblyStore();
+
+  const activeSketchPlane =
+    storeSketchPlane ?? getSketchPlaneFromId(supportPlaneId, document, storeSketchPlane);
+
+  const activePayloads = payloads ?? (meshPayloads.length > 0 ? meshPayloads : initialPayloads);
+  const activePreview = previewPayload !== undefined ? previewPayload : previewMeshPayload;
+
+  const [boxSelection, setBoxSelection] = useState<BoxSelectionState>({
+    isActive: false,
+    startX: 0,
+    startY: 0,
+    currentX: 0,
+    currentY: 0,
+  });
+
+  // 1. 初始化 Three.js WebGL 場景與控制器
+  const {
+    cameraTick,
+    sceneRef,
+    cameraRef,
+    controllerRef,
+    gizmoRef,
+    raycasterRef,
+    previewRendererRef,
+    datumPlaneRendererRef,
+    modelGroupsRef,
+  } = useThreeScene({ containerRef, canvasRef });
+
+  // 1.5 初始化參考基準幾何渲染器 (基準軸 / 基準點 / 局部座標系)、變化半徑圓角覆蓋層與 3D Triad 變換拖曳手柄
+  const datumGeometryRendererRef = useRef<DatumGeometryRenderer | null>(null);
+  const contourRegionOverlayRef = useRef<ContourRegionOverlay | null>(null);
+  const variableFilletOverlayRef = useRef<VariableFilletOverlay | null>(null);
+  const transformGizmoRef = useRef<TransformDraggerGizmo | null>(null);
+  const [varFilletState, setVarFilletState] = useState<VariableFilletOverlayState | null>(
+    () => getVariableFilletOverlayState()
+  );
+  const [gizmoExternalState, setGizmoExternalState] = useState<TransformGizmoExternalState | null>(
+    () => getTransformGizmoExternalState()
+  );
+  const [gizmoHudState, setGizmoHudState] = useState<TransformGizmoHUDState>({
+    visible: false,
+    text: '',
+    screenX: 0,
+    screenY: 0,
+    color: '#facc15',
+  });
+  const [isGizmoHovered, setIsGizmoHovered] = useState(false);
+
+  const gizmoDragSnapshotRef = useRef<GizmoDragSnapshot | null>(null);
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const renderer = new DatumGeometryRenderer(scene);
+    datumGeometryRendererRef.current = renderer;
+    const contourOverlay = new ContourRegionOverlay(scene);
+    contourRegionOverlayRef.current = contourOverlay;
+    const varFilletOverlay = new VariableFilletOverlay(scene);
+    variableFilletOverlayRef.current = varFilletOverlay;
+    const transformGizmo = new TransformDraggerGizmo(scene);
+    transformGizmoRef.current = transformGizmo;
+    return () => {
+      renderer.dispose();
+      datumGeometryRendererRef.current = null;
+      contourOverlay.dispose();
+      contourRegionOverlayRef.current = null;
+      varFilletOverlay.dispose();
+      variableFilletOverlayRef.current = null;
+      transformGizmo.dispose();
+      transformGizmoRef.current = null;
+    };
+  }, [sceneRef]);
+
+  useEffect(() => {
+    return subscribeTransformGizmoState((nextState) => {
+      setGizmoExternalState(nextState);
+    });
+  }, []);
+
+  useEffect(() => {
+    return subscribeVariableFilletOverlayState((nextState) => {
+      setVarFilletState(nextState);
+    });
+  }, []);
+
+  useEffect(() => {
+    const overlay = contourRegionOverlayRef.current;
+    if (!overlay) return;
+    if (
+      isSketching ||
+      !activePropertyManager ||
+      !activeContourSketchId ||
+      candidateContourRegions.length === 0 ||
+      !document
+    ) {
+      overlay.clear();
+      return;
+    }
+    const skFeat = document.bodies
+      .flatMap((b) => b.features)
+      .find((f): f is SketchFeature => f.type === 'SKETCH' && f.id === activeContourSketchId);
+    const plane =
+      skFeat?.plane ??
+      (skFeat?.supportPlaneId ? getSketchPlaneFromId(skFeat.supportPlaneId, document) : null);
+    overlay.update({
+      active: Boolean(plane),
+      regions: candidateContourRegions,
+      plane,
+      selectedContourIds,
+      hoveredContourId,
+    });
+  }, [
+    isSketching,
+    activePropertyManager,
+    activeContourSketchId,
+    candidateContourRegions,
+    selectedContourIds,
+    hoveredContourId,
+    document,
+  ]);
+
+  useEffect(() => {
+    const overlay = variableFilletOverlayRef.current;
+    if (!overlay) return;
+    if (isSketching || activePropertyManager?.featureType !== 'FILLET') {
+      overlay.clear();
+      return;
+    }
+    const activeCam = controllerRef.current?.activeCamera ?? cameraRef.current;
+    overlay.update(varFilletState, modelGroupsRef.current, activeCam);
+  }, [varFilletState, activePayloads, cameraTick, isSketching, activePropertyManager, controllerRef, cameraRef, modelGroupsRef]);
+
+  // 同步 TransformDraggerGizmo 顯示模式、空間姿態與螢幕固定像素自適應縮放
+  useEffect(() => {
+    const gizmo = transformGizmoRef.current;
+    if (!gizmo) return;
+
+    if (gizmo.isDragging()) {
+      const activeCam = controllerRef.current?.activeCamera ?? cameraRef.current;
+      gizmo.updateScale(activeCam, containerRef.current?.clientHeight || 600);
+      return;
+    }
+
+    if (isSketching) {
+      gizmo.hide();
+      return;
+    }
+
+    if (
+      gizmoExternalState?.mode === 'MOVE_BODY' &&
+      activePropertyManager?.featureType === 'MOVE_BODY'
+    ) {
+      const { pivot, translation, rotationEulerDeg } = gizmoExternalState;
+      const pos: Vector3D = {
+        x: pivot.x + translation.x,
+        y: pivot.y + translation.y,
+        z: pivot.z + translation.z,
+      };
+      const quat = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(
+          THREE.MathUtils.degToRad(rotationEulerDeg.x),
+          THREE.MathUtils.degToRad(rotationEulerDeg.y),
+          THREE.MathUtils.degToRad(rotationEulerDeg.z),
+          'XYZ'
+        )
+      );
+      gizmo.setFull6DOFMode(pos, quat);
+    } else if (
+      gizmoExternalState?.mode === 'SINGLE_AXIS' &&
+      activePropertyManager?.featureType === gizmoExternalState.featureType
+    ) {
+      const { origin, direction, value, label, isSymmetric } = gizmoExternalState;
+      const offsetDist = isSymmetric ? value / 2 : value;
+      const tipPos: Vector3D = {
+        x: origin.x + direction.x * offsetDist,
+        y: origin.y + direction.y * offsetDist,
+        z: origin.z + direction.z * offsetDist,
+      };
+      gizmo.setSingleAxisMode(tipPos, direction, { label });
+    } else if (isAssemblyMode && selectedInstanceIds.length > 0 && !activePropertyManager) {
+      const inst = instances[selectedInstanceIds[0]];
+      if (inst && !inst.isFixed) {
+        const mat = new THREE.Matrix4().fromArray(inst.transformMatrix);
+        const pos = new THREE.Vector3();
+        const quat = new THREE.Quaternion();
+        const scl = new THREE.Vector3();
+        mat.decompose(pos, quat, scl);
+        gizmo.setFull6DOFMode({ x: pos.x, y: pos.y, z: pos.z }, quat);
+      } else {
+        gizmo.hide();
+      }
+    } else {
+      gizmo.hide();
+    }
+
+    const activeCam = controllerRef.current?.activeCamera ?? cameraRef.current;
+    gizmo.updateScale(activeCam, containerRef.current?.clientHeight || 600);
+  }, [
+    isSketching,
+    gizmoExternalState,
+    activePropertyManager,
+    isAssemblyMode,
+    selectedInstanceIds,
+    instances,
+    cameraTick,
+    controllerRef,
+    cameraRef,
+  ]);
+
+  // 2. 網格資料映射同步與 GPU 釋放
+  useMeshSync({
+    sceneRef,
+    controllerRef,
+    modelGroupsRef,
+    raycasterRef,
+    previewRendererRef,
+    datumPlaneRendererRef,
+    datumGeometryRendererRef,
+    activePayloads,
+    activePreview,
+    activeSketchPlane,
+  });
+
+  // 3. 表面懸浮快捷選單狀態與動作
+  const {
+    contextToolbarState,
+    setContextToolbarState,
+    handleStartSketchOnFace,
+    handleNormalToFace,
+    handleEditFeatureFace,
+  } = useContextToolbarState({ controllerRef, modelGroupsRef });
+
+  const {
+    handlePointerMove,
+    handlePointerDown,
+    handlePointerUp,
+    handlePointerLeave,
+  } = useViewportPointerInteraction({
+    containerRef,
+    cameraRef,
+    controllerRef,
+    gizmoRef,
+    raycasterRef,
+    previewRendererRef,
+    datumPlaneRendererRef,
+    datumGeometryRendererRef,
+    contourRegionOverlayRef,
+    variableFilletOverlayRef,
+    modelGroupsRef,
+    transformGizmoRef,
+    gizmoDragSnapshotRef,
+    isSketching,
+    selectionMode,
+    select,
+    onMeshSelect,
+    setStatusCoordinates,
+    setContextToolbarState,
+    setBoxSelection,
+    setGizmoHudState,
+    setIsGizmoHovered,
+  });
+
+  return (
+    <div
+      ref={containerRef}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerLeave={handlePointerLeave}
+      className={`w-full h-full relative overflow-hidden select-none outline-none ${
+        gizmoHudState.visible ? 'cursor-grabbing' : isGizmoHovered ? 'cursor-pointer' : 'cursor-default'
+      }`}
+      tabIndex={0}
+    >
+      {/* 3D WebGL Canvas 實體 */}
+      <canvas ref={canvasRef} className="w-full h-full block" />
+
+      {/* 3D TransformDraggerGizmo 即時數值標尺 HUD */}
+      {gizmoHudState.visible && (
+        <div
+          data-testid="transform-gizmo-hud"
+          className="pointer-events-none absolute z-30 px-2.5 py-1 rounded bg-slate-900/95 border border-slate-600 shadow-lg font-mono text-xs font-semibold whitespace-nowrap"
+          style={{
+            left: `${Math.max(8, gizmoHudState.screenX + 14)}px`,
+            top: `${Math.max(8, gizmoHudState.screenY - 28)}px`,
+            color: gizmoHudState.color,
+          }}
+        >
+          {gizmoHudState.text}
+        </div>
+      )}
+
+      {/* 2D 草圖即時疊加繪製與智慧型尺寸層 */}
+      {isSketching && (
+        <>
+          <SketchOverlay
+            camera={controllerRef.current?.activeCamera ?? cameraRef.current}
+            plane={activeSketchPlane}
+            containerRef={containerRef}
+            cameraVersion={cameraTick}
+          />
+          <SmartDimensionOverlay
+            camera={controllerRef.current?.activeCamera ?? cameraRef.current}
+            plane={activeSketchPlane}
+            containerRef={containerRef}
+            cameraVersion={cameraTick}
+          />
+          <DimensionInputPopover />
+        </>
+      )}
+
+      {/* SolidWorks 藍綠框選覆蓋層 */}
+      {!isSketching && <BoxSelectionOverlay selectionState={boxSelection} />}
+
+      {/* 3D 實體表面選取懸浮迷你工具列 (SolidWorks Context Toolbar) */}
+      {!isSketching && (
+        <FaceContextToolbar
+          visible={contextToolbarState.visible}
+          position={contextToolbarState.position}
+          planeDef={contextToolbarState.planeDef}
+          featureId={contextToolbarState.featureId}
+          onStartSketch={handleStartSketchOnFace}
+          onNormalTo={handleNormalToFace}
+          onEditFeature={handleEditFeatureFace}
+        />
+      )}
+    </div>
+  );
+};

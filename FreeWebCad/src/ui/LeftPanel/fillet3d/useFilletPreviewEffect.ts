@@ -1,0 +1,148 @@
+import { useEffect } from 'react';
+import { useCadStore } from '../../../store/useCadStore';
+import type {
+  FilletFeature,
+  FilletMode,
+  VariableFilletEdgeSpec,
+  SetbackVertexSpec,
+} from '../../../types/features';
+import type { TopoSubShapeRef } from '../../../types/tnp';
+import type { TransferableMeshPayload } from '../../../types/worker-rpc';
+import { workerPool } from '../../../workers/workerPool';
+
+export interface UseFilletPreviewEffectParams {
+  document: ReturnType<typeof useCadStore.getState>['document'];
+  filletMode: FilletMode;
+  targetEdges: TopoSubShapeRef[];
+  parsedRadius: number;
+  parsedVariableSpecs: { specs: VariableFilletEdgeSpec[]; validationError: string | null };
+  parsedSetbackSpecs: { specs: SetbackVertexSpec[]; validationError: string | null };
+  tangentPropagation: boolean;
+  editingFeatureId?: string | null;
+  editingFeature: FilletFeature | undefined;
+  setPreviewMeshPayload: (payload: TransferableMeshPayload | null) => void;
+  setErrorMessage: (msg: string | null) => void;
+  previewTokenRef: React.MutableRefObject<number>;
+}
+
+export function useFilletPreviewEffect({
+  document,
+  filletMode,
+  targetEdges,
+  parsedRadius,
+  parsedVariableSpecs,
+  parsedSetbackSpecs,
+  tangentPropagation,
+  editingFeatureId,
+  editingFeature,
+  setPreviewMeshPayload,
+  setErrorMessage,
+  previewTokenRef,
+}: UseFilletPreviewEffectParams): void {
+  // 5. 即時更新黃色半透明預覽
+  useEffect(() => {
+    if (!document || targetEdges.length === 0) {
+      setPreviewMeshPayload(null);
+      setErrorMessage(null);
+      return;
+    }
+
+    if (filletMode === 'CONSTANT' && parsedRadius <= 0) {
+      setPreviewMeshPayload(null);
+      setErrorMessage(null);
+      return;
+    }
+
+    if (filletMode === 'VARIABLE') {
+      if (parsedVariableSpecs.validationError) {
+        setPreviewMeshPayload(null);
+        setErrorMessage(parsedVariableSpecs.validationError);
+        return;
+      }
+      if (parsedVariableSpecs.specs.length === 0) {
+        setPreviewMeshPayload(null);
+        setErrorMessage(null);
+        return;
+      }
+    }
+
+    if (parsedSetbackSpecs.validationError) {
+      setPreviewMeshPayload(null);
+      setErrorMessage(parsedSetbackSpecs.validationError);
+      return;
+    }
+
+    const currentToken = ++previewTokenRef.current;
+
+    const setbackVerticesPayload =
+      parsedSetbackSpecs.specs.length > 0 ? parsedSetbackSpecs.specs : undefined;
+
+    const tempFillet: FilletFeature =
+      filletMode === 'VARIABLE'
+        ? {
+            id: editingFeatureId ?? `fillet-preview-${Date.now()}`,
+            name: editingFeature ? editingFeature.name : '變化半徑圓角預覽',
+            type: 'FILLET',
+            isVisible: true,
+            isSuppressed: false,
+            mode: 'VARIABLE',
+            radius: parsedVariableSpecs.specs[0]?.startRadius ?? 2,
+            targetEdges: parsedVariableSpecs.specs.map((s) => s.edgeRef),
+            variableSpecs: parsedVariableSpecs.specs,
+            tangentPropagation,
+            setbackVertices: setbackVerticesPayload,
+          }
+        : {
+            id: editingFeatureId ?? `fillet-preview-${Date.now()}`,
+            name: editingFeature ? editingFeature.name : '圓角預覽',
+            type: 'FILLET',
+            isVisible: true,
+            isSuppressed: false,
+            mode: 'CONSTANT',
+            radius: parsedRadius,
+            targetEdges,
+            tangentPropagation,
+            setbackVertices: setbackVerticesPayload,
+          };
+
+    const timer = window.setTimeout(() => {
+      if (previewTokenRef.current !== currentToken) return;
+      workerPool
+        .getCADWorker()
+        .generateFeaturePreview(document, tempFillet)
+        .then((payload: TransferableMeshPayload | null) => {
+          if (previewTokenRef.current === currentToken) {
+            if (payload) {
+              setPreviewMeshPayload(payload);
+              setErrorMessage(null);
+            } else {
+              setPreviewMeshPayload(null);
+              setErrorMessage('圓角半徑可能超出相鄰表面邊界或產生拓撲交疊');
+            }
+          }
+        })
+        .catch((err: unknown) => {
+          if (previewTokenRef.current === currentToken) {
+            const msg = err instanceof Error ? err.message : String(err);
+            setErrorMessage(msg);
+            setPreviewMeshPayload(null);
+          }
+        });
+    }, 150);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    document,
+    filletMode,
+    targetEdges,
+    parsedRadius,
+    parsedVariableSpecs,
+    parsedSetbackSpecs,
+    tangentPropagation,
+    editingFeatureId,
+    editingFeature,
+    setPreviewMeshPayload,
+  ]);
+}

@@ -1,0 +1,594 @@
+/**
+ * Task 3.86 純前端 UI 與 Three.js 視埠單元測試：
+ * 1. 多實體特徵範圍 FeatureScopeSection 與八大建模 PropertyManager 整合及預設作用域
+ * 2. 圓角頂點縮進 (Setback Vertices) 匯聚邊純網格偵測、d_i^min 計算與 Fillet3DPropertyManager 回填渲染
+ * 3. FeatureManagerTree 實體本體（Solid Bodies）目錄呈現與單體 STEP / STL 匯出 Store Action
+ * 4. Three.js RenderPipeline + SelectionRaycaster 單體高亮子網格萃取、solidKey 反查與 GPU 資源 .dispose() 驗證
+ *
+ * File: FreeWebCad/src/ui/__tests__/solidScopeAndSetbackUi.test.tsx
+ */
+
+import * as THREE from 'three';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { StateCreator, StoreApi, UseBoundStore } from 'zustand';
+
+vi.mock('zustand', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('zustand')>();
+  const makeBoundStore = <T,>(
+    initializer: StateCreator<T, [], []>
+  ): UseBoundStore<StoreApi<T>> => {
+    const api = actual.createStore<T>()(initializer);
+    api.getInitialState = api.getState;
+    const useBoundStore = ((selector?: (state: T) => unknown) =>
+      actual.useStore(api, selector ?? ((s) => s))) as UseBoundStore<
+      StoreApi<T>
+    >;
+    Object.assign(useBoundStore, api);
+    return useBoundStore;
+  };
+  const customCreate = (<T,>(initializer?: StateCreator<T, [], []>) =>
+    initializer !== undefined
+      ? makeBoundStore(initializer)
+      : makeBoundStore) as typeof actual.create;
+  return {
+    ...actual,
+    create: customCreate,
+    default: customCreate,
+  };
+});
+import { FeatureScopeSection, buildFeatureScopeFields, getDefaultScopeMode } from '../LeftPanel/components/FeatureScopeSection';
+import {
+  findIncidentEdgesForVertex,
+  estimateMinimumSetbackDistance,
+} from '../LeftPanel/components/setbackUiUtils';
+import { PadPropertyManager } from '../LeftPanel/PadPropertyManager';
+import { PocketPropertyManager } from '../LeftPanel/PocketPropertyManager';
+import { RevolvePropertyManager } from '../LeftPanel/RevolvePropertyManager';
+import { GroovePropertyManager } from '../LeftPanel/GroovePropertyManager';
+import { HolePropertyManager } from '../LeftPanel/HolePropertyManager';
+import { SweepPropertyManager } from '../LeftPanel/SweepPropertyManager';
+import { LoftPropertyManager } from '../LeftPanel/LoftPropertyManager';
+import { RibPropertyManager } from '../LeftPanel/RibPropertyManager';
+import { Fillet3DPropertyManager } from '../LeftPanel/Fillet3DPropertyManager';
+import { FeatureManagerTree } from '../LeftPanel/FeatureManagerTree';
+import {
+  subscribeScopeSolidPick,
+  useCadStore,
+} from '../../store/useCadStore';
+import { useUIStore } from '../../store/useUIStore';
+import { workerPool } from '../../workers/workerPool';
+import { SKETCH_PLANE_FRONT } from '../../utils/sketchPlaneMath';
+import { getDefaultDatumPlanes } from '../../utils/datumPlanes';
+import { createModelMeshGroup, disposeModelGroup } from '../../viewport/RenderPipeline';
+import {
+  SelectionRaycaster,
+  resolveSolidKeyFromFaceIndex,
+} from '../../viewport/SelectionRaycaster';
+import type { DocumentTree } from '../../types/document';
+import type {
+  FilletFeature,
+  GrooveFeature,
+  HoleFeature,
+  LoftFeature,
+  PadFeature,
+  PocketFeature,
+  RevolveFeature,
+  RibFeature,
+  SketchFeature,
+  SolidCatalogEntry,
+  SweepFeature,
+} from '../../types/features';
+import type { TopoSubShapeRef } from '../../types/tnp';
+import type { TransferableMeshPayload } from '../../types/worker-rpc';
+
+const MOCK_EDGE_FP = {
+  curveType: 'LINE' as const,
+  areaOrLength: 20,
+  centroid: { x: 0, y: 0, z: 0 },
+  normalOrDirection: { x: 1, y: 0, z: 0 },
+  adjacentSubShapeHashes: [],
+};
+
+const MOCK_VERTEX_FP = {
+  areaOrLength: 0,
+  centroid: { x: 0, y: 0, z: 0 },
+  adjacentSubShapeHashes: [],
+};
+
+function makeEdgeRef(sourceFeatureId: string, localIndex: number): TopoSubShapeRef {
+  return {
+    persistentId: `${sourceFeatureId}:Edge:${localIndex}`,
+    sourceFeatureId,
+    subType: 'EDGE',
+    localIndex,
+    fingerprint: MOCK_EDGE_FP,
+  };
+}
+
+function makeVertexRef(sourceFeatureId: string, localIndex: number): TopoSubShapeRef {
+  return {
+    persistentId: `${sourceFeatureId}:Vertex:${localIndex}`,
+    sourceFeatureId,
+    subType: 'VERTEX',
+    localIndex,
+    fingerprint: MOCK_VERTEX_FP,
+  };
+}
+
+function createMultiBodyTestDoc(): DocumentTree {
+  const dpDefault = getDefaultDatumPlanes();
+  const sk1: SketchFeature = {
+    id: 'sk-1',
+    name: '草圖1',
+    type: 'SKETCH',
+    isVisible: true,
+    isSuppressed: false,
+    supportPlaneId: 'plane-front',
+    plane: SKETCH_PLANE_FRONT,
+    entities: {
+      c1: {
+        id: 'c1',
+        type: 'CIRCLE',
+        isConstruction: false,
+        center: { x: 0, y: 0 },
+        radius: 10,
+      },
+    },
+    constraints: {},
+  };
+  const sk2: SketchFeature = {
+    id: 'sk-2',
+    name: '草圖2',
+    type: 'SKETCH',
+    isVisible: true,
+    isSuppressed: false,
+    supportPlaneId: 'plane-front',
+    plane: SKETCH_PLANE_FRONT,
+    entities: {},
+    constraints: {},
+  };
+  const padA: PadFeature = {
+    id: 'pad-a',
+    name: '主塊體A',
+    type: 'PAD',
+    isVisible: true,
+    isSuppressed: false,
+    sketchId: 'sk-1',
+    depth: 20,
+    isSymmetric: false,
+    isReversed: false,
+    mergeSolids: true,
+    scopeMode: 'SELECTED_BODIES',
+    targetSolidKeys: ['pad-a'],
+  };
+  const pocketEdit: PocketFeature = {
+    id: 'pocket-1',
+    name: '除料1',
+    type: 'POCKET',
+    isVisible: true,
+    isSuppressed: false,
+    sketchId: 'sk-1',
+    depth: 10,
+    isThroughAll: false,
+    isReversed: false,
+    scopeMode: 'SELECTED_BODIES',
+    targetSolidKeys: ['pad-b'],
+  };
+  const revolveFeat: RevolveFeature = {
+    id: 'rev-1',
+    name: '旋轉1',
+    type: 'REVOLVE',
+    isVisible: true,
+    isSuppressed: false,
+    sketchId: 'sk-1',
+    axisRef: 'axis-y',
+    angle: 360,
+    isReversed: false,
+    mergeSolids: true,
+  };
+  const grooveFeat: GrooveFeature = {
+    id: 'grv-1',
+    name: '旋轉除料1',
+    type: 'GROOVE',
+    isVisible: true,
+    isSuppressed: false,
+    sketchId: 'sk-1',
+    axisRef: 'v-axis',
+    angle: 180,
+    isReversed: false,
+  };
+  const holeFeat: HoleFeature = {
+    id: 'hole-1',
+    name: '標準孔1',
+    type: 'HOLE',
+    isVisible: true,
+    isSuppressed: false,
+    sketchId: 'sk-1',
+    holeCutType: 'NONE',
+    threadStandard: 'NONE',
+    diameter: 6,
+    depthType: 'DIMENSION',
+    depth: 10,
+    drillPoint: 'ANGLED',
+    drillPointAngle: 118,
+    threaded: false,
+  };
+  const sweepFeat: SweepFeature = {
+    id: 'sweep-1',
+    name: '掃掠1',
+    type: 'SWEEP',
+    isVisible: true,
+    isSuppressed: false,
+    operation: 'ADD',
+    profileSketchId: 'sk-1',
+    pathSketchId: 'sk-2',
+    orientationMode: 'STANDARD',
+    transitionMode: 'TRANSFORMED',
+    mergeSolids: true,
+  };
+  const loftFeat: LoftFeature = {
+    id: 'loft-1',
+    name: '放樣1',
+    type: 'LOFT',
+    isVisible: true,
+    isSuppressed: false,
+    operation: 'SUBTRACT',
+    sections: [
+      { refType: 'SKETCH', refId: 'sk-1' },
+      { refType: 'SKETCH', refId: 'sk-2' },
+    ],
+    isSolid: true,
+    isRuled: false,
+    isClosed: false,
+  };
+  const ribFeat: RibFeature = {
+    id: 'rib-1',
+    name: '加強肋1',
+    type: 'RIB',
+    isVisible: true,
+    isSuppressed: false,
+    sketchId: 'sk-1',
+    thickness: 5,
+    thicknessMode: 'BOTH_SIDES',
+    extrudeMode: 'PARALLEL_TO_SKETCH',
+  };
+  const filletSetbackFeat: FilletFeature = {
+    id: 'fillet-setback-1',
+    name: '縮進圓角1',
+    type: 'FILLET',
+    isVisible: true,
+    isSuppressed: false,
+    mode: 'CONSTANT',
+    radius: 5,
+    targetEdges: [
+      makeEdgeRef('pad-a', 0),
+      makeEdgeRef('pad-a', 1),
+      makeEdgeRef('pad-a', 2),
+    ],
+    setbackVertices: [
+      {
+        vertexRef: makeVertexRef('pad-a', 0),
+        edgeDistances: [
+          { edgeRef: makeEdgeRef('pad-a', 0), setbackDistance: 10 },
+          { edgeRef: makeEdgeRef('pad-a', 1), setbackDistance: 12 },
+          { edgeRef: makeEdgeRef('pad-a', 2), setbackDistance: 4.5 },
+        ],
+        continuity: 'G2',
+        shoulderRatio: 0.64,
+        allowQuadFallback: false,
+      },
+    ],
+  };
+
+  return {
+    id: 'doc-386',
+    name: 'Task386Part',
+    unit: 'MMGS',
+    bodies: [
+      {
+        id: 'body-main',
+        name: '實體 (Body)',
+        placement: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+        features: [
+          ...dpDefault,
+          sk1,
+          sk2,
+          padA,
+          pocketEdit,
+          revolveFeat,
+          grooveFeat,
+          holeFeat,
+          sweepFeat,
+          loftFeat,
+          ribFeat,
+          filletSetbackFeat,
+        ],
+        tipFeatureId: 'fillet-setback-1',
+      },
+    ],
+    activeBodyId: 'body-main',
+    rollbackIndex: -1,
+    variables: {},
+  };
+}
+
+const SAMPLE_CATALOG: SolidCatalogEntry[] = [
+  {
+    solidKey: 'pad-a',
+    sourceFeatureId: 'pad-a',
+    name: '基座塊體A',
+    volume: 3000,
+    centroid: { x: 0, y: 0, z: 10 },
+    boundingBox: { min: { x: -10, y: -10, z: 0 }, max: { x: 10, y: 10, z: 20 } },
+  },
+  {
+    solidKey: 'pad-b',
+    sourceFeatureId: 'pad-b',
+    name: '獨立柱體B',
+    volume: 4500,
+    centroid: { x: 80, y: 0, z: 15 },
+    boundingBox: { min: { x: 60, y: -10, z: 0 }, max: { x: 100, y: 10, z: 30 } },
+  },
+];
+
+function createTwoSolidMeshPayload(): TransferableMeshPayload {
+  // 2 個隔離三角形片體作為兩顆獨立實體（solidKey: pad-a 與 pad-b）
+  return {
+    featureId: 'pad-b',
+    bodyKind: 'SOLID',
+    boundingBox: { min: { x: 0, y: 0, z: 0 }, max: { x: 100, y: 20, z: 20 } },
+    solidSubRanges: [
+      { solidKey: 'pad-a', solidIndex: 0, faceIndices: [0], triangleStart: 0, triangleCount: 1 },
+      { solidKey: 'pad-b', solidIndex: 1, faceIndices: [1], triangleStart: 1, triangleCount: 2 },
+    ],
+    facePositions: new Float32Array([
+      // tri 0 (pad-a)
+      0, 0, 0,
+      10, 0, 0,
+      0, 10, 0,
+      // tri 1 & tri 2 (pad-b)
+      50, 0, 0,
+      60, 0, 0,
+      50, 10, 0,
+      60, 0, 0,
+      60, 10, 0,
+      50, 10, 0,
+    ]),
+    faceNormals: new Float32Array(27).fill(0),
+    faceIndices: new Uint32Array([0, 1, 2, 3, 4, 5, 6, 7, 8]),
+    faceIdMap: new Uint32Array([0, 1, 1]),
+    edgePositions: new Float32Array([
+      // 3 orthogonal incident edges meeting at vertex 0 (0, 0, 0), lengths 20, 30, 40
+      0, 0, 0, 20, 0, 0,
+      0, 0, 0, 0, 30, 0,
+      0, 0, 0, 0, 0, 40,
+    ]),
+    edgeIdMap: new Uint32Array([0, 1, 2]),
+    vertexPositions: new Float32Array([0, 0, 0]),
+  };
+}
+
+describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠高亮測試', () => {
+  beforeEach(() => {
+    const doc = createMultiBodyTestDoc();
+    useCadStore.setState({
+      document: doc,
+      meshPayloads: [createTwoSolidMeshPayload()],
+      solidCatalog: { 'body-main': SAMPLE_CATALOG },
+      highlightedSolidKey: 'pad-b',
+      isPickingScopeSolid: false,
+      selectedIds: [],
+      selectedSubShapes: [],
+      activeFeatureId: null,
+      rollbackIndex: -1,
+    });
+    useUIStore.setState({ activePropertyManager: null });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('FeatureScopeSection 與八大 PropertyManager 正確整合並維持預設作用域契約', () => {
+    expect(getDefaultScopeMode(true)).toBe('AUTO_SELECTED');
+    expect(getDefaultScopeMode(false)).toBe('ALL_BODIES');
+    expect(buildFeatureScopeFields(true, false, 'SELECTED_BODIES', ['pad-a'])).toEqual({
+      scopeMode: undefined,
+      targetSolidKeys: undefined,
+    });
+    expect(buildFeatureScopeFields(false, undefined, 'SELECTED_BODIES', ['pad-b'])).toEqual({
+      scopeMode: 'SELECTED_BODIES',
+      targetSolidKeys: ['pad-b'],
+    });
+
+    // mergeSolids === false 時自動隱藏 FeatureScopeSection
+    const hiddenHtml = renderToStaticMarkup(
+      <FeatureScopeSection
+        isAdditive={true}
+        mergeSolids={false}
+        scopeMode="AUTO_SELECTED"
+        onScopeModeChange={() => {}}
+        targetSolidKeys={[]}
+        onTargetSolidKeysChange={() => {}}
+      />
+    );
+    expect(hiddenHtml).toBe('');
+
+    const visibleHtml = renderToStaticMarkup(
+      <FeatureScopeSection
+        isAdditive={false}
+        scopeMode="SELECTED_BODIES"
+        onScopeModeChange={() => {}}
+        targetSolidKeys={['pad-b']}
+        onTargetSolidKeysChange={() => {}}
+      />
+    );
+    const normalizedVisibleHtml = visibleHtml.replace(/<!-- -->/g, '');
+    expect(normalizedVisibleHtml).toContain('data-testid="feature-scope-section"');
+    expect(normalizedVisibleHtml).toContain('2 個實體');
+    expect(normalizedVisibleHtml).toContain('data-testid="scope-chip-pad-b"');
+    expect(normalizedVisibleHtml).toContain('獨立柱體B [pad-b]');
+
+    // 驗證 8 個 PropertyManager 均可正常 SSR 渲染出 FeatureScopeSection
+    const pmCases: Array<{
+      featureType:
+        | 'PAD'
+        | 'POCKET'
+        | 'REVOLVE'
+        | 'GROOVE'
+        | 'HOLE'
+        | 'SWEEP'
+        | 'LOFT'
+        | 'RIB';
+      editingFeatureId: string;
+      Component: React.FC;
+    }> = [
+      { featureType: 'PAD', editingFeatureId: 'pad-a', Component: PadPropertyManager },
+      { featureType: 'POCKET', editingFeatureId: 'pocket-1', Component: PocketPropertyManager },
+      { featureType: 'REVOLVE', editingFeatureId: 'rev-1', Component: RevolvePropertyManager },
+      { featureType: 'GROOVE', editingFeatureId: 'grv-1', Component: GroovePropertyManager },
+      { featureType: 'HOLE', editingFeatureId: 'hole-1', Component: HolePropertyManager },
+      { featureType: 'SWEEP', editingFeatureId: 'sweep-1', Component: SweepPropertyManager },
+      { featureType: 'LOFT', editingFeatureId: 'loft-1', Component: LoftPropertyManager },
+      { featureType: 'RIB', editingFeatureId: 'rib-1', Component: RibPropertyManager },
+    ];
+
+    for (const tc of pmCases) {
+      useUIStore.setState({
+        activePropertyManager: {
+          title: tc.featureType,
+          featureType: tc.featureType,
+          editingFeatureId: tc.editingFeatureId,
+        },
+      });
+      const html = renderToStaticMarkup(<tc.Component />);
+      expect(html).toContain('data-testid="feature-scope-section"');
+    }
+
+    // 驗證 notifyScopeSolidPicked 與 subscribeScopeSolidPick 雙向通知連動
+    const picked: string[] = [];
+    const unsub = subscribeScopeSolidPick((key) => picked.push(key));
+    useCadStore.getState().notifyScopeSolidPicked('pad-a');
+    expect(picked).toEqual(['pad-a']);
+    expect(useCadStore.getState().highlightedSolidKey).toBe('pad-a');
+    unsub();
+  });
+
+  it('setbackUiUtils 正確自網格偵測三條匯聚邊、計算 d_i^min，Fillet3DPropertyManager 回填 Setback 參數與非法警告', () => {
+    const payload = { ...createTwoSolidMeshPayload(), featureId: 'pad-a' };
+    const vRef = makeVertexRef('pad-a', 0);
+
+    const candidates = findIncidentEdgesForVertex(vRef, [payload]);
+    expect(candidates).toHaveLength(3);
+    expect(candidates.map((c) => Math.round(c.edgeLength))).toEqual([20, 30, 40]);
+
+    // 正交角點且半徑皆為 5 mm -> d_i^min = 5 + 0.05 * 5 = 5.25 mm
+    const dMin0 = estimateMinimumSetbackDistance(0, candidates, () => 5);
+    expect(dMin0).toBeCloseTo(5.25, 2);
+
+    // 切換為編輯 Setback Fillet：驗證頂點清單、d_min 標註、低於 d_min 警示、G2 與肩比滑桿渲染
+    useUIStore.getState().openPropertyManager({
+      title: '圓角',
+      featureType: 'FILLET',
+      editingFeatureId: 'fillet-setback-1',
+    });
+    expect(useUIStore.getState().activePropertyManager?.editingFeatureId).toBe(
+      'fillet-setback-1'
+    );
+    const filletHtml = renderToStaticMarkup(<Fillet3DPropertyManager />).replace(
+      /<!-- -->/g,
+      ''
+    );
+    expect(filletHtml).toContain('data-testid="fillet-setback-section"');
+    expect(filletHtml).toContain('data-testid="setback-vertex-card-0"');
+    expect(filletHtml).toContain('data-testid="setback-dmin-0-0"');
+    expect(filletHtml).toContain('data-testid="setback-distance-input-0-2"');
+    expect(filletHtml).toContain('data-testid="setback-continuity-0-G2"');
+    expect(filletHtml).toContain('data-testid="setback-shoulder-0"');
+    expect(filletHtml).toContain('data-testid="setback-quad-fallback-0"');
+    // 4.5 mm < d_min (5.25 mm) 應出現非法/過小距離警告
+    expect(filletHtml).toContain('data-testid="setback-distance-warning"');
+  });
+
+  it('FeatureManagerTree 渲染實體本體（Solid Bodies）目錄並接通單體 STEP / STL 匯出 RPC', async () => {
+    const doc = useCadStore.getState().document!;
+    const treeHtml = renderToStaticMarkup(
+      <FeatureManagerTree
+        documentOverride={doc}
+        solidCatalogOverride={{ 'body-main': SAMPLE_CATALOG }}
+      />
+    );
+    expect(treeHtml).toContain('data-testid="solid-bodies-folder"');
+    expect(treeHtml).toContain('實體本體 (Solid Bodies)');
+    expect(treeHtml).toContain('data-testid="solid-body-item-pad-a"');
+    expect(treeHtml).toContain('data-testid="solid-body-item-pad-b"');
+    expect(treeHtml).toContain('3000 mm³');
+    expect(treeHtml).toContain('4500 mm³');
+
+    const stepBuf = new Uint8Array([83, 84, 69, 80]).buffer;
+    const stlBuf = new Uint8Array(84 + 50).buffer;
+    const exportStepMock = vi.fn().mockResolvedValue(stepBuf);
+    const exportStlMock = vi.fn().mockResolvedValue(stlBuf);
+    vi.spyOn(workerPool, 'getCADWorker').mockReturnValue({
+      exportSolidSTEP: exportStepMock,
+      exportSolidSTL: exportStlMock,
+    } as unknown as ReturnType<typeof workerPool.getCADWorker>);
+
+    const okStep = await useCadStore.getState().exportSolidSTEP('body-main', 'pad-a', '基座A');
+    const okStl = await useCadStore.getState().exportSolidSTL('body-main', 'pad-b', 0.15, '柱體B');
+
+    expect(okStep).toBe(true);
+    expect(okStl).toBe(true);
+    expect(exportStepMock).toHaveBeenCalledWith('body-main', 'pad-a');
+    expect(exportStlMock).toHaveBeenCalledWith('body-main', 'pad-b', 0.15);
+  });
+
+  it('RenderPipeline 與 SelectionRaycaster 支援 solidKey 反查、單體高亮及嚴格 GPU .dispose()', () => {
+    const payload = createTwoSolidMeshPayload();
+    expect(resolveSolidKeyFromFaceIndex(payload.solidSubRanges, 0)).toBe('pad-a');
+    expect(resolveSolidKeyFromFaceIndex(payload.solidSubRanges, 1)).toBe('pad-b');
+    expect(resolveSolidKeyFromFaceIndex(payload.solidSubRanges, 99)).toBeNull();
+
+    const scene = new THREE.Scene();
+    const raycaster = new SelectionRaycaster(scene);
+    const group = createModelMeshGroup(payload);
+    scene.add(group);
+
+    expect(group.userData.solidSubRanges).toHaveLength(2);
+    expect(group.faceMesh.geometry.userData.solidSubRanges).toHaveLength(2);
+
+    const disposeGeomSpy = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose');
+    const disposeMatSpy = vi.spyOn(THREE.Material.prototype, 'dispose');
+
+    raycaster.highlightSolid([group], 'pad-b');
+    const hlLayer = (
+      raycaster as unknown as {
+        layers: {
+          solidHighlightFaceMesh: THREE.Mesh;
+        };
+      }
+    ).layers.solidHighlightFaceMesh;
+
+    expect(hlLayer.visible).toBe(true);
+    const hlPos = hlLayer.geometry.getAttribute('position');
+    // pad-b 含 2 個三角形 -> 6 頂點 -> count === 6
+    expect(hlPos.count).toBe(6);
+
+    // 切換高亮對象時應釋放舊的 Overlay BufferGeometry
+    const prevDisposeCalls = disposeGeomSpy.mock.calls.length;
+    raycaster.highlightSolid([group], 'pad-a');
+    expect(disposeGeomSpy.mock.calls.length).toBeGreaterThan(prevDisposeCalls);
+    expect(hlLayer.geometry.getAttribute('position').count).toBe(3);
+
+    // 清除與徹底釋放所有 GPU 資源
+    raycaster.clearSolidHighlight();
+    expect(hlLayer.visible).toBe(false);
+
+    raycaster.dispose();
+    disposeModelGroup(group);
+
+    expect(disposeGeomSpy.mock.calls.length).toBeGreaterThanOrEqual(8);
+    expect(disposeMatSpy.mock.calls.length).toBeGreaterThanOrEqual(7);
+  });
+});
