@@ -36,6 +36,18 @@ mainBuild:
     - symbol: gp_Hypr
     - symbol: gp_Parab
     - symbol: gp_Trsf
+    - symbol: gp_Trsf2d
+    - symbol: gp_Ax2d
+    - symbol: gp_Vec2d
+    - symbol: gp_Lin
+    - symbol: gp_Lin2d
+    - symbol: gp_Cylinder
+    - symbol: gp_Cone
+    - symbol: gp_Sphere
+    - symbol: gp_Torus
+    - symbol: gp_Quaternion
+    - symbol: gp_XY
+    - symbol: gp_XYZ
     - symbol: Bnd_Box
     - symbol: GeomAbs_CurveType
     - symbol: GeomAbs_JoinType
@@ -50,18 +62,30 @@ mainBuild:
     - symbol: NCollection_BaseMap
 
     # --- Analytic & NURBS Curves / Surfaces (+ Base Classes for Embind Inheritance) ---
+    - symbol: Approx_ParametrizationType
     - symbol: Adaptor3d_Curve
     - symbol: Adaptor3d_Surface
+    - symbol: GeomAdaptor_Curve
+    - symbol: GeomAdaptor_Surface
     - symbol: Geom_Geometry
     - symbol: Geom2d_Geometry
+    - symbol: Handle_Geom_Geometry
+    - symbol: Handle_Geom2d_Geometry
     - symbol: Geom_Curve
     - symbol: Geom_BoundedCurve
+    - symbol: Geom_TrimmedCurve
     - symbol: Handle_Geom_Curve
+    - symbol: Handle_Geom_TrimmedCurve
     - symbol: Geom_Surface
     - symbol: Geom_BoundedSurface
     - symbol: Geom_ElementarySurface
+    - symbol: Geom_Plane
     - symbol: Handle_Geom_Surface
+    - symbol: Handle_Geom_Plane
     - symbol: Geom_BSplineCurve
+    - symbol: Handle_Geom_BSplineCurve
+    - symbol: Geom_BSplineSurface
+    - symbol: Handle_Geom_BSplineSurface
     - symbol: Geom_ConicalSurface
     - symbol: Geom_CylindricalSurface
     - symbol: Geom_OffsetSurface
@@ -70,6 +94,7 @@ mainBuild:
     - symbol: Handle_Geom2d_Curve
     - symbol: Geom2d_BSplineCurve
     - symbol: Geom2d_Line
+    - symbol: GC_Root
     - symbol: GC_MakeArcOfCircle
     - symbol: GC_MakeArcOfEllipse
     - symbol: GC_MakeArcOfHyperbola
@@ -77,6 +102,8 @@ mainBuild:
     - symbol: GeomAPI_PointsToBSpline
     - symbol: GeomFill_BSplineCurves
     - symbol: GeomFill_FillingStyle
+    - symbol: GeomFill_Trihedron
+    - symbol: Handle_Law_Function
 
     # --- Topology & Containers ---
     - symbol: TopAbs_ShapeEnum
@@ -91,15 +118,19 @@ mainBuild:
     - symbol: TopoDS_Face
     - symbol: TopoDS_Shell
     - symbol: TopoDS_Solid
+    - symbol: TopoDS_CompSolid
     - symbol: TopoDS_Compound
     - symbol: TopExp
     - symbol: TopExp_Explorer
     - symbol: TopTools_ListOfShape
+    - symbol: TopTools_SequenceOfShape
     - symbol: TopTools_IndexedMapOfShape
+    - symbol: TopoDS_Builder
     - symbol: BRep_Builder
     - symbol: BRep_Tool
     - symbol: BRepTools
     - symbol: BRepTools_ReShape
+    - symbol: Handle_BRepTools_History
     - symbol: BRepAdaptor_Curve
     - symbol: BRepAdaptor_Surface
 
@@ -116,21 +147,30 @@ mainBuild:
     - symbol: BRepBuilderAPI_Transform
     - symbol: BRepBuilderAPI_Sewing
     - symbol: BRepBuilderAPI_TransitionMode
+    - symbol: BRepBuilderAPI_EdgeError
+    - symbol: BRepBuilderAPI_FaceError
+    - symbol: BRepBuilderAPI_PipeError
+    - symbol: BRepBuilderAPI_WireError
     - symbol: BRepPrimAPI_MakeSweep
     - symbol: BRepPrimAPI_MakeOneAxis
     - symbol: BRepPrimAPI_MakeBox
     - symbol: BRepPrimAPI_MakeCone
+    - symbol: BRepPrim_Cone
     - symbol: BRepPrimAPI_MakeCylinder
+    - symbol: BRepPrim_Cylinder
     - symbol: BRepPrimAPI_MakePrism
     - symbol: BRepPrimAPI_MakeRevol
     - symbol: BRepCheck_Analyzer
+    - symbol: BRepClass3d_SClassifier
     - symbol: BRepClass3d_SolidClassifier
     - symbol: BRepBndLib
     - symbol: BRepLib
     - symbol: GProp_GProps
+    - symbol: GProp_PrincipalProps
     - symbol: BRepGProp
     - symbol: BRepGProp_Face
     - symbol: BRepExtrema_DistShapeShape
+    - symbol: BRepExtrema_SupportType
     - symbol: Extrema_ExtAlgo
     - symbol: Extrema_ExtFlag
 
@@ -153,6 +193,7 @@ mainBuild:
     - symbol: BRepFilletAPI_MakeChamfer
     - symbol: ChFi3d_FilletShape
     - symbol: BRepOffset_Mode
+    - symbol: Draft_ErrorStatus
     - symbol: BRepOffsetAPI_DraftAngle
     - symbol: BRepOffsetAPI_MakeFilling
     - symbol: BRepOffsetAPI_MakeOffset
@@ -166,6 +207,9 @@ mainBuild:
 
     # --- Healing & Triangulation (TKV3d explicitly excluded) ---
     - symbol: ShapeAnalysis_Wire
+    - symbol: Handle_ShapeAnalysis_Surface
+    - symbol: Handle_ShapeAnalysis_Wire
+    - symbol: Handle_ShapeExtend_WireData
     - symbol: ShapeFix_Root
     - symbol: ShapeFix_Shape
     - symbol: ShapeFix_Face
