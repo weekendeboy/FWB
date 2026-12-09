@@ -1,0 +1,164 @@
+name: Build Custom OCCT WASM
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Builder mode: prebuilt-image (fast POC, usually OCCT 7.6.2) or rebuild-occt-base (compile target OCCT tag from source)'
+        required: true
+        default: 'prebuilt-image'
+        type: choice
+        options:
+          - prebuilt-image
+          - rebuild-occt-base
+      builder_image:
+        description: 'Container image when build_mode=prebuilt-image'
+        required: false
+        default: 'donalffons/opencascade.js:2.0.0-beta.b5ff984'
+        type: string
+      occt_tag:
+        description: 'Upstream OCCT git tag when build_mode=rebuild-occt-base (e.g. V7_8_1 or V7_7_2)'
+        required: false
+        default: 'V7_8_1'
+        type: string
+      chunk_size_mb:
+        description: 'WASM split chunk size in MiB'
+        required: false
+        default: '10'
+        type: string
+
+  push:
+    paths:
+      - 'tools/occt-custom-build/**'
+      - '.github/workflows/build-occt-wasm.yml'
+
+jobs:
+  build-occt-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate YAML and FwcKernelFacade.hpp synchronization
+        run: node tools/occt-custom-build/render-yaml.mjs --check
+
+      - name: Prepare OCCT WASM builder Docker image
+        id: prep
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODE="${{ inputs.build_mode || 'prebuilt-image' }}"
+          IMAGE="${{ inputs.builder_image || 'donalffons/opencascade.js:2.0.0-beta.b5ff984' }}"
+          OCCT_TAG="${{ inputs.occt_tag || 'V7_8_1' }}"
+
+          if [ "${MODE}" = "rebuild-occt-base" ]; then
+            echo "Building opencascade.js base image from upstream OCCT tag: ${OCCT_TAG}"
+            rm -rf /tmp/ocjs-upstream
+            git clone --depth 1 https://github.com/donalffons/opencascade.js.git /tmp/ocjs-upstream
+            cd /tmp/ocjs-upstream
+
+            # Rewrite OCCT source clone/tag references across Dockerfile & build scripts if pinned to 7.x
+            if [ -f Dockerfile ]; then
+              grep -rnE "V7_[0-9]+_[0-9]+|OCCT" Dockerfile builds || true
+              find . -maxdepth 3 -type f \( -name "Dockerfile*" -o -name "*.py" -o -name "*.sh" -o -name "*.yml" \) \
+                -exec sed -i -E "s/V7_[0-9]+_[0-9]+(_[0-9]+)?/${OCCT_TAG}/g" {} +
+              docker build -t "fwc-occt-builder:${OCCT_TAG}" .
+              echo "active_image=fwc-occt-builder:${OCCT_TAG}" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::Dockerfile not found in donalffons/opencascade.js"
+              exit 1
+            fi
+          else
+            echo "Pulling prebuilt opencascade.js image: ${IMAGE}"
+            docker pull "${IMAGE}"
+            echo "active_image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Inspect real OCCT version inside container
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
+          VER_LINE=$(docker run --rm --entrypoint bash "${ACTIVE_IMAGE}" -lc '
+            HDR=$(find /occt /usr -name "Standard_Version.hxx" 2>/dev/null | head -n 1 || true)
+            if [ -n "${HDR}" ]; then
+              grep -E "OCC_VERSION_STRING_EXT|OCC_VERSION_COMPLETE" "${HDR}" | head -n 2
+            fi
+          ' || true)
+          echo "${VER_LINE}"
+          PARSED_VER=$(echo "${VER_LINE}" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9._-]+)?' | head -n 1 || true)
+          if [ -z "${PARSED_VER}" ]; then
+            PARSED_VER="unknown"
+          fi
+          echo "Detected OCCT version inside image: ${PARSED_VER}"
+          echo "occt_version=${PARSED_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Compile custom-occt-7.8.yml via opencascade.js container
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
+          WORKDIR="${{ github.workspace }}/tools/occt-custom-build"
+          docker run --rm \
+            -v "${WORKDIR}:/src" \
+            -u "$(id -u):$(id -g)" \
+            "${ACTIVE_IMAGE}" \
+            custom-occt-7.8.yml
+          ls -lh "${WORKDIR}/opencascade.wasm."*
+
+      - name: Split WASM chunks, generate manifest.json, and audit .d.ts
+        shell: bash
+        run: |
+          set -euo pipefail
+          OCCT_VER="${{ steps.ver.outputs.occt_version }}"
+          CHUNK_MB="${{ inputs.chunk_size_mb || '10' }}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          node tools/occt-custom-build/package-wasm-bundle.mjs \
+            --input-dir tools/occt-custom-build \
+            --output-dir tools/occt-custom-build/dist-bundle \
+            --chunk-mb "${CHUNK_MB}" \
+            --occt-version "${OCCT_VER}" \
+            --version-tag "occt-${OCCT_VER}-${SHORT_SHA}"
+
+      - name: Write build summary report
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const r = JSON.parse(fs.readFileSync("tools/occt-custom-build/dist-bundle/build-report.json", "utf8"));
+            const lines = [
+              "### Custom OCCT WASM Cloud Build Summary",
+              "",
+              `- **Build Mode**: \`${process.env.BUILD_MODE}\``,
+              `- **Detected OCCT Version**: \`${r.occtVersion}\``,
+              `- **Bundle Version Tag**: \`${r.version}\``,
+              `- **Raw WASM Size**: \`${r.rawMiB} MiB\` (${r.rawBytes} bytes)`,
+              `- **Gzip Level-9 Size**: \`${r.gzipMiB} MiB\` (${r.gzipBytes} bytes)`,
+              `- **Chunk Count**: \`${r.chunkCount}\` (${r.parts.join(", ")})`,
+              `- **SHA-256**: \`${r.sha256}\``,
+              "",
+              "#### `.d.ts` Symbol Audit",
+              "```json",
+              JSON.stringify(r.dtsAudit, null, 2),
+              "```"
+            ];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+        env:
+          BUILD_MODE: ${{ inputs.build_mode || 'prebuilt-image' }}
+
+      - name: Upload custom OCCT WASM bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: custom-occt-wasm-bundle
+          path: tools/occt-custom-build/dist-bundle
+          retention-days: 30
