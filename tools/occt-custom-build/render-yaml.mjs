@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * Syncs or verifies `additionalCppCode` in `custom-occt-7.8.yml` against `FwcKernelFacade.hpp`.
+ * Syncs or verifies top-level `additionalCppCode` in `custom-occt-7.8.yml` against `FwcKernelFacade.hpp`
+ * and checks compliance with donalffons/opencascade.js `customBuildSchema.py`.
+ *
  * Usage:
  *   node render-yaml.mjs --sync
  *   node render-yaml.mjs --check
@@ -27,16 +29,21 @@ if (ymlRaw.includes('\t')) {
   process.exit(1);
 }
 
-const marker = '  additionalCppCode: |\n';
+if (/^[ ]+additionalCppCode:/m.test(ymlRaw)) {
+  console.error('ERROR: additionalCppCode must be top-level (column 0), not nested under mainBuild.');
+  process.exit(1);
+}
+
+const marker = '\nadditionalCppCode: |\n';
 const markerIdx = ymlRaw.indexOf(marker);
 if (markerIdx === -1) {
-  console.error('ERROR: Could not locate "  additionalCppCode: |" in custom-occt-7.8.yml');
+  console.error('ERROR: Could not locate top-level "additionalCppCode: |" in custom-occt-7.8.yml');
   process.exit(1);
 }
 
 const expectedIndented = hppRaw
   .split('\n')
-  .map((line) => (line.length > 0 ? `    ${line}` : ''))
+  .map((line) => (line.length > 0 ? `  ${line}` : ''))
   .join('\n');
 
 const currentBlock = ymlRaw.slice(markerIdx + marker.length).trimEnd();
@@ -44,7 +51,7 @@ const currentBlock = ymlRaw.slice(markerIdx + marker.length).trimEnd();
 if (mode === '--sync') {
   const nextYml = `${ymlRaw.slice(0, markerIdx + marker.length)}${expectedIndented}\n`;
   fs.writeFileSync(ymlPath, nextYml, 'utf8');
-  console.log('Synced additionalCppCode in custom-occt-7.8.yml from FwcKernelFacade.hpp.');
+  console.log('Synced top-level additionalCppCode in custom-occt-7.8.yml from FwcKernelFacade.hpp.');
   process.exit(0);
 }
 
@@ -54,12 +61,24 @@ if (currentBlock !== expectedIndented) {
   process.exit(1);
 }
 
-const forbiddenFlags = ['-sDISABLE_EXCEPTION_CATCHING=1', 'StdPrs_ToolTriangulatedShape'];
-for (const forbidden of forbiddenFlags) {
+const forbiddenTokens = [
+  '-sDISABLE_EXCEPTION_CATCHING=1',
+  'StdPrs_ToolTriangulatedShape',
+  '- symbol: Standard_Version',
+];
+for (const forbidden of forbiddenTokens) {
   if (ymlRaw.includes(forbidden)) {
     console.error(`ERROR: Forbidden token "${forbidden}" detected in custom-occt-7.8.yml`);
     process.exit(1);
   }
 }
 
-console.log('OK: custom-occt-7.8.yml is valid and strictly in sync with FwcKernelFacade.hpp.');
+const requiredFlags = ['-flto', '-fexceptions', '-sDISABLE_EXCEPTION_CATCHING=0', '--no-entry'];
+for (const flag of requiredFlags) {
+  if (!ymlRaw.includes(flag)) {
+    console.error(`ERROR: Required emccFlag "${flag}" missing in custom-occt-7.8.yml`);
+    process.exit(1);
+  }
+}
+
+console.log('OK: custom-occt-7.8.yml passes schema checks and is strictly in sync with FwcKernelFacade.hpp.');
