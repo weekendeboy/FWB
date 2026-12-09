@@ -28,6 +28,7 @@ import {
 import { TopoSubShapeRef } from '../../../types/tnp';
 import { ShapeRegistry } from '../ShapeRegistry';
 import { OCCTScope } from '../OCCTScope';
+import { createBRepBuilder, createTopoDSCompound } from '../occtCompat';
 import { makeWireFaces } from '../operations/makeWireFace';
 import {
   makePrism,
@@ -270,8 +271,8 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
           sketchShape = faces[0];
           scope.untrack(sketchShape);
         } else {
-          const compBuilder = scope.track(new oc.BRep_Builder_1());
-          const comp = scope.track(new oc.TopoDS_Compound_1());
+          const compBuilder = scope.track(createBRepBuilder(oc));
+          const comp = scope.track(createTopoDSCompound(oc));
           compBuilder.MakeCompound(comp);
           for (const f of faces) {
             compBuilder.Add(comp, f);

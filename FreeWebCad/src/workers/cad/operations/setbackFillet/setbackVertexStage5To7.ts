@@ -13,6 +13,7 @@ import type {
 import type { Vector3D } from '../../../../types/math';
 import type { SetbackVertexSpec, SetbackPatchContinuity } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
+import { createProgressRange } from '../../occtCompat';
 import {
   type SetbackFilletRuntimeApis,
   type IncidentEdgeRecord,
@@ -539,10 +540,7 @@ export function runSetbackVertexStage5To7(params: {
         ): { solid: TopoDS_Solid | null; freeEdges: number } => {
           const sew = svScope.track(new MakeSewing(sewTol, true, true, true, false));
           for (const rf of rebuiltSolidFaces) sew.Add(rf);
-          const pi =
-            typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-              ? svScope.track(new oc.Handle_Message_ProgressIndicator_1())
-              : undefined;
+          const pi = createProgressRange(oc, svScope);
           sew.Perform(pi);
           const freeEdges = sew.NbFreeEdges();
           if (freeEdges > 0) {
@@ -585,10 +583,7 @@ export function runSetbackVertexStage5To7(params: {
         if (!chk.IsValid_2() && !previewMode && apis.hasShapeFix2 && typeof oc.ShapeFix_Shape_2 === 'function') {
           const sfs = svScope.track(new oc.ShapeFix_Shape_2(finalSolidShape));
           sfs.SetPrecision?.(sewingToleranceUsed);
-          const sfsProg =
-            typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-              ? svScope.track(new oc.Handle_Message_ProgressIndicator_1())
-              : undefined;
+          const sfsProg = createProgressRange(oc, svScope);
           sfs.Perform(sfsProg);
           const fixed = svScope.track(sfs.Shape());
           if (fixed && !fixed.IsNull()) finalSolidShape = fixed;

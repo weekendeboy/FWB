@@ -25,6 +25,7 @@ import {
 } from './booleanTypesAndConfig';
 import {
   trySimplifyBooleanOp,
+  unifyBooleanShape,
   unifySameDomain,
   countFaces,
   healInvalidBooleanCut,
@@ -216,17 +217,18 @@ export function batchBooleanShapes(
 
       let finalShape = rawShape;
       if (simplify) {
-        const rawFaceCount = countFaces(oc, rawShape, innerScope);
         const unified =
-          rawFaceCount > 120
-            ? rawShape
-            : unifySameDomain(oc, rawShape, innerScope, {
-                unifyEdges: true,
-                unifyFaces: true,
-                concatBSplines: false,
-                safeInputMode: true,
-                keepShapes: options?.keepShapes,
-              });
+          operation === 'CUT'
+            ? unifyBooleanShape(oc, rawShape, innerScope, options?.keepShapes)
+            : countFaces(oc, rawShape, innerScope) > 120
+              ? rawShape
+              : unifySameDomain(oc, rawShape, innerScope, {
+                  unifyEdges: true,
+                  unifyFaces: true,
+                  concatBSplines: false,
+                  safeInputMode: true,
+                  keepShapes: options?.keepShapes,
+                });
         const cleaned = filterDegenerateSliverSolids(oc, unified, innerScope);
         if (operation === 'CUT' && preSimplifyRaw) {
           const baseVol = measureSolidVolume(oc, effectiveBase, innerScope);

@@ -387,10 +387,10 @@ describe('P3 Stage 1 數學考卷：非破壞性批次布林與自適應解析�
       scope.track(bodyB);
 
       const ocCompound = oc as unknown as {
-        BRep_Builder_1?: new () => ReturnType<() => InstanceType<OpenCascadeInstance['BRep_Builder_1']>>;
-        BRep_Builder?: new () => ReturnType<() => InstanceType<OpenCascadeInstance['BRep_Builder_1']>>;
-        TopoDS_Compound_1?: new () => ReturnType<() => InstanceType<OpenCascadeInstance['TopoDS_Compound_1']>>;
-        TopoDS_Compound?: new () => ReturnType<() => InstanceType<OpenCascadeInstance['TopoDS_Compound_1']>>;
+        BRep_Builder_1?: new () => ReturnType<() => InstanceType<NonNullable<OpenCascadeInstance['BRep_Builder']>>>;
+        BRep_Builder?: new () => ReturnType<() => InstanceType<NonNullable<OpenCascadeInstance['BRep_Builder']>>>;
+        TopoDS_Compound_1?: new () => ReturnType<() => InstanceType<NonNullable<OpenCascadeInstance['TopoDS_Compound']>>>;
+        TopoDS_Compound?: new () => ReturnType<() => InstanceType<NonNullable<OpenCascadeInstance['TopoDS_Compound']>>>;
       };
       const BuilderCtor = ocCompound.BRep_Builder_1 ?? ocCompound.BRep_Builder!;
       const CompoundCtor = ocCompound.TopoDS_Compound_1 ?? ocCompound.TopoDS_Compound!;

@@ -11,6 +11,7 @@ import {
   TopoDS_Wire,
 } from '../../../../types/occ';
 import { OCCTScope } from '../../OCCTScope';
+import { createProgressRange } from '../../occtCompat';
 import {
   ensureCompoundConstructors,
 } from '../makeTransform';
@@ -141,10 +142,7 @@ export function closeNonPlanarLoftToSolid(
     sewer.Add(sideShell);
     sewer.Add(capStart);
     sewer.Add(capEnd);
-    const prog =
-      typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-        ? inner.track(new oc.Handle_Message_ProgressIndicator_1())
-        : undefined;
+    const prog = createProgressRange(oc, inner);
     sewer.Perform(prog);
 
     const sewed = inner.track(sewer.SewedShape());
@@ -546,10 +544,7 @@ export function makeGuidedTangentLoft(
         const sew = opScope.track(new oc.BRepBuilderAPI_Sewing(Math.max(1e-3, tol * 5), true, true, true, false));
         sew.Add(shellA);
         sew.Add(shellB);
-        const prog =
-          typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-            ? opScope.track(new oc.Handle_Message_ProgressIndicator_1())
-            : undefined;
+        const prog = createProgressRange(oc, opScope);
         sew.Perform(prog);
         const sewed = opScope.track(sew.SewedShape());
         if (sewed && !sewed.IsNull()) outShape = sewed;

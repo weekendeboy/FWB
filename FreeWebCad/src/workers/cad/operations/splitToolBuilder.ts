@@ -14,6 +14,7 @@ import type { SketchEntity } from '../../../types/sketch';
 import type { SketchPlaneDefinition } from '../../../utils/sketchPlaneMath';
 import type { SplitBodyMode, SplitBodyChunkMetadata } from '../../../types/features';
 import { OCCTScope } from '../OCCTScope';
+import { createBRepBuilder, createTopoDSCompound } from '../occtCompat';
 import { ensureCompoundConstructors } from './makeTransform';
 import {
   buildSketchPathWire,
@@ -331,8 +332,8 @@ export function packShapesIntoCompound(
   scope: OCCTScope
 ): TopoDS_Shape {
   ensureCompoundConstructors(oc);
-  const builder = scope.track(new oc.BRep_Builder_1());
-  const comp = scope.track(new oc.TopoDS_Compound_1());
+  const builder = scope.track(createBRepBuilder(oc));
+  const comp = scope.track(createTopoDSCompound(oc));
   builder.MakeCompound(comp);
   for (const s of shapes) {
     if (s && !s.IsNull()) {

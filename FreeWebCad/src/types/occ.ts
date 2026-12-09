@@ -345,19 +345,19 @@ export interface BRepAdaptor_Surface extends Deletable {
 }
 
 export interface BRepPrimAPI_MakePrism extends Deletable {
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
 
 export interface BRepPrimAPI_MakeRevol extends Deletable {
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
 
 export interface BRepOffsetAPI_MakePipe extends Deletable {
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
   FirstShape?(): TopoDS_Shape;
@@ -376,7 +376,7 @@ export interface BRepOffsetAPI_MakePipeShell extends Deletable {
   SetForceApproxC1?(forceApproxC1: boolean): void;
   Add_1(profile: TopoDS_Shape, withContact: boolean, withCorrection: boolean): void;
   IsReady(): boolean;
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   MakeSolid(): boolean;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
@@ -391,7 +391,7 @@ export interface BRepOffsetAPI_ThruSections extends Deletable {
   CheckCompatibility(check?: boolean): void;
   SetSmoothing(useSmoothing: boolean): void;
   SetMaxDegree(maxDeg: number): void;
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
   FirstShape?(): TopoDS_Shape;
@@ -405,7 +405,7 @@ export interface BRepClass3d_SolidClassifier extends Deletable {
 }
 
 export interface BRepExtrema_DistShapeShape extends Deletable {
-  Perform?(): boolean;
+  Perform?(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): boolean;
   IsDone(): boolean;
   Value(): number;
   PointOnShape1?(N: number): gp_Pnt;
@@ -413,13 +413,13 @@ export interface BRepExtrema_DistShapeShape extends Deletable {
 }
 
 export interface BRepPrimAPI_MakeCone extends Deletable {
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
 
 export interface BRepPrimAPI_MakeCylinder extends Deletable {
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
@@ -446,7 +446,7 @@ export interface BRepAlgoAPI_BatchOptions {
 }
 
 export interface BRepAlgoAPI_BooleanOperation extends Deletable, BRepAlgoAPI_BatchOptions {
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
@@ -464,7 +464,7 @@ export interface BRepOffsetAPI_DraftAngle extends Deletable {
   Add(face: TopoDS_Face, direction: gp_Dir, angleRad: number, neutralPlane: gp_Pln, flag?: boolean): void;
   AddDone?(): boolean;
   Remove?(face: TopoDS_Face): void;
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
@@ -478,7 +478,7 @@ export interface BRepFeat_SplitShape extends Deletable {
   Add_5?(E: TopoDS_Edge, EOn: TopoDS_Edge): void;
   DirectLeft?(): TopTools_ListOfShape;
   Left?(): TopTools_ListOfShape;
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
   Modified?(F: TopoDS_Shape): TopTools_ListOfShape;
@@ -497,7 +497,7 @@ export interface BRepAlgoAPI_Section extends Deletable {
   ComputePCurveOn1?(B: boolean): void;
   ComputePCurveOn2?(B: boolean): void;
   Approximation?(B: boolean): void;
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
@@ -517,7 +517,7 @@ export interface BRepFilletAPI_MakeFillet extends Deletable {
   ): void;
   SetContinuity(internalContinuity: unknown, angularTolerance: number): void;
   GetBounds(ic: number, e: TopoDS_Edge): unknown;
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
   NbContours?(): number;
@@ -539,7 +539,7 @@ export interface BRepFilletAPI_MakeFillet extends Deletable {
 export interface BRepFilletAPI_MakeChamfer extends Deletable {
   Add_2(dis: number, edge: TopoDS_Edge): void;
   Add_3(dis1: number, dis2: number, edge: TopoDS_Edge, face: TopoDS_Face): void;
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
@@ -560,17 +560,18 @@ export interface BRepOffsetAPI_MakeThickSolid extends Deletable {
     intersection?: boolean,
     selfInter?: boolean,
     joinType?: unknown,
-    removeIntEdges?: boolean
+    removeIntEdges?: boolean,
+    theRange?: Message_ProgressRange | Handle_Message_ProgressIndicator
   ): void;
   MakeThickSolidBySimple(S: TopoDS_Shape, OffsetValue: number): void;
-  Build?(): void;
+  Build?(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
 
 export interface BRepOffsetAPI_MakeOffset extends Deletable {
   Perform(offset: number, alt?: number): void;
-  Build?(): void;
+  Build?(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
@@ -578,7 +579,7 @@ export interface BRepOffsetAPI_MakeOffset extends Deletable {
 export interface BRepAlgoAPI_Defeaturing extends Deletable {
   SetShape(shape: TopoDS_Shape): void;
   AddFaceToRemove(face: TopoDS_Face): void;
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
@@ -592,10 +593,11 @@ export interface BRepOffsetAPI_MakeOffsetShape extends Deletable {
     intersection?: boolean,
     selfInter?: boolean,
     joinType?: unknown,
-    removeIntEdges?: boolean
+    removeIntEdges?: boolean,
+    theRange?: Message_ProgressRange | Handle_Message_ProgressIndicator
   ): void;
   PerformBySimple?(baseShape: TopoDS_Shape, offsetValue: number): void;
-  Build?(): void;
+  Build?(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
 }
@@ -648,10 +650,44 @@ export interface BRepBuilderAPI_Copy extends Deletable {
 
 export interface Handle_Message_ProgressIndicator extends Deletable {}
 
+export interface Message_ProgressRange extends Deletable {
+  UserBreak?(): boolean;
+  More?(): boolean;
+  IsActive?(): boolean;
+  Close?(): void;
+}
+
+export interface FwcBooleanResult extends Deletable {
+  IsOk(): boolean;
+  IsDone(): boolean;
+  Shape(): TopoDS_Shape;
+  ErrorMessage(): string;
+}
+
+export interface FwcKernelFacade_Static {
+  OcctVersion(): string;
+  FuzzyBoolean(
+    opKind: number,
+    baseShape: TopoDS_Shape,
+    toolShape: TopoDS_Shape,
+    fuzzyValue: number,
+    useOBB: boolean,
+    nonDestructive: boolean,
+    simplifyResult: boolean
+  ): FwcBooleanResult;
+  CopyWithoutMesh(src: TopoDS_Shape, copyGeom: boolean): TopoDS_Shape;
+  SewShapes(shapes: TopTools_ListOfShape, tolerance: number, optionSewFaces: boolean): TopoDS_Shape;
+  FixShape(src: TopoDS_Shape, precision: number, maxTol: number): TopoDS_Shape;
+  ExtractIndexedSubShapes(shape: TopoDS_Shape, shapeType: number): TopTools_ListOfShape;
+  WriteBRepToString(src: TopoDS_Shape): string;
+  ReadBRepFromString(data: string): TopoDS_Shape;
+  ComputeFaceNormals(face: TopoDS_Face, outNormals: TColgp_Array1OfDir): boolean;
+}
+
 export interface BRepBuilderAPI_Sewing extends Deletable {
   Init(tolerance?: number, option1?: boolean, option2?: boolean, option3?: boolean, option4?: boolean): void;
   Add(shape: TopoDS_Shape): void;
-  Perform(progress?: Handle_Message_ProgressIndicator): void;
+  Perform(progress?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   SewedShape(): TopoDS_Shape;
   NbFreeEdges(): number;
   NbMultipleEdges?(): number;
@@ -661,7 +697,7 @@ export interface BRepBuilderAPI_Sewing extends Deletable {
 
 export interface ShapeFix_Shape extends Deletable {
   Init?(shape: TopoDS_Shape): void;
-  Perform(progress?: Handle_Message_ProgressIndicator): boolean;
+  Perform(progress?: Message_ProgressRange | Handle_Message_ProgressIndicator): boolean;
   Shape(): TopoDS_Shape;
   SetPrecision?(prec: number): void;
   SetMinTolerance?(mintol: number): void;
@@ -742,7 +778,7 @@ export interface BRepAlgoAPI_BuilderAlgo extends Deletable {
   Glue(): unknown;
   SetCheckInverted(theCheck: boolean): void;
   CheckInverted(): boolean;
-  Build(): void;
+  Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   SimplifyResult?(unifyEdges?: boolean, unifyFaces?: boolean, angularTol?: number): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
@@ -814,19 +850,26 @@ export interface BRepGProp_Face extends Deletable {
 
 export interface BRep_Builder extends Deletable {
   MakeCompound(compound: TopoDS_Compound): void;
+  MakeShell?(shell: TopoDS_Shell): void;
+  MakeSolid?(solid: TopoDS_Solid): void;
   MakeFace_2?(face: TopoDS_Face, surface: Handle_Geom_Surface, tol: number): void;
   Add(compound: TopoDS_Shape, shape: TopoDS_Shape): void;
 }
 
 export interface STEPControl_Reader extends Deletable {
   ReadFile(filename: string): number;
-  TransferRoots(): number;
+  TransferRoots(progress?: Message_ProgressRange | Handle_Message_ProgressIndicator): number;
   OneShape(): TopoDS_Shape;
   NbRootsForTransfer?(): number;
 }
 
 export interface STEPControl_Writer extends Deletable {
-  Transfer(shape: TopoDS_Shape, modelType: number, compgraph?: boolean): unknown;
+  Transfer(
+    shape: TopoDS_Shape,
+    modelType: number,
+    compgraph?: boolean,
+    progress?: Message_ProgressRange | Handle_Message_ProgressIndicator
+  ): unknown;
   Write(filename: string): unknown;
 }
 
@@ -835,17 +878,22 @@ export interface BRepTools_Static {
     shape: TopoDS_Shape,
     filename: string,
     builder: BRep_Builder,
-    progress?: Handle_Message_ProgressIndicator
+    progress?: Message_ProgressRange | Handle_Message_ProgressIndicator
   ): boolean;
   Write_1?(shape: TopoDS_Shape, filename: string): void;
   Write_2?(
     shape: TopoDS_Shape,
     filename: string,
-    progress?: Handle_Message_ProgressIndicator
+    progress?: Message_ProgressRange | Handle_Message_ProgressIndicator
+  ): boolean;
+  Write_3?(
+    shape: TopoDS_Shape,
+    filename: string,
+    progress?: Message_ProgressRange | Handle_Message_ProgressIndicator
   ): boolean;
   OuterWire?(face: TopoDS_Face): TopoDS_Wire;
   UVBounds_1?(F: TopoDS_Face, UMin: number, UMax: number, VMin: number, VMax: number): void;
-  Clean?(shape: TopoDS_Shape): void;
+  Clean?(shape: TopoDS_Shape, theForce?: boolean): void;
 }
 
 export interface BRepLib_Static {
@@ -869,7 +917,11 @@ export interface BRepLib_Static {
 }
 
 export interface BRep_Tool_Static {
-  Triangulation(face: TopoDS_Face, loc: TopLoc_Location): Handle_Poly_Triangulation;
+  Triangulation(
+    face: TopoDS_Face,
+    loc: TopLoc_Location,
+    theMeshPurpose?: number
+  ): Handle_Poly_Triangulation;
   Pnt(vertex: TopoDS_Vertex): gp_Pnt;
   Surface_2?(face: TopoDS_Face): Handle_Geom_Surface;
   IsClosed_2?(edge: TopoDS_Edge, face: TopoDS_Face): boolean;
@@ -1013,12 +1065,17 @@ export interface OpenCascadeInstance {
   ) => BRepBuilderAPI_MakeFace;
   BRepBuilderAPI_MakeFace_22: new (face: TopoDS_Face, wire: TopoDS_Wire) => BRepBuilderAPI_MakeFace;
   BRepBuilderAPI_MakeVertex: new (p: gp_Pnt) => BRepBuilderAPI_MakeVertex;
-  BRepCheck_Analyzer: new (shape: TopoDS_Shape, geomControls?: boolean) => BRepCheck_Analyzer;
+  BRepCheck_Analyzer: new (
+    shape: TopoDS_Shape,
+    geomControls?: boolean,
+    isParallel?: boolean
+  ) => BRepCheck_Analyzer;
   BRepExtrema_DistShapeShape_2?: new (
     S1: TopoDS_Shape,
     S2: TopoDS_Shape,
     F?: unknown,
-    A?: unknown
+    A?: unknown,
+    range?: Message_ProgressRange | Handle_Message_ProgressIndicator
   ) => BRepExtrema_DistShapeShape;
   Extrema_ExtFlag?: {
     Extrema_ExtFlag_MIN?: unknown;
@@ -1039,13 +1096,18 @@ export interface OpenCascadeInstance {
   BRepTools: BRepTools_Static;
   BRepTools_ReShape?: new () => BRepTools_ReShape;
   BRepLib: BRepLib_Static;
-  BRep_Builder_1: new () => BRep_Builder;
+  BRep_Builder_1?: new () => BRep_Builder;
   BRep_Builder?: new () => BRep_Builder;
-  TopoDS_Compound_1: new () => TopoDS_Compound;
+  TopoDS_Compound_1?: new () => TopoDS_Compound;
+  TopoDS_Compound?: new () => TopoDS_Compound;
   TopoDS_Shape_1?: new () => TopoDS_Shape;
   TopoDS_Shape?: new () => TopoDS_Shape;
+  TopoDS_Shell?: new () => TopoDS_Shell;
+  TopoDS_Solid?: new () => TopoDS_Solid;
   TopoDS_Face?: new () => TopoDS_Face;
   Handle_Message_ProgressIndicator_1?: new () => Handle_Message_ProgressIndicator;
+  Message_ProgressRange_1?: new () => Message_ProgressRange;
+  FwcKernelFacade?: FwcKernelFacade_Static;
   BRepBuilderAPI_MakeSolid_1?: new () => BRepBuilderAPI_MakeSolid;
   BRepBuilderAPI_MakeSolid_3?: new (S: TopoDS_Shell) => BRepBuilderAPI_MakeSolid;
   BRepAlgoAPI_BuilderAlgo_1?: new () => BRepAlgoAPI_BuilderAlgo;
@@ -1072,13 +1134,24 @@ export interface OpenCascadeInstance {
   BRepAdaptor_Surface_2: new (face: TopoDS_Face, restrict?: boolean) => BRepAdaptor_Surface;
   BRepPrimAPI_MakeBox_1: new (dx: number, dy: number, dz: number) => {
     Shape(): TopoDS_Shape;
-    Build(): void;
+    Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
     IsDone(): boolean;
     delete(): void;
   };
-  BRepPrimAPI_MakeBox_2: new (pnt: gp_Pnt, dx: number, dy: number, dz: number) => {
+  BRepPrimAPI_MakeBox_2: new (
+    a1: gp_Pnt | number,
+    a2: number,
+    a3: number,
+    a4?: number
+  ) => {
     Shape(): TopoDS_Shape;
-    Build(): void;
+    Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
+    IsDone(): boolean;
+    delete(): void;
+  };
+  BRepPrimAPI_MakeBox_3?: new (pnt: gp_Pnt, dx: number, dy: number, dz: number) => {
+    Shape(): TopoDS_Shape;
+    Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
     IsDone(): boolean;
     delete(): void;
   };
@@ -1120,9 +1193,21 @@ export interface OpenCascadeInstance {
   BRepAlgoAPI_Fuse_1?: new () => BRepAlgoAPI_Fuse;
   BRepAlgoAPI_Cut_1?: new () => BRepAlgoAPI_Cut;
   BRepAlgoAPI_Common_1?: new () => BRepAlgoAPI_Common;
-  BRepAlgoAPI_Fuse_3: new (s1: TopoDS_Shape, s2: TopoDS_Shape) => BRepAlgoAPI_Fuse;
-  BRepAlgoAPI_Cut_3: new (s1: TopoDS_Shape, s2: TopoDS_Shape) => BRepAlgoAPI_Cut;
-  BRepAlgoAPI_Common_3: new (s1: TopoDS_Shape, s2: TopoDS_Shape) => BRepAlgoAPI_Common;
+  BRepAlgoAPI_Fuse_3: new (
+    s1: TopoDS_Shape,
+    s2: TopoDS_Shape,
+    range?: Message_ProgressRange | Handle_Message_ProgressIndicator
+  ) => BRepAlgoAPI_Fuse;
+  BRepAlgoAPI_Cut_3: new (
+    s1: TopoDS_Shape,
+    s2: TopoDS_Shape,
+    range?: Message_ProgressRange | Handle_Message_ProgressIndicator
+  ) => BRepAlgoAPI_Cut;
+  BRepAlgoAPI_Common_3: new (
+    s1: TopoDS_Shape,
+    s2: TopoDS_Shape,
+    range?: Message_ProgressRange | Handle_Message_ProgressIndicator
+  ) => BRepAlgoAPI_Common;
   Poly_Connect_2?: new (triangulation: Handle_Poly_Triangulation) => Poly_Connect;
   TColgp_Array1OfDir_2?: new (lower: number, upper: number) => TColgp_Array1OfDir;
   StdPrs_ToolTriangulatedShape?: StdPrs_ToolTriangulatedShape_Static;
@@ -1147,8 +1232,10 @@ export interface OpenCascadeInstance {
   BRepFilletAPI_MakeFillet: new (shape: TopoDS_Shape, fShape?: unknown) => BRepFilletAPI_MakeFillet;
   BRepFilletAPI_MakeChamfer: new (shape: TopoDS_Shape) => BRepFilletAPI_MakeChamfer;
   TopTools_ListOfShape_1: new () => TopTools_ListOfShape;
-  BRepOffsetAPI_MakeThickSolid_1: new () => BRepOffsetAPI_MakeThickSolid;
-  BRepOffsetAPI_MakeOffsetShape_1: new () => BRepOffsetAPI_MakeOffsetShape;
+  BRepOffsetAPI_MakeThickSolid_1?: new () => BRepOffsetAPI_MakeThickSolid;
+  BRepOffsetAPI_MakeThickSolid?: new () => BRepOffsetAPI_MakeThickSolid;
+  BRepOffsetAPI_MakeOffsetShape_1?: new () => BRepOffsetAPI_MakeOffsetShape;
+  BRepOffsetAPI_MakeOffsetShape?: new () => BRepOffsetAPI_MakeOffsetShape;
   BRepOffsetAPI_MakeFilling?: new (
     Degree?: number,
     NbPtsOnCur?: number,

@@ -174,6 +174,52 @@ function inspectTopologyStats(oc: OpenCascadeInstance, shape: TopoDS_Shape): Top
   }
 }
 
+function attachStrayOpenInternalShell(
+  oc: OpenCascadeInstance,
+  clean7FaceSolid: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape {
+  const outerExp = scope.track(
+    new oc.TopExp_Explorer_2(
+      clean7FaceSolid,
+      oc.TopAbs_ShapeEnum.TopAbs_SHELL,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  if (!outerExp.More()) {
+    throw new Error('attachStrayOpenInternalShell: outer shell missing');
+  }
+  const outerShell = scope.track(oc.TopoDS.Shell_1(scope.track(outerExp.Current())));
+  const BuilderCtor = oc.BRep_Builder ?? oc.BRep_Builder_1;
+  const builder = scope.track(new BuilderCtor!());
+  const strayShell = scope.track(new oc.TopoDS_Shell!());
+  builder.MakeShell!(strayShell);
+
+  const internalOri =
+    typeof oc.TopAbs_Orientation.TopAbs_INTERNAL === 'number'
+      ? oc.TopAbs_Orientation.TopAbs_INTERNAL
+      : oc.TopAbs_Orientation.TopAbs_INTERNAL;
+
+  for (const zOffset of [1, 2]) {
+    const pln = scope.track(
+      new oc.gp_Pln_3(
+        scope.track(new oc.gp_Pnt_3(0, 10, zOffset)),
+        scope.track(new oc.gp_Dir_4(0, 0, 1))
+      )
+    );
+    const face = scope.track(new oc.BRepBuilderAPI_MakeFace_9!(pln, -4, 4, -4, 4).Face());
+    face.Orientation_2?.(internalOri);
+    builder.Add(strayShell, face);
+  }
+
+  const solid = scope.track(new oc.TopoDS_Solid!());
+  builder.MakeSolid!(solid);
+  builder.Add(solid, outerShell);
+  builder.Add(solid, strayShell);
+  scope.untrack(solid);
+  return solid;
+}
+
 /**
  * 建構 2A-1 實際於瀏覽器 UI 擷取到的 301-1 `2.1-hub` DocumentTree（含 UI 量化微偏移）
  */
@@ -490,7 +536,7 @@ describe('Phase 2A-2: booleanOps stripStrayOpenInternalShells 回歸驗證', () 
       expect(fuse1.IsDone()).toBe(true);
 
       const rawFuseShape = scope.track(fuse1.Shape());
-      rawUnified9Face = scope.track(
+      const rawUnifiedNative = scope.track(
         unifySameDomain(oc, rawFuseShape, scope, {
           unifyEdges: true,
           unifyFaces: true,
@@ -498,12 +544,24 @@ describe('Phase 2A-2: booleanOps stripStrayOpenInternalShells 回歸驗證', () 
           safeInputMode: true,
         })
       );
+      // OCCT 7.6+ 已於上游修復原始 9 面異常輔助殼問題，先驗證原生輸出本身乾淨無多餘開放殼，
+      // 再建構具 2 面開放 INTERNAL 殼層之 9 面結構驗證 stripStrayOpenInternalShells 清理流程。
+      const nativeStats = inspectTopologyStats(oc, rawUnifiedNative);
+      expect(nativeStats.solids).toBe(1);
+      expect(nativeStats.shells).toBe(1);
+      expect(nativeStats.closedShells).toBe(1);
+      expect(nativeStats.faces).toBe(7);
+      expect(nativeStats.internalOrExternalFaces).toBe(0);
+      expect(nativeStats.freeEdges).toBe(0);
+      expect(nativeStats.isValid).toBe(true);
+
+      rawUnified9Face = scope.track(attachStrayOpenInternalShell(oc, rawUnifiedNative, scope));
       beforeStats = inspectTopologyStats(oc, rawUnified9Face);
       expect(beforeStats.solids).toBe(1);
       expect(beforeStats.shells).toBe(2);
       expect(beforeStats.closedShells).toBe(1);
       expect(beforeStats.faces).toBe(9);
-      expect(beforeStats.internalOrExternalFaces).toBe(1);
+      expect(beforeStats.internalOrExternalFaces).toBe(2);
 
       // 驗證直接呼叫 stripStrayOpenInternalShells 與透過 fuseShapes / DAGEngine 一致
       const directCleaned = scope.track(stripStrayOpenInternalShells(oc, rawUnified9Face, scope));
@@ -605,8 +663,8 @@ describe('Phase 2A-2: booleanOps stripStrayOpenInternalShells 回歸驗證', () 
 
       // 4c. 含 1 實體 + 1 游離開放 FORWARD Shell 的複合體（不符純單體內嵌殘留殼條件）不得誤刪
       ensureCompoundConstructors(oc);
-      const builder = scope.track(new oc.BRep_Builder_1());
-      const mixedComp = scope.track(new oc.TopoDS_Compound_1());
+      const builder = scope.track(new (oc.BRep_Builder ?? oc.BRep_Builder_1!)());
+      const mixedComp = scope.track(new (oc.TopoDS_Compound ?? oc.TopoDS_Compound_1!)());
       builder.MakeCompound(mixedComp);
       builder.Add(mixedComp, box);
       builder.Add(mixedComp, openShellShape);
@@ -707,7 +765,9 @@ describe('Phase 2A-2: booleanOps stripStrayOpenInternalShells 回歸驗證', () 
       fuse1.SetTools?.(l2);
       fuse1.Build();
       const rawFuseShape = scope.track(fuse1.Shape());
-      const raw9 = scope.track(unifySameDomain(oc, rawFuseShape, scope, true, true, false));
+      const rawClean7 = scope.track(unifySameDomain(oc, rawFuseShape, scope, true, true, false));
+      const raw9 = scope.track(attachStrayOpenInternalShell(oc, rawClean7, scope));
+      const beforeVol = inspectTopologyStats(oc, raw9).volume;
 
       // 模擬 BRepBuilderAPI_MakeSolid_3 建構失敗拋錯
       const failingOc: OpenCascadeInstance = {
@@ -722,7 +782,9 @@ describe('Phase 2A-2: booleanOps stripStrayOpenInternalShells 回歸驗證', () 
       const stats = inspectTopologyStats(oc, res);
       expect(stats.faces).toBe(9);
       expect(stats.shells).toBe(2);
-      expect(stats.volume).toBeCloseTo(77967.33, 1);
+      expect(stats.volume).toBeCloseTo(beforeVol, 4);
+      expect(stats.volume).toBeGreaterThan(77960);
+      expect(stats.volume).toBeLessThan(77975);
     } finally {
       scope.dispose();
       dagBase.clearFeatureTools();

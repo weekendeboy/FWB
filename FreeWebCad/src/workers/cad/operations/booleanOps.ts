@@ -20,6 +20,7 @@ export {
 } from './booleanOps/booleanTypesAndConfig';
 export {
   unifySameDomain,
+  unifyBooleanShape,
   measureMaxVertexEdgeTolerance,
   sanitizeInflatedBooleanTolerances,
 } from './booleanOps/booleanToleranceAndCutHealing';

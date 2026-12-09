@@ -6,6 +6,7 @@
 import type { FeatureScopeConfig } from '../../types/features';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
 import { OCCTScope } from './OCCTScope';
+import { getFaceTriangulation } from './occtCompat';
 import {
   cutShapes,
   extractSolidsFromShape,
@@ -436,7 +437,7 @@ export function exportSingleSolidSTL(
         const curShape = faceScope.track(faceExp.Current());
         const face = faceScope.track(oc.TopoDS.Face_1(curShape));
         const loc = faceScope.track(new oc.TopLoc_Location_1());
-        const triHandle = faceScope.track(oc.BRep_Tool.Triangulation(face, loc));
+        const triHandle = faceScope.track(getFaceTriangulation(oc, face, loc));
 
         if (!triHandle.IsNull()) {
           const tri = triHandle.get();

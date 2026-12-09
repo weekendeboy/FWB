@@ -146,8 +146,8 @@ describe('Task 3.59: Sketch Text Real OCCT 成面與凹凸字拉伸實測', () =
       if (!rec.TopoDS_Compound_1 && typeof rec.TopoDS_Compound === 'function') {
         rec.TopoDS_Compound_1 = rec.TopoDS_Compound;
       }
-      const compBuilder = scope.track(new oc.BRep_Builder_1());
-      const textProfileComp = scope.track(new oc.TopoDS_Compound_1());
+      const compBuilder = scope.track(new (oc.BRep_Builder ?? oc.BRep_Builder_1!)());
+      const textProfileComp = scope.track(new (oc.TopoDS_Compound ?? oc.TopoDS_Compound_1!)());
       compBuilder.MakeCompound(textProfileComp);
       for (const f of textFaces) {
         compBuilder.Add(textProfileComp, f);

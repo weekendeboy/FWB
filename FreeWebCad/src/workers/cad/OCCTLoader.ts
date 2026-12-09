@@ -10,6 +10,7 @@
  */
 
 import { OpenCascadeInstance } from '../../types/occ';
+import { installOCCT76CompatLayer } from './occtCompat';
 
 export interface OCCManifest {
   totalSize: number;
@@ -401,7 +402,10 @@ export async function ensureGlueScriptLoaded(
     const blob = new Blob([scriptText], { type: 'application/javascript' });
     const blobUrl = URL.createObjectURL(blob);
     try {
-      await import(/* @vite-ignore */ blobUrl);
+      const mod = (await import(/* @vite-ignore */ blobUrl)) as { default?: GlobalWithOC['initOpenCascade'] };
+      if (typeof mod?.default === 'function' && typeof globalObj.initOpenCascade !== 'function') {
+        globalObj.initOpenCascade = mod.default;
+      }
       loaded = typeof globalObj.initOpenCascade === 'function';
     } catch {
       // 若 Blob URL 載入失敗，轉向 Data URI
@@ -418,7 +422,10 @@ export async function ensureGlueScriptLoaded(
         : btoa(unescape(encodeURIComponent(scriptText)));
     const dataUri = `data:text/javascript;base64,${base64Code}`;
     try {
-      await import(/* @vite-ignore */ dataUri);
+      const mod = (await import(/* @vite-ignore */ dataUri)) as { default?: GlobalWithOC['initOpenCascade'] };
+      if (typeof mod?.default === 'function' && typeof globalObj.initOpenCascade !== 'function') {
+        globalObj.initOpenCascade = mod.default;
+      }
     } catch {
       // 忽略
     }
@@ -442,6 +449,7 @@ export async function initOCCT(
 ): Promise<OpenCascadeInstance> {
   if (cachedOC) {
     installOCCTExceptionBridge(cachedOC);
+    installOCCT76CompatLayer(cachedOC);
     options.onProgress?.(100, '幾何核心已就緒 (快取)');
     return cachedOC;
   }
@@ -497,6 +505,7 @@ export async function initOCCT(
         : await (ocResult as Promise<OpenCascadeInstance>);
     cachedOC = oc;
     installOCCTExceptionBridge(oc);
+    installOCCT76CompatLayer(oc);
 
     onProgress?.(100, '幾何核心初始化成功');
     return oc;

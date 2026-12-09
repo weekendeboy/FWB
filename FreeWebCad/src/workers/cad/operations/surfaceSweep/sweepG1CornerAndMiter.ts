@@ -20,6 +20,12 @@ import {
   subVec,
 } from '../../../../utils/sketchPlaneMath';
 import { OCCTScope } from '../../OCCTScope';
+import {
+  createBRepBuilder,
+  createProgressRange,
+  createTopoDSCompound,
+  createUnifySameDomain,
+} from '../../occtCompat';
 import { ensureCompoundConstructors } from '../makeTransform';
 import {
   type SweepFrame,
@@ -217,10 +223,7 @@ export function sewAndOrientSurfaceSweep(
     for (const f of faces) {
       sew.Add(f);
     }
-    const pi =
-      typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-        ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
-        : undefined;
+    const pi = createProgressRange(oc, scope);
     sew.Perform(pi);
     const sewed = sew.SewedShape();
     if (sewed && !sewed.IsNull()) {
@@ -250,10 +253,11 @@ export function sewAndOrientSurfaceSweep(
         u.Build();
         const unified = u.Shape();
         if (unified && !unified.IsNull()) current = scope.track(unified);
-      } else if (typeof oc.ShapeUpgrade_UnifySameDomain_1 === 'function') {
-        const u = scope.track(
-          new oc.ShapeUpgrade_UnifySameDomain_1(current, true, true, false)
-        );
+      } else if (
+        typeof oc.ShapeUpgrade_UnifySameDomain_2 === 'function' ||
+        typeof oc.ShapeUpgrade_UnifySameDomain_1 === 'function'
+      ) {
+        const u = scope.track(createUnifySameDomain(oc, current, true, true, false));
         u.Build();
         const unified = u.Shape();
         if (unified && !unified.IsNull()) current = scope.track(unified);
@@ -435,8 +439,8 @@ export function buildMiteredSegmentedSurfaceSweep(
   }
 
   ensureCompoundConstructors(oc);
-  const comp = scope.track(new oc.TopoDS_Compound_1());
-  const bld = scope.track(new oc.BRep_Builder_1());
+  const comp = scope.track(createTopoDSCompound(oc));
+  const bld = scope.track(createBRepBuilder(oc));
   bld.MakeCompound(comp);
   for (const s of refinedFaces) bld.Add(comp, s);
 

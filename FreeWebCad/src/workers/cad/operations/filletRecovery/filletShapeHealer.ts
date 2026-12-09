@@ -19,9 +19,11 @@ import {
   TopoDS_Face,
   Handle_Geom_BSplineCurve,
   Handle_Message_ProgressIndicator,
+  Message_ProgressRange,
 } from '../../../../types/occ';
 import { Vector3D } from '../../../../types/math';
 import { OCCTScope } from '../../OCCTScope';
+import { createProgressRange } from '../../occtCompat';
 import {
   collectFaces,
   collectSolids,
@@ -191,11 +193,8 @@ export function measurePointToShapeDist(
 export function createProgressIndicator(
   oc: OpenCascadeInstance,
   scope: OCCTScope
-): Handle_Message_ProgressIndicator | undefined {
-  if (typeof oc.Handle_Message_ProgressIndicator_1 === 'function') {
-    return scope.track(new oc.Handle_Message_ProgressIndicator_1());
-  }
-  return undefined;
+): Message_ProgressRange | Handle_Message_ProgressIndicator | undefined {
+  return createProgressRange(oc, scope);
 }
 
 export function healShapeWithShapeFix(
@@ -346,19 +345,22 @@ export function healViaStepRoundTrip(
     let candidate: TopoDS_Shape = rtShape;
     const rtChecker = scope.track(new oc.BRepCheck_Analyzer(candidate, true));
     if (!rtChecker.IsValid_1(candidate) || collectSolids(oc, candidate, scope).length === 0) {
-      // 經 STEPControl XSAlgo 癒合後之各面以緊緻公差 (0.001 mm) 重建封閉殼層，再升格為實體
+      // 經 STEPControl XSAlgo 癒合後之各面依漸進公差重建封閉殼層，再升格為實體
       const rtFaces = collectFaces(oc, candidate, scope);
       if (rtFaces.length > 0 && typeof oc.BRepBuilderAPI_Sewing === 'function') {
-        const prog = createProgressIndicator(oc, scope);
-        const reSewer = scope.track(new oc.BRepBuilderAPI_Sewing(1e-3, true, true, true, false));
-        for (const f of rtFaces) {
-          reSewer.Add(f);
-        }
-        reSewer.Perform(prog);
-        if (reSewer.NbFreeEdges() === 0) {
-          const sewed = scope.track(reSewer.SewedShape());
-          if (sewed && !sewed.IsNull()) {
-            candidate = promoteClosedShellToSolid(oc, sewed, scope);
+        for (const sewTol of [1e-3, 5e-3, 1.5e-2]) {
+          const prog = createProgressIndicator(oc, scope);
+          const reSewer = scope.track(new oc.BRepBuilderAPI_Sewing(sewTol, true, true, true, false));
+          for (const f of rtFaces) {
+            reSewer.Add(f);
+          }
+          reSewer.Perform(prog);
+          if (reSewer.NbFreeEdges() === 0) {
+            const sewed = scope.track(reSewer.SewedShape());
+            if (sewed && !sewed.IsNull()) {
+              candidate = promoteClosedShellToSolid(oc, sewed, scope);
+              break;
+            }
           }
         }
       }
@@ -367,7 +369,17 @@ export function healViaStepRoundTrip(
       }
     }
 
-    const checker = scope.track(new oc.BRepCheck_Analyzer(candidate, true));
+    let checker = scope.track(new oc.BRepCheck_Analyzer(candidate, true));
+    if (!checker.IsValid_1(candidate)) {
+      const fixedCand = healShapeWithShapeFix(oc, candidate, scope, 1e-3);
+      if (fixedCand !== candidate) {
+        const fixChecker = scope.track(new oc.BRepCheck_Analyzer(fixedCand, true));
+        if (fixChecker.IsValid_1(fixedCand)) {
+          candidate = fixedCand;
+          checker = fixChecker;
+        }
+      }
+    }
     if (!checker.IsValid_1(candidate)) {
       return null;
     }

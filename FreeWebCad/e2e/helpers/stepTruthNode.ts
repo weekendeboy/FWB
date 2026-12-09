@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 import { inspectStepFileContent, StepInspectionReport } from './fullUiCadHelper';
 import { OCCTScope } from '../../src/workers/cad/OCCTScope';
 import { readStepStream } from '../../src/workers/cad/io/stepReader';
+import { installOCCT76CompatLayer } from '../../src/workers/cad/occtCompat';
 import type { OpenCascadeInstance } from '../../src/types/occ';
 
 export interface NodeStepGroundTruth {
@@ -58,10 +59,14 @@ async function getNodeOCCT(): Promise<OpenCascadeInstance> {
     }
     if (typeof g.initOpenCascade !== 'function') {
       const gluePath = path.join(occDir, 'opencascade.wasm.js');
-      const glueScript = fs.readFileSync(gluePath, 'utf8');
+      const rawGlueScript = fs.readFileSync(gluePath, 'utf8');
+      const cjsCompatScript = rawGlueScript.replace(
+        /^\s*export\s+default\s+([A-Za-z0-9_$]+)\s*;?\s*$/m,
+        'self.initOpenCascade = $1;'
+      );
       const localRequire =
         typeof require === 'function' ? require : createRequire(path.join(process.cwd(), 'package.json'));
-      const runner = new Function('self', '__dirname', '__filename', 'require', glueScript);
+      const runner = new Function('self', '__dirname', '__filename', 'require', cjsCompatScript);
       runner.call(globalThis, globalThis, occDir, gluePath, localRequire);
     }
     if (typeof g.initOpenCascade !== 'function') {
@@ -71,9 +76,12 @@ async function getNodeOCCT(): Promise<OpenCascadeInstance> {
     const ocResult = g.initOpenCascade({ wasmBinary: cachedWasmBuffer }) as unknown as
       | { ready?: Promise<OpenCascadeInstance> }
       | Promise<OpenCascadeInstance>;
-    return ocResult && 'ready' in ocResult && ocResult.ready instanceof Promise
-      ? await ocResult.ready
-      : await (ocResult as Promise<OpenCascadeInstance>);
+    const oc =
+      ocResult && 'ready' in ocResult && ocResult.ready instanceof Promise
+        ? await ocResult.ready
+        : await (ocResult as Promise<OpenCascadeInstance>);
+    installOCCT76CompatLayer(oc);
+    return oc;
   })();
 
   return cachedOCPromise;

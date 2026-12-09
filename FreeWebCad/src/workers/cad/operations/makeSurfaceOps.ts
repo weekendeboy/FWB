@@ -23,6 +23,12 @@ import {
   TopoDS_Edge,
 } from '../../../types/occ';
 import { OCCTScope } from '../OCCTScope';
+import {
+  createMakeOffsetShape,
+  createMakeThickSolid,
+  createProgressRange,
+  getFaceTriangulation,
+} from '../occtCompat';
 import { applyHistoryOption, fuseShapes, unifySameDomain } from './booleanOps';
 
 export interface ExtendSurfaceParams {
@@ -244,7 +250,7 @@ export function computeAverageSurfaceNormal(
 
   for (const face of faces) {
     const loc = scope.track(new oc.TopLoc_Location_1());
-    const hTri = scope.track(oc.BRep_Tool.Triangulation(face, loc));
+    const hTri = scope.track(getFaceTriangulation(oc, face, loc));
     if (!hTri || hTri.IsNull()) continue;
     const tri = hTri.get();
     const nbTris = tri.NbTriangles();
@@ -412,14 +418,14 @@ export function extendSurface(
     return extendedFaces[0];
   }
 
-  if (typeof oc.BRepBuilderAPI_Sewing !== 'function' || typeof oc.Handle_Message_ProgressIndicator_1 !== 'function') {
+  if (typeof oc.BRepBuilderAPI_Sewing !== 'function') {
     throw new Error('延伸多面殼體失敗：缺乏 BRepBuilderAPI_Sewing 支援');
   }
   const sew = scope.track(new oc.BRepBuilderAPI_Sewing(1e-3, true, true, true, false));
   for (const f of extendedFaces) {
     sew.Add(f);
   }
-  const prog = scope.track(new oc.Handle_Message_ProgressIndicator_1());
+  const prog = createProgressRange(oc, scope);
   sew.Perform(prog);
   const sewed = scope.track(sew.SewedShape());
   if (!sewed || sewed.IsNull()) {
@@ -482,10 +488,7 @@ export function sewSurfaces(
   if (!surfaces || surfaces.length === 0) {
     throw new Error('縫合曲面失敗：請至少選取 1 個曲面本體');
   }
-  if (
-    typeof oc.BRepBuilderAPI_Sewing !== 'function' ||
-    typeof oc.Handle_Message_ProgressIndicator_1 !== 'function'
-  ) {
+  if (typeof oc.BRepBuilderAPI_Sewing !== 'function') {
     throw new Error('當前 OCCT WASM 環境不支援 BRepBuilderAPI_Sewing');
   }
 
@@ -496,7 +499,7 @@ export function sewSurfaces(
       sew.Add(surf);
     }
   }
-  const prog = scope.track(new oc.Handle_Message_ProgressIndicator_1());
+  const prog = createProgressRange(oc, scope);
   sew.Perform(prog);
 
   const sewed = scope.track(sew.SewedShape());
@@ -576,7 +579,7 @@ export function thickenSurface(
   }
 
   const runSimpleThicken = (srcShape: TopoDS_Shape, signedOffset: number): TopoDS_Shape => {
-    const thick = scope.track(new oc.BRepOffsetAPI_MakeThickSolid_1());
+    const thick = scope.track(createMakeThickSolid(oc));
     thick.MakeThickSolidBySimple(srcShape, signedOffset);
     if (typeof thick.Build === 'function') {
       thick.Build();
@@ -602,9 +605,12 @@ export function thickenSurface(
     const half = Math.abs(thickness) * 0.5;
     let offsetWorked = false;
     let candidate: TopoDS_Shape | null = null;
-    if (typeof oc.BRepOffsetAPI_MakeOffsetShape_1 === 'function') {
+    if (
+      typeof oc.BRepOffsetAPI_MakeOffsetShape === 'function' ||
+      typeof oc.BRepOffsetAPI_MakeOffsetShape_1 === 'function'
+    ) {
       try {
-        const mkOffset = scope.track(new oc.BRepOffsetAPI_MakeOffsetShape_1());
+        const mkOffset = scope.track(createMakeOffsetShape(oc));
         if (typeof mkOffset.PerformBySimple === 'function') {
           mkOffset.PerformBySimple(surface, -half);
         } else {

@@ -23,6 +23,7 @@ import {
 } from '../../../types/occ';
 import { Vector3D } from '../../../types/math';
 import { OCCTScope } from '../OCCTScope';
+import { createProgressRange } from '../occtCompat';
 import { buildSubShapeIndex } from './tesselate';
 import { measureMaxVertexEdgeTolerance } from './booleanOps';
 
@@ -646,10 +647,7 @@ function relocateSingleCylinderSeam(
   for (let i = 0; i < vSub.faceCount; i++) {
     sewing.Add(i === matchedFaceIdx ? fixedFace : vSub.faces[i]);
   }
-  const prog =
-    typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-      ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
-      : undefined;
+  const prog = createProgressRange(oc, scope);
   sewing.Perform(prog);
   if (
     sewing.NbFreeEdges() > 0 ||

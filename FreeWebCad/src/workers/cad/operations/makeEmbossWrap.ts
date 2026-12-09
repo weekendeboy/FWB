@@ -34,6 +34,7 @@ import type {
 } from '../../../types/features';
 import type { Point2D } from '../../../types/sketch';
 import { OCCTScope } from '../OCCTScope';
+import { createProgressRange } from '../occtCompat';
 import {
   computePolygonSignedArea,
 } from './wireFaceNesting';
@@ -145,8 +146,7 @@ function buildBandSolidFromLoop(
 
   if (
     typeof oc.BRepBuilderAPI_Sewing !== 'function' ||
-    typeof oc.BRepBuilderAPI_MakeSolid_3 !== 'function' ||
-    typeof oc.Handle_Message_ProgressIndicator_1 !== 'function'
+    typeof oc.BRepBuilderAPI_MakeSolid_3 !== 'function'
   ) {
     throw new Error('當前 OCCT WASM 環境缺少 Sewing 或 MakeSolid_3。');
   }
@@ -154,7 +154,8 @@ function buildBandSolidFromLoop(
   const loft = internalScope.track(new oc.BRepOffsetAPI_ThruSections(false, true, 1e-4));
   loft.AddWire(wf1.wire);
   loft.AddWire(wf2.wire);
-  loft.Build();
+  const loftProg = createProgressRange(oc, internalScope);
+  loft.Build(loftProg);
   if (!loft.IsDone()) {
     throw new Error('EMBOSS_WRAP: BRepOffsetAPI_ThruSections 放樣曲面側壁失敗。');
   }
@@ -164,7 +165,7 @@ function buildBandSolidFromLoop(
   sew.Add(wf1.face);
   sew.Add(wf2.face);
   sew.Add(sideShells);
-  const prog = internalScope.track(new oc.Handle_Message_ProgressIndicator_1());
+  const prog = createProgressRange(oc, internalScope);
   sew.Perform(prog);
 
   const sewed = internalScope.track(sew.SewedShape());

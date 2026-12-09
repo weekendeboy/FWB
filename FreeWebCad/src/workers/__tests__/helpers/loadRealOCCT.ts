@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { initOCCT, installOCCTExceptionBridge } from '../../cad/OCCTLoader';
+import { installOCCT76CompatLayer } from '../../cad/occtCompat';
 import { OpenCascadeInstance } from '../../../types/occ';
 
 const require = createRequire(import.meta.url);
@@ -53,8 +55,23 @@ async function ensureTestGlueLoaded(): Promise<void> {
   const occDir = path.resolve(process.cwd(), 'public/occ');
   const glueFilePath = path.join(occDir, 'opencascade.wasm.js');
   const glueScript = await fs.readFile(glueFilePath, 'utf-8');
-  const runner = new Function('self', '__dirname', '__filename', 'require', glueScript);
-  runner.call(globalThis, globalThis, occDir, glueFilePath, require);
+  if (/^\s*export\s+default\b/m.test(glueScript)) {
+    try {
+      const mod = (await import(/* @vite-ignore */ pathToFileURL(glueFilePath).href)) as { default?: unknown };
+      if (typeof mod?.default === 'function') {
+        globalObj.initOpenCascade = mod.default;
+      }
+    } catch {
+      const dataUri = `data:text/javascript;base64,${Buffer.from(glueScript, 'utf-8').toString('base64')}`;
+      const mod = (await import(/* @vite-ignore */ dataUri)) as { default?: unknown };
+      if (typeof mod?.default === 'function') {
+        globalObj.initOpenCascade = mod.default;
+      }
+    }
+  } else {
+    const runner = new Function('self', '__dirname', '__filename', 'require', glueScript);
+    runner.call(globalThis, globalThis, occDir, glueFilePath, require);
+  }
 
   if (typeof globalObj.initOpenCascade !== 'function') {
     throw new Error('Failed to define initOpenCascade from glue script in test helper');
@@ -101,5 +118,6 @@ export async function loadFreshOCCT(): Promise<OpenCascadeInstance> {
       : await (ocResult as Promise<OpenCascadeInstance>);
 
   installOCCTExceptionBridge(oc);
+  installOCCT76CompatLayer(oc);
   return oc;
 }

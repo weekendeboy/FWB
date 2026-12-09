@@ -17,6 +17,12 @@ import {
   TopoDS_Face,
 } from '../../../types/occ';
 import { OCCTScope } from '../OCCTScope';
+import {
+  createBRepBuilder,
+  createProgressRange,
+  createTopoDSCompound,
+  getFaceTriangulation,
+} from '../occtCompat';
 import { buildSubShapeIndex } from './tesselate';
 import { requireResolvedSubShape } from '../TNPEngine';
 import { ensureCompoundConstructors } from './makeTransform';
@@ -117,7 +123,7 @@ function applyCoreShellCavityBySubtraction(
 
     const mFace = meshInfos[i].face;
     const loc = scope.track(new oc.TopLoc_Location_1());
-    const triHandle = scope.track(oc.BRep_Tool.Triangulation(mFace, loc));
+    const triHandle = scope.track(getFaceTriangulation(oc, mFace, loc));
     if (!triHandle || triHandle.IsNull()) continue;
 
     const tri = triHandle.get();
@@ -199,10 +205,7 @@ function applyCoreShellCavityBySubtraction(
   );
   for (const fi of innerInfos) sewer.Add(fi.face);
   for (const cf of capFaces) sewer.Add(cf);
-  const prog =
-    typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-      ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
-      : undefined;
+  const prog = createProgressRange(oc, scope);
   sewer.Perform(prog);
   if (sewer.NbFreeEdges() !== 0) {
     return null;
@@ -654,8 +657,8 @@ export function makeThickSolid(
     }
 
     ensureCompoundConstructors(oc);
-    const builder = scope.track(new oc.BRep_Builder_1());
-    const comp = scope.track(new oc.TopoDS_Compound_1());
+    const builder = scope.track(createBRepBuilder(oc));
+    const comp = scope.track(createTopoDSCompound(oc));
     builder.MakeCompound(comp);
     for (const rs of resultSolids) {
       if (rs && !rs.IsNull()) {

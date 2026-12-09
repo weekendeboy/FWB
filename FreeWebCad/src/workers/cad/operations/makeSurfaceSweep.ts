@@ -23,6 +23,7 @@ import {
   subVec,
 } from '../../../utils/sketchPlaneMath';
 import { OCCTScope } from '../OCCTScope';
+import { createBRepBuilder, createTopoDSCompound } from '../occtCompat';
 import { ensureCompoundConstructors } from './makeTransform';
 import {
   type SurfaceSweepDispatchedPath,
@@ -614,8 +615,8 @@ export function makeSurfaceSweep(
         const eIdx = Math.floor(((frames.length - 1) * (seg + 1)) / subSegmentsCount);
         subShells.push(buildRange(sIdx, Math.max(sIdx + 1, eIdx)));
       }
-      const comp = opScope.track(new oc.TopoDS_Compound_1());
-      const bld = opScope.track(new oc.BRep_Builder_1());
+      const comp = opScope.track(createTopoDSCompound(oc));
+      const bld = opScope.track(createBRepBuilder(oc));
       bld.MakeCompound(comp);
       for (const sh of subShells) bld.Add(comp, sh);
       return comp;

@@ -10,6 +10,7 @@
 import { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import { DocumentTree } from '../../../types/document';
 import { OCCTScope } from '../OCCTScope';
+import { createProgressRange } from '../occtCompat';
 import { shapeRegistry } from '../ShapeRegistry';
 import { allocateShortMemfsPath } from './memfsTempPath';
 
@@ -51,7 +52,10 @@ export function exportStepFromShapes(
 
     for (const shape of shapes) {
       if (shape && (typeof shape.IsNull !== 'function' || !shape.IsNull())) {
-        const transferStatus = writer.Transfer(shape, modelType, true);
+        const transProg = createProgressRange(oc, scope);
+        const transferStatus = transProg
+          ? writer.Transfer(shape, modelType, true, transProg)
+          : writer.Transfer(shape, modelType, true);
         if (!isStepRetDone(oc, transferStatus)) {
           throw new Error(
             `STEPControl_Writer.Transfer failed with status=${String(extractReturnCode(transferStatus) ?? transferStatus)}`
