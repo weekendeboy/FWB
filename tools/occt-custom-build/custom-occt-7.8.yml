@@ -177,7 +177,6 @@ mainBuild:
     - symbol: BRepMesh_IncrementalMesh
     - symbol: Poly_Triangulation
     - symbol: Handle_Poly_Triangulation
-    - symbol: Poly_MeshPurpose
     - symbol: Poly_Triangle
     - symbol: Poly_Connect
 

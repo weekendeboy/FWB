@@ -66,6 +66,7 @@ const forbiddenTokens = [
   'StdPrs_ToolTriangulatedShape',
   '- symbol: Standard_Version',
   '- symbol: BRepLib_ToolTriangulatedShape',
+  '- symbol: Poly_MeshPurpose',
 ];
 for (const forbidden of forbiddenTokens) {
   if (ymlRaw.includes(forbidden)) {
