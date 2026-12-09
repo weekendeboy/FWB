@@ -194,8 +194,8 @@ describe('Task 3.62 OCCT: Pocket Draft Angle & Degenerate Sliver Filter', () => 
       mkSliver.Build();
       const sliverSolid = scope.track(mkSliver.Shape());
 
-      const builder = scope.track(new oc.BRep_Builder_1());
-      const compound = scope.track(new oc.TopoDS_Compound_1());
+      const builder = scope.track(new (oc.BRep_Builder ?? oc.BRep_Builder_1!)());
+      const compound = scope.track(new (oc.TopoDS_Compound ?? oc.TopoDS_Compound_1!)());
       builder.MakeCompound(compound);
       builder.Add(compound, mainSolid);
       builder.Add(compound, sliverSolid);

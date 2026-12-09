@@ -13,6 +13,7 @@
 import { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import { StepImportHealthReport, TransferableMeshPayload } from '../../../types/worker-rpc';
 import { OCCTScope } from '../OCCTScope';
+import { createProgressRange } from '../occtCompat';
 import { shapeRegistry } from '../ShapeRegistry';
 import {
   collectFaces,
@@ -113,10 +114,7 @@ function runShapeFix(
     if (typeof sfs.SetMaxTolerance === 'function') {
       sfs.SetMaxTolerance(maxTol);
     }
-    const prog =
-      typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-        ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
-        : undefined;
+    const prog = createProgressRange(oc, scope);
     sfs.Perform(prog);
     const fixed = sfs.Shape();
     if (fixed && !fixed.IsNull()) {
@@ -134,10 +132,7 @@ function trySewAndPromoteToSolid(
   tolerance: number,
   scope: OCCTScope
 ): { sewedShape: TopoDS_Shape | null; solidShape: TopoDS_Shape | null; freeEdgeCount: number } {
-  if (
-    typeof oc.BRepBuilderAPI_Sewing !== 'function' ||
-    typeof oc.Handle_Message_ProgressIndicator_1 !== 'function'
-  ) {
+  if (typeof oc.BRepBuilderAPI_Sewing !== 'function') {
     return { sewedShape: null, solidShape: null, freeEdgeCount: -1 };
   }
 
@@ -152,7 +147,7 @@ function trySewAndPromoteToSolid(
       sew.Add(f);
     }
   }
-  const prog = scope.track(new oc.Handle_Message_ProgressIndicator_1());
+  const prog = createProgressRange(oc, scope);
   sew.Perform(prog);
 
   const freeEdgeCount = sew.NbFreeEdges();
@@ -489,7 +484,12 @@ export function readStepStream(
       throw new Error(`STEPControl_Reader 讀取失敗，狀態碼: ${statusVal}`);
     }
 
-    reader.TransferRoots();
+    const transProg = createProgressRange(oc, scope);
+    if (transProg) {
+      reader.TransferRoots(transProg);
+    } else {
+      reader.TransferRoots();
+    }
     const stepShape = reader.OneShape();
 
     if (!stepShape || (typeof stepShape.IsNull === 'function' && stepShape.IsNull())) {

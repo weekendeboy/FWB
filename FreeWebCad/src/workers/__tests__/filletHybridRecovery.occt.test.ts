@@ -98,7 +98,9 @@ function buildHubAndCurvedArmFixture(oc: OpenCascadeInstance, scope: OCCTScope):
     scope.track(new oc.BRepBuilderAPI_MakeFace_15(scope.track(mkProfW.Wire()), true)).Face()
   );
   const mkPipe = scope.track(
-    new oc.BRepOffsetAPI_MakePipe_2(pathW, profFace, oc.GeomFill_Trihedron.GeomFill_IsFrenet, false)
+    typeof oc.GeomFill_Trihedron !== 'undefined'
+      ? new oc.BRepOffsetAPI_MakePipe_2(pathW, profFace, oc.GeomFill_Trihedron.GeomFill_IsFrenet, false)
+      : new oc.BRepOffsetAPI_MakePipe_1(pathW, profFace)
   );
   const sweptArm = scope.track(mkPipe.Shape());
 

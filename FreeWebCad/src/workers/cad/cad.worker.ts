@@ -31,6 +31,7 @@ import { resolveSketchContours2D } from '../../utils/contourResolver2D';
 import { SketchPlaneDefinition } from '../../utils/sketchPlaneMath';
 import { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
 import { initOCCT, isOCCTLoaded, getOC } from './OCCTLoader';
+import { createBRepBuilder, createTopoDSCompound } from './occtCompat';
 import { shapeRegistry } from './ShapeRegistry';
 import { OCCTScope } from './OCCTScope';
 import {
@@ -381,8 +382,8 @@ const cadWorkerAPI: CADWorkerAPI = {
           compoundOrFace = faces[0];
           scope.untrack(compoundOrFace);
         } else {
-          const compBuilder = scope.track(new oc.BRep_Builder_1());
-          const comp = scope.track(new oc.TopoDS_Compound_1());
+          const compBuilder = scope.track(createBRepBuilder(oc));
+          const comp = scope.track(createTopoDSCompound(oc));
           compBuilder.MakeCompound(comp);
           for (const face of faces) {
             compBuilder.Add(comp, face);

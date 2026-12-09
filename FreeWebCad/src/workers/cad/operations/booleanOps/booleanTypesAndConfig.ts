@@ -10,6 +10,7 @@ import {
 } from '../../../../types/occ';
 import { BooleanOperationType } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
+import { createBRepBuilder, createTopoDSCompound } from '../../occtCompat';
 import { TopoHistoryProvider } from '../../TNPEngine';
 
 export type BooleanGlueMode = 'OFF' | 'NONE' | 'SHIFT' | 'FULL' | 'COINCIDENT';
@@ -42,6 +43,10 @@ export interface UnifySameDomainOptions {
   linearTolerance?: number;
   angularTolerance?: number;
   keepShapes?: TopoDS_Shape[];
+  /** 若回傳 false，放棄該候選合併結果並跳過演化歷史擷取 */
+  acceptCandidate?: (candidate: TopoDS_Shape, checkScope: OCCTScope) => boolean;
+  /** 若為 true，單次主公差未通過驗收時不回退無公差重試 */
+  disableToleranceFallback?: boolean;
 }
 
 /** BOPAlgo_Glue 前置安全性預檢報告 */
@@ -537,8 +542,8 @@ export function buildCompoundFromSolids(
     return solids[0];
   }
   ensureLocalCompoundCtors(oc);
-  const builder = scope.track(new oc.BRep_Builder_1());
-  const comp = scope.track(new oc.TopoDS_Compound_1());
+  const builder = scope.track(createBRepBuilder(oc));
+  const comp = scope.track(createTopoDSCompound(oc));
   builder.MakeCompound(comp);
   for (const s of solids) {
     if (s && !s.IsNull()) {

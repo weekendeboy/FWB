@@ -11,6 +11,7 @@
  */
 
 import type { OpenCascadeInstance, TopoDS_Shape, TopoDS_Face, TopoDS_Edge, TopoDS_Vertex } from '../../../types/occ';
+import { getFaceTriangulation } from '../occtCompat';
 import type {
   MeshSolidSubRange,
   SubShapePrimitiveRange,
@@ -169,10 +170,13 @@ export function tesselateShape(
         }))
       : null;
 
+    const hasFacadeNormals = typeof oc.FwcKernelFacade?.ComputeFaceNormals === 'function';
+    const hasLegacyNormals =
+      typeof oc.StdPrs_ToolTriangulatedShape?.Normal === 'function' &&
+      typeof oc.Poly_Connect_2 === 'function';
     const canUseAnalytical =
       useAnalyticalNormals &&
-      typeof oc.StdPrs_ToolTriangulatedShape?.Normal === 'function' &&
-      typeof oc.Poly_Connect_2 === 'function' &&
+      (hasFacadeNormals || hasLegacyNormals) &&
       typeof oc.TColgp_Array1OfDir_2 === 'function';
 
     let globalVertexOffset = 0;
@@ -186,7 +190,7 @@ export function tesselateShape(
       try {
         const face: TopoDS_Face = faceScope.track(oc.TopoDS.Face_1(faceShape));
         const loc = faceScope.track(new oc.TopLoc_Location_1());
-        const triHandle = faceScope.track(oc.BRep_Tool.Triangulation(face, loc));
+        const triHandle = faceScope.track(getFaceTriangulation(oc, face, loc));
 
         if (!triHandle.IsNull()) {
           const tri = triHandle.get();
@@ -215,49 +219,55 @@ export function tesselateShape(
             globalVertexOffset++;
           }
 
-          // A.2 嘗試透過 StdPrs_ToolTriangulatedShape.Normal 求精確解析曲面光滑法線
+          // A.2 嘗試透過 FwcKernelFacade.ComputeFaceNormals（或舊版 StdPrs_ToolTriangulatedShape.Normal）求精確解析曲面光滑法線
           let usedAnalyticalForFace = false;
           if (canUseAnalytical && nbNodes > 0) {
             try {
-              const pc = faceScope.track(new oc.Poly_Connect_2!(triHandle));
               const normalsArr = faceScope.track(new oc.TColgp_Array1OfDir_2!(1, nbNodes));
-              oc.StdPrs_ToolTriangulatedShape!.Normal!(face, pc, normalsArr);
-
               let validAll = true;
-              for (let i = 1; i <= nbNodes; i++) {
-                const dir = normalsArr.Value(i);
-                let nx = 0;
-                let ny = 0;
-                let nz = 0;
-                if (isIdentityLoc || !trsf) {
-                  nx = dir.X();
-                  ny = dir.Y();
-                  nz = dir.Z();
-                } else if (typeof dir.Transformed === 'function') {
-                  const worldDir = dir.Transformed(trsf);
-                  nx = worldDir.X();
-                  ny = worldDir.Y();
-                  nz = worldDir.Z();
-                  worldDir.delete();
-                } else {
-                  const lx = dir.X();
-                  const ly = dir.Y();
-                  const lz = dir.Z();
-                  nx = trsf.Value(1, 1) * lx + trsf.Value(1, 2) * ly + trsf.Value(1, 3) * lz;
-                  ny = trsf.Value(2, 1) * lx + trsf.Value(2, 2) * ly + trsf.Value(2, 3) * lz;
-                  nz = trsf.Value(3, 1) * lx + trsf.Value(3, 2) * ly + trsf.Value(3, 3) * lz;
-                }
-                dir.delete();
+              if (hasFacadeNormals) {
+                validAll = oc.FwcKernelFacade!.ComputeFaceNormals(face, normalsArr);
+              } else {
+                const pc = faceScope.track(new oc.Poly_Connect_2!(triHandle));
+                oc.StdPrs_ToolTriangulatedShape!.Normal!(face, pc, normalsArr);
+              }
 
-                const nLen = Math.hypot(nx, ny, nz);
-                if (!Number.isFinite(nLen) || nLen <= 1e-7) {
-                  validAll = false;
-                  break;
+              if (validAll) {
+                for (let i = 1; i <= nbNodes; i++) {
+                  const dir = normalsArr.Value(i);
+                  let nx = 0;
+                  let ny = 0;
+                  let nz = 0;
+                  if (isIdentityLoc || !trsf) {
+                    nx = dir.X();
+                    ny = dir.Y();
+                    nz = dir.Z();
+                  } else if (typeof dir.Transformed === 'function') {
+                    const worldDir = dir.Transformed(trsf);
+                    nx = worldDir.X();
+                    ny = worldDir.Y();
+                    nz = worldDir.Z();
+                    worldDir.delete();
+                  } else {
+                    const lx = dir.X();
+                    const ly = dir.Y();
+                    const lz = dir.Z();
+                    nx = trsf.Value(1, 1) * lx + trsf.Value(1, 2) * ly + trsf.Value(1, 3) * lz;
+                    ny = trsf.Value(2, 1) * lx + trsf.Value(2, 2) * ly + trsf.Value(2, 3) * lz;
+                    nz = trsf.Value(3, 1) * lx + trsf.Value(3, 2) * ly + trsf.Value(3, 3) * lz;
+                  }
+                  dir.delete();
+
+                  const nLen = Math.hypot(nx, ny, nz);
+                  if (!Number.isFinite(nLen) || nLen <= 1e-7) {
+                    validAll = false;
+                    break;
+                  }
+                  const baseIdx = (currentFaceStart + i - 1) * 3;
+                  faceNormalsList[baseIdx] = nx / nLen;
+                  faceNormalsList[baseIdx + 1] = ny / nLen;
+                  faceNormalsList[baseIdx + 2] = nz / nLen;
                 }
-                const baseIdx = (currentFaceStart + i - 1) * 3;
-                faceNormalsList[baseIdx] = nx / nLen;
-                faceNormalsList[baseIdx + 1] = ny / nLen;
-                faceNormalsList[baseIdx + 2] = nz / nLen;
               }
 
               if (validAll) {

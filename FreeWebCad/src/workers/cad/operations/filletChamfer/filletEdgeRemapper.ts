@@ -5,6 +5,7 @@
 
 import { FilletMode, VariableFilletEdgeSpec } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
+import { createProgressRange } from '../../occtCompat';
 import { buildSubShapeIndex, SubShapeIndex } from '../tesselate';
 import {
   captureActiveBuilderEvolution,
@@ -76,10 +77,7 @@ export function tryShapeFixIfPossible(
     const sfs = scope.track(new oc.ShapeFix_Shape_2(shape));
     if (typeof sfs.SetPrecision === 'function') sfs.SetPrecision(1e-4);
     if (typeof sfs.SetMaxTolerance === 'function') sfs.SetMaxTolerance(1e-2);
-    const prog =
-      typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-        ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
-        : undefined;
+    const prog = createProgressRange(oc, scope);
     sfs.Perform(prog);
     const fixed = sfs.Shape();
     if (fixed && !fixed.IsNull()) {

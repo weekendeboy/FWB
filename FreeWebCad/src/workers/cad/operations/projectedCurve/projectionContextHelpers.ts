@@ -23,6 +23,7 @@ import {
   scaleVec,
   subVec,
 } from '../../../../utils/sketchPlaneMath';
+import { createBRepBuilder, createTopoDSCompound } from '../../occtCompat';
 import { getDefaultDatumPlanes } from '../../../../utils/datumPlanes';
 import { OCCTScope } from '../../OCCTScope';
 import { resolveSubShapeRef } from '../../TNPEngine';
@@ -266,8 +267,8 @@ export function resolveTargetFacesAndShape(
   if (faces.length === 1) {
     targetShape = faces[0];
   } else {
-    const comp = scope.track(new ctx.oc.TopoDS_Compound_1());
-    const builder = scope.track(new ctx.oc.BRep_Builder_1());
+    const comp = scope.track(createTopoDSCompound(ctx.oc));
+    const builder = scope.track(createBRepBuilder(ctx.oc));
     builder.MakeCompound(comp);
     for (const f of faces) {
       builder.Add(comp, f);
@@ -435,8 +436,8 @@ export function bundleWiresToOutputShape(
     };
   }
 
-  const comp = scope.track(new oc.TopoDS_Compound_1());
-  const builder = scope.track(new oc.BRep_Builder_1());
+  const comp = scope.track(createTopoDSCompound(oc));
+  const builder = scope.track(createBRepBuilder(oc));
   builder.MakeCompound(comp);
   for (const w of wires) {
     builder.Add(comp, w);

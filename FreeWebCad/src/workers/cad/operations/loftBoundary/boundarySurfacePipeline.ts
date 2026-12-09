@@ -14,6 +14,7 @@ import type {
   SurfaceBoundaryStyle,
 } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
+import { createProgressRange } from '../../occtCompat';
 import {
   ensureCompoundConstructors,
 } from '../makeTransform';
@@ -461,10 +462,7 @@ export function makeBoundarySurface(
     if (options.tryFormSolid && apis.hasSewing && apis.hasMakeSolid3 && typeof oc.BRepBuilderAPI_Sewing === 'function' && typeof oc.BRepBuilderAPI_MakeSolid_3 === 'function') {
       const sew = opScope.track(new oc.BRepBuilderAPI_Sewing(Math.max(1e-3, tol * 10), true, true, true, false));
       sew.Add(outShape);
-      const prog =
-        typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-          ? opScope.track(new oc.Handle_Message_ProgressIndicator_1())
-          : undefined;
+      const prog = createProgressRange(oc, opScope);
       sew.Perform(prog);
       if (sew.NbFreeEdges() === 0) {
         const sewed = opScope.track(sew.SewedShape());

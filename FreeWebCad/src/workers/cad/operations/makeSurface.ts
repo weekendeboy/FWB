@@ -21,7 +21,9 @@ import {
   TopoDS_Edge,
   Handle_Geom_BSplineCurve,
   Handle_Message_ProgressIndicator,
+  Message_ProgressRange,
 } from '../../../types/occ';
+import { createBRepBuilder, createMakeOffsetShape, createProgressRange, createTopoDSCompound } from '../occtCompat';
 import {
   FeatureNode,
   SurfaceBoundaryContinuity,
@@ -142,11 +144,8 @@ export interface MakeSurfaceOffsetParams {
 function createProgressIndicator(
   oc: OpenCascadeInstance,
   scope: OCCTScope
-): Handle_Message_ProgressIndicator | undefined {
-  if (typeof oc.Handle_Message_ProgressIndicator_1 === 'function') {
-    return scope.track(new oc.Handle_Message_ProgressIndicator_1());
-  }
-  return undefined;
+): Message_ProgressRange | Handle_Message_ProgressIndicator | undefined {
+  return createProgressRange(oc, scope);
 }
 
 function resolveGeomAbsOrder(
@@ -588,8 +587,8 @@ export function makeSurfaceOffset(
       baseSurfaceShape = sewer.SewedShape();
       internalScope.track(baseSurfaceShape);
     } else {
-      const builder = internalScope.track(new oc.BRep_Builder_1());
-      const comp = internalScope.track(new oc.TopoDS_Compound_1());
+      const builder = internalScope.track(createBRepBuilder(oc));
+      const comp = internalScope.track(createTopoDSCompound(oc));
       builder.MakeCompound(comp);
       for (const f of targetFaces) {
         builder.Add(comp, f);
@@ -624,7 +623,7 @@ export function makeSurfaceOffset(
     const arcJoin = oc.GeomAbs_JoinType?.GeomAbs_Arc ?? 0;
     let resultShape: TopoDS_Shape | null = null;
     try {
-      const offsetBuilder = internalScope.track(new oc.BRepOffsetAPI_MakeOffsetShape_1());
+      const offsetBuilder = internalScope.track(createMakeOffsetShape(oc));
       offsetBuilder.PerformByJoin(baseSurfaceShape, effOffset, 1e-4, skinMode, false, false, arcJoin, false);
       if (offsetBuilder.IsDone()) {
         resultShape = offsetBuilder.Shape();
@@ -639,7 +638,7 @@ export function makeSurfaceOffset(
         for (const f of targetFaces) {
           let part: TopoDS_Shape | null = null;
           try {
-            const b = internalScope.track(new oc.BRepOffsetAPI_MakeOffsetShape_1());
+            const b = internalScope.track(createMakeOffsetShape(oc));
             b.PerformByJoin(f, effOffset, 1e-4, skinMode, false, false, arcJoin, false);
             if (b.IsDone()) {
               part = b.Shape();
@@ -649,7 +648,7 @@ export function makeSurfaceOffset(
           }
           if (!part || part.IsNull()) {
             try {
-              const bSimple = internalScope.track(new oc.BRepOffsetAPI_MakeOffsetShape_1());
+              const bSimple = internalScope.track(createMakeOffsetShape(oc));
               if (typeof bSimple.PerformBySimple === 'function') {
                 bSimple.PerformBySimple(f, effOffset);
                 if (bSimple.IsDone()) {
@@ -683,9 +682,13 @@ export function makeSurfaceOffset(
       }
     }
 
-    if ((!resultShape || resultShape.IsNull()) && typeof oc.BRepOffsetAPI_MakeOffsetShape_1 === 'function') {
+    if (
+      (!resultShape || resultShape.IsNull()) &&
+      (typeof oc.BRepOffsetAPI_MakeOffsetShape === 'function' ||
+        typeof oc.BRepOffsetAPI_MakeOffsetShape_1 === 'function')
+    ) {
       try {
-        const simpleBuilder = internalScope.track(new oc.BRepOffsetAPI_MakeOffsetShape_1());
+        const simpleBuilder = internalScope.track(createMakeOffsetShape(oc));
         if (typeof simpleBuilder.PerformBySimple === 'function') {
           simpleBuilder.PerformBySimple(baseSurfaceShape, effOffset);
           if (simpleBuilder.IsDone()) {

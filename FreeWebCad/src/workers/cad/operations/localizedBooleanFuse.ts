@@ -37,6 +37,12 @@ import {
   BRepBuilderAPI_Sewing,
 } from '../../../types/occ';
 import { OCCTScope } from '../OCCTScope';
+import {
+  createBRepBuilder,
+  createProgressRange,
+  createTopoDSCompound,
+  getFaceTriangulation,
+} from '../occtCompat';
 import { createConfiguredBooleanOp } from './booleanOps/booleanTypesAndConfig';
 
 type AABB = [number, number, number, number, number, number];
@@ -172,7 +178,11 @@ function buildBoxShape(
   const dy = Math.max(1e-3, bb[4] - bb[1] + margin * 2);
   const dz = Math.max(1e-3, bb[5] - bb[2] + margin * 2);
   const origin = scope.track(new oc.gp_Pnt_3(bb[0] - margin, bb[1] - margin, bb[2] - margin));
-  const mkBox = scope.track(new oc.BRepPrimAPI_MakeBox_2(origin, dx, dy, dz));
+  const mkBox = scope.track(
+    typeof oc.BRepPrimAPI_MakeBox_3 === 'function'
+      ? new oc.BRepPrimAPI_MakeBox_3(origin, dx, dy, dz)
+      : new oc.BRepPrimAPI_MakeBox_2(origin, dx, dy, dz)
+  );
   return scope.track(mkBox.Shape());
 }
 
@@ -246,7 +256,7 @@ function sampleInteriorPointOnFace(
   try {
     const loc = scope.track(new oc.TopLoc_Location_1());
     let sampleFace = face;
-    let triHandle = oc.BRep_Tool.Triangulation(sampleFace, loc);
+    let triHandle = getFaceTriangulation(oc, sampleFace, loc);
     if (triHandle.IsNull()) {
       scope.track(triHandle);
       // 建立無網格複本執行採樣網格化，絕不就地污染 ShapeRegistry 共享面
@@ -260,7 +270,7 @@ function sampleInteriorPointOnFace(
         }
       }
       scope.track(new oc.BRepMesh_IncrementalMesh_2(sampleFace, 0.25, false, 0.5, false));
-      triHandle = oc.BRep_Tool.Triangulation(sampleFace, loc);
+      triHandle = getFaceTriangulation(oc, sampleFace, loc);
     }
     scope.track(triHandle);
     if (triHandle.IsNull()) return null;
@@ -385,8 +395,8 @@ function buildSpatialClusterBoxes(
   margin: number,
   scope: OCCTScope
 ): { clusterBoxes: AABB[]; clusterCompound: TopoDS_Shape } {
-  const builder = scope.track(new oc.BRep_Builder_1());
-  const comp = scope.track(new oc.TopoDS_Compound_1());
+  const builder = scope.track(createBRepBuilder(oc));
+  const comp = scope.track(createTopoDSCompound(oc));
   builder.MakeCompound(comp);
 
   if (toolBBoxes.length <= CLUSTER_COUNT) {
@@ -716,8 +726,8 @@ export function tryLocalizedBooleanFuse(
     }
 
     // 4. 局部 General Fuse (BRepAlgoAPI_BuilderAlgo_1)：相互裁切 activeFaces 與 toolShape
-    const builder = scope.track(new oc.BRep_Builder_1());
-    const activeComp = scope.track(new oc.TopoDS_Compound_1());
+    const builder = scope.track(createBRepBuilder(oc));
+    const activeComp = scope.track(createTopoDSCompound(oc));
     builder.MakeCompound(activeComp);
     for (const fi of activeIdx) {
       builder.Add(activeComp, baseFaces[fi]);
@@ -916,10 +926,7 @@ export function tryLocalizedBooleanFuse(
     for (const f of keptActiveFaces) sew.Add(f);
     for (const f of keptToolFaces) sew.Add(f);
 
-    const prog =
-      typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-        ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
-        : undefined;
+    const prog = createProgressRange(oc, scope);
     sew.Perform(prog);
 
     const nbFree = sew.NbFreeEdges();
@@ -966,7 +973,7 @@ export function tryLocalizedBooleanFuse(
     }
 
     if (disjointBaseSolids.length > 0) {
-      const outComp = scope.track(new oc.TopoDS_Compound_1());
+      const outComp = scope.track(createTopoDSCompound(oc));
       builder.MakeCompound(outComp);
       builder.Add(outComp, outSolid);
       for (const ds of disjointBaseSolids) {

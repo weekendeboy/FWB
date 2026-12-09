@@ -11,6 +11,7 @@
 import { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import { TransferableMeshPayload } from '../../../types/worker-rpc';
 import { OCCTScope } from '../OCCTScope';
+import { createProgressRange } from '../occtCompat';
 import { shapeRegistry } from '../ShapeRegistry';
 import { ensureCompoundConstructors } from '../operations/makeTransform';
 import {
@@ -40,13 +41,9 @@ export function readBrepStream(
       throw new Error(`OCCT BRep reader constructors unavailable (feature: ${featureId})`);
     }
 
-    // 建構當下立即使用 scope.track() 納入生命週期追蹤，消除異常洩漏空窗期 (P13-SYNTAX-01)
     const rawRestored = scope.track(new ShapeCtor());
     const builder = scope.track(new BuilderCtor());
-    const prog =
-      typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-        ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
-        : undefined;
+    const prog = createProgressRange(oc, scope);
 
     const readOk = prog
       ? oc.BRepTools.Read_2(rawRestored, tempPath, builder, prog)

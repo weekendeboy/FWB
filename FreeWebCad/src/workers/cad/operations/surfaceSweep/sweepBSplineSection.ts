@@ -19,6 +19,7 @@ import {
 } from '../../../../utils/sketchPlaneMath';
 import { chooseOrthogonalVector } from '../../../../utils/datumPlanes';
 import { OCCTScope } from '../../OCCTScope';
+import { createProgressRange } from '../../occtCompat';
 import {
   type SweepCurvatureCheckResult,
   type SurfaceSweepQualityReport,
@@ -457,10 +458,7 @@ export function inspectSurfaceSweepQuality(
   if (apis.hasSewing && typeof oc.BRepBuilderAPI_Sewing === 'function') {
     const sew = scope.track(new oc.BRepBuilderAPI_Sewing(1e-4, false, true, true, false));
     sew.Add(shape);
-    const pi =
-      typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-        ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
-        : undefined;
+    const pi = createProgressRange(oc, scope);
     sew.Perform(pi);
     freeEdgeCount = sew.NbFreeEdges();
   }

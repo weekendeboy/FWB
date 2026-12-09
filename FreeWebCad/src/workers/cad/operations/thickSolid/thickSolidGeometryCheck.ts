@@ -14,6 +14,7 @@ import {
 import { TopoSubShapeRef } from '../../../../types/tnp';
 import { OCCTScope } from '../../OCCTScope';
 import { createConfiguredBooleanOp } from '../booleanOps/booleanTypesAndConfig';
+import { createMakeOffsetShape, createMakeThickSolid, createProgressRange } from '../../occtCompat';
 
 function computeBBoxSpans(
   oc: OpenCascadeInstance,
@@ -119,7 +120,8 @@ export function shellSingleSolidClosed(
       );
     }
 
-    const mkOffset = scope.track(new oc.BRepOffsetAPI_MakeOffsetShape_1());
+    const mkOffset = scope.track(createMakeOffsetShape(oc));
+    const offsetProg = createProgressRange(oc, scope);
     mkOffset.PerformByJoin(
       solid,
       -wallThickness,
@@ -128,7 +130,8 @@ export function shellSingleSolidClosed(
       false,
       false,
       oc.GeomAbs_JoinType.GeomAbs_Arc,
-      false
+      false,
+      offsetProg
     );
 
     if (!mkOffset.IsDone()) {
@@ -172,7 +175,8 @@ export function shellSingleSolidClosed(
 
     return hollowShape;
   } else {
-    const mkOffset = scope.track(new oc.BRepOffsetAPI_MakeOffsetShape_1());
+    const mkOffset = scope.track(createMakeOffsetShape(oc));
+    const offsetProg = createProgressRange(oc, scope);
     mkOffset.PerformByJoin(
       solid,
       wallThickness,
@@ -181,7 +185,8 @@ export function shellSingleSolidClosed(
       false,
       false,
       oc.GeomAbs_JoinType.GeomAbs_Arc,
-      false
+      false,
+      offsetProg
     );
 
     if (!mkOffset.IsDone()) {
@@ -565,44 +570,48 @@ export function tryMakeThickSolidWithSanityCheck(
   }
 
   for (const joinType of joinTypes) {
-    const mkShell = scope.track(new oc.BRepOffsetAPI_MakeThickSolid_1());
-    try {
-      mkShell.MakeThickSolidByJoin(
-        solid,
-        closingFaces,
-        effectiveOffset,
-        closingTolerance,
-        oc.BRepOffset_Mode.BRepOffset_Skin,
-        false,
-        false,
-        joinType,
-        false
-      );
-    } catch {
-      continue;
-    }
-    if (!mkShell.IsDone()) {
-      continue;
-    }
+    for (const useIntersection of [false, true]) {
+      const mkShell = scope.track(createMakeThickSolid(oc));
+      try {
+        const shellProg = createProgressRange(oc, scope);
+        mkShell.MakeThickSolidByJoin(
+          solid,
+          closingFaces,
+          effectiveOffset,
+          closingTolerance,
+          oc.BRepOffset_Mode.BRepOffset_Skin,
+          useIntersection,
+          false,
+          joinType,
+          false,
+          shellProg
+        );
+      } catch {
+        continue;
+      }
+      if (!mkShell.IsDone()) {
+        continue;
+      }
 
-    const result = scope.track(mkShell.Shape());
-    if (
-      !passesThickSolidSanityChecks(
-        oc,
-        result,
-        solidOpeningFaces,
-        effectiveOffset,
-        origVol,
-        totalKeptArea,
-        scope,
-        solid
-      )
-    ) {
-      continue;
-    }
+      const result = scope.track(mkShell.Shape());
+      if (
+        !passesThickSolidSanityChecks(
+          oc,
+          result,
+          solidOpeningFaces,
+          effectiveOffset,
+          origVol,
+          totalKeptArea,
+          scope,
+          solid
+        )
+      ) {
+        continue;
+      }
 
-    scope.untrack(result);
-    return result;
+      scope.untrack(result);
+      return result;
+    }
   }
 
   return null;

@@ -214,7 +214,9 @@ function tryMakeThickSolidWithSanityCheck(
   const list = scope.track(new oc.TopTools_ListOfShape_1());
   for (const of of openFaces) list.Append_1(of);
 
-  const mkShell = scope.track(new oc.BRepOffsetAPI_MakeThickSolid_1());
+  const mkShell = scope.track(
+    new (oc.BRepOffsetAPI_MakeThickSolid ?? oc.BRepOffsetAPI_MakeThickSolid_1!)()
+  );
   mkShell.MakeThickSolidByJoin(
     solid,
     list,

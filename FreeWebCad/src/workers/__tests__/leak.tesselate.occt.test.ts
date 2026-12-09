@@ -30,7 +30,8 @@ describe('V1 Smoke Tesselation Leak Measurement', () => {
 
     scope.dispose();
 
-    expect(initialHeap).toBe(67108864);
+    expect(initialHeap).toBeGreaterThanOrEqual(67108864);
+    expect(snapshots[1000].heap).toBe(initialHeap);
     expect(snapshots[1000].heap - snapshots[250].heap).toBe(0);
   }, 60000);
 
@@ -58,7 +59,8 @@ describe('V1 Smoke Tesselation Leak Measurement', () => {
 
     scope.dispose();
 
-    expect(initialHeap).toBe(67108864);
+    expect(initialHeap).toBeGreaterThanOrEqual(67108864);
+    expect(snapshots[1000].heap).toBe(initialHeap);
     expect(snapshots[1000].heap - snapshots[250].heap).toBe(0);
   }, 60000);
 

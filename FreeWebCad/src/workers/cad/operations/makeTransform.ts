@@ -18,6 +18,7 @@
 import { OpenCascadeInstance, TopoDS_Shape, gp_Trsf } from '../../../types/occ';
 import { Vector3D } from '../../../types/math';
 import { OCCTScope } from '../OCCTScope';
+import { createBRepBuilder, createTopoDSCompound } from '../occtCompat';
 import { fuseShapes, cutShapes, unifySameDomain } from './booleanOps';
 
 export interface FeatureToolItem {
@@ -147,8 +148,8 @@ export function combineShapesIntoCompound(
   scope: OCCTScope
 ): TopoDS_Shape {
   ensureCompoundConstructors(oc);
-  const builder = scope.track(new oc.BRep_Builder_1());
-  const comp = scope.track(new oc.TopoDS_Compound_1());
+  const builder = scope.track(createBRepBuilder(oc));
+  const comp = scope.track(createTopoDSCompound(oc));
   builder.MakeCompound(comp);
 
   const compoundEnumVal = getCompoundEnumNumeric(oc);

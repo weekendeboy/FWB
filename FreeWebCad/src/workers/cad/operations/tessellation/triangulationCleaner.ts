@@ -8,6 +8,7 @@ import type {
   TessellationQualityPreset,
 } from '../../../../types/worker-rpc';
 import { OCCTScope } from '../../OCCTScope';
+import { cleanShapeTriangulation as cleanBRepTriangulation, getFaceTriangulation } from '../../occtCompat';
 
 import { type CleanTriangulationResult, type AdaptiveTessellationParams } from './subShapeIndexer';
 import { HASH_UPPER_BOUND } from './subShapeIndexer';
@@ -35,7 +36,7 @@ export function shapeHasCachedTriangulation(
   while (fExp.More()) {
     const faceShape = scope.track(fExp.Current());
     const face = scope.track(oc.TopoDS.Face_1(faceShape));
-    const triHandle = scope.track(oc.BRep_Tool.Triangulation(face, loc));
+    const triHandle = scope.track(getFaceTriangulation(oc, face, loc));
     if (triHandle && !triHandle.IsNull()) {
       return true;
     }
@@ -217,7 +218,7 @@ export function cleanShapeTriangulation(
     }
   }
 
-  oc.BRepTools.Clean(shape);
+  cleanBRepTriangulation(oc, shape, true);
   return { cleaned: true };
 }
 

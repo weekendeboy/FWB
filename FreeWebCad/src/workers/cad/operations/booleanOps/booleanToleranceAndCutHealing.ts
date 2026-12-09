@@ -8,6 +8,7 @@ import {
   TopoDS_Shape,
 } from '../../../../types/occ';
 import { OCCTScope } from '../../OCCTScope';
+import { createProgressRange } from '../../occtCompat';
 import { captureActiveBuilderEvolution, TopoHistoryProvider } from '../../TNPEngine';
 import {
   assembleSolidsFromClosedShells,
@@ -30,7 +31,7 @@ export function trySimplifyBooleanOp(op: unknown): void {
   const simplifyOp = op as BooleanOpWithSimplify;
   if (typeof simplifyOp.SimplifyResult === 'function') {
     try {
-      simplifyOp.SimplifyResult(true, true, 1e-4);
+      simplifyOp.SimplifyResult(true, true, 1e-12);
     } catch {
       // 若退化拓撲不支援 SimplifyResult，交由後續 UnifySameDomain 接手處理
     }
@@ -49,6 +50,7 @@ export function unifySameDomain(
   unifyFaces = true,
   concatBSplines = false
 ): TopoDS_Shape {
+  void scope;
   if (!shape || shape.IsNull()) {
     return shape;
   }
@@ -76,51 +78,116 @@ export function unifySameDomain(
   }
 
   try {
-    const unifier = scope.track(
-      new UnifierCtor(shape, doUnifyEdges, doUnifyFaces, doConcatBSplines)
-    );
-    if (typeof unifier.SetSafeInputMode === 'function') {
-      unifier.SetSafeInputMode(safeInputMode);
+    const inVolScope = new OCCTScope();
+    let inVol = 0;
+    try {
+      inVol = measureSolidVolume(oc, shape, inVolScope);
+    } finally {
+      inVolScope.dispose();
     }
-    if (
-      opts.allowInternalEdges !== undefined &&
-      typeof unifier.AllowInternalEdges === 'function'
-    ) {
-      unifier.AllowInternalEdges(opts.allowInternalEdges);
-    }
-    if (opts.keepShapes && typeof unifier.KeepShape === 'function') {
-      for (const ks of opts.keepShapes) {
-        if (ks && !ks.IsNull()) {
-          unifier.KeepShape(ks);
+    const hasVolGuard = inVol > 1e-3;
+    const volTol = Math.max(1e-2, inVol * 1e-3);
+
+    const runUnifyPass = (linTol: number | undefined, angTol: number | undefined): TopoDS_Shape | null => {
+      const localScope = new OCCTScope();
+      try {
+        // OCCT 7.6+ ShapeUpgrade_UnifySameDomain 在較寬鬆公差下偶會改寫輸入形體，
+        // 於有 BRepBuilderAPI_Copy_2 時先複製輸入再執行，確保失敗可無損回退。
+        let inputCopy = shape;
+        if (safeInputMode && typeof oc.BRepBuilderAPI_Copy_2 === 'function') {
+          const copyMaker = localScope.track(new oc.BRepBuilderAPI_Copy_2(shape, true, false));
+          inputCopy = localScope.track(copyMaker.Shape());
         }
-      }
-    }
-    if (typeof unifier.SetLinearTolerance === 'function') {
-      unifier.SetLinearTolerance(opts.linearTolerance ?? 1e-4);
-    }
-    if (typeof unifier.SetAngularTolerance === 'function') {
-      unifier.SetAngularTolerance(opts.angularTolerance ?? 1e-4);
-    }
-    if (typeof unifier.Build === 'function') {
-      unifier.Build();
-    }
-    if (typeof unifier.Shape === 'function') {
-      const unified = unifier.Shape();
-      if (unified && !unified.IsNull()) {
+
+        const unifier = localScope.track(
+          new UnifierCtor(inputCopy, doUnifyEdges, doUnifyFaces, doConcatBSplines)
+        );
+        if (typeof unifier.SetSafeInputMode === 'function') {
+          unifier.SetSafeInputMode(safeInputMode);
+        }
+        if (
+          opts.allowInternalEdges !== undefined &&
+          typeof unifier.AllowInternalEdges === 'function'
+        ) {
+          unifier.AllowInternalEdges(opts.allowInternalEdges);
+        }
+        if (opts.keepShapes && typeof unifier.KeepShape === 'function') {
+          for (const ks of opts.keepShapes) {
+            if (ks && !ks.IsNull()) {
+              unifier.KeepShape(ks);
+            }
+          }
+        }
+        if (linTol !== undefined && typeof unifier.SetLinearTolerance === 'function') {
+          unifier.SetLinearTolerance(linTol);
+        }
+        if (angTol !== undefined && typeof unifier.SetAngularTolerance === 'function') {
+          unifier.SetAngularTolerance(angTol);
+        }
+        if (typeof unifier.Build === 'function') {
+          unifier.Build();
+        }
+        if (typeof unifier.Shape !== 'function') {
+          return null;
+        }
+        const unified = unifier.Shape();
+        if (!unified || unified.IsNull()) {
+          return null;
+        }
+        localScope.track(unified);
+
+        if (hasVolGuard) {
+          const outVol = measureSolidVolume(oc, unified, localScope);
+          if (!Number.isFinite(outVol) || Math.abs(outVol - inVol) > volTol) {
+            return null;
+          }
+        }
+        if (opts.acceptCandidate && !opts.acceptCandidate(unified, localScope)) {
+          return null;
+        }
+
         if (shouldFillBooleanHistory(undefined)) {
           let histObj: TopoHistoryProvider | undefined;
           let histHandle: { get?: () => TopoHistoryProvider; delete?: () => void } | undefined;
           try {
             histHandle = typeof unifier.History_1 === 'function' ? unifier.History_1() : undefined;
             histObj = histHandle && typeof histHandle.get === 'function' ? histHandle.get() : undefined;
-            captureActiveBuilderEvolution(oc, shape, unified, histObj, scope);
+            captureActiveBuilderEvolution(oc, shape, unified, histObj, localScope);
           } catch {
             // UnifySameDomain 歷史擷取例外不得放棄已成功統一之幾何形體
           } finally {
             histHandle?.delete?.();
           }
         }
+        localScope.untrack(unified);
         return unified;
+      } finally {
+        localScope.dispose();
+      }
+    };
+
+    const primaryLin = opts.linearTolerance ?? 1e-4;
+    const primaryAng = opts.angularTolerance ?? 1e-4;
+    const primary = runUnifyPass(primaryLin, primaryAng);
+    if (primary) {
+      return primary;
+    }
+
+    if (opts.disableToleranceFallback) {
+      return shape;
+    }
+
+    // 寬鬆角度公差 (1e-4 rad) 若造成自由曲面/圓柱交線塌縮或無效拓撲，回退 OCCT 原生預設精密角度公差重試
+    if (opts.angularTolerance === undefined) {
+      const strictAng = runUnifyPass(primaryLin, undefined);
+      if (strictAng) {
+        return strictAng;
+      }
+    }
+    if (opts.linearTolerance === undefined || opts.angularTolerance === undefined) {
+      const strictNative = runUnifyPass(undefined, undefined);
+      if (strictNative) {
+        return strictNative;
       }
     }
   } catch {
@@ -151,6 +218,93 @@ export function countFaces(
   return count;
 }
 
+function countUniqueEdges(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape
+): number {
+  if (!shape || shape.IsNull()) return 0;
+  const rec = oc as unknown as {
+    TopExp?: { MapShapes_1?: (s: TopoDS_Shape, t: unknown, m: unknown) => void };
+    TopTools_IndexedMapOfShape_1?: new () => { Extent(): number; delete?(): void };
+  };
+  if (
+    typeof rec.TopExp?.MapShapes_1 === 'function' &&
+    typeof rec.TopTools_IndexedMapOfShape_1 === 'function'
+  ) {
+    const map = new rec.TopTools_IndexedMapOfShape_1();
+    try {
+      rec.TopExp.MapShapes_1(shape, oc.TopAbs_ShapeEnum.TopAbs_EDGE, map);
+      return map.Extent();
+    } finally {
+      map.delete?.();
+    }
+  }
+  return 0;
+}
+
+/**
+ * 布林運算標準同域簡化管道：
+ * 1. 先以 `concatBSplines=false` 執行同域面與一般共線邊統一；
+ * 2. 若面數 <= 120，再以 `unifyFaces=false, concatBSplines=true` 嘗試合併
+ *    被 2 價頂點拆散的 C1 連續 BSpline 邊線，僅在面數不變、唯一邊數嚴格減少
+ *    且通過 BRepCheck 與體積守衛時採用並寫入演化歷史。
+ */
+export function unifyBooleanShape(
+  oc: OpenCascadeInstance,
+  rawShape: TopoDS_Shape,
+  scope: OCCTScope,
+  keepShapes?: TopoDS_Shape[]
+): TopoDS_Shape {
+  if (!rawShape || rawShape.IsNull()) {
+    return rawShape;
+  }
+  const rawFaceCount = countFaces(oc, rawShape, scope);
+  if (rawFaceCount > 120) {
+    return rawShape;
+  }
+
+  const unified = unifySameDomain(oc, rawShape, scope, {
+    unifyEdges: true,
+    unifyFaces: true,
+    concatBSplines: false,
+    safeInputMode: true,
+    keepShapes,
+  });
+
+  const beforeFaces = countFaces(oc, unified, scope);
+  const beforeEdges = countUniqueEdges(oc, unified);
+  if (beforeEdges <= 1) {
+    return unified;
+  }
+
+  const edgeConcat = unifySameDomain(oc, unified, scope, {
+    unifyEdges: true,
+    unifyFaces: false,
+    concatBSplines: true,
+    safeInputMode: true,
+    keepShapes,
+    disableToleranceFallback: true,
+    acceptCandidate: (candidate, checkScope) => {
+      const afterFaces = countFaces(oc, candidate, checkScope);
+      const afterEdges = countUniqueEdges(oc, candidate);
+      return (
+        afterFaces === beforeFaces &&
+        afterEdges > 0 &&
+        afterEdges < beforeEdges &&
+        isShapeTopologicallyValid(oc, candidate, checkScope)
+      );
+    },
+  });
+
+  if (edgeConcat !== unified) {
+    if (unified !== rawShape) {
+      scope.track(unified);
+    }
+    return edgeConcat;
+  }
+  return unified;
+}
+
 export function runShapeFix(
   oc: OpenCascadeInstance,
   src: TopoDS_Shape,
@@ -161,10 +315,7 @@ export function runShapeFix(
   }
   try {
     const sfs = scope.track(new oc.ShapeFix_Shape_2(src));
-    const prog =
-      typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-        ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
-        : undefined;
+    const prog = createProgressRange(oc, scope);
     sfs.Perform(prog);
     const fixed = sfs.Shape();
     if (fixed && !fixed.IsNull()) {
@@ -279,10 +430,7 @@ export function healInvalidBooleanCut(
           faceExp.Next();
         }
         if (faceCount === 0) continue;
-        const prog =
-          typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-            ? scope.track(new oc.Handle_Message_ProgressIndicator_1())
-            : undefined;
+        const prog = createProgressRange(oc, scope);
         sewer.Perform(prog);
         if (sewer.NbFreeEdges() !== 0) continue;
         const sewed = scope.track(sewer.SewedShape());
@@ -477,10 +625,7 @@ export function sanitizeInflatedBooleanTolerances(
         const sf = innerScope.track(new oc.ShapeFix_Shape_2(copied));
         sf.SetPrecision?.(1e-3);
         sf.SetMaxTolerance?.(1e-2);
-        const prog =
-          typeof oc.Handle_Message_ProgressIndicator_1 === 'function'
-            ? innerScope.track(new oc.Handle_Message_ProgressIndicator_1())
-            : undefined;
+        const prog = createProgressRange(oc, innerScope);
         sf.Perform(prog);
         const fixed = sf.Shape();
         if (fixed && !fixed.IsNull()) {

@@ -419,8 +419,8 @@ describe('Task 3.66: OCCT Core Ownership, Fallback Guard & ThickSolid Boundary',
       const entMap: Record<string, (typeof textGen.entities)[number]> = {};
       for (const e of textGen.entities) entMap[e.id] = e;
       const faces = makeWireFaces(oc, entMap, plane, scope);
-      const builder = scope.track(new oc.BRep_Builder_1());
-      const comp = scope.track(new oc.TopoDS_Compound_1());
+      const builder = scope.track(new (oc.BRep_Builder ?? oc.BRep_Builder_1!)());
+      const comp = scope.track(new (oc.TopoDS_Compound ?? oc.TopoDS_Compound_1!)());
       builder.MakeCompound(comp);
       for (const f of faces) builder.Add(comp, f);
       const prism = scope.track(

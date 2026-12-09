@@ -115,8 +115,8 @@ function buildTextToolSolid(
     yDir: { x: 0, y: 0, z: -1 },
   };
   const faces = makeWireFaces(oc, gen.entities, plane, scope);
-  const b = scope.track(new (oc.BRep_Builder_1 ?? oc.BRep_Builder)());
-  const comp = scope.track(new (oc.TopoDS_Compound_1 ?? oc.TopoDS_Compound)());
+  const b = scope.track(new (oc.BRep_Builder_1 ?? oc.BRep_Builder!)());
+  const comp = scope.track(new (oc.TopoDS_Compound_1 ?? oc.TopoDS_Compound!)());
   b.MakeCompound(comp);
   for (const f of faces) {
     scope.track(f);
@@ -190,8 +190,8 @@ describe('Localized Face-Filtered Boolean Fuse (tryLocalizedBooleanFuse)', () =>
           .Shape()
       );
 
-      const b = scope.track(new (oc.BRep_Builder_1 ?? oc.BRep_Builder)());
-      const comp = scope.track(new (oc.TopoDS_Compound_1 ?? oc.TopoDS_Compound)());
+      const b = scope.track(new (oc.BRep_Builder_1 ?? oc.BRep_Builder!)());
+      const comp = scope.track(new (oc.TopoDS_Compound_1 ?? oc.TopoDS_Compound!)());
       b.MakeCompound(comp);
       b.Add(comp, base);
       b.Add(comp, touchingBoss);

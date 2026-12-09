@@ -118,6 +118,7 @@ describe('Real OCCT Tesselation & SubShape Unique Index Pipeline', () => {
     const mkBox = scope.track(new (oc as any).BRepPrimAPI_MakeBox_1(10, 10, 10));
     const shape = mkBox.Shape();
 
+    const initialHeap = (oc as unknown as { HEAPU8: Uint8Array }).HEAPU8.length;
     const snapshots: Record<number, number> = {};
 
     for (let i = 1; i <= 200; i++) {
@@ -130,9 +131,9 @@ describe('Real OCCT Tesselation & SubShape Unique Index Pipeline', () => {
 
     console.log('=== [修補後連續 200 次細分 WASM 記憶體量測] ===', snapshots);
 
-    // 門檻依據：WASM 記憶體在 200 次迭代中無膨脹，第 200 次與第 1 次完全相同（64MB，即 67108864 bytes）
+    // 門檻依據：WASM 記憶體在 200 次迭代中無膨脹，第 200 次與第 1 次 / 初始堆積完全相同
     expect(snapshots[200]).toBe(snapshots[1]);
-    expect(snapshots[200]).toBeLessThanOrEqual(67108864);
+    expect(snapshots[200]).toBeLessThanOrEqual(initialHeap);
 
     scope.dispose();
   });

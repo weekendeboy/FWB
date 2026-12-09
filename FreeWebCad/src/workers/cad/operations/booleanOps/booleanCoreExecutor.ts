@@ -23,6 +23,7 @@ import {
 } from './booleanTypesAndConfig';
 import {
   trySimplifyBooleanOp,
+  unifyBooleanShape,
   unifySameDomain,
   countFaces,
   healInvalidBooleanCut,
@@ -281,17 +282,7 @@ export function cutShapes(
   }
   // 對超大型複合結果（如 20+ 字元向量文字聯集後 >120 面）跳過 O(N^2) 全域 UnifySameDomain，
   // 因 trySimplifyBooleanOp 已完成布林結果簡化，避免 WASM 單執行緒耗時暴增
-  const rawFaceCount = countFaces(oc, rawShape, scope);
-  const unified =
-    rawFaceCount > 120
-      ? rawShape
-      : unifySameDomain(oc, rawShape, scope, {
-          unifyEdges: true,
-          unifyFaces: true,
-          concatBSplines: false,
-          safeInputMode: true,
-          keepShapes: options?.keepShapes,
-        });
+  const unified = unifyBooleanShape(oc, rawShape, scope, options?.keepShapes);
   const cleaned = filterDegenerateSliverSolids(oc, unified, scope);
   if (cleaned !== unified && unified !== rawShape && unified !== preSimplifyRaw) {
     scope.track(unified);
@@ -437,17 +428,18 @@ export function runSingleBooleanOp(
 
   // 對超大型複合結果（如 20+ 字元向量文字聯集後 >120 面）跳過 O(N^2) 全域 UnifySameDomain，
   // 因 trySimplifyBooleanOp 已完成布林結果簡化，避免 WASM 單執行緒耗時暴增
-  const rawFaceCount = countFaces(oc, rawShape, scope);
   const unified =
-    rawFaceCount > 120
-      ? rawShape
-      : unifySameDomain(oc, rawShape, scope, {
-          unifyEdges: true,
-          unifyFaces: true,
-          concatBSplines: false,
-          safeInputMode: true,
-          keepShapes: options?.keepShapes,
-        });
+    operation === 'CUT'
+      ? unifyBooleanShape(oc, rawShape, scope, options?.keepShapes)
+      : countFaces(oc, rawShape, scope) > 120
+        ? rawShape
+        : unifySameDomain(oc, rawShape, scope, {
+            unifyEdges: true,
+            unifyFaces: true,
+            concatBSplines: false,
+            safeInputMode: true,
+            keepShapes: options?.keepShapes,
+          });
   if (operation === 'CUT' && preSimplifyRaw) {
     const cleaned = filterDegenerateSliverSolids(oc, unified, scope);
     if (cleaned !== unified && unified !== rawShape && unified !== preSimplifyRaw) {
