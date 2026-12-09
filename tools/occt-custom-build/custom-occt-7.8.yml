@@ -158,6 +158,8 @@ mainBuild:
     - symbol: BRepPrim_Cone
     - symbol: BRepPrimAPI_MakeCylinder
     - symbol: BRepPrim_Cylinder
+    - symbol: BRepPrimAPI_MakeTorus
+    - symbol: BRepPrim_Torus
     - symbol: BRepPrimAPI_MakePrism
     - symbol: BRepPrimAPI_MakeRevol
     - symbol: BRepCheck_Analyzer
