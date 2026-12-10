@@ -465,11 +465,18 @@ export interface ChamferFeature extends BaseFeatureNode {
   refFaceSubShapeRef?: TopoSubShapeRef;
 }
 
+export interface ThickSolidFaceOverride {
+  id: string;
+  thickness: number; // 特殊面目標壁厚 (mm，> 0)
+  faces: TopoSubShapeRef[]; // 套用此特殊壁厚之表面清單
+}
+
 export interface ThickSolidFeature extends BaseFeatureNode {
   type: 'THICK_SOLID';
   thickness: number;
   openingFaces: TopoSubShapeRef[]; // 移除並形成開口的表面
   isOutward?: boolean; // 是否向外增厚（預設 false 為向內掏空）
+  faceThicknessOverrides?: ThickSolidFaceOverride[]; // 特殊面厚度覆寫清單 (Multi-Thickness Shell)
 }
 
 export type DraftMode = 'NEUTRAL_PLANE' | 'PARTING_LINE' | 'STEP_DRAFT';

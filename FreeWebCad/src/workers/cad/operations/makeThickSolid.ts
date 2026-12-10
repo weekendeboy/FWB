@@ -50,6 +50,7 @@ import {
   readAnalyticSurfaceSignature,
   areAnalyticSurfacesCoincident,
 } from './thickSolid/thickSolidDefeatureAndCavity';
+import { shellSingleSolidMultiThickness } from './thickSolid/thickSolidMultiThickness';
 import { type FaceTopologyInfo, matchFacesOnShape } from './thickSolid/thickSolidGeometryCheck';
 
 export { type MakeThickSolidParams };
@@ -506,7 +507,17 @@ export function makeThickSolid(
   params: MakeThickSolidParams,
   scope: OCCTScope
 ): TopoDS_Shape {
-  const { baseShape, thickness, openingFaces, isOutward = false, closingTolerance = 1e-3 } = params;
+  const {
+    baseShape,
+    thickness,
+    openingFaces,
+    isOutward = false,
+    closingTolerance = 1e-3,
+    faceThicknessOverrides,
+  } = params;
+  const activeOverrides = (faceThicknessOverrides ?? []).filter(
+    (ov) => ov.faces && ov.faces.length > 0
+  );
 
   if (!baseShape || baseShape.IsNull()) {
     throw new Error('makeThickSolid: baseShape is null or undefined.');
@@ -567,6 +578,21 @@ export function makeThickSolid(
   try {
     if (solids.length <= 1) {
       const targetSolid = solids.length === 1 ? solids[0] : baseShape;
+      if (activeOverrides.length > 0) {
+        return shellSingleSolidMultiThickness(
+          oc,
+          {
+            solid: targetSolid,
+            defaultThickness: absThickness,
+            isOutward,
+            openingFaces: resolvedOpeningFaces,
+            faceThicknessOverrides: activeOverrides,
+            closingTolerance,
+            shellSingleSolidOpenFn: shellSingleSolidOpen,
+          },
+          scope
+        );
+      }
       if (resolvedOpeningFaces.length === 0) {
         return shellSingleSolidClosed(
           oc,
@@ -590,36 +616,71 @@ export function makeThickSolid(
     let processedCount = 0;
 
     for (const solid of solids) {
-      if (resolvedOpeningFaces.length > 0) {
-        const solidFaces: TopoDS_Shape[] = [];
-        const faceExp = scope.track(
-          new oc.TopExp_Explorer_2(
-            solid,
-            oc.TopAbs_ShapeEnum.TopAbs_FACE,
-            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
-          )
-        );
-        while (faceExp.More()) {
-          const curFace = scope.track(faceExp.Current());
-          if (curFace && !curFace.IsNull()) {
-            solidFaces.push(curFace);
-          }
-          faceExp.Next();
+      const solidFaces: TopoDS_Shape[] = [];
+      const faceExp = scope.track(
+        new oc.TopExp_Explorer_2(
+          solid,
+          oc.TopAbs_ShapeEnum.TopAbs_FACE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (faceExp.More()) {
+        const curFace = scope.track(faceExp.Current());
+        if (curFace && !curFace.IsNull()) {
+          solidFaces.push(curFace);
         }
+        faceExp.Next();
+      }
 
-        const solidOpeningFaces = resolvedOpeningFaces.filter((of) =>
-          solidFaces.some((sf) => (sf.IsSame ? sf.IsSame(of) : sf === of))
-        );
+      const solidOpeningFaces =
+        resolvedOpeningFaces.length > 0
+          ? resolvedOpeningFaces.filter((of) =>
+              solidFaces.some((sf) => (sf.IsSame ? sf.IsSame(of) : sf === of))
+            )
+          : [];
 
+      const solidOverrides = activeOverrides
+        .map((ov) => ({
+          ...ov,
+          faces: ov.faces.filter((ref) => {
+            try {
+              const r = requireResolvedSubShape(oc, solid, ref, '薄殼特殊面厚度 (Shell)', scope);
+              return Boolean(
+                r.resolvedShape &&
+                  !r.resolvedShape.IsNull() &&
+                  solidFaces.some((sf) => (sf.IsSame ? sf.IsSame(r.resolvedShape) : sf === r.resolvedShape))
+              );
+            } catch {
+              return false;
+            }
+          }),
+        }))
+        .filter((ov) => ov.faces.length > 0);
+
+      if (resolvedOpeningFaces.length > 0) {
         if (solidOpeningFaces.length > 0) {
           const shelled = scope.track(
-            shellSingleSolidOpen(
-              oc,
-              solid,
-              solidOpeningFaces,
-              effectiveOffset,
-              closingTolerance
-            )
+            solidOverrides.length > 0
+              ? shellSingleSolidMultiThickness(
+                  oc,
+                  {
+                    solid,
+                    defaultThickness: absThickness,
+                    isOutward,
+                    openingFaces: solidOpeningFaces,
+                    faceThicknessOverrides: solidOverrides,
+                    closingTolerance,
+                    shellSingleSolidOpenFn: shellSingleSolidOpen,
+                  },
+                  scope
+                )
+              : shellSingleSolidOpen(
+                  oc,
+                  solid,
+                  solidOpeningFaces,
+                  effectiveOffset,
+                  closingTolerance
+                )
           );
           resultSolids.push(shelled);
           processedCount++;
@@ -634,13 +695,27 @@ export function makeThickSolid(
           canSolidAccommodateThickness(oc, solid, absThickness, scope)
         ) {
           const shelled = scope.track(
-            shellSingleSolidClosed(
-              oc,
-              solid,
-              effectiveOffset,
-              closingTolerance,
-              scope
-            )
+            solidOverrides.length > 0
+              ? shellSingleSolidMultiThickness(
+                  oc,
+                  {
+                    solid,
+                    defaultThickness: absThickness,
+                    isOutward,
+                    openingFaces: [],
+                    faceThicknessOverrides: solidOverrides,
+                    closingTolerance,
+                    shellSingleSolidOpenFn: shellSingleSolidOpen,
+                  },
+                  scope
+                )
+              : shellSingleSolidClosed(
+                  oc,
+                  solid,
+                  effectiveOffset,
+                  closingTolerance,
+                  scope
+                )
           );
           resultSolids.push(shelled);
           processedCount++;

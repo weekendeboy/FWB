@@ -9,6 +9,7 @@ import type {
   SurfaceBoundaryEdgeSpec,
   SurfaceFillBoundaryEdge,
   SurfaceSweepGuideRef,
+  ThickSolidFaceOverride,
   VariableFilletEdgeSpec,
 } from './features';
 import type { TopoSubShapeRef } from './tnp';
@@ -56,6 +57,7 @@ export interface DAGRepairedFeatureUpdate {
   targetEdges?: TopoSubShapeRef[];
   variableSpecs?: VariableFilletEdgeSpec[];
   openingFaces?: TopoSubShapeRef[];
+  faceThicknessOverrides?: ThickSolidFaceOverride[];
   mirrorPlaneRef?: string | TopoSubShapeRef;
   basePlaneOrFaceRef?: TopoSubShapeRef;
   targetFaces?: TopoSubShapeRef[];

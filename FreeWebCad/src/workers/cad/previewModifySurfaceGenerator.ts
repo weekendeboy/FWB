@@ -108,6 +108,7 @@ export function generateModifySurfaceFeaturePreview(ctx: FeaturePreviewContext):
                 thickness: shell.thickness,
                 isOutward: Boolean(shell.isOutward),
                 openingFaces: shell.openingFaces ?? [],
+                faceThicknessOverrides: shell.faceThicknessOverrides,
               },
               previewScope
             )

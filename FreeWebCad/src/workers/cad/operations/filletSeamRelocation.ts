@@ -25,7 +25,7 @@ import { Vector3D } from '../../../types/math';
 import { OCCTScope } from '../OCCTScope';
 import { createProgressRange } from '../occtCompat';
 import { buildSubShapeIndex } from './tesselate';
-import { measureMaxVertexEdgeTolerance } from './booleanOps';
+import { measureMaxVertexEdgeTolerance, unifySameDomain } from './booleanOps';
 
 function isSameShape(a: TopoDS_Shape, b: TopoDS_Shape): boolean {
   return typeof a.IsSame === 'function' ? a.IsSame(b) : a === b;
@@ -817,6 +817,606 @@ export function trySeamRelocatedFillet(
       }
     }
 
+    return null;
+  } catch {
+    return null;
+  } finally {
+    localScope.dispose();
+  }
+}
+
+interface BSplineSurfaceRaw {
+  UIso_1(u: number): { IsNull(): boolean; delete(): void };
+  VIso_1(v: number): { IsNull(): boolean; delete(): void };
+}
+
+interface BSplineSurfaceAdaptor {
+  BSpline?(): { get(): BSplineSurfaceRaw; delete(): void };
+  FirstUParameter?(): number;
+  LastUParameter?(): number;
+  FirstVParameter?(): number;
+  LastVParameter?(): number;
+  Value?(u: number, v: number): { X(): number; Y(): number; Z(): number; delete(): void };
+  D1?(
+    u: number,
+    v: number,
+    p: { delete(): void },
+    d1u: { X(): number; Y(): number; Z(): number; delete(): void },
+    d1v: { X(): number; Y(): number; Z(): number; delete(): void }
+  ): void;
+}
+
+interface BSplineSplitMatch {
+  bsHandle: { get(): BSplineSurfaceRaw; delete(): void };
+  bsRaw: BSplineSurfaceRaw;
+  spineIsU: boolean;
+  spineSplit: number;
+  spineFar: number;
+}
+
+function dist3(a: Vector3D, b: Vector3D): number {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+function computeOutwardNormalNearPoint(
+  oc: OpenCascadeInstance,
+  face: TopoDS_Face,
+  pt: Vector3D,
+  scope: OCCTScope
+): Vector3D | null {
+  const sf = scope.track(new oc.BRepAdaptor_Surface_2(face, true)) as unknown as BSplineSurfaceAdaptor;
+  if (
+    typeof sf.FirstUParameter !== 'function' ||
+    typeof sf.LastUParameter !== 'function' ||
+    typeof sf.FirstVParameter !== 'function' ||
+    typeof sf.LastVParameter !== 'function' ||
+    typeof sf.Value !== 'function' ||
+    typeof sf.D1 !== 'function'
+  ) {
+    return null;
+  }
+  const u0 = sf.FirstUParameter();
+  const u1 = sf.LastUParameter();
+  const v0 = sf.FirstVParameter();
+  const v1 = sf.LastVParameter();
+  if (![u0, u1, v0, v1].every(Number.isFinite) || u1 <= u0 || v1 <= v0) return null;
+
+  let bestU = 0.5 * (u0 + u1);
+  let bestV = 0.5 * (v0 + v1);
+  let bestD2 = Infinity;
+  for (let pass = 0; pass < 2; pass++) {
+    const steps = 8;
+    const uLo = pass === 0 ? u0 : Math.max(u0, bestU - (u1 - u0) * 0.15);
+    const uHi = pass === 0 ? u1 : Math.min(u1, bestU + (u1 - u0) * 0.15);
+    const vLo = pass === 0 ? v0 : Math.max(v0, bestV - (v1 - v0) * 0.15);
+    const vHi = pass === 0 ? v1 : Math.min(v1, bestV + (v1 - v0) * 0.15);
+    for (let iu = 0; iu <= steps; iu++) {
+      const u = uLo + ((uHi - uLo) * iu) / steps;
+      for (let iv = 0; iv <= steps; iv++) {
+        const v = vLo + ((vHi - vLo) * iv) / steps;
+        const p = scope.track(sf.Value(u, v));
+        const d2 = (p.X() - pt.x) ** 2 + (p.Y() - pt.y) ** 2 + (p.Z() - pt.z) ** 2;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestU = u;
+          bestV = v;
+        }
+      }
+    }
+  }
+
+  const gp = scope.track(new oc.gp_Pnt_1());
+  const d1u = scope.track(new oc.gp_Vec_1());
+  const d1v = scope.track(new oc.gp_Vec_1());
+  sf.D1(bestU, bestV, gp, d1u, d1v);
+  const nx = d1u.Y() * d1v.Z() - d1u.Z() * d1v.Y();
+  const ny = d1u.Z() * d1v.X() - d1u.X() * d1v.Z();
+  const nz = d1u.X() * d1v.Y() - d1u.Y() * d1v.X();
+  const mag = Math.hypot(nx, ny, nz);
+  if (mag <= 1e-12) return null;
+  const oriVal = (v: unknown): number | undefined =>
+    typeof v === 'number' ? v : (v as { value?: number } | undefined)?.value;
+  const faceOri = typeof face.Orientation_1 === 'function' ? oriVal(face.Orientation_1()) : undefined;
+  const revVal = oriVal(oc.TopAbs_Orientation?.TopAbs_REVERSED);
+  const isReversed = faceOri !== undefined && revVal !== undefined && faceOri === revVal;
+  const sign = isReversed ? -1 : 1;
+  return { x: (sign * nx) / mag, y: (sign * ny) / mag, z: (sign * nz) / mag };
+}
+
+function matchBSplineSplitBoundary(
+  oc: OpenCascadeInstance,
+  face: TopoDS_Face,
+  splitP0: Vector3D,
+  splitMid: Vector3D,
+  splitP1: Vector3D,
+  scope: OCCTScope
+): BSplineSplitMatch | null {
+  const sf = scope.track(new oc.BRepAdaptor_Surface_2(face, true)) as unknown as BSplineSurfaceAdaptor;
+  if (
+    typeof sf.BSpline !== 'function' ||
+    typeof sf.FirstUParameter !== 'function' ||
+    typeof sf.LastUParameter !== 'function' ||
+    typeof sf.FirstVParameter !== 'function' ||
+    typeof sf.LastVParameter !== 'function' ||
+    typeof sf.Value !== 'function'
+  ) {
+    return null;
+  }
+  const u0 = sf.FirstUParameter();
+  const u1 = sf.LastUParameter();
+  const v0 = sf.FirstVParameter();
+  const v1 = sf.LastVParameter();
+  if (![u0, u1, v0, v1].every(Number.isFinite) || u1 <= u0 || v1 <= v0) return null;
+
+  const evalPt = (u: number, v: number): Vector3D => {
+    const p = scope.track(sf.Value!(u, v));
+    return { x: p.X(), y: p.Y(), z: p.Z() };
+  };
+
+  const candidates: Array<{ spineIsU: boolean; spineSplit: number; spineFar: number }> = [
+    { spineIsU: true, spineSplit: u0, spineFar: u1 },
+    { spineIsU: true, spineSplit: u1, spineFar: u0 },
+    { spineIsU: false, spineSplit: v0, spineFar: v1 },
+    { spineIsU: false, spineSplit: v1, spineFar: v0 },
+  ];
+
+  let best: BSplineSplitMatch | null = null;
+  let bestScore = Infinity;
+
+  for (const c of candidates) {
+    const cStart = c.spineIsU ? v0 : u0;
+    const cEnd = c.spineIsU ? v1 : u1;
+    const cMid = 0.5 * (cStart + cEnd);
+    const pA = c.spineIsU ? evalPt(c.spineSplit, cStart) : evalPt(cStart, c.spineSplit);
+    const pM = c.spineIsU ? evalPt(c.spineSplit, cMid) : evalPt(cMid, c.spineSplit);
+    const pB = c.spineIsU ? evalPt(c.spineSplit, cEnd) : evalPt(cEnd, c.spineSplit);
+    const midErr = dist3(pM, splitMid);
+    const endErr = Math.min(dist3(pA, splitP0) + dist3(pB, splitP1), dist3(pA, splitP1) + dist3(pB, splitP0));
+    if (midErr < 5e-2 && endErr < 0.25 && midErr + endErr < bestScore) {
+      bestScore = midErr + endErr;
+      const bsHandle = scope.track(sf.BSpline());
+      const bsRaw = bsHandle.get();
+      best = { bsHandle, bsRaw, spineIsU: c.spineIsU, spineSplit: c.spineSplit, spineFar: c.spineFar };
+    }
+  }
+
+  return best;
+}
+
+function buildIsoSectionEdge(
+  oc: OpenCascadeInstance,
+  match: BSplineSplitMatch,
+  param: number,
+  scope: OCCTScope
+): { edge: TopoDS_Edge; pStart: Vector3D; pEnd: Vector3D } | null {
+  const hIso = scope.track(match.spineIsU ? match.bsRaw.UIso_1(param) : match.bsRaw.VIso_1(param));
+  if (!hIso || hIso.IsNull()) return null;
+  const mkEdge = scope.track(
+    new oc.BRepBuilderAPI_MakeEdge_24(hIso as unknown as ConstructorParameters<typeof oc.BRepBuilderAPI_MakeEdge_24>[0])
+  );
+  if (!mkEdge.IsDone()) return null;
+  const edge = scope.track(mkEdge.Edge());
+  const ca = scope.track(new oc.BRepAdaptor_Curve_2(edge));
+  const gp0 = scope.track(ca.Value(ca.FirstParameter()));
+  const gp1 = scope.track(ca.Value(ca.LastParameter()));
+  return {
+    edge,
+    pStart: { x: gp0.X(), y: gp0.Y(), z: gp0.Z() },
+    pEnd: { x: gp1.X(), y: gp1.Y(), z: gp1.Z() },
+  };
+}
+
+function tryMergeSingleSeamSplitPair(
+  oc: OpenCascadeInstance,
+  workingShape: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  const cylTypeVal = oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value;
+  const bspTypeVal = oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface?.value;
+  if (cylTypeVal === undefined || bspTypeVal === undefined) return null;
+
+  const sub = buildSubShapeIndex(oc, workingShape, scope);
+  const cylSeamPts: Vector3D[] = [];
+  const allTrueSeams: TopoDS_Edge[] = [];
+  const faceSurfTypes: number[] = [];
+
+  for (let fi = 0; fi < sub.faceCount; fi++) {
+    const f = scope.track(oc.TopoDS.Face_1(sub.faces[fi]));
+    const sf = scope.track(new oc.BRepAdaptor_Surface_2(f, true));
+    const st = sf.GetType().value;
+    faceSurfTypes.push(st);
+    if (st !== cylTypeVal) continue;
+    for (const se of collectTrueSeamEdges(oc, f, scope)) {
+      if (!allTrueSeams.some((u) => isSameShape(u, se))) {
+        allTrueSeams.push(se);
+      }
+      for (const ep of findEdgeEndpoints(oc, se, scope)) {
+        if (!cylSeamPts.some((q) => dist3(q, ep) < 1e-4)) {
+          cylSeamPts.push(ep);
+        }
+      }
+    }
+  }
+  if (cylSeamPts.length === 0) return null;
+
+  // 統計每條非縫線邊所鄰接之所有面片索引
+  const uniqueEdges: Array<{
+    edge: TopoDS_Edge;
+    faces: number[];
+    p0: Vector3D;
+    pm: Vector3D;
+    p1: Vector3D;
+  }> = [];
+  for (let fi = 0; fi < sub.faceCount; fi++) {
+    const f = scope.track(oc.TopoDS.Face_1(sub.faces[fi]));
+    const ee = scope.track(
+      new oc.TopExp_Explorer_2(f, oc.TopAbs_ShapeEnum.TopAbs_EDGE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    );
+    while (ee.More()) {
+      const e = scope.track(oc.TopoDS.Edge_1(scope.track(ee.Current())));
+      if (!allTrueSeams.some((se) => isSameShape(se, e))) {
+        const existing = uniqueEdges.find((u) => isSameShape(u.edge, e));
+        if (existing) {
+          if (!existing.faces.includes(fi)) existing.faces.push(fi);
+        } else {
+          try {
+            const ca = scope.track(new oc.BRepAdaptor_Curve_2(e));
+            const u0 = ca.FirstParameter();
+            const u1 = ca.LastParameter();
+            if (Number.isFinite(u0) && Number.isFinite(u1) && u1 > u0) {
+              const g0 = scope.track(ca.Value(u0));
+              const gm = scope.track(ca.Value(0.5 * (u0 + u1)));
+              const g1 = scope.track(ca.Value(u1));
+              const p0 = { x: g0.X(), y: g0.Y(), z: g0.Z() };
+              const pm = { x: gm.X(), y: gm.Y(), z: gm.Z() };
+              const p1 = { x: g1.X(), y: g1.Y(), z: g1.Z() };
+              uniqueEdges.push({ edge: e, faces: [fi], p0, pm, p1 });
+            }
+          } catch {
+            // 忽略退化曲線邊
+          }
+        }
+      }
+      ee.Next();
+    }
+  }
+
+  const faceTouchesPt = (faceIdx: number, pt: Vector3D): number => {
+    const f = scope.track(oc.TopoDS.Face_1(sub.faces[faceIdx]));
+    let hits = 0;
+    const ee = scope.track(
+      new oc.TopExp_Explorer_2(f, oc.TopAbs_ShapeEnum.TopAbs_EDGE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    );
+    while (ee.More()) {
+      const e = scope.track(oc.TopoDS.Edge_1(scope.track(ee.Current())));
+      const eps = findEdgeEndpoints(oc, e, scope);
+      if (eps.some((ep) => dist3(ep, pt) < 1e-2)) hits++;
+      ee.Next();
+    }
+    return hits;
+  };
+
+  for (const cand of uniqueEdges) {
+    if (cand.faces.length !== 2) continue;
+    const [fAIdx, fBIdx] = cand.faces;
+    if (faceSurfTypes[fAIdx] !== bspTypeVal || faceSurfTypes[fBIdx] !== bspTypeVal) continue;
+    if (dist3(cand.p0, cand.p1) < 1e-2) continue;
+
+    const hitSeam = cylSeamPts.find((sp) => dist3(cand.p0, sp) < 1e-2 || dist3(cand.p1, sp) < 1e-2);
+    if (!hitSeam) continue;
+
+    if (faceTouchesPt(fAIdx, hitSeam) < 2 || faceTouchesPt(fBIdx, hitSeam) < 2) continue;
+
+    const fA = scope.track(oc.TopoDS.Face_1(sub.faces[fAIdx]));
+    const fB = scope.track(oc.TopoDS.Face_1(sub.faces[fBIdx]));
+    const nA = computeOutwardNormalNearPoint(oc, fA, cand.pm, scope);
+    const nB = computeOutwardNormalNearPoint(oc, fB, cand.pm, scope);
+    if (!nA || !nB) continue;
+    const nDot = nA.x * nB.x + nA.y * nB.y + nA.z * nB.z;
+    if (nDot <= 0.995) continue;
+
+    const matchA = matchBSplineSplitBoundary(oc, fA, cand.p0, cand.pm, cand.p1, scope);
+    const matchB = matchBSplineSplitBoundary(oc, fB, cand.p0, cand.pm, cand.p1, scope);
+    if (!matchA || !matchB) {
+      continue;
+    }
+
+    const splitIsoA = buildIsoSectionEdge(oc, matchA, matchA.spineSplit, scope);
+    const splitIsoB = buildIsoSectionEdge(oc, matchB, matchB.spineSplit, scope);
+    if (!splitIsoA || !splitIsoB) continue;
+    const reverseB =
+      dist3(splitIsoB.pStart, splitIsoA.pEnd) + dist3(splitIsoB.pEnd, splitIsoA.pStart) <
+      dist3(splitIsoB.pStart, splitIsoA.pStart) + dist3(splitIsoB.pEnd, splitIsoA.pEnd);
+
+    const loft = scope.track(new oc.BRepOffsetAPI_ThruSections(false, false, 1e-4));
+    loft.CheckCompatibility(true);
+    if (typeof loft.SetMaxDegree === 'function') {
+      loft.SetMaxDegree(3);
+    }
+
+    const nSamples = 8;
+    let sectionBuildOk = true;
+    for (let k = 0; k <= nSamples; k++) {
+      const t = k / nSamples;
+      const param = matchA.spineFar + t * (matchA.spineSplit - matchA.spineFar);
+      const sec = buildIsoSectionEdge(oc, matchA, param, scope);
+      if (!sec) {
+        sectionBuildOk = false;
+        break;
+      }
+      const mkW = scope.track(new oc.BRepBuilderAPI_MakeWire_1());
+      mkW.Add_1(sec.edge);
+      if (!mkW.IsDone()) {
+        sectionBuildOk = false;
+        break;
+      }
+      loft.AddWire(scope.track(mkW.Wire()));
+    }
+    if (!sectionBuildOk) continue;
+
+    for (let k = 1; k <= nSamples; k++) {
+      const t = k / nSamples;
+      const param = matchB.spineSplit + t * (matchB.spineFar - matchB.spineSplit);
+      const sec = buildIsoSectionEdge(oc, matchB, param, scope);
+      if (!sec) {
+        sectionBuildOk = false;
+        break;
+      }
+      if (reverseB && typeof sec.edge.Reverse === 'function') {
+        sec.edge.Reverse();
+      }
+      const mkW = scope.track(new oc.BRepBuilderAPI_MakeWire_1());
+      mkW.Add_1(sec.edge);
+      if (!mkW.IsDone()) {
+        sectionBuildOk = false;
+        break;
+      }
+      loft.AddWire(scope.track(mkW.Wire()));
+    }
+    if (!sectionBuildOk) continue;
+
+    loft.Build();
+    if (!loft.IsDone()) {
+      continue;
+    }
+    const loftShape = scope.track(loft.Shape());
+    if (!loftShape || loftShape.IsNull()) continue;
+    const loftFaceExp = scope.track(
+      new oc.TopExp_Explorer_2(loftShape, oc.TopAbs_ShapeEnum.TopAbs_FACE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    );
+    if (!loftFaceExp.More()) continue;
+    const loftFace = scope.track(oc.TopoDS.Face_1(scope.track(loftFaceExp.Current())));
+    loftFaceExp.Next();
+    if (loftFaceExp.More()) {
+      continue;
+    }
+    const hMergedSurf = scope.track(oc.BRep_Tool.Surface_2!(loftFace));
+    if (!hMergedSurf || hMergedSurf.IsNull()) continue;
+
+    // 蒐集 fA ∪ fB 之外圍邊框邊（排除內部共用的分割邊 cand.edge）
+    const outerEdges: TopoDS_Edge[] = [];
+    for (const faceObj of [fA, fB]) {
+      const fEdgeExp = scope.track(
+        new oc.TopExp_Explorer_2(faceObj, oc.TopAbs_ShapeEnum.TopAbs_EDGE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
+      );
+      while (fEdgeExp.More()) {
+        const fe = scope.track(oc.TopoDS.Edge_1(scope.track(fEdgeExp.Current())));
+        if (!isSameShape(fe, cand.edge) && !outerEdges.some((oe) => isSameShape(oe, fe))) {
+          outerEdges.push(fe);
+        }
+        fEdgeExp.Next();
+      }
+    }
+    const rebuiltWires = buildWiresFromEdges(oc, outerEdges, scope);
+    if (rebuiltWires.length !== 1) {
+      continue;
+    }
+
+    const BuilderCtor = oc.BRep_Builder_1 ?? oc.BRep_Builder;
+    const FaceCtor = oc.TopoDS_Face;
+    if (typeof BuilderCtor !== 'function' || typeof FaceCtor !== 'function') return null;
+    const builder = scope.track(new BuilderCtor());
+    if (typeof builder.MakeFace_2 !== 'function') return null;
+    const rawNewFace = scope.track(new FaceCtor());
+    builder.MakeFace_2(rawNewFace, hMergedSurf, 1e-3);
+    builder.Add(rawNewFace, rebuiltWires[0]);
+    if (typeof rawNewFace.Orientation_2 === 'function' && typeof fA.Orientation_1 === 'function') {
+      rawNewFace.Orientation_2(fA.Orientation_1());
+    }
+
+    const ShapeFixFaceCtor = oc.ShapeFix_Face_2;
+    const SewingCtor = oc.BRepBuilderAPI_Sewing;
+    const MakeSolidCtor = oc.BRepBuilderAPI_MakeSolid_3;
+    if (
+      typeof ShapeFixFaceCtor !== 'function' ||
+      typeof SewingCtor !== 'function' ||
+      typeof MakeSolidCtor !== 'function'
+    ) {
+      return null;
+    }
+
+    const sff = scope.track(new ShapeFixFaceCtor(rawNewFace));
+    const sffExt = sff as unknown as {
+      SetPrecision?: (prec: number) => void;
+      SetMaxTolerance?: (tol: number) => void;
+      FixWireMode?: number;
+      FixAddNaturalBoundMode?: number;
+    };
+    sffExt.SetPrecision?.(1e-4);
+    sffExt.SetMaxTolerance?.(1e-1);
+    sffExt.FixWireMode = 1;
+    sffExt.FixAddNaturalBoundMode = 0;
+    sff.FixOrientationMode = 1;
+    sff.Perform();
+    const fixedFace = scope.track(sff.Face());
+    if (!fixedFace || fixedFace.IsNull()) continue;
+
+    const nFixed = computeOutwardNormalNearPoint(oc, fixedFace, cand.pm, scope);
+    if (nFixed && nFixed.x * nA.x + nFixed.y * nA.y + nFixed.z * nA.z < 0) {
+      fixedFace.Reverse?.();
+    }
+
+    const sewing = scope.track(new SewingCtor(1e-3, true, true, true, false));
+    sewing.Add(fixedFace);
+    for (let i = 0; i < sub.faceCount; i++) {
+      if (i !== fAIdx && i !== fBIdx) {
+        sewing.Add(sub.faces[i]);
+      }
+    }
+    const prog = createProgressRange(oc, scope);
+    sewing.Perform(prog);
+    if (
+      sewing.NbFreeEdges() > 0 ||
+      (typeof sewing.NbMultipleEdges === 'function' && sewing.NbMultipleEdges() > 0)
+    ) {
+      continue;
+    }
+
+    const sewed = scope.track(sewing.SewedShape());
+    const shExp = scope.track(
+      new oc.TopExp_Explorer_2(sewed, oc.TopAbs_ShapeEnum.TopAbs_SHELL, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    );
+    if (!shExp.More()) continue;
+    const shell = scope.track(oc.TopoDS.Shell_1(scope.track(shExp.Current())));
+    shExp.Next();
+    if (shExp.More()) continue;
+
+    const mkSolid = scope.track(new MakeSolidCtor(shell));
+    if (!mkSolid.IsDone()) continue;
+    let candidateSolid: TopoDS_Shape = scope.track(mkSolid.Solid());
+    oc.BRepLib.OrientClosedSolid(candidateSolid as unknown as Parameters<typeof oc.BRepLib.OrientClosedSolid>[0]);
+
+    if (!isValidByBRepCheck(oc, candidateSolid, scope)) {
+      const sameParamFn = (oc.BRepLib as unknown as {
+        SameParameter_1?: (s: TopoDS_Shape, forced: boolean) => boolean;
+      }).SameParameter_1;
+      if (typeof sameParamFn === 'function') {
+        try {
+          sameParamFn(candidateSolid, true);
+        } catch {
+          // 忽略 SameParameter 例外，改採 ShapeFix_Shape 修復
+        }
+      }
+    }
+
+    if (!isValidByBRepCheck(oc, candidateSolid, scope) && typeof oc.ShapeFix_Shape_2 === 'function') {
+      try {
+        const sfs = scope.track(new oc.ShapeFix_Shape_2(candidateSolid));
+        sfs.SetPrecision?.(1e-4);
+        sfs.SetMaxTolerance?.(1e-1);
+        const sfsProg = createProgressRange(oc, scope);
+        sfs.Perform(sfsProg);
+        const sfsOut = scope.track(sfs.Shape());
+        if (sfsOut && !sfsOut.IsNull()) {
+          candidateSolid = sfsOut;
+        }
+      } catch {
+        // 保留 candidateSolid 繼續校驗
+      }
+    }
+
+    const unified = unifySameDomain(oc, candidateSolid, scope, {
+      unifyEdges: true,
+      unifyFaces: false,
+      concatBSplines: true,
+    });
+    if (
+      unified &&
+      !unified.IsNull() &&
+      countUniqueShapes(oc, unified, oc.TopAbs_ShapeEnum.TopAbs_FACE, scope) === sub.faceCount - 1 &&
+      isValidByBRepCheck(oc, unified, scope)
+    ) {
+      candidateSolid = unified;
+    }
+
+    const inVol = computeSignedVolume(oc, workingShape, scope);
+    const outVol = computeSignedVolume(oc, candidateSolid, scope);
+    const outSolids = countUniqueShapes(oc, candidateSolid, oc.TopAbs_ShapeEnum.TopAbs_SOLID, scope);
+    const outFaces = countUniqueShapes(oc, candidateSolid, oc.TopAbs_ShapeEnum.TopAbs_FACE, scope);
+    const valid = isValidByBRepCheck(oc, candidateSolid, scope);
+    const maxTol = measureMaxVertexEdgeTolerance(oc, candidateSolid);
+
+    if (
+      outSolids !== 1 ||
+      outFaces !== sub.faceCount - 1 ||
+      !valid ||
+      !Number.isFinite(inVol) ||
+      !Number.isFinite(outVol) ||
+      inVol <= 0 ||
+      Math.abs(outVol - inVol) / inVol >= 1e-3 ||
+      (Number.isFinite(maxTol) && maxTol > 0.15)
+    ) {
+      continue;
+    }
+
+    return candidateSolid;
+  }
+
+  return null;
+}
+
+/**
+ * 圓角後處理無痕合併：
+ * 當 `BRepFilletAPI_MakeFillet` 跨過週期圓柱面的參數縫線 (u=0/2π) 時，
+ * 常於縫線端點將同一片連續 R 圓角劈開成兩片 G1 相切之 `Geom_BSplineSurface`（多出 1 面）。
+ * 本函式偵測該類縫線分斷 BSpline 圓角面組，沿等參截面線重新放樣合併成單一光滑曲面並縫合還原實體，
+ * 不動其他任何幾何面且僅在面數精確減 1、BRepCheck 全數通過及體積誤差 < 0.1% 時採用。
+ */
+export function mergeSeamSplitBSplineFilletFaces(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  filletShape: TopoDS_Shape,
+  callerScope: OCCTScope
+): TopoDS_Shape | null {
+  if (
+    !baseShape ||
+    baseShape.IsNull() ||
+    !filletShape ||
+    filletShape.IsNull() ||
+    typeof oc.BRep_Tool.IsClosed_2 !== 'function' ||
+    typeof oc.BRepOffsetAPI_ThruSections !== 'function' ||
+    typeof oc.BRepBuilderAPI_MakeEdge_24 !== 'function' ||
+    typeof oc.BRep_Tool.Surface_2 !== 'function' ||
+    typeof oc.BRepBuilderAPI_Sewing !== 'function' ||
+    typeof oc.BRepBuilderAPI_MakeSolid_3 !== 'function' ||
+    typeof oc.ShapeFix_Face_2 !== 'function'
+  ) {
+    return null;
+  }
+
+  const localScope = new OCCTScope();
+  try {
+    if (countUniqueShapes(oc, filletShape, oc.TopAbs_ShapeEnum.TopAbs_SOLID, localScope) !== 1) {
+      return null;
+    }
+    const baseFaces = countUniqueShapes(oc, baseShape, oc.TopAbs_ShapeEnum.TopAbs_FACE, localScope);
+    const filletFaces = countUniqueShapes(oc, filletShape, oc.TopAbs_ShapeEnum.TopAbs_FACE, localScope);
+    if (filletFaces <= baseFaces) {
+      return null;
+    }
+
+    let workingShape = filletShape;
+    let mergedPasses = 0;
+    for (let pass = 0; pass < 4; pass++) {
+      const next = tryMergeSingleSeamSplitPair(oc, workingShape, localScope);
+      if (!next) break;
+      workingShape = next;
+      mergedPasses++;
+    }
+    if (mergedPasses === 0 || workingShape === filletShape) {
+      return null;
+    }
+
+    // 複製為獨立未受 localScope 追蹤的結果實體回傳給呼叫端
+    if (typeof oc.BRepBuilderAPI_Copy_2 === 'function') {
+      const copier = localScope.track(new oc.BRepBuilderAPI_Copy_2(workingShape, true, false));
+      const copyOut = copier.Shape();
+      if (copyOut && !copyOut.IsNull()) {
+        void callerScope;
+        return copyOut;
+      }
+    }
+    void callerScope;
     return null;
   } catch {
     return null;

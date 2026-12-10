@@ -7,6 +7,7 @@ import {
   SetbackVertexSpec,
   ChamferFeature,
   ThickSolidFeature,
+  ThickSolidFaceOverride,
   DraftFeature,
   RibFeature,
   SplitBodyFeature,
@@ -291,6 +292,31 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
         resolvedOpeningFaces.push({ ...match.updatedRef, localIndex: match.resolvedIndex });
       }
 
+      let resolvedOverrides: ThickSolidFaceOverride[] | undefined;
+      if (ts.faceThicknessOverrides && ts.faceThicknessOverrides.length > 0) {
+        resolvedOverrides = [];
+        for (const ov of ts.faceThicknessOverrides) {
+          const resolvedOvFaces: TopoSubShapeRef[] = [];
+          for (const faceRef of ov.faces) {
+            const match = requireMatchingSubShape(
+              oc,
+              currentSolid,
+              faceRef,
+              ts.name || ts.id,
+              scope
+            );
+            if (match.resolvedIndex !== faceRef.localIndex) {
+              needsFaceRepair = true;
+            }
+            resolvedOvFaces.push({ ...match.updatedRef, localIndex: match.resolvedIndex });
+          }
+          resolvedOverrides.push({
+            ...ov,
+            faces: resolvedOvFaces,
+          });
+        }
+      }
+
       const { workingSolid: thickBaseSolid } = prepareWorkingShapeWithSubShapes(
         oc,
         scope,
@@ -305,6 +331,7 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
           openingFaces: resolvedOpeningFaces,
           thickness: ts.thickness,
           isOutward: Boolean(ts.isOutward),
+          faceThicknessOverrides: resolvedOverrides,
         },
         scope
       );
@@ -319,6 +346,7 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
               repairedFeature: {
                 featureId: ts.id,
                 openingFaces: resolvedOpeningFaces,
+                ...(resolvedOverrides ? { faceThicknessOverrides: resolvedOverrides } : {}),
               },
             }
           : {}),

@@ -1,0 +1,948 @@
+/**
+ * 多厚度薄殼運算核心 (Multi-Thickness Shell / Special Face Thicknesses)
+ * File: FreeWebCad/src/workers/cad/operations/thickSolid/thickSolidMultiThickness.ts
+ *
+ * 支援 SolidWorks 風格「一般壁厚 + 特殊面厚度 (faceThicknessOverrides)」：
+ * - 封閉薄殼 (openingFaces = [])：以最小壁厚 tMin 生成基礎內腔，再逐組以特殊面內縮曲面分割保留深側內腔，最後自母體差集掏空。
+ * - 開口薄殼 (openingFaces != [])：以 tMin 建立基礎開口薄殼，再逐組萃取特殊面對應加厚側壁板片並聯集合併。
+ * - 向外增厚 (isOutward = true)：對稱支援以 tMin 為底並向外增厚特殊面。
+ */
+
+import {
+  OpenCascadeInstance,
+  TopoDS_Shape,
+  TopoDS_Face,
+} from '../../../../types/occ';
+import { ThickSolidFaceOverride } from '../../../../types/features';
+import { OCCTScope } from '../../OCCTScope';
+import { requireResolvedSubShape } from '../../TNPEngine';
+import { createMakeOffsetShape, createProgressRange } from '../../occtCompat';
+import { createConfiguredBooleanOp, unifySameDomain } from '../booleanOps';
+import {
+  collectFaces,
+  collectSolids,
+  computeFaceCentroid,
+  computeSolidCentroid,
+  runSplitter,
+} from '../makeSurfaceOps';
+import {
+  computeBBoxSpans,
+  computeShapeVolume,
+  canSolidAccommodateThickness,
+  countUniqueSolids,
+  isShapeValid,
+} from './thickSolidGeometryCheck';
+
+export interface MultiThicknessShellParams {
+  solid: TopoDS_Shape;
+  defaultThickness: number;
+  isOutward: boolean;
+  openingFaces: TopoDS_Face[];
+  faceThicknessOverrides: ThickSolidFaceOverride[];
+  closingTolerance: number;
+  shellSingleSolidOpenFn: (
+    oc: OpenCascadeInstance,
+    solid: TopoDS_Shape,
+    openingFaces: TopoDS_Face[],
+    effectiveOffset: number,
+    closingTolerance: number
+  ) => TopoDS_Shape;
+}
+
+interface ResolvedThicknessGroup {
+  thickness: number;
+  faces: TopoDS_Face[];
+}
+
+function minDistanceToShape(
+  oc: OpenCascadeInstance,
+  pt: { x: number; y: number; z: number },
+  targetShape: TopoDS_Shape,
+  scope: OCCTScope
+): number {
+  if (
+    typeof oc.BRepExtrema_DistShapeShape_2 !== 'function' ||
+    !oc.Extrema_ExtFlag ||
+    !oc.Extrema_ExtAlgo
+  ) {
+    return Infinity;
+  }
+  const gpPt = scope.track(new oc.gp_Pnt_3(pt.x, pt.y, pt.z));
+  const mkV = scope.track(new oc.BRepBuilderAPI_MakeVertex(gpPt));
+  const vtx = scope.track(mkV.Vertex());
+  const dss = scope.track(
+    new oc.BRepExtrema_DistShapeShape_2(
+      vtx,
+      targetShape,
+      oc.Extrema_ExtFlag.Extrema_ExtFlag_MINMAX,
+      oc.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad
+    )
+  );
+  if (!dss.IsDone()) return Infinity;
+  return dss.Value();
+}
+
+function sewFaceList(
+  oc: OpenCascadeInstance,
+  faces: TopoDS_Face[],
+  tol: number,
+  scope: OCCTScope
+): TopoDS_Shape {
+  if (faces.length === 1) {
+    return faces[0];
+  }
+  if (typeof oc.BRepBuilderAPI_Sewing !== 'function') {
+    throw new Error('Multi-thickness shell requires BRepBuilderAPI_Sewing.');
+  }
+  const sewer = scope.track(new oc.BRepBuilderAPI_Sewing(tol, true, true, true, false));
+  for (const f of faces) {
+    if (f && !f.IsNull()) {
+      sewer.Add(f);
+    }
+  }
+  const prog = createProgressRange(oc, scope);
+  sewer.Perform(prog);
+  const sewed = scope.track(sewer.SewedShape());
+  if (!sewed || sewed.IsNull()) {
+    throw new Error('Multi-thickness shell: failed to sew override face group.');
+  }
+  return sewed;
+}
+
+function tryOffsetShape(
+  oc: OpenCascadeInstance,
+  target: TopoDS_Shape,
+  signedOffset: number,
+  closingTolerance: number,
+  joinType: unknown,
+  scope: OCCTScope,
+  removeIntEdges = false
+): TopoDS_Shape | null {
+  try {
+    const mkOffset = scope.track(createMakeOffsetShape(oc));
+    const prog = createProgressRange(oc, scope);
+    mkOffset.PerformByJoin(
+      target,
+      signedOffset,
+      closingTolerance,
+      oc.BRepOffset_Mode.BRepOffset_Skin,
+      false,
+      false,
+      joinType as never,
+      removeIntEdges,
+      prog
+    );
+    if (!mkOffset.IsDone()) return null;
+    const res = scope.track(mkOffset.Shape());
+    if (!res || res.IsNull()) return null;
+    if (collectFaces(oc, res, scope).length === 0) return null;
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+function isOffsetOnInwardSideOfSolid(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  offsetShape: TopoDS_Shape,
+  scope: OCCTScope
+): boolean {
+  if (
+    typeof oc.BRepClass3d_SolidClassifier_2 !== 'function' ||
+    !oc.TopAbs_State
+  ) {
+    return true;
+  }
+  const faces = collectFaces(oc, offsetShape, scope);
+  if (faces.length === 0) return false;
+  const cls = scope.track(new oc.BRepClass3d_SolidClassifier_2(solid));
+  const inVal = oc.TopAbs_State.TopAbs_IN.value;
+  const outVal = oc.TopAbs_State.TopAbs_OUT.value;
+  let inCount = 0;
+  let outCount = 0;
+  for (const f of faces) {
+    const c = computeFaceCentroid(oc, f, scope);
+    const p = scope.track(new oc.gp_Pnt_3(c.x, c.y, c.z));
+    cls.Perform(p, 1e-3);
+    const st = cls.State().value;
+    if (st === inVal) inCount++;
+    else if (st === outVal) outCount++;
+  }
+  if (inCount === 0 && outCount > 0) return false;
+  return true;
+}
+
+function extendFacesOnShape(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  extDist: number,
+  scope: OCCTScope
+): TopoDS_Shape {
+  if (typeof oc.BRepLib?.ExtendFace !== 'function' || typeof oc.TopoDS_Face !== 'function') {
+    return shape;
+  }
+  const faces = collectFaces(oc, shape, scope);
+  const extended: TopoDS_Face[] = [];
+  for (const f of faces) {
+    try {
+      const outFace = scope.track(new oc.TopoDS_Face());
+      oc.BRepLib.ExtendFace(f, extDist, true, true, true, true, outFace);
+      if (outFace && !outFace.IsNull()) {
+        extended.push(outFace);
+      } else {
+        extended.push(f);
+      }
+    } catch {
+      extended.push(f);
+    }
+  }
+  if (extended.length === 0) return shape;
+  return sewFaceList(oc, extended, 1e-3, scope);
+}
+
+function sortFacesDeterministically(
+  oc: OpenCascadeInstance,
+  faces: TopoDS_Face[],
+  scope: OCCTScope
+): TopoDS_Face[] {
+  const items = faces.map((face) => {
+    const props = scope.track(new oc.GProp_GProps_1());
+    oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
+    const cm = scope.track(props.CentreOfMass());
+    return {
+      face,
+      area: props.Mass(),
+      x: cm.X(),
+      y: cm.Y(),
+      z: cm.Z(),
+    };
+  });
+  items.sort((a, b) => {
+    if (Math.abs(a.x - b.x) > 1e-4) return a.x - b.x;
+    if (Math.abs(a.y - b.y) > 1e-4) return a.y - b.y;
+    if (Math.abs(a.z - b.z) > 1e-4) return a.z - b.z;
+    return b.area - a.area;
+  });
+  return items.map((it) => it.face);
+}
+
+function computeVertexSortedSpans(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): [number, number, number] {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  let hasV = false;
+  const ve = scope.track(
+    new oc.TopExp_Explorer_2(shape, oc.TopAbs_ShapeEnum.TopAbs_VERTEX, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
+  );
+  while (ve.More()) {
+    const vtx = scope.track(oc.TopoDS.Vertex_1(ve.Current()));
+    const p = scope.track(oc.BRep_Tool.Pnt(vtx));
+    if (p.X() < minX) minX = p.X();
+    if (p.Y() < minY) minY = p.Y();
+    if (p.Z() < minZ) minZ = p.Z();
+    if (p.X() > maxX) maxX = p.X();
+    if (p.Y() > maxY) maxY = p.Y();
+    if (p.Z() > maxZ) maxZ = p.Z();
+    hasV = true;
+    ve.Next();
+  }
+  if (!hasV) return [0, 0, 0];
+  const spans: [number, number, number] = [
+    Math.abs(maxX - minX),
+    Math.abs(maxY - minY),
+    Math.abs(maxZ - minZ),
+  ];
+  spans.sort((a, b) => a - b);
+  return spans;
+}
+
+function groupConnectedFaces(
+  oc: OpenCascadeInstance,
+  faces: TopoDS_Face[],
+  scope: OCCTScope
+): TopoDS_Face[][] {
+  if (faces.length <= 1) return faces.length === 1 ? [faces] : [];
+  const edgeLists: string[][] = faces.map((f) => {
+    const keys: string[] = [];
+    const ee = scope.track(
+      new oc.TopExp_Explorer_2(f, oc.TopAbs_ShapeEnum.TopAbs_EDGE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    );
+    while (ee.More()) {
+      const edge = scope.track(oc.TopoDS.Edge_1(ee.Current()));
+      const ca = scope.track(new oc.BRepAdaptor_Curve_2(edge));
+      const t0 = ca.FirstParameter();
+      const t1 = ca.LastParameter();
+      const p0 = scope.track(ca.Value(t0));
+      const pm = scope.track(ca.Value(0.5 * (t0 + t1)));
+      const p1 = scope.track(ca.Value(t1));
+      const endA = `${p0.X().toFixed(2)},${p0.Y().toFixed(2)},${p0.Z().toFixed(2)}`;
+      const endB = `${p1.X().toFixed(2)},${p1.Y().toFixed(2)},${p1.Z().toFixed(2)}`;
+      const ends = endA < endB ? `${endA}|${endB}` : `${endB}|${endA}`;
+      keys.push(`${pm.X().toFixed(2)},${pm.Y().toFixed(2)},${pm.Z().toFixed(2)}|${ends}`);
+      ee.Next();
+    }
+    return keys;
+  });
+
+  const visited = new Array<boolean>(faces.length).fill(false);
+  const components: TopoDS_Face[][] = [];
+  for (let i = 0; i < faces.length; i++) {
+    if (visited[i]) continue;
+    const comp: TopoDS_Face[] = [];
+    const queue = [i];
+    visited[i] = true;
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      comp.push(faces[cur]);
+      const curSet = new Set(edgeLists[cur]);
+      for (let j = 0; j < faces.length; j++) {
+        if (visited[j]) continue;
+        if (edgeLists[j].some((k) => curSet.has(k))) {
+          visited[j] = true;
+          queue.push(j);
+        }
+      }
+    }
+    components.push(comp);
+  }
+  // 確保幾何較簡單的單平面組件先分割，再分割連續曲面群組
+  components.sort((a, b) => a.length - b.length);
+  return components;
+}
+
+interface OffsetShellPair {
+  groupShell: TopoDS_Shape;
+  offsetShell: TopoDS_Shape;
+}
+
+function buildOffsetShellsForGroup(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  faces: TopoDS_Face[],
+  offsetDist: number,
+  inward: boolean,
+  closingTolerance: number,
+  scope: OCCTScope
+): { fullGroupShell: TopoDS_Shape; pairs: OffsetShellPair[] } {
+  const sortedFaces = sortFacesDeterministically(oc, faces, scope);
+  const groupShell = sewFaceList(oc, sortedFaces, 1e-4, scope);
+  const signed = inward ? -Math.abs(offsetDist) : Math.abs(offsetDist);
+  const joinTypes = [
+    oc.GeomAbs_JoinType.GeomAbs_Intersection,
+    oc.GeomAbs_JoinType.GeomAbs_Arc,
+  ].filter(Boolean);
+
+  // 若多面群組含寬度 <= offsetDist 之窄台階面（如 5 mm 直壁對 -5 mm 偏移完全潰縮為零高邊），
+  // 預先排除該潰縮台階面並依拓撲連通子群組個別整體偏移，避免退化偏移面延伸跨入深側內腔
+  if (sortedFaces.length > 1) {
+    const faceSpans = sortedFaces.map((f) => computeVertexSortedSpans(oc, f, scope));
+    const survivingFaces = sortedFaces.filter((_, idx) => {
+      return faceSpans[idx][1] > Math.abs(offsetDist) + 0.1;
+    });
+    if (survivingFaces.length > 0 && survivingFaces.length < sortedFaces.length) {
+      const subGroups = groupConnectedFaces(oc, survivingFaces, scope);
+      const subPairs: OffsetShellPair[] = [];
+      let allSubOk = true;
+      for (const sub of subGroups) {
+        const subShell = sewFaceList(oc, sub, 1e-4, scope);
+        let subRes: TopoDS_Shape | null = null;
+        for (const jt of joinTypes) {
+          const cand = tryOffsetShape(oc, subShell, signed, closingTolerance, jt, scope);
+          if (cand) {
+            const ok = inward
+              ? isOffsetOnInwardSideOfSolid(oc, solid, cand, scope)
+              : !isOffsetOnInwardSideOfSolid(oc, solid, cand, scope);
+            subRes = ok ? cand : tryOffsetShape(oc, subShell, -signed, closingTolerance, jt, scope) ?? cand;
+            break;
+          }
+        }
+        if (subRes) {
+          subPairs.push({ groupShell: subShell, offsetShell: subRes });
+        } else {
+          allSubOk = false;
+          break;
+        }
+      }
+      if (allSubOk && subPairs.length > 0) {
+        return { fullGroupShell: groupShell, pairs: subPairs };
+      }
+    }
+  }
+
+  let offsetShell: TopoDS_Shape | null = null;
+  for (const jt of joinTypes) {
+    const candidate = tryOffsetShape(oc, groupShell, signed, closingTolerance, jt, scope);
+    if (candidate) {
+      const sideOk = inward
+        ? isOffsetOnInwardSideOfSolid(oc, solid, candidate, scope)
+        : !isOffsetOnInwardSideOfSolid(oc, solid, candidate, scope);
+      if (sideOk) {
+        offsetShell = candidate;
+        break;
+      }
+      const flipped = tryOffsetShape(oc, groupShell, -signed, closingTolerance, jt, scope);
+      if (flipped) {
+        const flippedOk = inward
+          ? isOffsetOnInwardSideOfSolid(oc, solid, flipped, scope)
+          : !isOffsetOnInwardSideOfSolid(oc, solid, flipped, scope);
+        if (flippedOk) {
+          offsetShell = flipped;
+          break;
+        }
+      }
+    }
+  }
+
+  if (offsetShell) {
+    return { fullGroupShell: groupShell, pairs: [{ groupShell, offsetShell }] };
+  }
+
+  // Fallback 2: 逐面偏移縫合
+  if (sortedFaces.length > 1) {
+    const perFaceOffsets: TopoDS_Face[] = [];
+    for (const f of sortedFaces) {
+      let part: TopoDS_Shape | null = null;
+      for (const jt of joinTypes) {
+        const c = tryOffsetShape(oc, f, signed, closingTolerance, jt, scope);
+        if (c) {
+          const ok = inward
+            ? isOffsetOnInwardSideOfSolid(oc, solid, c, scope)
+            : !isOffsetOnInwardSideOfSolid(oc, solid, c, scope);
+          part = ok ? c : tryOffsetShape(oc, f, -signed, closingTolerance, jt, scope) ?? c;
+          break;
+        }
+      }
+      if (part) {
+        for (const pf of collectFaces(oc, part, scope)) {
+          perFaceOffsets.push(pf);
+        }
+      }
+    }
+    if (perFaceOffsets.length > 0) {
+      offsetShell = sewFaceList(oc, perFaceOffsets, 1e-3, scope);
+    }
+  }
+
+  if (!offsetShell) {
+    throw new Error(
+      `Multi-thickness shell: failed to offset special face group at thickness ${offsetDist} mm.`
+    );
+  }
+
+  return { fullGroupShell: groupShell, pairs: [{ groupShell, offsetShell }] };
+}
+
+function collectInteriorSamplePoints(
+  oc: OpenCascadeInstance,
+  chunk: TopoDS_Shape,
+  scope: OCCTScope
+): Array<{ x: number; y: number; z: number }> {
+  const pts: Array<{ x: number; y: number; z: number }> = [];
+  const { centroid } = computeSolidCentroid(oc, chunk, scope);
+  const ClsCtor = oc.BRepClass3d_SolidClassifier_2;
+  const topAbsState = oc.TopAbs_State;
+
+  if (typeof ClsCtor === 'function' && topAbsState) {
+    const cls = scope.track(new ClsCtor(chunk));
+    const inVal = topAbsState.TopAbs_IN.value;
+    const p = scope.track(new oc.gp_Pnt_3(centroid.x, centroid.y, centroid.z));
+    cls.Perform(p, 1e-4);
+    if (cls.State().value === inVal) {
+      pts.push(centroid);
+    }
+
+    const faces = collectFaces(oc, chunk, scope);
+    const faceItems = faces
+      .map((f) => {
+        const props = scope.track(new oc.GProp_GProps_1());
+        oc.BRepGProp.SurfaceProperties_1(f, props, false, false);
+        const cm = scope.track(props.CentreOfMass());
+        return { face: f, area: props.Mass(), x: cm.X(), y: cm.Y(), z: cm.Z() };
+      })
+      .sort((a, b) => {
+        if (Math.abs(b.area - a.area) > 1e-3) return b.area - a.area;
+        if (Math.abs(a.x - b.x) > 1e-4) return a.x - b.x;
+        if (Math.abs(a.y - b.y) > 1e-4) return a.y - b.y;
+        return a.z - b.z;
+      });
+
+    for (const item of faceItems.slice(0, 12)) {
+      const surf = scope.track(new oc.BRepAdaptor_Surface_2(item.face, true));
+      if (
+        typeof surf.FirstUParameter !== 'function' ||
+        typeof surf.LastUParameter !== 'function' ||
+        typeof surf.FirstVParameter !== 'function' ||
+        typeof surf.LastVParameter !== 'function' ||
+        typeof surf.D1 !== 'function'
+      ) {
+        continue;
+      }
+      const uMid = 0.5 * (surf.FirstUParameter() + surf.LastUParameter());
+      const vMid = 0.5 * (surf.FirstVParameter() + surf.LastVParameter());
+      const pt = scope.track(new oc.gp_Pnt_1());
+      const d1u = scope.track(new oc.gp_Vec_1());
+      const d1v = scope.track(new oc.gp_Vec_1());
+      surf.D1(uMid, vMid, pt, d1u, d1v);
+      const cx = d1u.Y() * d1v.Z() - d1u.Z() * d1v.Y();
+      const cy = d1u.Z() * d1v.X() - d1u.X() * d1v.Z();
+      const cz = d1u.X() * d1v.Y() - d1u.Y() * d1v.X();
+      const nLen = Math.hypot(cx, cy, cz);
+      if (nLen <= 1e-9) continue;
+      const nx = cx / nLen;
+      const ny = cy / nLen;
+      const nz = cz / nLen;
+      for (const step of [0.25, 0.5]) {
+        for (const sign of [-1, 1]) {
+          const tx = pt.X() + sign * step * nx;
+          const ty = pt.Y() + sign * step * ny;
+          const tz = pt.Z() + sign * step * nz;
+          const tp = scope.track(new oc.gp_Pnt_3(tx, ty, tz));
+          cls.Perform(tp, 1e-4);
+          if (cls.State().value === inVal) {
+            pts.push({ x: tx, y: ty, z: tz });
+          }
+        }
+      }
+    }
+  }
+
+  if (pts.length > 0) return pts;
+
+  // 保底：回傳面積最大表面之質心
+  const faces = collectFaces(oc, chunk, scope);
+  let bestC = centroid;
+  let bestArea = -1;
+  for (const f of faces) {
+    const props = scope.track(new oc.GProp_GProps_1());
+    oc.BRepGProp.SurfaceProperties_1(f, props, false, false);
+    const a = props.Mass();
+    if (a > bestArea) {
+      bestArea = a;
+      bestC = computeFaceCentroid(oc, f, scope);
+    }
+  }
+  return [bestC];
+}
+
+function measureChunkGroupDistances(
+  oc: OpenCascadeInstance,
+  chunk: TopoDS_Shape,
+  groupShell: TopoDS_Shape,
+  scope: OCCTScope
+): { minDist: number; maxDist: number; sampleCount: number } {
+  const pts = collectInteriorSamplePoints(oc, chunk, scope);
+  let minDist = Infinity;
+  let maxDist = -Infinity;
+  for (const pt of pts) {
+    const d = minDistanceToShape(oc, pt, groupShell, scope);
+    if (Number.isFinite(d)) {
+      if (d < minDist) minDist = d;
+      if (d > maxDist) maxDist = d;
+    }
+  }
+  if (!Number.isFinite(minDist)) minDist = 0;
+  if (!Number.isFinite(maxDist)) maxDist = 0;
+  return { minDist, maxDist, sampleCount: pts.length };
+}
+
+function isEffectiveCavityPartition(
+  oc: OpenCascadeInstance,
+  chunks: TopoDS_Shape[],
+  groupShell: TopoDS_Shape,
+  targetThickness: number,
+  scope: OCCTScope
+): { validChunks: TopoDS_Shape[]; effective: boolean } {
+  const validChunks = chunks.filter((c) => computeShapeVolume(oc, c, scope) > 1e-2);
+  if (validChunks.length < 2) {
+    return { validChunks, effective: false };
+  }
+  let hasShallow = false;
+  let hasDeep = false;
+  for (const c of validChunks) {
+    const { minDist, maxDist } = measureChunkGroupDistances(oc, c, groupShell, scope);
+    if (minDist < targetThickness - 0.15) hasShallow = true;
+    if (maxDist > targetThickness + 0.15) hasDeep = true;
+  }
+  return { validChunks, effective: hasShallow && hasDeep };
+}
+
+function splitSolidWithAutoExtend(
+  oc: OpenCascadeInstance,
+  targetSolid: TopoDS_Shape,
+  groupShell: TopoDS_Shape,
+  offsetShell: TopoDS_Shape,
+  offsetDist: number,
+  scope: OCCTScope
+): TopoDS_Shape[] {
+  let fallbackChunks: TopoDS_Shape[] | null = null;
+  try {
+    const splitRes = runSplitter(oc, targetSolid, offsetShell, scope);
+    const chunks = collectSolids(oc, splitRes, scope);
+    const check = isEffectiveCavityPartition(oc, chunks, groupShell, offsetDist, scope);
+    if (check.effective) return check.validChunks;
+    if (check.validChunks.length >= 2) fallbackChunks = check.validChunks;
+  } catch {
+    // Try extending free boundaries below
+  }
+
+  const spans = computeBBoxSpans(oc, targetSolid, scope);
+  const maxExt = Math.max(offsetDist * 2.5, Math.min(25, Math.max(...spans) * 0.15));
+  const extCandidates = [Math.max(2.0, offsetDist * 0.6), offsetDist * 1.5, maxExt];
+  for (const extDist of extCandidates) {
+    try {
+      const extendedShell = extendFacesOnShape(oc, offsetShell, extDist, scope);
+      const splitRes2 = runSplitter(oc, targetSolid, extendedShell, scope);
+      const chunks2 = collectSolids(oc, splitRes2, scope);
+      const check2 = isEffectiveCavityPartition(oc, chunks2, groupShell, offsetDist, scope);
+      if (check2.effective) return check2.validChunks;
+      if (!fallbackChunks && check2.validChunks.length >= 2) fallbackChunks = check2.validChunks;
+    } catch {
+      // try larger extension
+    }
+  }
+  if (fallbackChunks) return fallbackChunks;
+  throw new Error(
+    `Multi-thickness shell: offset surface at ${offsetDist} mm did not partition the solid.`
+  );
+}
+
+function fuseChunkList(
+  oc: OpenCascadeInstance,
+  chunks: TopoDS_Shape[],
+  scope: OCCTScope
+): TopoDS_Shape {
+  let acc = chunks[0];
+  for (let i = 1; i < chunks.length; i++) {
+    const mkFuse = createConfiguredBooleanOp(oc, 'FUSE', acc, chunks[i], undefined, scope);
+    if (!mkFuse.IsDone()) {
+      throw new Error('Multi-thickness shell: failed to fuse partitioned solid chunks.');
+    }
+    acc = scope.track(mkFuse.Shape());
+  }
+  const unified = unifySameDomain(oc, acc, scope);
+  return unified;
+}
+
+/**
+ * 對單一 Solid 執行多厚度薄殼運算（支援封閉與開口、向內與向外）
+ */
+export function shellSingleSolidMultiThickness(
+  oc: OpenCascadeInstance,
+  params: MultiThicknessShellParams,
+  scope: OCCTScope
+): TopoDS_Shape {
+  const {
+    solid,
+    defaultThickness,
+    isOutward,
+    openingFaces,
+    faceThicknessOverrides,
+    closingTolerance,
+    shellSingleSolidOpenFn,
+  } = params;
+
+  const absDefault = Math.abs(defaultThickness);
+  if (absDefault <= 1e-6) {
+    throw new Error('ThickSolid (Shell) thickness must not be zero.');
+  }
+
+  // 1. 解析與檢查特殊面厚度群組
+  const allSolidFaces = collectFaces(oc, solid, scope);
+  const overriddenFaces: TopoDS_Face[] = [];
+  const groups: ResolvedThicknessGroup[] = [];
+
+  for (const ov of faceThicknessOverrides) {
+    if (!ov.faces || ov.faces.length === 0) continue;
+    const t = Math.abs(ov.thickness);
+    if (!Number.isFinite(t) || t <= 1e-6) {
+      throw new Error(`ThickSolid (Shell) special face thickness must be > 0 (got ${ov.thickness}).`);
+    }
+    const resolvedFaces: TopoDS_Face[] = [];
+    for (const ref of ov.faces) {
+      const resolved = requireResolvedSubShape(
+        oc,
+        solid,
+        ref,
+        '薄殼特殊面厚度 (Shell)',
+        scope
+      );
+      const faceShape = resolved.resolvedShape;
+      if (!faceShape || faceShape.IsNull()) continue;
+      const face = scope.track(oc.TopoDS.Face_1(faceShape));
+      if (openingFaces.some((of) => of.IsSame?.(face))) {
+        throw new Error('ThickSolid (Shell): 同一表面不可同時指定為開口面與特殊厚度面');
+      }
+      if (!resolvedFaces.some((rf) => rf.IsSame?.(face))) {
+        resolvedFaces.push(face);
+        overriddenFaces.push(face);
+      }
+    }
+    if (resolvedFaces.length > 0) {
+      groups.push({ thickness: t, faces: resolvedFaces });
+    }
+  }
+
+  // 若無有效特殊面群組，應不應進入此路徑（容錯保底）
+  if (groups.length === 0) {
+    throw new Error('Multi-thickness shell called with no valid override faces.');
+  }
+
+  // 2. 計算基準最小壁厚 tMin 與需額外分割/增厚的群組
+  const tMin = Math.min(absDefault, ...groups.map((g) => g.thickness));
+  const extraGroups: ResolvedThicknessGroup[] = groups.filter((g) => g.thickness > tMin + 1e-6);
+
+  if (absDefault > tMin + 1e-6) {
+    const defaultRemainingFaces = allSolidFaces.filter(
+      (f) =>
+        !openingFaces.some((of) => of.IsSame?.(f)) &&
+        !overriddenFaces.some((ovf) => ovf.IsSame?.(f))
+    );
+    if (defaultRemainingFaces.length > 0) {
+      extraGroups.push({ thickness: absDefault, faces: defaultRemainingFaces });
+    }
+  }
+
+  const origVol = computeShapeVolume(oc, solid, scope);
+
+  if (!isOutward) {
+    const maxWall = Math.max(absDefault, ...groups.map((g) => g.thickness));
+    if (!canSolidAccommodateThickness(oc, solid, tMin, scope)) {
+      throw new Error(
+        `ThickSolid (Shell) operation failed: thickness (${maxWall} mm) exceeds solid dimensions.`
+      );
+    }
+
+    if (openingFaces.length === 0) {
+      // 封閉多厚度薄殼：先建 tMin 基礎內腔，再逐組用更厚面的內縮曲面分割保留深側內腔
+      const innerCavity = tryOffsetShape(
+        oc,
+        solid,
+        -tMin,
+        closingTolerance,
+        oc.GeomAbs_JoinType.GeomAbs_Arc,
+        scope,
+        true
+      );
+      if (!innerCavity || computeShapeVolume(oc, innerCavity, scope) <= 1e-6) {
+        throw new Error(`ThickSolid (Shell) closed inward offset failed for base thickness ${tMin} mm.`);
+      }
+      let currentCavity: TopoDS_Shape = innerCavity;
+
+      for (const grp of extraGroups) {
+        const { pairs } = buildOffsetShellsForGroup(
+          oc,
+          solid,
+          grp.faces,
+          grp.thickness,
+          true,
+          closingTolerance,
+          scope
+        );
+        const distThreshold = Math.max(tMin + 0.15, (tMin + grp.thickness) * 0.5);
+        for (const { groupShell: subGroupShell, offsetShell } of pairs) {
+          const chunks = splitSolidWithAutoExtend(
+            oc,
+            currentCavity,
+            subGroupShell,
+            offsetShell,
+            grp.thickness,
+            scope
+          );
+
+          // 對每個有效分割塊沿多個內部嚴格採樣點量測到對應子群組表皮之最小/最大距離：
+          // 排除 tMin..grp.thickness 之間的淺側薄片（minDist < 中位壁厚門檻），保留深側內腔塊
+          const scored = chunks.map((chunk) => {
+            const { minDist, maxDist } = measureChunkGroupDistances(
+              oc,
+              chunk,
+              subGroupShell,
+              scope
+            );
+            return { chunk, minDist, maxDist };
+          });
+          scored.sort((a, b) => b.maxDist - a.maxDist);
+
+          const kept = scored
+            .filter((item) => item.minDist >= distThreshold)
+            .map((item) => item.chunk);
+          const finalKept = kept.length > 0 ? kept : [scored[0].chunk];
+          currentCavity = fuseChunkList(oc, finalKept, scope);
+        }
+      }
+
+      const mkCut = createConfiguredBooleanOp(oc, 'CUT', solid, currentCavity, undefined, scope);
+      if (!mkCut.IsDone()) {
+        throw new Error('ThickSolid (Shell) multi-thickness cavity boolean cut failed.');
+      }
+      const rawHollow = scope.track(mkCut.Shape());
+      const unified = unifySameDomain(oc, rawHollow, scope, true, true, true);
+      const hollowShape = unified !== rawHollow ? scope.track(unified) : rawHollow;
+      const hollowVol = computeShapeVolume(oc, hollowShape, scope);
+      if (
+        hollowVol <= 1e-6 ||
+        (origVol > 1e-6 && hollowVol >= origVol) ||
+        countUniqueSolids(oc, hollowShape, scope) !== 1 ||
+        !isShapeValid(oc, hollowShape, scope)
+      ) {
+        throw new Error('ThickSolid (Shell) closed multi-thickness operation failed validity checks.');
+      }
+      scope.untrack(hollowShape);
+      return hollowShape;
+    }
+
+    // 開口多厚度薄殼：先建 tMin 基礎開口薄殼，再把每個特殊面組加厚板片聯集合併
+    let resultShell = scope.track(
+      shellSingleSolidOpenFn(oc, solid, openingFaces, -tMin, closingTolerance)
+    );
+    for (const grp of extraGroups) {
+      const { pairs } = buildOffsetShellsForGroup(
+        oc,
+        solid,
+        grp.faces,
+        grp.thickness,
+        true,
+        closingTolerance,
+        scope
+      );
+      for (const { groupShell, offsetShell } of pairs) {
+        const chunks = splitSolidWithAutoExtend(
+          oc,
+          solid,
+          groupShell,
+          offsetShell,
+          grp.thickness,
+          scope
+        );
+        const scored = chunks.map((chunk) => {
+          const { minDist, maxDist } = measureChunkGroupDistances(oc, chunk, groupShell, scope);
+          return { chunk, minDist, maxDist };
+        });
+        scored.sort((a, b) => a.minDist - b.minDist);
+        const outerSlabs = scored
+          .filter((item) => item.maxDist <= grp.thickness + 0.25 && item.minDist < grp.thickness - 0.05)
+          .map((item) => item.chunk);
+        const slabsToFuse = outerSlabs.length > 0 ? outerSlabs : [scored[0].chunk];
+        for (const slab of slabsToFuse) {
+          const mkFuse = createConfiguredBooleanOp(oc, 'FUSE', resultShell, slab, undefined, scope);
+          if (!mkFuse.IsDone()) {
+            throw new Error('ThickSolid (Shell) open multi-thickness boolean fuse failed.');
+          }
+          resultShell = scope.track(mkFuse.Shape());
+        }
+      }
+      const unified = unifySameDomain(oc, resultShell, scope);
+      if (unified !== resultShell) {
+        resultShell = scope.track(unified);
+      }
+    }
+
+    const resVol = computeShapeVolume(oc, resultShell, scope);
+    if (
+      resVol <= 1e-6 ||
+      (origVol > 1e-6 && resVol >= origVol) ||
+      countUniqueSolids(oc, resultShell, scope) !== 1 ||
+      !isShapeValid(oc, resultShell, scope)
+    ) {
+      throw new Error('ThickSolid (Shell) open multi-thickness operation failed validity checks.');
+    }
+    scope.untrack(resultShell);
+    return resultShell;
+  }
+
+  // 向外增厚 (isOutward === true)
+  let baseOutward =
+    openingFaces.length === 0
+      ? (() => {
+          const mkOffset = scope.track(createMakeOffsetShape(oc));
+          const prog = createProgressRange(oc, scope);
+          mkOffset.PerformByJoin(
+            solid,
+            tMin,
+            closingTolerance,
+            oc.BRepOffset_Mode.BRepOffset_Skin,
+            false,
+            false,
+            oc.GeomAbs_JoinType.GeomAbs_Arc,
+            false,
+            prog
+          );
+          if (!mkOffset.IsDone()) {
+            throw new Error(`ThickSolid (Shell) closed outward offset failed for ${tMin} mm.`);
+          }
+          const outerSolid = scope.track(mkOffset.Shape());
+          const mkCut = createConfiguredBooleanOp(oc, 'CUT', outerSolid, solid, undefined, scope);
+          if (!mkCut.IsDone()) {
+            throw new Error('ThickSolid (Shell) closed outward cavity cut failed.');
+          }
+          return scope.track(mkCut.Shape());
+        })()
+      : scope.track(shellSingleSolidOpenFn(oc, solid, openingFaces, tMin, closingTolerance));
+
+  for (const grp of extraGroups) {
+    const mkOuter = scope.track(createMakeOffsetShape(oc));
+    const prog = createProgressRange(oc, scope);
+    mkOuter.PerformByJoin(
+      solid,
+      grp.thickness,
+      closingTolerance,
+      oc.BRepOffset_Mode.BRepOffset_Skin,
+      false,
+      false,
+      oc.GeomAbs_JoinType.GeomAbs_Arc,
+      false,
+      prog
+    );
+    if (!mkOuter.IsDone()) {
+      throw new Error(`ThickSolid (Shell) outward offset failed at ${grp.thickness} mm.`);
+    }
+    const maxOuterSolid = scope.track(mkOuter.Shape());
+    const { fullGroupShell, pairs } = buildOffsetShellsForGroup(
+      oc,
+      solid,
+      grp.faces,
+      grp.thickness,
+      false,
+      closingTolerance,
+      scope
+    );
+    const offsetShell = pairs[0].offsetShell;
+    const chunks = splitSolidWithAutoExtend(
+      oc,
+      maxOuterSolid,
+      fullGroupShell,
+      offsetShell,
+      grp.thickness,
+      scope
+    );
+    const scored = chunks.map((chunk) => {
+      const { minDist } = measureChunkGroupDistances(oc, chunk, fullGroupShell, scope);
+      return { chunk, dist: minDist };
+    });
+    scored.sort((a, b) => a.dist - b.dist);
+    const outerSlab = scored[0].chunk;
+    const mkCutSlab = createConfiguredBooleanOp(oc, 'CUT', outerSlab, solid, undefined, scope);
+    if (!mkCutSlab.IsDone()) {
+      throw new Error('ThickSolid (Shell) outward slab cut failed.');
+    }
+    const netSlab = scope.track(mkCutSlab.Shape());
+    const mkFuse = createConfiguredBooleanOp(oc, 'FUSE', baseOutward, netSlab, undefined, scope);
+    if (!mkFuse.IsDone()) {
+      throw new Error('ThickSolid (Shell) outward fuse failed.');
+    }
+    baseOutward = scope.track(mkFuse.Shape());
+    const unified = unifySameDomain(oc, baseOutward, scope);
+    if (unified !== baseOutward) {
+      baseOutward = scope.track(unified);
+    }
+  }
+
+  if (countUniqueSolids(oc, baseOutward, scope) !== 1 || !isShapeValid(oc, baseOutward, scope)) {
+    throw new Error('ThickSolid (Shell) outward multi-thickness operation failed validity checks.');
+  }
+  scope.untrack(baseOutward);
+  return baseOutward;
+}
