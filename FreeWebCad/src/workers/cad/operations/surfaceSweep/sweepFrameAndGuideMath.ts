@@ -293,6 +293,15 @@ export function buildFrameAlignmentTrsf(
   return total;
 }
 
+export interface GuidePlaneIntersectionOptions {
+  /** 限制於導引線歸一化弧長區間 [tMin, tMax] ∈ [0, 1] 內求交，避免多解跨段抓到遠端飛點 */
+  normalizedRange?: readonly [number, number];
+  /** 預期參考點（例如單調弧長對應點），用於多解時優先選取最鄰近合理交點 */
+  expectedPoint?: Vector3D;
+  /** 最低曲線切向與平面法向夾角餘弦門檻 |T·N|，過濾幾乎相切之病態滑移交點 */
+  minNormalAlignment?: number;
+}
+
 /**
  * 6. 導引線與脊線站點法平面 π_i: (X - P_i) · T_i = 0 之保底牛頓－二分混合求交器
  */
@@ -301,7 +310,8 @@ export function intersectGuideCurveWithNormalPlane(
   guideWire: TopoDS_Wire,
   planeOrigin: Vector3D,
   planeNormal: Vector3D,
-  scope: OCCTScope
+  scope: OCCTScope,
+  options?: GuidePlaneIntersectionOptions
 ): { point: Vector3D; distanceToOrigin: number; converged: boolean } {
   const n = normalizeVec(planeNormal);
   const edges: TopoDS_Edge[] = [];
@@ -322,8 +332,131 @@ export function intersectGuideCurveWithNormalPlane(
     throw new Error('intersectGuideCurveWithNormalPlane: 引導線不包含任何拓撲邊線。');
   }
 
-  let bestConverged: { point: Vector3D; dist: number } | null = null;
+  // 建立待搜尋邊段清單；若指定 normalizedRange，先依端點連續串接計算各邊弧長區間並裁剪參數範圍
+  interface EdgeSearchSegment {
+    edge: TopoDS_Edge;
+    uStart: number;
+    uEnd: number;
+  }
+  const searchSegments: EdgeSearchSegment[] = [];
+
+  if (options?.normalizedRange) {
+    const rawRange = options.normalizedRange;
+    const tMin = Math.max(0, Math.min(rawRange[0], rawRange[1]));
+    const tMax = Math.min(1, Math.max(rawRange[0], rawRange[1]));
+
+    const rawChain: Array<{
+      edge: TopoDS_Edge;
+      start: Vector3D;
+      end: Vector3D;
+      u0: number;
+      u1: number;
+      length: number;
+      reversed: boolean;
+    }> = [];
+
+    const revEnum =
+      typeof oc.TopAbs_Orientation?.TopAbs_REVERSED === 'number'
+        ? oc.TopAbs_Orientation.TopAbs_REVERSED
+        : (oc.TopAbs_Orientation?.TopAbs_REVERSED as unknown as { value?: number })?.value ?? -1;
+
+    for (const e of edges) {
+      const gp = scope.track(new oc.GProp_GProps_1());
+      oc.BRepGProp.LinearProperties(e, gp, false, false);
+      const len = Math.abs(gp.Mass());
+      if (len < 1e-7) continue;
+      const ad = scope.track(new oc.BRepAdaptor_Curve_2(e));
+      const u0 = ad.FirstParameter();
+      const u1 = ad.LastParameter();
+      const p0g = scope.track(ad.Value(u0));
+      const p1g = scope.track(ad.Value(u1));
+      const p0: Vector3D = { x: p0g.X(), y: p0g.Y(), z: p0g.Z() };
+      const p1: Vector3D = { x: p1g.X(), y: p1g.Y(), z: p1g.Z() };
+      let rev = false;
+      if (typeof e.Orientation_1 === 'function') {
+        const ori = e.Orientation_1() as unknown as number | { value?: number };
+        const oriVal = typeof ori === 'number' ? ori : ori?.value ?? -2;
+        rev = oriVal === revEnum;
+      }
+      rawChain.push({
+        edge: e,
+        start: rev ? p1 : p0,
+        end: rev ? p0 : p1,
+        u0,
+        u1,
+        length: len,
+        reversed: rev,
+      });
+    }
+
+    const ordered = rawChain.length > 0 ? [rawChain[0]] : [];
+    const used = new Array<boolean>(rawChain.length).fill(false);
+    if (rawChain.length > 0) used[0] = true;
+    let tail = ordered.length > 0 ? ordered[0].end : { x: 0, y: 0, z: 0 };
+    for (let step = 1; step < rawChain.length; step++) {
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      let flip = false;
+      for (let j = 0; j < rawChain.length; j++) {
+        if (used[j]) continue;
+        const dS = vecDist(tail, rawChain[j].start);
+        const dE = vecDist(tail, rawChain[j].end);
+        if (dS < bestDist) {
+          bestDist = dS;
+          bestIdx = j;
+          flip = false;
+        }
+        if (dE < bestDist) {
+          bestDist = dE;
+          bestIdx = j;
+          flip = true;
+        }
+      }
+      if (bestIdx === -1) break;
+      used[bestIdx] = true;
+      const item = rawChain[bestIdx];
+      const nextItem = flip
+        ? { ...item, start: item.end, end: item.start, reversed: !item.reversed }
+        : item;
+      ordered.push(nextItem);
+      tail = nextItem.end;
+    }
+
+    const totalLen = Math.max(
+      1e-9,
+      ordered.reduce((acc, seg) => acc + seg.length, 0)
+    );
+    let accLen = 0;
+    for (const seg of ordered) {
+      const s0 = accLen / totalLen;
+      const s1 = (accLen + seg.length) / totalLen;
+      accLen += seg.length;
+      if (s1 < tMin - 1e-6 || s0 > tMax + 1e-6) continue;
+      const fLo = Math.max(0, Math.min(1, (tMin - s0) / Math.max(1e-9, s1 - s0)));
+      const fHi = Math.max(0, Math.min(1, (tMax - s0) / Math.max(1e-9, s1 - s0)));
+      const uA = seg.reversed
+        ? seg.u1 - (seg.u1 - seg.u0) * fLo
+        : seg.u0 + (seg.u1 - seg.u0) * fLo;
+      const uB = seg.reversed
+        ? seg.u1 - (seg.u1 - seg.u0) * fHi
+        : seg.u0 + (seg.u1 - seg.u0) * fHi;
+      const uStart = Math.min(uA, uB);
+      const uEnd = Math.max(uA, uB);
+      if (uEnd - uStart > 1e-12) {
+        searchSegments.push({ edge: seg.edge, uStart, uEnd });
+      }
+    }
+  } else {
+    for (const edge of edges) {
+      const ad = scope.track(new oc.BRepAdaptor_Curve_2(edge));
+      searchSegments.push({ edge, uStart: ad.FirstParameter(), uEnd: ad.LastParameter() });
+    }
+  }
+
+  let bestConverged: { point: Vector3D; distOrigin: number; rankDist: number } | null = null;
   let bestFallback: { point: Vector3D; absG: number; dist: number } | null = null;
+  const refPt = options?.expectedPoint ?? planeOrigin;
+  const minAlign = options?.minNormalAlignment ?? 0;
 
   const evalG = (ad: ReturnType<OpenCascadeInstance['BRepAdaptor_Curve_2']['prototype']['constructor']> | InstanceType<OpenCascadeInstance['BRepAdaptor_Curve_2']>, u: number) => {
     const gp = scope.track(new oc.gp_Pnt_1());
@@ -353,13 +486,15 @@ export function intersectGuideCurveWithNormalPlane(
     }
     const g = dotVec(subVec(pt, planeOrigin), n);
     const gpPrime = dotVec(derivVec, n);
-    return { pt, g, gpPrime };
+    const derivLen = Math.hypot(derivVec.x, derivVec.y, derivVec.z);
+    const normalAlign = derivLen > 1e-9 ? Math.abs(gpPrime) / derivLen : 1;
+    return { pt, g, gpPrime, normalAlign };
   };
 
-  for (const edge of edges) {
-    const ad = scope.track(new oc.BRepAdaptor_Curve_2(edge));
-    const u0 = ad.FirstParameter();
-    const u1 = ad.LastParameter();
+  for (const seg of searchSegments) {
+    const ad = scope.track(new oc.BRepAdaptor_Curve_2(seg.edge));
+    const u0 = seg.uStart;
+    const u1 = seg.uEnd;
     const steps = 64;
 
     let prevU = u0;
@@ -416,10 +551,11 @@ export function intersectGuideCurveWithNormalPlane(
           ev = evalG(ad, u);
         }
 
-        if (Math.abs(ev.g) < 1e-7) {
-          const d = vecDist(ev.pt, planeOrigin);
-          if (!bestConverged || d < bestConverged.dist) {
-            bestConverged = { point: ev.pt, dist: d };
+        if (Math.abs(ev.g) < 1e-7 && ev.normalAlign >= minAlign) {
+          const dOrigin = vecDist(ev.pt, planeOrigin);
+          const rankDist = vecDist(ev.pt, refPt);
+          if (!bestConverged || rankDist < bestConverged.rankDist) {
+            bestConverged = { point: ev.pt, distOrigin: dOrigin, rankDist };
           }
         }
       }
@@ -432,12 +568,12 @@ export function intersectGuideCurveWithNormalPlane(
   if (bestConverged) {
     return {
       point: bestConverged.point,
-      distanceToOrigin: bestConverged.dist,
+      distanceToOrigin: bestConverged.distOrigin,
       converged: true,
     };
   }
 
-  const fb = bestFallback!;
+  const fb = bestFallback ?? { point: planeOrigin, absG: Infinity, dist: 0 };
   return {
     point: fb.point,
     distanceToOrigin: fb.dist,

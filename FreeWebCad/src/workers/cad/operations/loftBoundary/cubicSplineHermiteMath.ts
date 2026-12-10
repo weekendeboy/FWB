@@ -358,17 +358,24 @@ export function computePeriodicResidualDeformation(
 function solveClampedCubicBSplineWithTangents(
   points: readonly Vector3D[],
   explicitT0?: Vector3D,
-  explicitTm?: Vector3D
+  explicitTm?: Vector3D,
+  useUniformKnots = false
 ): CubicBSpline3DData {
   const nPts = points.length;
   const m = nPts - 1;
   const t = new Array<number>(m + 1);
-  t[0] = 0;
-  for (let i = 0; i < m; i++) {
-    t[i + 1] = t[i] + Math.max(1e-9, vecDist(points[i + 1], points[i]));
+  if (useUniformKnots) {
+    for (let i = 0; i <= m; i++) {
+      t[i] = i / Math.max(1, m);
+    }
+  } else {
+    t[0] = 0;
+    for (let i = 0; i < m; i++) {
+      t[i + 1] = t[i] + Math.max(1e-9, vecDist(points[i + 1], points[i]));
+    }
+    const totalLen = Math.max(1e-9, t[m]);
+    for (let i = 0; i <= m; i++) t[i] /= totalLen;
   }
-  const totalLen = Math.max(1e-9, t[m]);
-  for (let i = 0; i <= m; i++) t[i] /= totalLen;
 
   const estTan = (isStart: boolean): Vector3D => {
     if (m === 1) return normalizeVec(subVec(points[1], points[0]));
@@ -605,9 +612,10 @@ export function buildCompatibleCubicBSplineWire(
     const periodicSpline = fitCubicMomentSpline3D(params, cleaned, true);
     const { tangentVec: seamTan } = evalCubicMomentSpline3D(periodicSpline, 0);
     const closedPts = [...cleaned, cleaned[0]];
-    spline = solveClampedCubicBSplineWithTangents(closedPts, seamTan, seamTan);
+    // 強制使用統一均勻節點列 t[i]=i/m，避免 ThruSections 合併多站微差弦長節點造成 U 向控制點數量膨脹 M×N 倍
+    spline = solveClampedCubicBSplineWithTangents(closedPts, seamTan, seamTan, true);
   } else {
-    spline = solveClampedCubicBSplineWithTangents(cleaned);
+    spline = solveClampedCubicBSplineWithTangents(cleaned, undefined, undefined, true);
   }
 
   const ocPoles = scope.track(new oc.TColgp_Array1OfPnt_2(1, spline.poles.length));

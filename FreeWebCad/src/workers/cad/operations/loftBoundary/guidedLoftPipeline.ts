@@ -35,6 +35,7 @@ import {
   buildCompatibleCubicBSplineWire,
 } from './cubicSplineHermiteMath';
 import {
+  orderWireEdgesForSampling,
   sampleWireUniformByArcLength,
   verifyGuideCurvePiercing,
   alignAndNormalizeSectionLoops,
@@ -267,9 +268,41 @@ function resolveConstraintTangentField(
   };
 }
 
+interface PrecomputedGuideChain {
+  segments: ReturnType<typeof orderWireEdgesForSampling>;
+  totalLength: number;
+}
+
+function evaluateOrderedGuideAtS(
+  oc: OpenCascadeInstance,
+  guide: PrecomputedGuideChain,
+  sRaw: number,
+  scope: OCCTScope
+): Vector3D {
+  const s = Math.max(0, Math.min(1, sRaw));
+  const targetArc = s * guide.totalLength;
+  let acc = 0;
+  for (let i = 0; i < guide.segments.length; i++) {
+    const seg = guide.segments[i];
+    const nextAcc = acc + seg.length;
+    if (targetArc <= nextAcc + 1e-9 || i === guide.segments.length - 1) {
+      const frac = seg.length > 1e-9 ? Math.max(0, Math.min(1, (targetArc - acc) / seg.length)) : 0;
+      const ad = scope.track(new oc.BRepAdaptor_Curve_2(seg.edge));
+      const u0 = ad.FirstParameter();
+      const u1 = ad.LastParameter();
+      const u = seg.reversed ? u1 - (u1 - u0) * frac : u0 + (u1 - u0) * frac;
+      const gp = scope.track(ad.Value(u));
+      return { x: gp.X(), y: gp.Y(), z: gp.Z() };
+    }
+    acc = nextAcc;
+  }
+  return { x: 0, y: 0, z: 0 };
+}
+
 function evaluateGuidePointsAtStation(
   oc: OpenCascadeInstance,
   guideWires: readonly TopoDS_Wire[],
+  orderedGuides: readonly PrecomputedGuideChain[],
   guideStartTs: readonly number[],
   guideEndTs: readonly number[],
   t: number,
@@ -282,30 +315,39 @@ function evaluateGuidePointsAtStation(
   try {
     const out: Vector3D[] = [];
     for (let g = 0; g < guideWires.length; g++) {
-      // 優先嘗試與該站點基準法平面求交，保持縱向齊平
+      const sStart = guideStartTs[g];
+      const sEnd = guideEndTs[g];
+      const sTarget = sStart + (sEnd - sStart) * t;
+      const pExpected = evaluateOrderedGuideAtS(oc, orderedGuides[g], sTarget, inner);
+      const spanArcLen = Math.abs(sEnd - sStart) * orderedGuides[g].totalLength;
+      const sMin = Math.max(0, Math.min(sStart, sEnd) - 1e-3);
+      const sMax = Math.min(1, Math.max(sStart, sEnd) + 1e-3);
+
+      // 優先嘗試於當前區間 [sMin, sMax] 內與該站點基準法平面求交，嚴格過濾跨段／遠端／近相切飛點
       const hit = intersectGuideCurveWithNormalPlane(
         oc,
         guideWires[g],
         stationPlaneOrigin,
         stationPlaneNormal,
-        inner
+        inner,
+        {
+          normalizedRange: [sMin, sMax],
+          expectedPoint: pExpected,
+          minNormalAlignment: 0.15,
+        }
       );
+      const maxAllowDev = Math.max(2.0, 0.45 * spanArcLen);
       if (
         hit.converged &&
-        Math.abs(dotVec(subVec(hit.point, stationPlaneOrigin), stationPlaneNormal)) <= 1e-4
+        Math.abs(dotVec(subVec(hit.point, stationPlaneOrigin), stationPlaneNormal)) <= 1e-4 &&
+        vecDist(hit.point, pExpected) <= maxAllowDev
       ) {
         out.push(hit.point);
         continue;
       }
 
-      // 備援：依導引線在區間首尾的弧長比例插值
-      const sTarget = guideStartTs[g] + (guideEndTs[g] - guideStartTs[g]) * t;
-      const sampled = sampleWireUniformByArcLength(oc, guideWires[g], 64, false, inner);
-      const idx = Math.min(
-        sampled.points.length - 1,
-        Math.max(0, Math.round(sTarget * (sampled.points.length - 1)))
-      );
-      out.push(sampled.points[idx]);
+      // 備援：直接於 OCCT 精確邊線上依單調弧長比例 sTarget 求值（無多段線弓高誤差、絕無飛點）
+      out.push(pExpected);
     }
     return out;
   } finally {
@@ -469,7 +511,7 @@ export function makeGuidedTangentLoft(
       );
     }
 
-    const samplesPerLoop = previewMode ? 32 : (options.samplesPerSection ?? 64);
+    const samplesPerLoop = previewMode ? 24 : (options.samplesPerSection ?? 32);
     const loops = alignAndNormalizeSectionLoops(
       oc,
       sectionWires,
@@ -582,7 +624,12 @@ export function makeGuidedTangentLoft(
     }
 
     // 路徑 C：切比雪夫三次 Hermite 截面合成 ＋ O(K) 週期／夾持殘差場變形
-    const baseDensity = previewMode ? 5 : Math.max(5, options.stationDensity ?? 9);
+    const spanCount = Math.max(1, loops.length - 1);
+    const defaultDensity =
+      options.stationDensity !== undefined
+        ? Math.max(3, options.stationDensity)
+        : Math.max(4, Math.min(9, Math.ceil(16 / spanCount) + 1));
+    const baseDensity = previewMode ? 5 : defaultDensity;
     const minWeightRec = Math.max(
       hasStartTangency
         ? clampTangencyWeight(options.startConstraint!.weight, true).recommendedStationCount
@@ -592,6 +639,36 @@ export function makeGuidedTangentLoft(
         : baseDensity
     );
     const stationPerSpan = previewMode ? 5 : Math.max(baseDensity, minWeightRec);
+
+    // 預先為每條導引線建立一次有序邊鏈與總弧長，避免站點迴圈內重複走訪拓撲
+    const orderedGuides: PrecomputedGuideChain[] = guideWires.map((gw) => {
+      const segments = orderWireEdgesForSampling(oc, gw, opScope);
+      const totalLength = Math.max(
+        1e-9,
+        segments.reduce((acc, s) => acc + s.length, 0)
+      );
+      return { segments, totalLength };
+    });
+
+    const computeSmoothInteriorTangents = (
+      prevLoop: AlignedSectionLoop,
+      currLoop: AlignedSectionLoop,
+      nextLoop: AlignedSectionLoop
+    ): Vector3D[] =>
+      currLoop.samples.map((pt, j) => {
+        const dPrev = subVec(pt, prevLoop.samples[j]);
+        const dNext = subVec(nextLoop.samples[j], pt);
+        const lPrev = Math.max(1e-6, Math.hypot(dPrev.x, dPrev.y, dPrev.z));
+        const lNext = Math.max(1e-6, Math.hypot(dNext.x, dNext.y, dNext.z));
+        const uPrev = scaleVec(dPrev, 1 / lPrev);
+        const uNext = scaleVec(dNext, 1 / lNext);
+        // 若前後段夾角過於銳利反向則退回當前段弦方向，否則取反比弦長加權之 C1 平滑切向量
+        if (dotVec(uPrev, uNext) < -0.5) {
+          return uNext;
+        }
+        const blended = addVec(scaleVec(uPrev, lNext), scaleVec(uNext, lPrev));
+        return normalizeVec(blended);
+      });
 
     const allStationWires: TopoDS_Wire[] = [];
     for (let segIdx = 0; segIdx < loops.length - 1; segIdx++) {
@@ -610,11 +687,9 @@ export function makeGuidedTangentLoft(
               opScope
             )
           : {
-              tangents: loopA.samples.map((_, j) =>
-                normalizeVec(subVec(loopB.samples[j], loops[segIdx - 1].samples[j]))
-              ),
+              tangents: computeSmoothInteriorTangents(loops[segIdx - 1], loopA, loopB),
               weight: 1.0,
-              active: false,
+              active: true,
             };
 
       const nextTanB =
@@ -628,20 +703,25 @@ export function makeGuidedTangentLoft(
               opScope
             )
           : {
-              tangents: loopB.samples.map((_, j) =>
-                normalizeVec(subVec(loops[segIdx + 2].samples[j], loopA.samples[j]))
-              ),
+              tangents: computeSmoothInteriorTangents(loopA, loopB, loops[segIdx + 2]),
               weight: 1.0,
-              active: false,
+              active: true,
             };
 
-      // 若某一端未設定相切約束而另一端有約束：將未約束端也平滑設為端弦方向（若皆無約束且有導引線則使用逐點弦方向）
+      // 若首尾端未設定相切約束，改以逐點弦方向避免不當過衝；內段則沿用 C1 平滑切向量
       const hasChordTanA = prevTanA.active
         ? prevTanA.tangents
         : loopA.samples.map((pt, j) => normalizeVec(subVec(loopB.samples[j], pt)));
       const hasChordTanB = nextTanB.active
         ? nextTanB.tangents
         : loopB.samples.map((pt, j) => normalizeVec(subVec(pt, loopA.samples[j])));
+
+      const nA = normalizeVec(loopA.planeNormal);
+      let nB = normalizeVec(loopB.planeNormal);
+      if (dotVec(nA, nB) < 0) {
+        nB = scaleVec(nB, -1);
+      }
+      const fallbackSpanDir = normalizeVec(spanProg);
 
       const guideEval =
         guideWires.length > 0 && piercing
@@ -652,12 +732,14 @@ export function makeGuidedTangentLoft(
                   scaleVec(loopA.centroid, 1 - t),
                   scaleVec(loopB.centroid, t)
                 );
-                const normT = normalizeVec(
-                  addVec(scaleVec(loopA.planeNormal, 1 - t), scaleVec(loopB.planeNormal, t))
-                );
+                const rawNorm = addVec(scaleVec(nA, 1 - t), scaleVec(nB, t));
+                const rawNormLen = Math.hypot(rawNorm.x, rawNorm.y, rawNorm.z);
+                const normT =
+                  rawNormLen > 1e-6 ? scaleVec(rawNorm, 1 / rawNormLen) : fallbackSpanDir;
                 return evaluateGuidePointsAtStation(
                   oc,
                   guideWires,
+                  orderedGuides,
                   piercing!.guideSectionT.map((row) => row[segIdx]),
                   piercing!.guideSectionT.map((row) => row[segIdx + 1]),
                   t,
@@ -725,7 +807,7 @@ export function makeGuidedTangentLoft(
     }
     // **強制**：嚴禁開啟 CheckCompatibility(true)，避免沖淡切比雪夫站點與誘發扭轉
     thru.CheckCompatibility(false);
-    thru.SetMaxDegree(5);
+    thru.SetMaxDegree(3);
     thru.Build();
     if (!thru.IsDone()) {
       throw new Error('TS_HERMITE_RESIDUAL_LOFT: BRepOffsetAPI_ThruSections 建構放樣失敗。');

@@ -52,10 +52,18 @@ export function exportStepFromShapes(
 
     for (const shape of shapes) {
       if (shape && (typeof shape.IsNull !== 'function' || !shape.IsNull())) {
+        let transferShape = shape;
+        if (typeof oc.BRepBuilderAPI_Copy_2 === 'function') {
+          const copyOp = scope.track(new oc.BRepBuilderAPI_Copy_2(shape, true, false));
+          const copied = scope.track(copyOp.Shape());
+          if (copied && (typeof copied.IsNull !== 'function' || !copied.IsNull())) {
+            transferShape = copied;
+          }
+        }
         const transProg = createProgressRange(oc, scope);
         const transferStatus = transProg
-          ? writer.Transfer(shape, modelType, true, transProg)
-          : writer.Transfer(shape, modelType, true);
+          ? writer.Transfer(transferShape, modelType, true, transProg)
+          : writer.Transfer(transferShape, modelType, true);
         if (!isStepRetDone(oc, transferStatus)) {
           throw new Error(
             `STEPControl_Writer.Transfer failed with status=${String(extractReturnCode(transferStatus) ?? transferStatus)}`

@@ -40,6 +40,7 @@ import { buildSketchPathWire } from './wireEdgeBuilder';
 import { resolveContours } from './contourResolver';
 import { combineShapesIntoCompound } from './makeTransform';
 import { resolveRevolutionAxis } from './makeRevol';
+import { orderEdgesIntoSingleSpine } from './surfaceSweep/sweepFrameAndGuideMath';
 
 function resolveSelectedSurfaceWire(
   oc: OpenCascadeInstance,
@@ -402,6 +403,101 @@ export function makeSurfaceRevolve(
   }
 }
 
+function tryBuildCoplanarPlanarFace(
+  oc: OpenCascadeInstance,
+  boundaries: SurfaceFillBoundaryInput[],
+  internalScope: OCCTScope,
+  targetScope: OCCTScope
+): TopoDS_Shape | null {
+  if (boundaries.length < 2 || typeof oc.BRepBuilderAPI_MakeFace_15 !== 'function') {
+    return null;
+  }
+  if (boundaries.some((b) => b.continuity !== 'C0')) {
+    return null;
+  }
+
+  const allPts: Vector3D[] = [];
+  for (const b of boundaries) {
+    if (!b.edge || b.edge.IsNull()) return null;
+    allPts.push(...sampleEdgeEndpointsAndPoints(oc, b.edge, 9, internalScope));
+  }
+  if (allPts.length < 3) return null;
+
+  const p0 = allPts[0];
+  let p1 = p0;
+  let maxD1 = 0;
+  for (const pt of allPts) {
+    const d = dist3D(p0, pt);
+    if (d > maxD1) {
+      maxD1 = d;
+      p1 = pt;
+    }
+  }
+  if (maxD1 <= 1e-6) return null;
+
+  const v1 = { x: p1.x - p0.x, y: p1.y - p0.y, z: p1.z - p0.z };
+  let bestNormal: Vector3D | null = null;
+  let maxCross = 0;
+  for (const pt of allPts) {
+    const v2 = { x: pt.x - p0.x, y: pt.y - p0.y, z: pt.z - p0.z };
+    const cr = {
+      x: v1.y * v2.z - v1.z * v2.y,
+      y: v1.z * v2.x - v1.x * v2.z,
+      z: v1.x * v2.y - v1.y * v2.x,
+    };
+    const len = Math.hypot(cr.x, cr.y, cr.z);
+    if (len > maxCross) {
+      maxCross = len;
+      bestNormal = { x: cr.x / len, y: cr.y / len, z: cr.z / len };
+    }
+  }
+  if (!bestNormal || maxCross <= 1e-6) return null;
+
+  for (const pt of allPts) {
+    const signedDist =
+      (pt.x - p0.x) * bestNormal.x +
+      (pt.y - p0.y) * bestNormal.y +
+      (pt.z - p0.z) * bestNormal.z;
+    if (Math.abs(signedDist) > 1e-3) {
+      return null;
+    }
+  }
+
+  try {
+    const ordered = orderEdgesIntoSingleSpine(
+      oc,
+      boundaries.map((b) => b.edge),
+      1e-3,
+      internalScope
+    );
+    if (!ordered.isClosed) {
+      return null;
+    }
+    const mkFace = internalScope.track(new oc.BRepBuilderAPI_MakeFace_15(ordered.wire, true));
+    if (!mkFace.IsDone()) {
+      return null;
+    }
+    const face = mkFace.Face();
+    if (!face || face.IsNull()) {
+      return null;
+    }
+    const props = internalScope.track(new oc.GProp_GProps_1());
+    oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
+    if (props.Mass() <= 1e-6) {
+      return null;
+    }
+    if (typeof oc.BRepCheck_Analyzer === 'function') {
+      const checker = internalScope.track(new oc.BRepCheck_Analyzer(face, true));
+      if (!checker.IsValid_2()) {
+        return null;
+      }
+    }
+    return targetScope.track(face);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 3. 邊界約束填充曲面 (SURFACE_FILL / BRepOffsetAPI_MakeFilling)
  */
@@ -428,6 +524,12 @@ export function makeSurfaceFill(
 
   const internalScope = new OCCTScope();
   try {
+    if (passingPoints.length === 0 && guideEdges.length === 0) {
+      const planarFace = tryBuildCoplanarPlanarFace(oc, boundaries, internalScope, scope);
+      if (planarFace) {
+        return planarFace;
+      }
+    }
     const mkFill = internalScope.track(
       new oc.BRepOffsetAPI_MakeFilling(
         degree,

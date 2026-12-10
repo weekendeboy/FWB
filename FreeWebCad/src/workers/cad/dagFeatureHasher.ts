@@ -345,7 +345,12 @@ export function computeFingerprint(feat: FeatureNode, upstreamFingerprint?: stri
     }
     case 'THICK_SOLID': {
       const ts = feat as ThickSolidFeature;
-      parts.push(ts.thickness, Boolean(ts.isOutward), ts.openingFaces);
+      parts.push(
+        ts.thickness,
+        Boolean(ts.isOutward),
+        ts.openingFaces,
+        ts.faceThicknessOverrides ?? []
+      );
       break;
     }
     case 'DRAFT': {

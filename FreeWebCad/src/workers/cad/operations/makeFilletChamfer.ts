@@ -40,6 +40,7 @@ import {
 import {
   validateFilletResultIntegrity,
   trySeamRelocatedFillet,
+  mergeSeamSplitBSplineFilletFaces,
 } from './filletSeamRelocation';
 import {
   type MakeFilletParams,
@@ -383,7 +384,16 @@ export function makeFilletChamfer(
       rationalMode;
 
     try {
-      return tryBuildFillet(baseShape, activeEdges, rationalMode);
+      const built = tryBuildFillet(baseShape, activeEdges, rationalMode);
+      const merged = mergeSeamSplitBSplineFilletFaces(oc, baseShape, built, scope);
+      if (merged) {
+        const finalizedMerged = finalizeFilletCandidate(baseShape, merged, activeEdges.length);
+        if (finalizedMerged) {
+          scope.track(built);
+          return finalizedMerged;
+        }
+      }
+      return built;
     } catch (batchErr: unknown) {
       // 複合邊界同時圓角失敗（含 WASM 例外或靜默翻轉／塌縮）時，依序退回：
       // 1) Polynomial 模式；2) 週期圓柱縫線重定位恢復；3) 容差預癒合 + SetParams 重試；

@@ -85,3 +85,16 @@ JavaScript GC **不會**自動回收 Emscripten WASM 線性記憶體中的 C++ �
 3. **Token 與長對話節流紀律**：
    - **按節點讀與局部檢視**：超過 200 行的 `.ts`/`.tsx`/`.spec.ts` 先搜尋定位行號再做局部讀取（`StartLine–EndLine`），不整份重讀。
    - **兩階段對話切分與 `/compact`**：新零件建模的階段一（無頭驗證）通過後，階段二（全 UI E2E）優先開新對話或先執行 `/compact`，僅攜帶定案特徵樹與基準 JSON；修改完成後集中執行一次 Self-Check Gate，回覆僅列簡潔結果與關鍵數據。
+
+---
+
+## 附錄：本機環境、OCCT 7.6+ 相容層與 Git 紀律
+
+1. **Windows 本機工具鏈路徑（PowerShell 5.1）**：
+   - Node / Vitest / Playwright / Vite 一律於 `FreeWebCad/` 下透過 `.\node-v24.21.0-win-x64\node.exe` 執行；Git 使用 `C:\Users\RD093\AppData\Local\Programs\Git\cmd\git.exe`（勿假設全域 PATH 已有 `git` 或 `rg`）。
+2. **OCCT 7.6+ WASM 相容層與嚴禁降標**：
+   - 凡於瀏覽器 Worker（`OCCTLoader.ts`）、Vitest（`loadRealOCCT.ts`）或 Playwright Node（`stepTruthNode.ts`）載入自編 OCCT WASM，一律呼叫 `installOCCT76CompatLayer(oc)`（`FreeWebCad/src/workers/cad/occtCompat.ts`），統一橋接 `Message_ProgressRange`、`BRep_Tool.Triangulation` 與 `BRepTools.Clean`。
+   - 嚴禁以放寬面數、體積誤差、拓撲檢查或跳過斷言來製造 PASS。
+3. **本機 Git 存檔與遠端推送邊界**：
+   - 除非使用者明確要求，**嚴禁主動執行 `git push`**。
+   - 重大重構/升級須先於功能分支通過 Self-Check Gate 並提交後，再以 `--no-ff` 合併回 `master` 並依指示建立本機標籤。

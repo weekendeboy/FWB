@@ -12,11 +12,12 @@ import {
   TopoDS_Vertex,
 } from '../../../../types/occ';
 import { TopoSubShapeRef } from '../../../../types/tnp';
+import { ThickSolidFaceOverride } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
 import { createConfiguredBooleanOp } from '../booleanOps/booleanTypesAndConfig';
 import { createMakeOffsetShape, createMakeThickSolid, createProgressRange } from '../../occtCompat';
 
-function computeBBoxSpans(
+export function computeBBoxSpans(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   scope: OCCTScope
@@ -38,6 +39,7 @@ export interface MakeThickSolidParams {
   openingFaces: TopoSubShapeRef[];
   isOutward?: boolean;
   closingTolerance?: number;
+  faceThicknessOverrides?: ThickSolidFaceOverride[];
 }
 
 /**

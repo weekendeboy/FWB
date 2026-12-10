@@ -435,8 +435,90 @@ export function extendSurface(
   return sewed;
 }
 
+function minDistancePointToShape(
+  oc: OpenCascadeInstance,
+  pt: Vector3D,
+  targetShape: TopoDS_Shape,
+  scope: OCCTScope
+): number {
+  if (
+    typeof oc.BRepExtrema_DistShapeShape_2 !== 'function' ||
+    !oc.Extrema_ExtFlag ||
+    !oc.Extrema_ExtAlgo
+  ) {
+    return Infinity;
+  }
+  const gpPt = scope.track(new oc.gp_Pnt_3(pt.x, pt.y, pt.z));
+  const mkV = scope.track(new oc.BRepBuilderAPI_MakeVertex(gpPt));
+  const vtx = scope.track(mkV.Vertex());
+  const dss = scope.track(
+    new oc.BRepExtrema_DistShapeShape_2(
+      vtx,
+      targetShape,
+      oc.Extrema_ExtFlag.Extrema_ExtFlag_MINMAX,
+      oc.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad
+    )
+  );
+  if (!dss.IsDone()) return Infinity;
+  return dss.Value();
+}
+
+function collectFaceEdges(
+  oc: OpenCascadeInstance,
+  face: TopoDS_Face,
+  scope: OCCTScope
+): TopoDS_Edge[] {
+  const edges: TopoDS_Edge[] = [];
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      face,
+      oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (exp.More()) {
+    const edge = scope.track(oc.TopoDS.Edge_1(scope.track(exp.Current())));
+    if (!edges.some((e) => e.IsSame?.(edge))) {
+      edges.push(edge);
+    }
+    exp.Next();
+  }
+  return edges;
+}
+
+function getEdgeSampleTriplet(
+  oc: OpenCascadeInstance,
+  edge: TopoDS_Edge,
+  scope: OCCTScope
+): [Vector3D, Vector3D, Vector3D] {
+  const adaptor = scope.track(new oc.BRepAdaptor_Curve_2(edge));
+  const u0 = adaptor.FirstParameter();
+  const u1 = adaptor.LastParameter();
+  const sampleAt = (t: number): Vector3D => {
+    const p = scope.track(adaptor.Value(u0 + (u1 - u0) * t));
+    return { x: p.X(), y: p.Y(), z: p.Z() };
+  };
+  return [sampleAt(0.2), sampleAt(0.5), sampleAt(0.8)];
+}
+
+function areEdgesMatching(
+  eA: TopoDS_Edge,
+  ptsA: [Vector3D, Vector3D, Vector3D],
+  eB: TopoDS_Edge,
+  ptsB: [Vector3D, Vector3D, Vector3D]
+): boolean {
+  if (eA.IsSame?.(eB)) return true;
+  const dist = (p: Vector3D, q: Vector3D) =>
+    Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
+  if (dist(ptsA[1], ptsB[1]) > 1e-2) return false;
+  const sameDir = dist(ptsA[0], ptsB[0]) <= 1e-2 && dist(ptsA[2], ptsB[2]) <= 1e-2;
+  const revDir = dist(ptsA[0], ptsB[2]) <= 1e-2 && dist(ptsA[2], ptsB[0]) <= 1e-2;
+  return sameDir || revDir;
+}
+
 /**
  * 2. 修剪曲面 (SURFACE_TRIM)
+ * 支援單面曲面及多面縫合曲面 (Multi-Face Shell) 修剪，保留所選區域的全部連通曲面
  */
 export function trimSurface(
   oc: OpenCascadeInstance,
@@ -451,29 +533,139 @@ export function trimSurface(
     throw new Error('修剪曲面失敗：修剪工具為空');
   }
 
+  const inputFaces = collectFaces(oc, targetSurface, scope);
   const splitResult = runSplitter(oc, targetSurface, toolShape, scope);
   const faces = collectFaces(oc, splitResult, scope);
-  if (faces.length < 2) {
-    throw new Error('修剪曲面失敗：修剪工具未能完全貫穿目標曲面，請確認工具與曲面完全相交');
+
+  if (inputFaces.length <= 1) {
+    if (faces.length < 2) {
+      throw new Error('修剪曲面失敗：修剪工具未能完全貫穿目標曲面，請確認工具與曲面完全相交');
+    }
+
+    let selectedIndex = 0;
+    if (keepSeedPoint) {
+      const dists = faces.map((f, idx) => {
+        const dExact = minDistancePointToShape(oc, keepSeedPoint, f, scope);
+        const c = computeFaceCentroid(oc, f, scope);
+        const dCentroid = Math.hypot(
+          c.x - keepSeedPoint.x,
+          c.y - keepSeedPoint.y,
+          c.z - keepSeedPoint.z
+        );
+        return { idx, d: Number.isFinite(dExact) ? dExact : dCentroid };
+      });
+      dists.sort((a, b) => a.d - b.d);
+      selectedIndex = isReversed ? dists[dists.length - 1].idx : dists[0].idx;
+    } else {
+      const baseIdx = Math.max(0, Math.min(faces.length - 1, keepRegionIndex ?? 0));
+      selectedIndex = isReversed ? (baseIdx + 1) % faces.length : baseIdx;
+    }
+
+    const keptFace = faces[selectedIndex];
+    scope.untrack(keptFace);
+    return keptFace;
   }
 
-  let selectedIndex = 0;
-  if (keepSeedPoint) {
-    const dists = faces.map((f, idx) => {
-      const c = computeFaceCentroid(oc, f, scope);
-      const d = Math.hypot(c.x - keepSeedPoint.x, c.y - keepSeedPoint.y, c.z - keepSeedPoint.z);
-      return { idx, d };
+  // 多面殼體修剪：識別貼合切割工具之阻隔邊線 (barrier edges)，並以非阻隔共邊組裝連通區域
+  const faceEdges = faces.map((f) => {
+    const edges = collectFaceEdges(oc, f, scope);
+    return edges.map((edge) => {
+      const pts = getEdgeSampleTriplet(oc, edge, scope);
+      const isBarrier =
+        pts.every((pt) => minDistancePointToShape(oc, pt, toolShape, scope) <= 0.02);
+      return { edge, pts, isBarrier };
     });
-    dists.sort((a, b) => a.d - b.d);
-    selectedIndex = isReversed ? dists[dists.length - 1].idx : dists[0].idx;
-  } else {
-    const baseIdx = Math.max(0, Math.min(faces.length - 1, keepRegionIndex ?? 0));
-    selectedIndex = isReversed ? (baseIdx + 1) % faces.length : baseIdx;
+  });
+
+  const adj: number[][] = faces.map(() => []);
+  for (let i = 0; i < faces.length; i++) {
+    for (let j = i + 1; j < faces.length; j++) {
+      let connected = false;
+      for (const eA of faceEdges[i]) {
+        if (eA.isBarrier) continue;
+        for (const eB of faceEdges[j]) {
+          if (eB.isBarrier) continue;
+          if (areEdgesMatching(eA.edge, eA.pts, eB.edge, eB.pts)) {
+            connected = true;
+            break;
+          }
+        }
+        if (connected) break;
+      }
+      if (connected) {
+        adj[i].push(j);
+        adj[j].push(i);
+      }
+    }
   }
 
-  const keptFace = faces[selectedIndex];
-  scope.untrack(keptFace);
-  return keptFace;
+  const visited = new Array<boolean>(faces.length).fill(false);
+  const regions: number[][] = [];
+  for (let i = 0; i < faces.length; i++) {
+    if (visited[i]) continue;
+    const comp: number[] = [];
+    const queue: number[] = [i];
+    visited[i] = true;
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      comp.push(cur);
+      for (const nxt of adj[cur]) {
+        if (!visited[nxt]) {
+          visited[nxt] = true;
+          queue.push(nxt);
+        }
+      }
+    }
+    regions.push(comp);
+  }
+
+  if (regions.length < 2) {
+    throw new Error('修剪曲面失敗：修剪工具未能完全貫穿多面曲面，請確認工具與曲面完全相交');
+  }
+
+  let selectedRegionIdx = 0;
+  if (keepSeedPoint) {
+    const scored = regions.map((comp, rIdx) => {
+      let minD = Infinity;
+      for (const fIdx of comp) {
+        const dExact = minDistancePointToShape(oc, keepSeedPoint, faces[fIdx], scope);
+        if (Number.isFinite(dExact) && dExact < minD) {
+          minD = dExact;
+        } else if (!Number.isFinite(dExact)) {
+          const c = computeFaceCentroid(oc, faces[fIdx], scope);
+          const dc = Math.hypot(
+            c.x - keepSeedPoint.x,
+            c.y - keepSeedPoint.y,
+            c.z - keepSeedPoint.z
+          );
+          if (dc < minD) minD = dc;
+        }
+      }
+      return { rIdx, d: minD };
+    });
+    scored.sort((a, b) => a.d - b.d);
+    selectedRegionIdx = isReversed ? scored[scored.length - 1].rIdx : scored[0].rIdx;
+  } else {
+    const baseIdx = Math.max(0, Math.min(regions.length - 1, keepRegionIndex ?? 0));
+    selectedRegionIdx = isReversed ? (baseIdx + 1) % regions.length : baseIdx;
+  }
+
+  const keptIndices = regions[selectedRegionIdx];
+  if (keptIndices.length === 1) {
+    const singleFace = faces[keptIndices[0]];
+    scope.untrack(singleFace);
+    return singleFace;
+  }
+
+  return sewSurfaces(
+    oc,
+    {
+      surfaces: keptIndices.map((idx) => faces[idx]),
+      tolerance: 1e-4,
+      tryFormSolid: false,
+    },
+    scope
+  );
 }
 
 /**

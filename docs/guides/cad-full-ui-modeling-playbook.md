@@ -99,6 +99,8 @@
   2. 注意預設 `前/上/右基準面` 已佔用編號 `1–3`，第一個使用者建立的自訂基準面預設命名為 **`基準面4`**（依序遞增）。
   3. **掃掠基準面對齊實際解算路徑**：若自訂基準面需對齊 `Sweep` 路徑弧最高點或端點法向，應唯讀讀取已確認路徑草圖的實際圓弧中心／端點座標（例如 `arc.center.x`）填入偏置距離，避免理論值與螢幕繪圖座標存在 `5e-6 mm` 差異而引發 `MakeSolid()` 失敗。
   4. 若後續 `POCKET` 預設朝向實體外側切除，務必點擊面板內的 `button[title="反轉方向"]` 切換切削方向。
+  5. **反向 `OFFSET` 基準面之 `xDir` 翻轉**：以 `DatumPlanePropertyManager` 建立 `OFFSET + 反轉方向` 基準面時，其局部 `xDir` 可能同步反向（例如 `plane-top` 反向偏移時 `xDir = (-1, 0, 0)`）；於該面上繪製偏心圓或橢圓前必須先確認 `xDir` 符號（如改填 `(-x, 0)`）。
+  6. **連續閉合折線、旋轉軸雙端點與微傾角鎖定**：封閉旋轉輪廓應使用連續閉合折線（點 `1 → 2 → … → 1`）防止分段重畫導致轉角自交；選取旋轉軸線 `<option>` 時須同時比對起訖兩端點座標，避免誤選共用起點的垂直端邊。對於傾角 `< 5°` 的拔模斜線（如 `2.6°` 凸台），連續繪製易被自動平行約束吸平為直圓柱，須補 `SmartDimension` 鎖定終端半徑／角度；非整數網格圓心亦應加標距原點尺寸以滿足 `0.001 mm` 導引線穿刺容差，且短圓弧（弦長 `< 10 mm`）繪製前須先局部放大。
 
 ---
 
@@ -164,6 +166,7 @@
      - 以閉環中鍵拖曳（讀取相機方向計算角差，收斂閾值 `dot > 0.998`，角度誤差 `< 3.6°`）搭配 `Ctrl + 中鍵` 局部居中與游標放大，取代硬編碼固定像素拖曳；
      - 面對斜壁退刀槽（如 `30°` / `60°` 燕尾槽底角）依幾何斜率拆成多組無遮蔽仰俯角分別拾取（例如上下兩角分別採 `14°` 與 `43°`）；
      - 面對正面方向完全受前緣實體遮蔽之 **`270°` 內凹槽角**（如 T 型槽階梯後方內角）或**薄殼內腔頂緣**，改從**貫通槽口側端斜向內視**或從開口環隙（避開中心凸台與外壁筒身）仰視拾取，確保射線全程行經開放空腔。
+  8. **隱藏上游輔助曲面與避免過度放大**：執行 3D 選邊前，除關閉 3D 基準面外，亦須於特徵樹隱藏上游 `SURFACE_OFFSET` 輔助曲面，避免射線誤擊曲面邊緣造成 `DANGLING`；選取外圓周或底緣邊線時避免過度 `zoomInDeepUI`，防止邊線中點被裁切至視埠範圍外導致 `0 項已選取`。
 
 ### 5.2 工具冪等、里程碑體積／面數快驗與重算等待
 - 切換草圖工具統一透過 `selectSketchRibbonToolUI(page, ...)`（冪等判斷 `bg-blue-600`，避免重複點擊意外取消啟用狀態）。
@@ -189,10 +192,10 @@
    - `Math.abs(stepReport.bbox.sortedSpans[0] - truth.sortedSpans[0]) <= 0.5`
    - `Math.abs(stepReport.bbox.sortedSpans[1] - truth.sortedSpans[1]) <= 0.5`
    - `Math.abs(stepReport.bbox.sortedSpans[2] - truth.sortedSpans[2]) <= 0.5`
-   - 注意 STEP `CARTESIAN_POINT` 包含 `AXIS2_PLACEMENT_3D` 與孔特徵切削延伸原點等輔助座標，可能略超出實體外廓（如 `82 mm` 實體出現 `91.5 mm` 輔助跨距）；因此精準包圍盒驗證應嚴格以拓撲頂點 `bbox.sortedSpans` 判定，`cartesian3dSpans` 則設合理寬鬆包絡上限（如最大邊長 `+ 30%`）以防幾何飛點。
+   - 注意 STEP `CARTESIAN_POINT` 包含 `AXIS2_PLACEMENT_3D` 與孔特徵切削延伸原點等輔助座標，可能略超出實體外廓（如 `82 mm` 實體出現 `91.5 mm` 輔助跨距）；因此精準包圍盒驗證應嚴格以拓撲頂點 `bbox.sortedSpans` 判定，`cartesian3dSpans` 則設合理寬鬆包絡上限（如最大邊長 `+ 30%`）以防幾何飛點。若比較匯出 STEP 與外部 `.stp` 的 3D 包圍盒，亦須採同源無膨脹之 `BRepMesh_IncrementalMesh` 頂點計算跨距，避免 `BRepBndLib.Add` 附帶各來源檔案不同的 Face Tolerance Gap（可造成 `~0.5–0.7 mm` 系統偏差）干擾判定。
 3. **體積誤差（階段一 `<= 1.5%` ／ 階段二 `<= 2%`）**（當已從標準 `.step` 取得 Ground Truth 體積 `truthVolume > 0` 時）：
    - 階段一：`Math.abs(modeledVolume - truthVolume) / truthVolume <= 0.015`
-   - 階段二：`Math.abs(finalHealth.volume - truthVolume) / truthVolume <= 0.02`
+   - 階段二：`Math.abs(finalHealth.volume - truthVolume) / truthVolume <= 0.02`（注意 `getSolidHealthSnapshot().volume` 採離散三角網格四面體近似，通常比 OCCT `BRepGProp` 精確 B-Rep 體積小約 `0.5%–0.6%`，屬預期範圍）
    - **內外複合倒角淨體積方向注意**：當單一 3D 倒角同時作用於外凸緣（`-ΔV`）與較長之內凹角（`+ΔV`，例如 T 型槽 8 邊 `0.5×45°`）時，淨體積變化可能為正值；該步驟健康檢查應驗證「顯著非零合理變化量」（如 `0.5 < |ΔV| < 15`），不應硬寫 `toBeLessThan`，最終仍以 Ground Truth 體積誤差門檻把關。
 4. **關鍵曲面與面數檢查**：
    - `faces` 總面數與標準 `.step` 一致（或精準對齊對應複雜度），且**無 0 厚度殘留薄膜**：

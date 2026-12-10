@@ -365,7 +365,91 @@ export function alignAndNormalizeSectionLoops(
 ): AlignedSectionLoop[] {
   const n = Math.max(4, sampleCount);
   const result: AlignedSectionLoop[] = [];
-  let refNormal: Vector3D | null = null;
+
+  const alignClosedCandidate = (
+    rawPts: readonly Vector3D[],
+    prevPts: readonly Vector3D[] | null,
+    anchorsCur: readonly Vector3D[] | undefined,
+    anchorsPrev: readonly Vector3D[] | undefined
+  ): { aligned: Vector3D[]; energy: number; anchorMismatch: number } => {
+    const anchor0 = anchorsCur?.[0];
+    let bestShift = 0;
+    if (anchor0) {
+      let bestD = Infinity;
+      for (let k = 0; k < rawPts.length; k++) {
+        const d = vecDist(rawPts[k], anchor0);
+        if (d < bestD) {
+          bestD = d;
+          bestShift = k;
+        }
+      }
+    } else if (prevPts) {
+      let bestSq = Infinity;
+      for (let shift = 0; shift < rawPts.length; shift++) {
+        let sq = 0;
+        for (let k = 0; k < rawPts.length; k += 2) {
+          const p = rawPts[(k + shift) % rawPts.length];
+          const q = prevPts[k];
+          const dx = p.x - q.x;
+          const dy = p.y - q.y;
+          const dz = p.z - q.z;
+          sq += dx * dx + dy * dy + dz * dz;
+        }
+        if (sq < bestSq) {
+          bestSq = sq;
+          bestShift = shift;
+        }
+      }
+    }
+
+    const aligned =
+      bestShift !== 0
+        ? [...rawPts.slice(bestShift), ...rawPts.slice(0, bestShift)]
+        : rawPts.slice();
+    if (anchor0 && vecDist(aligned[0], anchor0) < 0.05) {
+      aligned[0] = anchor0;
+    }
+
+    let energy = 0;
+    if (prevPts) {
+      for (let k = 0; k < aligned.length; k++) {
+        const dx = aligned[k].x - prevPts[k].x;
+        const dy = aligned[k].y - prevPts[k].y;
+        const dz = aligned[k].z - prevPts[k].z;
+        energy += dx * dx + dy * dy + dz * dz;
+      }
+      energy /= Math.max(1, aligned.length);
+    }
+
+    let anchorMismatch = 0;
+    if (prevPts && anchorsCur && anchorsPrev && anchorsCur.length >= 2 && anchorsPrev.length >= 2) {
+      const m = Math.min(anchorsCur.length, anchorsPrev.length);
+      for (let g = 1; g < m; g++) {
+        let idxCur = 0;
+        let dCur = Infinity;
+        let idxPrev = 0;
+        let dPrev = Infinity;
+        for (let k = 0; k < aligned.length; k++) {
+          const dc = vecDist(aligned[k], anchorsCur[g]);
+          if (dc < dCur) {
+            dCur = dc;
+            idxCur = k;
+          }
+          const dp = vecDist(prevPts[k], anchorsPrev[g]);
+          if (dp < dPrev) {
+            dPrev = dp;
+            idxPrev = k;
+          }
+        }
+        const sCur = idxCur / aligned.length;
+        const sPrev = idxPrev / prevPts.length;
+        const rawDiff = Math.abs(sCur - sPrev);
+        anchorMismatch += Math.min(rawDiff, 1 - rawDiff);
+      }
+    }
+
+    return { aligned, energy, anchorMismatch };
+  };
 
   for (let sIdx = 0; sIdx < sectionWires.length; sIdx++) {
     const sampled = sampleWireUniformByArcLength(oc, sectionWires[sIdx], n, isClosed, scope);
@@ -374,50 +458,34 @@ export function alignAndNormalizeSectionLoops(
     let normal = stats.planeNormal;
 
     if (isClosed) {
-      if (!refNormal) {
-        refNormal = normal;
-      } else if (dotVec(normal, refNormal) < 0) {
-        pts.reverse();
-        normal = scaleVec(normal, -1);
-      }
+      const prevLoop = result.length > 0 ? result[result.length - 1] : null;
+      const anchorsCur = anchorPointsPerSection?.[sIdx];
+      const anchorsPrev = sIdx > 0 ? anchorPointsPerSection?.[sIdx - 1] : undefined;
 
-      // 接縫對齊：優先鎖定導引線 0 之穿刺點；否則以最小平方距離週期平移對齊前一站
-      const anchor0 = anchorPointsPerSection?.[sIdx]?.[0];
-      let bestShift = 0;
-      if (anchor0) {
-        let bestD = Infinity;
-        for (let k = 0; k < pts.length; k++) {
-          const d = vecDist(pts[k], anchor0);
-          if (d < bestD) {
-            bestD = d;
-            bestShift = k;
-          }
-        }
-      } else if (result.length > 0) {
-        const prevPts = result[result.length - 1].samples;
-        let bestSq = Infinity;
-        for (let shift = 0; shift < pts.length; shift++) {
-          let sq = 0;
-          for (let k = 0; k < pts.length; k += 2) {
-            const p = pts[(k + shift) % pts.length];
-            const q = prevPts[k];
-            const dx = p.x - q.x;
-            const dy = p.y - q.y;
-            const dz = p.z - q.z;
-            sq += dx * dx + dy * dy + dz * dz;
-          }
-          if (sq < bestSq) {
-            bestSq = sq;
-            bestShift = shift;
-          }
-        }
-      }
+      if (!prevLoop) {
+        pts = alignClosedCandidate(pts, null, anchorsCur, undefined).aligned;
+      } else {
+        // 同時評估正反兩向的 3D 最小扭轉能量與多導引錨點參數一致性，支援任意 >90° / 180° 大角度彎折而不翻轉繞向
+        const fwd = alignClosedCandidate(pts, prevLoop.samples, anchorsCur, anchorsPrev);
+        const rev = alignClosedCandidate(
+          pts.slice().reverse(),
+          prevLoop.samples,
+          anchorsCur,
+          anchorsPrev
+        );
+        const hasMultiAnchor =
+          Boolean(anchorsCur && anchorsPrev && anchorsCur.length >= 2 && anchorsPrev.length >= 2);
+        const preferRev = hasMultiAnchor
+          ? rev.anchorMismatch + 0.05 < fwd.anchorMismatch ||
+            (Math.abs(rev.anchorMismatch - fwd.anchorMismatch) <= 0.05 && rev.energy < fwd.energy)
+          : rev.energy < fwd.energy;
 
-      if (bestShift !== 0) {
-        pts = [...pts.slice(bestShift), ...pts.slice(0, bestShift)];
-      }
-      if (anchor0 && vecDist(pts[0], anchor0) < 0.05) {
-        pts[0] = anchor0;
+        if (preferRev) {
+          pts = rev.aligned;
+          normal = scaleVec(normal, -1);
+        } else {
+          pts = fwd.aligned;
+        }
       }
     } else if (result.length > 0) {
       // 開放輪廓：檢查起終方向，翻轉若反向更貼合前一站
