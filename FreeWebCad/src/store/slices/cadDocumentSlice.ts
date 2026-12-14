@@ -46,6 +46,7 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
     isContourPickingActive: false,
     selectedIds: [],
     selectedSubShapes: [],
+    hoveredSubShape: null,
     selectionMode: 'FACE',
     activeFeatureId: null,
     rollbackIndex: -1,
@@ -72,6 +73,7 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
         state.isContourPickingActive = false;
         state.selectedIds = [];
         state.selectedSubShapes = [];
+        state.hoveredSubShape = null;
         state.activeFeatureId = null;
         state.rollbackIndex = doc ? doc.rollbackIndex : -1;
       });
@@ -117,6 +119,7 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
         state.isContourPickingActive = false;
         state.selectedIds = [];
         state.selectedSubShapes = [];
+        state.hoveredSubShape = null;
         state.activeFeatureId = null;
         state.rollbackIndex = -1;
       });

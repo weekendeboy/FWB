@@ -6,7 +6,7 @@
  * SolidWorks 工程風格對話框，具備拖曳上傳、格式辨識與載入進度回饋。
  */
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { UploadCloud, FileCode, CheckCircle2, AlertCircle, X, FolderOpen } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useCadStore, createDefaultDocument } from '../../store/useCadStore';
@@ -105,6 +105,18 @@ export const OpenFileDialog: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (activeDialog !== 'OPEN_FILE') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isLoading) {
+        e.stopPropagation();
+        closeDialog();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeDialog, isLoading, closeDialog]);
 
   if (activeDialog !== 'OPEN_FILE') return null;
 
@@ -273,17 +285,30 @@ export const OpenFileDialog: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 select-none">
-      <div className="w-full max-w-lg bg-slate-800 border border-slate-700 rounded-lg shadow-2xl flex flex-col overflow-hidden text-slate-100">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 select-none"
+      onClick={() => {
+        if (!isLoading) closeDialog();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="open-file-dialog-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg bg-slate-800 border border-slate-700 rounded-lg shadow-2xl flex flex-col overflow-hidden text-slate-100"
+      >
         {/* 對話框標題列 (SolidWorks 風格) */}
         <div className="flex items-center justify-between px-4 py-2.5 bg-slate-900 border-b border-slate-700">
           <div className="flex items-center gap-2 text-sm font-semibold text-blue-400">
             <FolderOpen className="w-4 h-4 text-blue-400" />
-            <span>開啟檔案 (Open CAD File)</span>
+            <span id="open-file-dialog-title">開啟檔案 (Open CAD File)</span>
           </div>
           <button
             type="button"
+            disabled={isLoading}
             onClick={closeDialog}
+            aria-label="關閉對話框"
             className="text-slate-400 hover:text-white rounded p-1 hover:bg-slate-800 transition-colors"
           >
             <X className="w-4 h-4" />

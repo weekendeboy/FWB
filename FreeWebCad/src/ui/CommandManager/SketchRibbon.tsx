@@ -24,6 +24,7 @@ import {
   Layers,
   Type,
   Lock,
+  Magnet,
 } from 'lucide-react';
 import { useSketchStore, SketchActiveTool } from '../../store/useSketchStore';
 import { useUIStore } from '../../store/useUIStore';
@@ -62,6 +63,7 @@ export const SketchRibbon: React.FC = () => {
   const activeTool = useSketchStore((state) => state.activeTool);
   const isConstructionMode = useSketchStore((state) => state.isConstructionMode);
   const autoConstraintsEnabled = useSketchStore((state) => state.autoConstraintsEnabled);
+  const snapEnabled = useSketchStore((state) => state.snapEnabled);
   const selectedEntityIds = useSketchStore((state) => state.selectedEntityIds);
   const supportPlaneId = useSketchStore((state) => state.supportPlaneId);
   const attachmentOffset = useSketchStore((state) => state.attachmentOffset);
@@ -71,6 +73,7 @@ export const SketchRibbon: React.FC = () => {
   const confirmSketch = useSketchStore((state) => state.confirmSketch);
   const toggleConstructionMode = useSketchStore((state) => state.toggleConstructionMode);
   const setAutoConstraintsEnabled = useSketchStore((state) => state.setAutoConstraintsEnabled);
+  const setSnapEnabled = useSketchStore((state) => state.setSnapEnabled);
   const toggleSelectedEntitiesConstruction = useSketchStore((state) => state.toggleSelectedEntitiesConstruction);
   const joinSelectedEntities = useSketchStore((state) => state.joinSelectedEntities);
   const setSketchAttachment = useSketchStore((state) => state.setSketchAttachment);
@@ -472,7 +475,21 @@ export const SketchRibbon: React.FC = () => {
         title="正視於草圖基準面 (Ctrl+8)"
       />
 
-      {/* 10.5 自動幾何約束切換鈕 */}
+      {/* 10.5 幾何吸附與自動幾何約束切換鈕 */}
+      <RibbonButton
+        label="幾何吸附"
+        icon={
+          <Magnet
+            className={`w-5 h-5 ${
+              snapEnabled ? 'text-sky-400' : 'text-slate-500'
+            }`}
+          />
+        }
+        active={snapEnabled}
+        onClick={() => setSnapEnabled(!snapEnabled)}
+        title="物件幾何吸附開關 (端點/中點/圓心/正交，按住 Alt 可暫時略過)"
+      />
+
       <RibbonButton
         label="自動約束"
         icon={
@@ -484,7 +501,7 @@ export const SketchRibbon: React.FC = () => {
         }
         active={autoConstraintsEnabled}
         onClick={() => setAutoConstraintsEnabled(!autoConstraintsEnabled)}
-        title="自動幾何約束開關 (水平/垂直/重合/相切自動推論)"
+        title="自動幾何約束開關 (水平/垂直/重合/相切自動推論，按住 Alt 可暫時略過)"
       />
 
       {/* 18. 草圖附著偏移與法向反轉控制 */}

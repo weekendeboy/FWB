@@ -345,7 +345,9 @@ export function useSketchOverlayInteraction({
     const rawPt = screenToSketch(sx, sy);
     if (!rawPt) return;
 
-    const snap = activeTool === 'TRIM' ? null : findSnapInferenceLocal(rawPt, sx, sy);
+    const bypassSnap = e.altKey;
+    const snap =
+      activeTool === 'TRIM' || bypassSnap ? null : findSnapInferenceLocal(rawPt, sx, sy);
     const filteredSnap = filterSnapForActiveTool(
       snap,
       activeTool,
@@ -382,6 +384,24 @@ export function useSketchOverlayInteraction({
         centerArcAccumulatedAngleRef.current += delta;
       }
       centerArcLastCursorAngleRef.current = curAngle;
+
+      if (centerArcStart) {
+        const r = Math.hypot(centerArcStart.x - centerArcCenter.x, centerArcStart.y - centerArcCenter.y);
+        const theta1 = Math.atan2(centerArcStart.y - centerArcCenter.y, centerArcStart.x - centerArcCenter.x);
+        const accum = centerArcAccumulatedAngleRef.current;
+        const isClockwise =
+          Math.abs(accum) > 1e-4
+            ? accum < 0
+            : Math.atan2(Math.sin(curAngle - theta1), Math.cos(curAngle - theta1)) < 0;
+        const sAng = isClockwise ? curAngle : theta1;
+        const eAng = isClockwise ? theta1 : curAngle;
+        let sweep = ((eAng - sAng) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+        if (sweep < 1e-4) sweep = 2 * Math.PI;
+        const sweepDeg = (sweep * 180) / Math.PI;
+        setStatusMessage(
+          `圓心弧：指定終點 (R=${r.toFixed(2)} mm, Δθ=${sweepDeg.toFixed(1)}°, ${isClockwise ? 'CW' : 'CCW'})`
+        );
+      }
     }
 
     if (dragStateRef.current) {
@@ -484,7 +504,8 @@ export function useSketchOverlayInteraction({
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const rawPt = screenToSketch(sx, sy);
-    const pt = currentCursor ?? rawPt;
+    const bypassSnapAndAuto = e.altKey;
+    const pt = (bypassSnapAndAuto ? rawPt : currentCursor ?? rawPt);
     if (!pt) return;
 
     const ctx: SketchToolActionContext = {
@@ -492,7 +513,8 @@ export function useSketchOverlayInteraction({
       pt,
       sx,
       sy,
-      activeSnapState,
+      activeSnapState: bypassSnapAndAuto ? null : activeSnapState,
+      bypassAutoConstraints: bypassSnapAndAuto,
       isConstructionMode,
       rectMode,
       rectCornerRadius,

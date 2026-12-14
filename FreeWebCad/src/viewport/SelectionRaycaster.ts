@@ -498,6 +498,33 @@ export class SelectionRaycaster {
   }
 
   /**
+   * 依 TopoSubShapeRef 主動懸停高亮對應 3D 邊線或表面（如 Fillet 清單懸停預覽）
+   */
+  public highlightSubShapeRef(
+    ref: TopoSubShapeRef | null,
+    modelGroups: ModelMeshGroup[]
+  ): void {
+    if (!ref) {
+      this.clearHighlight();
+      return;
+    }
+    const targetGroup = modelGroups.find(
+      (g) => g?.visible && g?.userData?.featureId === ref.sourceFeatureId
+    );
+    if (!targetGroup) {
+      this.clearHighlight();
+      return;
+    }
+    if (ref.subType === 'EDGE') {
+      this.highlightEdge(targetGroup.edgeLines, ref.localIndex);
+    } else if (ref.subType === 'FACE') {
+      this.highlightFace(targetGroup.faceMesh, ref.localIndex);
+    } else {
+      this.clearHighlight();
+    }
+  }
+
+  /**
    * 關閉持久選取高亮
    */
   public clearSelectedHighlight(): void {

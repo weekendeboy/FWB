@@ -420,11 +420,23 @@ export function usePattern3DController() {
     [linearDir2Preset]
   );
 
+  const preselectedSourceCount = !editingFeature ? preselectedFeatureIds.length : 0;
+
   const toggleSourceFeature = (featId: string) => {
     setScopeMode('FEATURES');
     setSelectedSourceFeatureIds((prev) =>
       prev.includes(featId) ? prev.filter((id) => id !== featId) : [...prev, featId]
     );
+  };
+
+  const clearSourceFeatures = () => {
+    setScopeMode('FEATURES');
+    setSelectedSourceFeatureIds([]);
+  };
+
+  const selectAllSourceFeatures = () => {
+    setScopeMode('FEATURES');
+    setSelectedSourceFeatureIds(patternableFeatures.map((f) => f.id));
   };
 
   const toggleSkippedInstanceKey = (key: string) => {
@@ -632,7 +644,10 @@ export function usePattern3DController() {
     setTargetSolidKeys,
     patternableFeatures,
     selectedSourceFeatureIds,
+    preselectedSourceCount,
     toggleSourceFeature,
+    clearSourceFeatures,
+    selectAllSourceFeatures,
     linearIsReversed,
     setLinearIsReversed,
     linearDirPreset,

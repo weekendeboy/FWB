@@ -13,7 +13,7 @@
  * 6. 即時琥珀色半透明預覽 (CADWorker.generateFeaturePreview)
  */
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   Check,
   X,
@@ -23,12 +23,19 @@ import {
   AlertCircle,
   BoxSelect,
 } from 'lucide-react';
+import { useCadStore } from '../../store/useCadStore';
 import { useFillet3DController } from './fillet3d/useFillet3DController';
 import { FilletVariableSection } from './fillet3d/FilletVariableSection';
 import { FilletSetbackSection } from './fillet3d/FilletSetbackSection';
 
 export const Fillet3DPropertyManager: React.FC = () => {
   const ctrl = useFillet3DController();
+  const setHoveredSubShape = useCadStore((s) => s.setHoveredSubShape);
+  useEffect(() => {
+    return () => {
+      setHoveredSubShape(null);
+    };
+  }, [setHoveredSubShape]);
   const { handleConfirm, handleCancel, activePropertyManager, handleSwitchMode, filletMode, targetEdges, handleClearEdges, handleToggleFaceEdges, isPickingFaceEdges, focusedDraft, setFocusedEdgeId, setFocusedStationIndex, handleRemoveEdge, parsedRadius, radiusExpr, setRadiusExpr, tangentPropagation, setTangentPropagation, errorMessage } = ctrl;
 
   return (
@@ -144,6 +151,8 @@ export const Fillet3DPropertyManager: React.FC = () => {
                 return (
                   <div
                     key={item.persistentId}
+                    onMouseEnter={() => setHoveredSubShape(item)}
+                    onMouseLeave={() => setHoveredSubShape(null)}
                     onClick={() => {
                       if (filletMode === 'VARIABLE') {
                         setFocusedEdgeId(item.persistentId);
@@ -192,6 +201,8 @@ export const Fillet3DPropertyManager: React.FC = () => {
               <div className="flex items-center space-x-1.5">
                 <input
                   type="text"
+                  aria-label="半徑"
+                  data-testid="fillet-radius-input"
                   value={radiusExpr}
                   onChange={(e) => setRadiusExpr(e.target.value)}
                   placeholder="2 mm"
@@ -204,6 +215,8 @@ export const Fillet3DPropertyManager: React.FC = () => {
             <label className="flex items-center gap-2 pt-1 cursor-pointer text-[11px] text-slate-300 hover:text-slate-100">
               <input
                 type="checkbox"
+                aria-label="相切傳播"
+                data-testid="fillet-tangent-toggle"
                 checked={tangentPropagation}
                 onChange={(e) => setTangentPropagation(e.target.checked)}
                 className="rounded bg-slate-900 border-slate-700 text-cyan-500 focus:ring-0"

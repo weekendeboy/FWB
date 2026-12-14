@@ -16,6 +16,7 @@ export type CadSelectionScopeSlice = Pick<
   | 'setContourPickingSession'
   | 'setContourPickingActive'
   | 'setHoveredContourId'
+  | 'setHoveredSubShape'
   | 'setSelectedContourIds'
   | 'toggleSelectedContourId'
   | 'clearContourPickingSession'
@@ -157,6 +158,11 @@ export const createCadSelectionScopeSlice: CadSlice<CadSelectionScopeSlice> = (s
     setHoveredContourId: (contourId) =>
       set((state) => {
         state.hoveredContourId = contourId;
+      }),
+
+    setHoveredSubShape: (subShape) =>
+      set((state) => {
+        state.hoveredSubShape = subShape;
       }),
 
     setSelectedContourIds: (contourIds) =>
