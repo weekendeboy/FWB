@@ -47,7 +47,7 @@ import { ShapeRegistry } from '../cad/ShapeRegistry';
 import { DAGEngine } from '../cad/DAGEngine';
 import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
-import { readStepStream } from '../cad/io/stepReader';
+import { readStepStream, loadStepToMesh } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
 import { getFaceTriangulation, createProgressRange } from '../cad/occtCompat';
 import { DEFAULT_DATUM_PLANES } from '../../utils/datumPlanes';
@@ -2088,8 +2088,36 @@ describe('Exam 301-2 Headless OCCT Alignment (Stage 1-4)', () => {
       for (let i = 0; i < 3; i++) {
         expect(Math.abs(sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
       }
+
+      // Verify STEP round-trip tessellation completeness (no missing faces, closed mesh volume <= 2%)
+      const rtMesh = loadStepToMesh(oc, 'rt-stage4-mesh', stepBytes, false);
+      let rtMeshVol = 0;
+      const rtPos = rtMesh.facePositions;
+      const rtIdx = rtMesh.faceIndices;
+      for (let i = 0; i < rtIdx.length; i += 3) {
+        const i0 = rtIdx[i] * 3;
+        const i1 = rtIdx[i + 1] * 3;
+        const i2 = rtIdx[i + 2] * 3;
+        rtMeshVol +=
+          (rtPos[i0] * (rtPos[i1 + 1] * rtPos[i2 + 2] - rtPos[i2 + 1] * rtPos[i1 + 2]) -
+            rtPos[i0 + 1] * (rtPos[i1] * rtPos[i2 + 2] - rtPos[i2] * rtPos[i1 + 2]) +
+            rtPos[i0 + 2] * (rtPos[i1] * rtPos[i2 + 1] - rtPos[i2] * rtPos[i1 + 1])) /
+          6;
+      }
+      const rtMeshVolErrPct = (Math.abs(Math.abs(rtMeshVol) - truth.volume) / truth.volume) * 100;
+      console.log(
+        '[STAGE4_RT_MESH]',
+        JSON.stringify({
+          meshFaces: rtMesh.faceRanges?.length ?? 0,
+          expectedFaces: counts.faces,
+          rtMeshVol: +rtMeshVol.toFixed(1),
+          rtMeshVolErrPct: +rtMeshVolErrPct.toFixed(3),
+        })
+      );
+      expect(rtMesh.faceRanges?.length).toBe(counts.faces);
+      expect(rtMeshVolErrPct).toBeLessThanOrEqual(2.0);
     } finally {
       reg.clear();
     }
-  });
+  }, 600_000);
 });

@@ -27,6 +27,7 @@ import {
 import { GlobalVariablesSection } from './sketchRelations/GlobalVariablesSection';
 import { TopologyCleanupSection } from './sketchRelations/TopologyCleanupSection';
 import { ConstraintListItem } from './sketchRelations/ConstraintListItem';
+import { EntityParametersSection } from './sketchRelations/EntityParametersSection';
 
 export const SketchRelationsPanel: React.FC = () => {
   const entities = useSketchStore((state) => state.entities);
@@ -391,6 +392,9 @@ export const SketchRelationsPanel: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* 選取單一線段/圓弧/圓之幾何參數精確編輯 (Parameters) */}
+        <EntityParametersSection />
 
         {/* 加入幾何關係 (Add Relations) */}
         <div>

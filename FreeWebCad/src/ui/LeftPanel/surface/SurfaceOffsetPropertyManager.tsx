@@ -4,6 +4,7 @@ import { useUIStore } from '../../../store/useUIStore';
 import { useCadStore } from '../../../store/useCadStore';
 import { SurfaceOffsetFeature } from '../../../types/features';
 import { TopoSubShapeRef } from '../../../types/tnp';
+import type { SelectionMode } from '../../../types/viewport';
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
 import { workerPool } from '../../../workers/workerPool';
 
@@ -18,6 +19,7 @@ export const SurfaceOffsetPropertyManager: React.FC = () => {
     document,
     selectedSubShapes,
     setSelectedSubShapes,
+    setSelectionMode,
     addFeature,
     updateFeature,
     recomputeDocument,
@@ -33,6 +35,18 @@ export const SurfaceOffsetPropertyManager: React.FC = () => {
   const [targetFaces, setTargetFaces] = useState<TopoSubShapeRef[]>([]);
   const [offsetExpr, setOffsetExpr] = useState<string>('2');
   const [isReversed, setIsReversed] = useState<boolean>(false);
+
+  const prevSelectionModeRef = useRef<SelectionMode>(useCadStore.getState().selectionMode);
+  useEffect(() => {
+    prevSelectionModeRef.current = useCadStore.getState().selectionMode;
+    setSelectionMode('FACE');
+    return () => {
+      if (useUIStore.getState().activePropertyManager === null) {
+        setSelectionMode(prevSelectionModeRef.current);
+      }
+      setPreviewMeshPayload(null);
+    };
+  }, [setSelectionMode, setPreviewMeshPayload]);
 
   useEffect(() => {
     if (editingFeatureId && activeBody) {
@@ -89,16 +103,17 @@ export const SurfaceOffsetPropertyManager: React.FC = () => {
 
     const timer = setTimeout(async () => {
       try {
-        const payload = await workerPool.getCADWorker().generateFeaturePreview(document, previewFeat);
+        const payload = await workerPool.scheduleFeaturePreview(document, previewFeat);
         if (!cancelled) setPreviewMeshPayload(payload);
       } catch {
         if (!cancelled) setPreviewMeshPayload(null);
       }
-    }, 80);
+    }, 150);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      workerPool.cancelPendingPreviews();
     };
   }, [document, targetFaces, evaluatedOffset, isReversed, editingFeatureId, setPreviewMeshPayload]);
 
@@ -176,6 +191,8 @@ export const SurfaceOffsetPropertyManager: React.FC = () => {
         <div className="flex items-center space-x-1.5">
           <button
             type="button"
+            data-testid="surface-offset-confirm-btn"
+            aria-label="確認套用"
             onClick={() => void handleConfirm()}
             className="w-7 h-7 flex items-center justify-center rounded bg-emerald-600 hover:bg-emerald-500 text-white shadow"
             title="確認套用 (✓)"
@@ -184,6 +201,7 @@ export const SurfaceOffsetPropertyManager: React.FC = () => {
           </button>
           <button
             type="button"
+            aria-label="取消"
             onClick={handleCancel}
             className="w-7 h-7 flex items-center justify-center rounded bg-rose-600 hover:bg-rose-500 text-white shadow"
             title="取消 (✗)"
@@ -205,6 +223,7 @@ export const SurfaceOffsetPropertyManager: React.FC = () => {
             </span>
             <button
               type="button"
+              data-testid="surface-offset-add-faces-btn"
               onClick={handleCaptureSelectedFaces}
               className="px-2 py-0.5 rounded bg-teal-600/30 hover:bg-teal-600/50 text-teal-200 border border-teal-500/40 text-[11px]"
             >
@@ -241,6 +260,8 @@ export const SurfaceOffsetPropertyManager: React.FC = () => {
             <span>偏移距離 (0mm = 複製曲面)</span>
             <button
               type="button"
+              data-testid="surface-offset-reverse-btn"
+              aria-label="反轉偏移方向"
               onClick={() => setIsReversed(!isReversed)}
               className={`p-1 rounded ${
                 isReversed ? 'bg-teal-500/20 text-teal-300' : 'text-slate-400 hover:text-white'
@@ -253,6 +274,8 @@ export const SurfaceOffsetPropertyManager: React.FC = () => {
           <div className="flex items-center space-x-1.5">
             <input
               type="text"
+              aria-label="偏移距離"
+              data-testid="surface-offset-distance-input"
               value={offsetExpr}
               onChange={(e) => setOffsetExpr(e.target.value)}
               className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-100 font-mono text-xs"

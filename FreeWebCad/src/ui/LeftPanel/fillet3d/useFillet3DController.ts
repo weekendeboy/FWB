@@ -40,6 +40,7 @@ import {
   evaluateSetbackSpecs,
 } from './filletDraftTypes';
 import { useFilletPreviewEffect } from './useFilletPreviewEffect';
+import { workerPool } from '../../../workers/workerPool';
 
 export type FilletController = ReturnType<typeof useFillet3DController>;
 
@@ -605,6 +606,8 @@ export function useFillet3DController() {
     const setbackVerticesPayload =
       parsedSetbackSpecs.specs.length > 0 ? parsedSetbackSpecs.specs : undefined;
 
+    previewTokenRef.current += 1;
+    workerPool.cancelPendingPreviews();
     setPreviewMeshPayload(null);
     setVariableFilletOverlayState(null);
 
@@ -691,6 +694,8 @@ export function useFillet3DController() {
 
   // 7. 取消放棄 (✗ / Esc)
   const handleCancel = () => {
+    previewTokenRef.current += 1;
+    workerPool.cancelPendingPreviews();
     setPreviewMeshPayload(null);
     setVariableFilletOverlayState(null);
     closePropertyManager();

@@ -11,7 +11,7 @@
  */
 
 import type { OpenCascadeInstance, TopoDS_Shape, TopoDS_Face, TopoDS_Edge, TopoDS_Vertex } from '../../../types/occ';
-import { getFaceTriangulation } from '../occtCompat';
+import { getFaceTriangulation, createProgressRange } from '../occtCompat';
 import type {
   MeshSolidSubRange,
   SubShapePrimitiveRange,
@@ -56,6 +56,334 @@ export {
   cleanShapeTriangulation,
   cloneShapeWithoutTriangulation,
 };
+
+function computeFaceTriangulationArea(
+  triHandle: ReturnType<typeof getFaceTriangulation>
+): number {
+  if (triHandle.IsNull()) return 0;
+  const tri = triHandle.get();
+  const nbTriangles = tri.NbTriangles();
+  let area = 0;
+  for (let i = 1; i <= nbTriangles; i++) {
+    const t = tri.Triangle(i);
+    const p0 = tri.Node(t.Value(1));
+    const p1 = tri.Node(t.Value(2));
+    const p2 = tri.Node(t.Value(3));
+    const ux = p1.X() - p0.X();
+    const uy = p1.Y() - p0.Y();
+    const uz = p1.Z() - p0.Z();
+    const vx = p2.X() - p0.X();
+    const vy = p2.Y() - p0.Y();
+    const vz = p2.Z() - p0.Z();
+    area +=
+      0.5 *
+      Math.hypot(
+        uy * vz - uz * vy,
+        uz * vx - ux * vz,
+        ux * vy - uy * vx
+      );
+    p0.delete();
+    p1.delete();
+    p2.delete();
+    if (typeof (t as { delete?: () => void }).delete === 'function') {
+      (t as { delete: () => void }).delete();
+    }
+  }
+  return area;
+}
+
+function copyFaceOrientation(
+  origFace: TopoDS_Face,
+  targetFace: TopoDS_Face
+): void {
+  const origOri =
+    typeof origFace.Orientation_1 === 'function'
+      ? origFace.Orientation_1()
+      : origFace.Orientation();
+  const curOri =
+    typeof targetFace.Orientation_1 === 'function'
+      ? targetFace.Orientation_1()
+      : targetFace.Orientation();
+  const origVal =
+    typeof origOri === 'object' && origOri !== null && 'value' in origOri
+      ? (origOri as { value: number }).value
+      : Number(origOri);
+  const curVal =
+    typeof curOri === 'object' && curOri !== null && 'value' in curOri
+      ? (curOri as { value: number }).value
+      : Number(curOri);
+  if (origVal !== curVal && typeof targetFace.Orientation_2 === 'function') {
+    targetFace.Orientation_2(origOri);
+  }
+}
+
+function buildCleanWireFromNonDegenerateEdges(
+  oc: OpenCascadeInstance,
+  wireShape: TopoDS_Shape,
+  scope: OCCTScope
+): ReturnType<InstanceType<typeof oc.BRepBuilderAPI_MakeWire_1>['Wire']> | null {
+  if (
+    typeof oc.BRepBuilderAPI_MakeWire_1 !== 'function' ||
+    typeof oc.BRepBuilderAPI_Copy_2 !== 'function'
+  ) {
+    return null;
+  }
+  const copiedEdges: TopoDS_Edge[] = [];
+  const eExp = scope.track(
+    new oc.TopExp_Explorer_2(
+      wireShape,
+      oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (eExp.More()) {
+    const edge = scope.track(oc.TopoDS.Edge_1(eExp.Current()));
+    const isDegen =
+      typeof oc.BRep_Tool?.Degenerated === 'function'
+        ? oc.BRep_Tool.Degenerated(edge)
+        : false;
+    if (!isDegen) {
+      const cpE = scope.track(new oc.BRepBuilderAPI_Copy_2(edge, true, false));
+      if (cpE.IsDone()) {
+        const copiedShape = scope.track(cpE.Shape());
+        if (copiedShape && !copiedShape.IsNull()) {
+          copiedEdges.push(scope.track(oc.TopoDS.Edge_1(copiedShape)));
+        }
+      }
+    }
+    eExp.Next();
+  }
+  if (copiedEdges.length === 0) return null;
+
+  const wb = scope.track(new oc.BRepBuilderAPI_MakeWire_1());
+  const pending = [...copiedEdges];
+  let progressed = true;
+  while (pending.length > 0 && progressed) {
+    progressed = false;
+    for (let i = 0; i < pending.length; ) {
+      try {
+        wb.Add_1(pending[i]);
+        if (wb.IsDone()) {
+          pending.splice(i, 1);
+          progressed = true;
+          continue;
+        }
+      } catch {
+        // defer disconnected edge to subsequent pass
+      }
+      i++;
+    }
+  }
+  if (!wb.IsDone()) return null;
+  return scope.track(wb.Wire());
+}
+
+function recoverNullFaceTriangulation(
+  oc: OpenCascadeInstance,
+  origFace: TopoDS_Face,
+  baseLinDeflection: number,
+  baseAngDeflection: number,
+  scope: OCCTScope
+): {
+  face: TopoDS_Face;
+  loc: InstanceType<typeof oc.TopLoc_Location_1>;
+  triHandle: ReturnType<typeof getFaceTriangulation>;
+} | null {
+  if (typeof oc.BRepBuilderAPI_Copy_2 !== 'function') return null;
+
+  let origBrepArea = 0;
+  try {
+    if (typeof oc.BRepGProp?.SurfaceProperties_1 === 'function') {
+      const gp = scope.track(new oc.GProp_GProps_1());
+      oc.BRepGProp.SurfaceProperties_1(origFace, gp, false, false);
+      const mass = gp.Mass();
+      if (Number.isFinite(mass) && mass > 0) origBrepArea = mass;
+    }
+  } catch {
+    origBrepArea = 0;
+  }
+
+  type RecoveredCandidate = {
+    face: TopoDS_Face;
+    loc: InstanceType<typeof oc.TopLoc_Location_1>;
+    triHandle: ReturnType<typeof getFaceTriangulation>;
+    coverage: number;
+  };
+  let bestPartial: RecoveredCandidate | null = null;
+
+  const tryMeshSingleFace = (
+    candidate: TopoDS_Face,
+    lin: number,
+    ang: number
+  ): RecoveredCandidate | null => {
+    try {
+      const im = scope.track(new oc.BRepMesh_IncrementalMesh_2(candidate, lin, false, ang, false));
+      void im;
+      const loc = scope.track(new oc.TopLoc_Location_1());
+      const triHandle = scope.track(getFaceTriangulation(oc, candidate, loc));
+      if (!triHandle.IsNull() && triHandle.get().NbTriangles() > 0) {
+        const meshArea = computeFaceTriangulationArea(triHandle);
+        const coverage = origBrepArea > 1e-3 ? meshArea / origBrepArea : 1;
+        const cand: RecoveredCandidate = { face: candidate, loc, triHandle, coverage };
+        if (!bestPartial || coverage > bestPartial.coverage) {
+          bestPartial = cand;
+        }
+        if (coverage >= 0.9) {
+          return cand;
+        }
+      }
+    } catch {
+      // 忽略單一降級嘗試失敗
+    }
+    return null;
+  };
+
+  // Tier 1: 隔離單面拷貝並嘗試多組離散偏差（解除相鄰共享邊網格衝突）
+  const deflectionTiers: Array<[number, number]> = [
+    [baseLinDeflection, baseAngDeflection],
+    [Math.max(0.02, baseLinDeflection * 0.5), Math.max(0.15, baseAngDeflection * 0.7)],
+    [Math.max(0.25, baseLinDeflection * 2.0), Math.min(0.7, baseAngDeflection * 1.4)],
+  ];
+  for (const [lin, ang] of deflectionTiers) {
+    try {
+      const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(origFace, true, false));
+      if (!copier.IsDone()) continue;
+      const copied = scope.track(copier.Shape());
+      if (!copied || copied.IsNull()) continue;
+      const isoFace = scope.track(oc.TopoDS.Face_1(copied));
+      const res = tryMeshSingleFace(isoFace, lin, ang);
+      if (res) return res;
+    } catch {
+      // continue to next tier
+    }
+  }
+
+  // Tier 2: 移除退化邊並以原解析曲面 + 乾淨 3D 邊線重建面（修復 STEP 往返畸變 2D p-curve）
+  if (
+    typeof oc.BRep_Tool?.Surface_2 === 'function' &&
+    typeof oc.BRepBuilderAPI_MakeFace_21 === 'function'
+  ) {
+    try {
+      const surfHandle = scope.track(oc.BRep_Tool.Surface_2(origFace));
+      const wires: TopoDS_Shape[] = [];
+      const wExp = scope.track(
+        new oc.TopExp_Explorer_2(
+          origFace,
+          oc.TopAbs_ShapeEnum.TopAbs_WIRE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (wExp.More()) {
+        wires.push(scope.track(oc.TopoDS.Wire_1(wExp.Current())));
+        wExp.Next();
+      }
+
+      if (wires.length > 0) {
+        let outerIdx = 0;
+        if (wires.length > 1 && typeof oc.BRepTools?.OuterWire === 'function') {
+          try {
+            const outerWire = scope.track(oc.BRepTools.OuterWire(origFace));
+            for (let i = 0; i < wires.length; i++) {
+              const w = wires[i];
+              if (w.IsSame?.(outerWire)) {
+                outerIdx = i;
+                break;
+              }
+            }
+          } catch {
+            outerIdx = 0;
+          }
+        }
+
+        const cleanOuter = buildCleanWireFromNonDegenerateEdges(oc, wires[outerIdx], scope);
+        if (cleanOuter) {
+          const mf = scope.track(new oc.BRepBuilderAPI_MakeFace_21(surfHandle, cleanOuter, true));
+          for (let i = 0; i < wires.length; i++) {
+            if (i === outerIdx) continue;
+            const cleanInner = buildCleanWireFromNonDegenerateEdges(oc, wires[i], scope);
+            if (cleanInner && typeof mf.Add === 'function') {
+              mf.Add(cleanInner);
+            }
+          }
+          if (mf.IsDone()) {
+            let rebuiltFace = scope.track(mf.Face());
+            if (typeof oc.ShapeFix_Face_2 === 'function') {
+              const sff = scope.track(new oc.ShapeFix_Face_2(rebuiltFace));
+              sff.Perform();
+              const fixed = scope.track(sff.Face());
+              if (fixed && !fixed.IsNull()) rebuiltFace = fixed;
+            }
+            copyFaceOrientation(origFace, rebuiltFace);
+            const res = tryMeshSingleFace(rebuiltFace, baseLinDeflection, baseAngDeflection);
+            if (res) return res;
+          }
+        }
+      }
+    } catch {
+      // continue to Tier 3
+    }
+  }
+
+  // Tier 3: ShapeFix_Face_2 修復單面 2D p-curve 與 Wire 拓撲後重新離散
+  if (typeof oc.ShapeFix_Face_2 === 'function') {
+    try {
+      const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(origFace, true, false));
+      if (copier.IsDone()) {
+        const copied = scope.track(copier.Shape());
+        if (copied && !copied.IsNull()) {
+          const isoFace = scope.track(oc.TopoDS.Face_1(copied));
+          const sff = scope.track(new oc.ShapeFix_Face_2(isoFace));
+          sff.Perform();
+          const fixedFace = scope.track(sff.Face());
+          if (fixedFace && !fixedFace.IsNull()) {
+            copyFaceOrientation(origFace, fixedFace);
+            const res = tryMeshSingleFace(fixedFace, baseLinDeflection, baseAngDeflection);
+            if (res) return res;
+          }
+        }
+      }
+    } catch {
+      // continue to Tier 4
+    }
+  }
+
+  // Tier 4: ShapeFix_Shape_2 全面重建單面拓撲後重新離散
+  if (typeof oc.ShapeFix_Shape_2 === 'function') {
+    try {
+      const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(origFace, true, false));
+      if (copier.IsDone()) {
+        const copied = scope.track(copier.Shape());
+        if (copied && !copied.IsNull()) {
+          const sfs = scope.track(new oc.ShapeFix_Shape_2(copied));
+          if (typeof sfs.SetPrecision === 'function') sfs.SetPrecision(1e-4);
+          if (typeof sfs.SetMaxTolerance === 'function') sfs.SetMaxTolerance(1e-2);
+          const prog = createProgressRange(oc, scope);
+          sfs.Perform(prog);
+          const fixedShape = scope.track(sfs.Shape());
+          if (fixedShape && !fixedShape.IsNull()) {
+            const exp = scope.track(
+              new oc.TopExp_Explorer_2(
+                fixedShape,
+                oc.TopAbs_ShapeEnum.TopAbs_FACE,
+                oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+              )
+            );
+            if (exp.More()) {
+              const fixedFace = scope.track(oc.TopoDS.Face_1(exp.Current()));
+              copyFaceOrientation(origFace, fixedFace);
+              const res = tryMeshSingleFace(fixedFace, baseLinDeflection, baseAngDeflection);
+              if (res) return res;
+            }
+          }
+        }
+      }
+    } catch {
+      // fall through to bestPartial
+    }
+  }
+
+  return bestPartial;
+}
 
 export function tesselateShape(
   oc: OpenCascadeInstance,
@@ -188,9 +516,24 @@ export function tesselateShape(
       const faceTriStart = faceIdMapList.length;
 
       try {
-        const face: TopoDS_Face = faceScope.track(oc.TopoDS.Face_1(faceShape));
-        const loc = faceScope.track(new oc.TopLoc_Location_1());
-        const triHandle = faceScope.track(getFaceTriangulation(oc, face, loc));
+        let face: TopoDS_Face = faceScope.track(oc.TopoDS.Face_1(faceShape));
+        let loc = faceScope.track(new oc.TopLoc_Location_1());
+        let triHandle = faceScope.track(getFaceTriangulation(oc, face, loc));
+
+        if (triHandle.IsNull()) {
+          const recovered = recoverNullFaceTriangulation(
+            oc,
+            face,
+            effectiveLinDeflection,
+            effectiveAngDeflection,
+            faceScope
+          );
+          if (recovered) {
+            face = recovered.face;
+            loc = recovered.loc;
+            triHandle = recovered.triHandle;
+          }
+        }
 
         if (!triHandle.IsNull()) {
           const tri = triHandle.get();
