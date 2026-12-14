@@ -57,26 +57,22 @@ export function areSurfaceTypesCompatible(target?: SurfaceType, candidate?: Surf
 
 /**
  * 檢查兩曲線類型是否相容
- * (3D 網格細分無法區分幾何圓弧與圓形/橢圓形 NURBS B-Spline，因此允許圓錐/NURBS 互通，
- *  同時嚴格維持直線 LINE 與封閉圓錐曲線隔離，以保留既有錯配攔截機制。)
+ * (3D 網格細分僅能擬合出 LINE 或 CIRCLE，無法區分圓弧、橢圓與 NURBS B-Spline，
+ *  因此允許所有彎曲曲線家族互通並交由幾何評分篩選，同時嚴格維持直線 LINE 與彎曲曲線隔離。)
  */
 export function areCurveTypesCompatible(target?: CurveType, candidate?: CurveType): boolean {
   if (!target || !candidate) return true;
   if (target === candidate) return true;
-  const analyticConics = new Set<CurveType>(['CIRCLE', 'ELLIPSE', 'HYPERBOLA', 'PARABOLA']);
-  if (
-    (target === 'BSPLINE' || target === 'OTHER') &&
-    (analyticConics.has(candidate) || candidate === 'BSPLINE' || candidate === 'OTHER')
-  ) {
-    return true;
-  }
-  if (
-    (candidate === 'BSPLINE' || candidate === 'OTHER') &&
-    (analyticConics.has(target) || target === 'BSPLINE' || target === 'OTHER')
-  ) {
-    return true;
-  }
-  return false;
+  if (target === 'LINE' || candidate === 'LINE') return false;
+  const curvedTypes = new Set<CurveType>([
+    'CIRCLE',
+    'ELLIPSE',
+    'HYPERBOLA',
+    'PARABOLA',
+    'BSPLINE',
+    'OTHER',
+  ]);
+  return curvedTypes.has(target) && curvedTypes.has(candidate);
 }
 
 /**

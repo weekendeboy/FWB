@@ -76,6 +76,12 @@ export const SurfaceEditPropertyManager: React.FC = () => {
   const [trimToolType, setTrimToolType] = useState<'SURFACE' | 'DATUM_PLANE' | 'SKETCH'>('SURFACE');
   const [trimToolRefId, setTrimToolRefId] = useState<string>('');
   const [isTrimReversed, setIsTrimReversed] = useState<boolean>(false);
+  const [useKeepSeedPoint, setUseKeepSeedPoint] = useState<boolean>(false);
+  const [seedPtInput, setSeedPtInput] = useState<{ x: string; y: string; z: string }>({
+    x: '0',
+    y: '0',
+    z: '0',
+  });
 
   // SURFACE_SEW 狀態
   const [sewSurfaceIds, setSewSurfaceIds] = useState<string[]>([]);
@@ -106,6 +112,16 @@ export const SurfaceEditPropertyManager: React.FC = () => {
           setTrimToolType(st.trimToolType);
           setTrimToolRefId(typeof st.trimToolRef === 'string' ? st.trimToolRef : '');
           setIsTrimReversed(Boolean(st.isReversed));
+          if (st.keepSeedPoint) {
+            setUseKeepSeedPoint(true);
+            setSeedPtInput({
+              x: String(st.keepSeedPoint.x),
+              y: String(st.keepSeedPoint.y),
+              z: String(st.keepSeedPoint.z),
+            });
+          } else {
+            setUseKeepSeedPoint(false);
+          }
         } else if (existing.type === 'SURFACE_SEW') {
           const ss = existing as SurfaceSewFeature;
           setSewSurfaceIds(ss.surfaceFeatureIds ?? []);
@@ -180,6 +196,13 @@ export const SurfaceEditPropertyManager: React.FC = () => {
     }
     if (featureType === 'SURFACE_TRIM') {
       if (!targetSurfaceId || !trimToolRefId) return null;
+      const keepSeedPoint = useKeepSeedPoint
+        ? {
+            x: parseFloat(seedPtInput.x) || 0,
+            y: parseFloat(seedPtInput.y) || 0,
+            z: parseFloat(seedPtInput.z) || 0,
+          }
+        : undefined;
       return {
         id: editingFeatureId ?? `surf-trim-${Date.now()}`,
         name: `修剪曲面${(activeBody?.features.filter((f) => f.type === 'SURFACE_TRIM').length ?? 0) + 1}`,
@@ -190,6 +213,7 @@ export const SurfaceEditPropertyManager: React.FC = () => {
         trimToolType,
         trimToolRef: trimToolRefId,
         isReversed: isTrimReversed,
+        ...(keepSeedPoint ? { keepSeedPoint } : {}),
       };
     }
     if (featureType === 'SURFACE_SEW') {
@@ -230,16 +254,17 @@ export const SurfaceEditPropertyManager: React.FC = () => {
 
     const timer = setTimeout(async () => {
       try {
-        const payload = await workerPool.getCADWorker().generateFeaturePreview(document, previewFeat);
+        const payload = await workerPool.scheduleFeaturePreview(document, previewFeat);
         if (!cancelled) setPreviewMeshPayload(payload);
       } catch {
         if (!cancelled) setPreviewMeshPayload(null);
       }
-    }, 90);
+    }, 150);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      workerPool.cancelPendingPreviews();
     };
   }, [
     document,
@@ -254,6 +279,8 @@ export const SurfaceEditPropertyManager: React.FC = () => {
     trimToolType,
     trimToolRefId,
     isTrimReversed,
+    useKeepSeedPoint,
+    seedPtInput,
     sewSurfaceIds,
     evaluatedTolerance,
     tryFormSolid,
@@ -322,6 +349,8 @@ export const SurfaceEditPropertyManager: React.FC = () => {
         <div className="flex items-center space-x-1.5">
           <button
             type="button"
+            data-testid="surface-edit-confirm-btn"
+            aria-label="確認套用"
             onClick={() => void handleConfirm()}
             className="w-7 h-7 flex items-center justify-center rounded bg-emerald-600 hover:bg-emerald-500 text-white shadow"
             title="確認套用 (✓)"
@@ -330,6 +359,7 @@ export const SurfaceEditPropertyManager: React.FC = () => {
           </button>
           <button
             type="button"
+            aria-label="取消"
             onClick={handleCancel}
             className="w-7 h-7 flex items-center justify-center rounded bg-rose-600 hover:bg-rose-500 text-white shadow"
             title="取消 (✗)"
@@ -350,6 +380,8 @@ export const SurfaceEditPropertyManager: React.FC = () => {
               目標曲面本體
             </label>
             <select
+              aria-label="目標曲面本體"
+              data-testid="surface-edit-target-select"
               value={targetSurfaceId}
               onChange={(e) => setTargetSurfaceId(e.target.value)}
               className="w-full px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-200 text-xs"
@@ -437,6 +469,8 @@ export const SurfaceEditPropertyManager: React.FC = () => {
               ))}
             </div>
             <select
+              aria-label="修剪工具"
+              data-testid="surface-trim-tool-select"
               value={trimToolRefId}
               onChange={(e) => setTrimToolRefId(e.target.value)}
               className="w-full px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-200 text-xs"
@@ -463,6 +497,37 @@ export const SurfaceEditPropertyManager: React.FC = () => {
                   </option>
                 ))}
             </select>
+
+            <div className="pt-1 border-t border-slate-700/60 space-y-1.5">
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] text-cyan-200">
+                <input
+                  type="checkbox"
+                  data-testid="surface-trim-use-seed"
+                  checked={useKeepSeedPoint}
+                  onChange={(e) => setUseKeepSeedPoint(e.target.checked)}
+                />
+                <span>指定保留區域種子點 (Keep Seed Point)</span>
+              </label>
+              {useKeepSeedPoint && (
+                <div className="grid grid-cols-3 gap-1">
+                  {(['x', 'y', 'z'] as const).map((axis) => (
+                    <input
+                      key={axis}
+                      type="number"
+                      step="any"
+                      aria-label={`保留種子點${axis.toUpperCase()}`}
+                      data-testid={`surface-trim-seed-${axis}`}
+                      value={seedPtInput[axis]}
+                      onChange={(e) =>
+                        setSeedPtInput((prev) => ({ ...prev, [axis]: e.target.value }))
+                      }
+                      placeholder={axis.toUpperCase()}
+                      className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-100 font-mono text-[11px]"
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -496,6 +561,8 @@ export const SurfaceEditPropertyManager: React.FC = () => {
               </label>
               <input
                 type="text"
+                aria-label="縫合公差"
+                data-testid="surface-sew-tolerance-input"
                 value={sewToleranceExpr}
                 onChange={(e) => setSewToleranceExpr(e.target.value)}
                 className="w-full px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100 text-xs font-mono"
@@ -504,6 +571,7 @@ export const SurfaceEditPropertyManager: React.FC = () => {
             <label className="flex items-center gap-2 cursor-pointer text-[11px] text-teal-300">
               <input
                 type="checkbox"
+                data-testid="surface-sew-try-solid"
                 checked={tryFormSolid}
                 onChange={(e) => setTryFormSolid(e.target.checked)}
               />
@@ -513,6 +581,7 @@ export const SurfaceEditPropertyManager: React.FC = () => {
               <label className="flex items-center gap-2 cursor-pointer text-[11px] text-slate-300 pl-4">
                 <input
                   type="checkbox"
+                  data-testid="surface-sew-merge-solids"
                   checked={sewMergeSolids}
                   onChange={(e) => setSewMergeSolids(e.target.checked)}
                 />

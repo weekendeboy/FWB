@@ -164,6 +164,7 @@ const cadWorkerAPI: CADWorkerAPI = {
    * (由 Task 3.1 接入 DAGEngine 完整增量重算管線)
    */
   async recomputeDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]> {
+    latestPreviewSeq += 1;
     try {
       const oc = getOC();
       const payloads = dagEngine.recomputeDocument(doc, oc);

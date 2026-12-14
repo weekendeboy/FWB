@@ -202,8 +202,7 @@ export const BooleanPropertyManager: React.FC = () => {
     const timer = window.setTimeout(() => {
       if (previewTokenRef.current !== currentToken) return;
       workerPool
-        .getCADWorker()
-        .generateFeaturePreview(document, tempBoolean)
+        .scheduleFeaturePreview(document, tempBoolean)
         .then((payload: TransferableMeshPayload | null) => {
           if (previewTokenRef.current === currentToken) {
             if (payload) {
@@ -222,10 +221,11 @@ export const BooleanPropertyManager: React.FC = () => {
             setPreviewMeshPayload(null);
           }
         });
-    }, 150);
+    }, 200);
 
     return () => {
       window.clearTimeout(timer);
+      workerPool.cancelPendingPreviews();
     };
   }, [
     document,

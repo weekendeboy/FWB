@@ -378,7 +378,10 @@ describe('Task 3.30 Real OCCT WASM: Circle Edge Fillet/Chamfer & TNP Confidence 
   it('4. 曲線家族相容保護 (Task 3.68)：網格擬合 CIRCLE 指紋可精準對接 OCCT BSPLINE 圓弧邊而不誤選同心小圓，同時維持 CIRCLE/LINE 隔離', () => {
     expect(areCurveTypesCompatible('CIRCLE', 'BSPLINE')).toBe(true);
     expect(areCurveTypesCompatible('BSPLINE', 'CIRCLE')).toBe(true);
+    expect(areCurveTypesCompatible('CIRCLE', 'ELLIPSE')).toBe(true);
+    expect(areCurveTypesCompatible('ELLIPSE', 'CIRCLE')).toBe(true);
     expect(areCurveTypesCompatible('CIRCLE', 'LINE')).toBe(false);
+    expect(areCurveTypesCompatible('ELLIPSE', 'LINE')).toBe(false);
     expect(areCurveTypesCompatible('LINE', 'BSPLINE')).toBe(false);
 
     const scope = new OCCTScope();

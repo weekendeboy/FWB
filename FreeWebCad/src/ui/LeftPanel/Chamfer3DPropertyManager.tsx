@@ -174,27 +174,34 @@ export const Chamfer3DPropertyManager: React.FC = () => {
       refFaceSubShapeRef: hasTwoDistances ? refFaceSubShapeRef : undefined,
     };
 
-    workerPool
-      .getCADWorker()
-      .generateFeaturePreview(document, tempChamfer)
-      .then((payload: TransferableMeshPayload | null) => {
-        if (previewTokenRef.current === currentToken) {
-          if (payload) {
-            setPreviewMeshPayload(payload);
-            setErrorMessage(null);
-          } else {
-            setPreviewMeshPayload(null);
-            setErrorMessage('倒角距離可能超出邊線鄰域或相鄰表面邊界');
+    const timer = window.setTimeout(() => {
+      if (previewTokenRef.current !== currentToken) return;
+      workerPool
+        .scheduleFeaturePreview(document, tempChamfer)
+        .then((payload: TransferableMeshPayload | null) => {
+          if (previewTokenRef.current === currentToken) {
+            if (payload) {
+              setPreviewMeshPayload(payload);
+              setErrorMessage(null);
+            } else {
+              setPreviewMeshPayload(null);
+              setErrorMessage('倒角距離可能超出邊線鄰域或相鄰表面邊界');
+            }
           }
-        }
-      })
-      .catch((err: unknown) => {
-        if (previewTokenRef.current === currentToken) {
-          const msg = err instanceof Error ? err.message : String(err);
-          setErrorMessage(msg);
-          setPreviewMeshPayload(null);
-        }
-      });
+        })
+        .catch((err: unknown) => {
+          if (previewTokenRef.current === currentToken) {
+            const msg = err instanceof Error ? err.message : String(err);
+            setErrorMessage(msg);
+            setPreviewMeshPayload(null);
+          }
+        });
+    }, 200);
+
+    return () => {
+      window.clearTimeout(timer);
+      workerPool.cancelPendingPreviews();
+    };
   }, [
     document,
     targetEdges,

@@ -146,16 +146,17 @@ export const SurfaceHybridPropertyManager: React.FC = () => {
 
     const timer = setTimeout(async () => {
       try {
-        const payload = await workerPool.getCADWorker().generateFeaturePreview(document, previewFeat);
+        const payload = await workerPool.scheduleFeaturePreview(document, previewFeat);
         if (!cancelled) setPreviewMeshPayload(payload);
       } catch {
         if (!cancelled) setPreviewMeshPayload(null);
       }
-    }, 90);
+    }, 150);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      workerPool.cancelPendingPreviews();
     };
   }, [
     document,
@@ -230,6 +231,8 @@ export const SurfaceHybridPropertyManager: React.FC = () => {
         <div className="flex items-center space-x-1.5">
           <button
             type="button"
+            data-testid="surface-hybrid-confirm-btn"
+            aria-label="確認套用"
             onClick={() => void handleConfirm()}
             className="w-7 h-7 flex items-center justify-center rounded bg-emerald-600 hover:bg-emerald-500 text-white shadow"
             title="確認套用 (✓)"
@@ -238,6 +241,7 @@ export const SurfaceHybridPropertyManager: React.FC = () => {
           </button>
           <button
             type="button"
+            aria-label="取消"
             onClick={handleCancel}
             className="w-7 h-7 flex items-center justify-center rounded bg-rose-600 hover:bg-rose-500 text-white shadow"
             title="取消 (✗)"
@@ -303,6 +307,7 @@ export const SurfaceHybridPropertyManager: React.FC = () => {
             </span>
             <button
               type="button"
+              data-testid="surface-hybrid-reverse-btn"
               onClick={() => setIsReversed(!isReversed)}
               className={`p-1 rounded flex items-center gap-1 text-[11px] ${
                 isReversed ? 'bg-rose-500/20 text-rose-300' : 'text-slate-400 hover:text-white'
@@ -350,6 +355,7 @@ export const SurfaceHybridPropertyManager: React.FC = () => {
               <label className="flex items-center gap-2 cursor-pointer text-[11px] text-slate-300">
                 <input
                   type="checkbox"
+                  data-testid="surface-hybrid-auto-extend"
                   checked={autoExtendSurface}
                   onChange={(e) => setAutoExtendSurface(e.target.checked)}
                 />

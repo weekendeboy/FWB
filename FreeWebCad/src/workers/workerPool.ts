@@ -242,9 +242,17 @@ export class WorkerPool {
   }
 
   /**
+   * 主動取消所有尚未執行的佇列中特徵預覽，防止連續選邊/選面造成 Worker 阻塞
+   */
+  public cancelPendingPreviews(): void {
+    this.latestPreviewSeq += 1;
+  }
+
+  /**
    * 執行文件重算並自動進行記憶體高水位檢查與無縫熱回收
    */
   public async recomputeDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]> {
+    this.cancelPendingPreviews();
     this.lastKnownDocument = doc;
     const result = await this.runCADTask((worker) => worker.recomputeDocument(doc));
     await this.checkMemoryAndRecycle();

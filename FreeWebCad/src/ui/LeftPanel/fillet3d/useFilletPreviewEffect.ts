@@ -108,8 +108,7 @@ export function useFilletPreviewEffect({
     const timer = window.setTimeout(() => {
       if (previewTokenRef.current !== currentToken) return;
       workerPool
-        .getCADWorker()
-        .generateFeaturePreview(document, tempFillet)
+        .scheduleFeaturePreview(document, tempFillet)
         .then((payload: TransferableMeshPayload | null) => {
           if (previewTokenRef.current === currentToken) {
             if (payload) {
@@ -128,10 +127,11 @@ export function useFilletPreviewEffect({
             setPreviewMeshPayload(null);
           }
         });
-    }, 150);
+    }, 250);
 
     return () => {
       window.clearTimeout(timer);
+      workerPool.cancelPendingPreviews();
     };
   }, [
     document,
