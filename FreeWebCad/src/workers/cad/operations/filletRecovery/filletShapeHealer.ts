@@ -331,6 +331,320 @@ export function sanitizeFilletTolerance(
   }
 }
 
+function computeShapeBBoxTuple(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): [number, number, number, number, number, number] | null {
+  if (typeof oc.Bnd_Box_1 !== 'function' || typeof oc.BRepBndLib?.Add !== 'function') {
+    return null;
+  }
+  const box = scope.track(new oc.Bnd_Box_1());
+  oc.BRepBndLib.Add(shape, box, false);
+  if (typeof box.IsVoid === 'function' && box.IsVoid()) {
+    return null;
+  }
+  const mn = scope.track(box.CornerMin());
+  const mx = scope.track(box.CornerMax());
+  return [mn.X(), mn.Y(), mn.Z(), mx.X(), mx.Y(), mx.Z()];
+}
+
+function measureFaceAbsArea(
+  oc: OpenCascadeInstance,
+  face: TopoDS_Face,
+  scope: OCCTScope
+): number {
+  try {
+    const props = scope.track(new oc.GProp_GProps_1());
+    oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
+    const area = props.Mass();
+    return Number.isFinite(area) ? Math.abs(area) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 移除圓角（或 STEP XSAlgo 容差癒合）於奇異收斂尖點殘留之零面積退化微米碎面。
+ * 僅清理面積 < tinyAreaThreshold 且全部非退化邊線皆處於微米級（或 2 邊退化夾縫）之無效碎面，
+ * 並以 BRepCheck、實體數、非退化面數保留、體積漂移 (<= 1e-4)、包圍盒漂移 (<= 1e-2 mm) 與容差守衛把關。
+ * 回傳值若與輸入 `shape` 不同，則為**未納入呼叫端 `scope`** 之全新獨立形體。
+ */
+export function removeDegenerateZeroAreaFilletFaces(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  tinyAreaThreshold = 1e-4
+): TopoDS_Shape {
+  void scope;
+  if (
+    !shape ||
+    shape.IsNull() ||
+    typeof oc.GProp_GProps_1 !== 'function' ||
+    typeof oc.BRepGProp?.SurfaceProperties_1 !== 'function' ||
+    typeof oc.BRepGProp?.VolumeProperties_1 !== 'function' ||
+    typeof oc.BRepCheck_Analyzer !== 'function' ||
+    typeof oc.BRepBuilderAPI_Copy_2 !== 'function'
+  ) {
+    return shape;
+  }
+
+  const localScope = new OCCTScope();
+  try {
+    const faces = collectFaces(oc, shape, localScope);
+    if (faces.length < 2) {
+      return shape;
+    }
+
+    const origBox = computeShapeBBoxTuple(oc, shape, localScope);
+    const diag = origBox
+      ? Math.hypot(origBox[3] - origBox[0], origBox[4] - origBox[1], origBox[5] - origBox[2])
+      : 0;
+    const isSmallScale = diag > 0 && diag < 10;
+    const effectiveTinyArea = isSmallScale
+      ? Math.min(tinyAreaThreshold, diag * diag * 1e-6)
+      : tinyAreaThreshold;
+    const maxDegenerateEdgeLen = isSmallScale
+      ? Math.min(0.05, Math.max(1e-3, diag * 5e-3))
+      : 0.05;
+
+    const keptFaces: TopoDS_Face[] = [];
+    let degenerateCount = 0;
+    let maxTinyEdgeLen = 0;
+
+    for (const face of faces) {
+      const area = measureFaceAbsArea(oc, face, localScope);
+      if (area >= effectiveTinyArea) {
+        keptFaces.push(face);
+        continue;
+      }
+
+      const faceEdges = collectUniqueEdges(oc, face, localScope);
+      let nonDegEdgeCount = 0;
+      let faceMaxEdgeLen = 0;
+      let allEdgesWithinTolerance = true;
+
+      for (const edge of faceEdges) {
+        let isDeg = false;
+        try {
+          if (typeof oc.BRep_Tool?.Degenerated === 'function') {
+            isDeg = oc.BRep_Tool.Degenerated(edge);
+          }
+        } catch {
+          isDeg = false;
+        }
+        if (isDeg) continue;
+
+        nonDegEdgeCount++;
+        const ep = localScope.track(new oc.GProp_GProps_1());
+        let len = 0;
+        try {
+          oc.BRepGProp.LinearProperties(edge, ep, false, false);
+          len = Math.abs(ep.Mass());
+        } catch {
+          len = 0;
+        }
+        if (len > faceMaxEdgeLen) {
+          faceMaxEdgeLen = len;
+        }
+        let edgeTol = 0;
+        try {
+          if (typeof oc.BRep_Tool?.Tolerance_2 === 'function') {
+            edgeTol = oc.BRep_Tool.Tolerance_2(edge);
+          }
+        } catch {
+          edgeTol = 0;
+        }
+        if (len > Math.max(edgeTol * 2, 1e-3)) {
+          allEdgesWithinTolerance = false;
+        }
+      }
+
+      const isDegenerateSliver =
+        nonDegEdgeCount === 0 ||
+        faceMaxEdgeLen <= maxDegenerateEdgeLen ||
+        allEdgesWithinTolerance ||
+        (nonDegEdgeCount <= 2 && area < effectiveTinyArea * 0.1);
+
+      if (isDegenerateSliver) {
+        degenerateCount++;
+        if (faceMaxEdgeLen > maxTinyEdgeLen) {
+          maxTinyEdgeLen = faceMaxEdgeLen;
+        }
+      } else {
+        keptFaces.push(face);
+      }
+    }
+
+    if (degenerateCount === 0 || keptFaces.length === 0) {
+      return shape;
+    }
+
+    const origSolids = collectSolids(oc, shape, localScope).length;
+    if (origSolids === 0) {
+      return shape;
+    }
+
+    const origVolGp = localScope.track(new oc.GProp_GProps_1());
+    oc.BRepGProp.VolumeProperties_1(shape, origVolGp, false, false, false);
+    const origVol = origVolGp.Mass();
+    if (!Number.isFinite(origVol) || origVol <= 1e-2) {
+      return shape;
+    }
+
+    const origMaxTol = measureMaxVertexEdgeTolerance(oc, shape);
+    const origTotalFaces = faces.length;
+    const origKeptFaceCount = keptFaces.length;
+
+    const validateCandidate = (candidate: TopoDS_Shape): boolean => {
+      if (!candidate || candidate.IsNull()) return false;
+      const checker = localScope.track(new oc.BRepCheck_Analyzer(candidate, true));
+      if (!checker.IsValid_1(candidate)) return false;
+
+      if (collectSolids(oc, candidate, localScope).length !== origSolids) {
+        return false;
+      }
+
+      const candFaces = collectFaces(oc, candidate, localScope);
+      if (candFaces.length >= origTotalFaces) {
+        return false;
+      }
+      let candNonTiny = 0;
+      for (const cf of candFaces) {
+        if (measureFaceAbsArea(oc, cf, localScope) >= effectiveTinyArea) {
+          candNonTiny++;
+        }
+      }
+      if (candNonTiny < origKeptFaceCount) {
+        return false;
+      }
+
+      const candVolGp = localScope.track(new oc.GProp_GProps_1());
+      oc.BRepGProp.VolumeProperties_1(candidate, candVolGp, false, false, false);
+      const candVol = candVolGp.Mass();
+      if (!Number.isFinite(candVol) || Math.abs(candVol - origVol) / origVol > 1e-4) {
+        return false;
+      }
+
+      if (origBox) {
+        const candBox = computeShapeBBoxTuple(oc, candidate, localScope);
+        if (!candBox) return false;
+        for (let i = 0; i < 6; i++) {
+          if (Math.abs(candBox[i] - origBox[i]) > 1e-2) {
+            return false;
+          }
+        }
+      }
+
+      const candMaxTol = measureMaxVertexEdgeTolerance(oc, candidate);
+      if (
+        Number.isFinite(origMaxTol) &&
+        Number.isFinite(candMaxTol) &&
+        candMaxTol > Math.max(origMaxTol * 1.15, 0.05)
+      ) {
+        return false;
+      }
+
+      return true;
+    };
+
+    const copyIndependentResult = (candidate: TopoDS_Shape): TopoDS_Shape | null => {
+      const CopyCtor = oc.BRepBuilderAPI_Copy_2;
+      if (typeof CopyCtor !== 'function') return null;
+      const copier = localScope.track(new CopyCtor(candidate, true, false));
+      if (!copier.IsDone()) return null;
+      const copied = copier.Shape();
+      if (!copied) return null;
+      if (copied.IsNull()) {
+        localScope.track(copied);
+        return null;
+      }
+      return copied;
+    };
+
+    const bRepLibSameParam = oc.BRepLib as unknown as {
+      SameParameter_1?: (s: TopoDS_Shape, forced: boolean) => void;
+    };
+
+    // 策略 A：對單實體剔除零面積退化碎面後以微米級漸進公差重新縫合，維持原始幾何與低容差
+    if (origSolids === 1 && typeof oc.BRepBuilderAPI_Sewing === 'function') {
+      const sewTols = [1e-3, 5e-3, 1e-2];
+      for (const sewTol of sewTols) {
+        try {
+          const sewer = localScope.track(new oc.BRepBuilderAPI_Sewing(sewTol, true, true, true, false));
+          for (const kf of keptFaces) {
+            sewer.Add(kf);
+          }
+          sewer.Perform(createProgressIndicator(oc, localScope));
+          if (sewer.NbFreeEdges() !== 0) {
+            continue;
+          }
+          const sewed = localScope.track(sewer.SewedShape());
+          if (!sewed || sewed.IsNull()) {
+            continue;
+          }
+          const promoted = promoteClosedShellToSolid(oc, sewed, localScope);
+          if (promoted !== sewed && !promoted.IsNull()) {
+            if (typeof bRepLibSameParam?.SameParameter_1 === 'function') {
+              const preChk = localScope.track(new oc.BRepCheck_Analyzer(promoted, true));
+              if (!preChk.IsValid_1(promoted)) {
+                try {
+                  bRepLibSameParam.SameParameter_1(promoted, false);
+                } catch {
+                  // 忽略 SameParameter 例外，交由 validateCandidate 驗證
+                }
+              }
+            }
+            if (validateCandidate(promoted)) {
+              const out = copyIndependentResult(promoted);
+              if (out) return out;
+            }
+          }
+        } catch {
+          // 繼續下一個縫合公差
+        }
+      }
+    }
+
+    // 策略 B：以自適應容差呼叫 ShapeFix_FixSmallFace（相容多實體或縫合無法閉合之情況）
+    if (typeof oc.ShapeFix_FixSmallFace === 'function') {
+      try {
+        const copyOp = localScope.track(new oc.BRepBuilderAPI_Copy_2(shape, true, false));
+        if (copyOp.IsDone()) {
+          const copied = localScope.track(copyOp.Shape());
+          if (copied && !copied.IsNull()) {
+            const adaptivePrec = Math.min(0.02, Math.max(1e-3, maxTinyEdgeLen * 4));
+            const adaptiveMaxTol = Math.min(0.05, Math.max(5e-3, adaptivePrec * 4));
+            const fixer = localScope.track(new oc.ShapeFix_FixSmallFace());
+            fixer.Init(copied);
+            fixer.SetPrecision?.(adaptivePrec);
+            fixer.SetMaxTolerance?.(adaptiveMaxTol);
+            fixer.Perform();
+            const fixed = fixer.FixShape();
+            if (fixed && !fixed.IsNull()) {
+              if (fixed !== copied) {
+                localScope.track(fixed);
+              }
+              if (validateCandidate(fixed)) {
+                const out = copyIndependentResult(fixed);
+                if (out) return out;
+              }
+            }
+          }
+        }
+      } catch {
+        // 忽略 FixSmallFace 失敗並回退原形體
+      }
+    }
+
+    return shape;
+  } catch {
+    return shape;
+  } finally {
+    localScope.dispose();
+  }
+}
+
 export function healViaStepRoundTrip(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,

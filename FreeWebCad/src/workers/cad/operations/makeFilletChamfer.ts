@@ -36,6 +36,7 @@ import {
   tryHybridFilletRecovery,
   healFilletedSolidIfInvalid,
   sanitizeFilletTolerance,
+  removeDegenerateZeroAreaFilletFaces,
 } from './filletHybridRecovery';
 import {
   validateFilletResultIntegrity,
@@ -305,18 +306,27 @@ export function makeFilletChamfer(
       candidate: TopoDS_Shape,
       edgeCount: number
     ): TopoDS_Shape | null => {
-      const sanitized = sanitizeFilletTolerance(oc, candidate, scope, 0.15);
-      const check = validateFilletResultIntegrity(oc, targetShape, sanitized, edgeCount, scope);
-      if (check.intact) {
-        if (sanitized !== candidate) {
-          scope.track(candidate);
+      let current = candidate;
+      const preCleaned = removeDegenerateZeroAreaFilletFaces(oc, current, scope);
+      if (preCleaned !== current) {
+        scope.track(current);
+        current = preCleaned;
+      }
+      const sanitized = sanitizeFilletTolerance(oc, current, scope, 0.15);
+      if (sanitized !== current) {
+        scope.track(current);
+        current = sanitized;
+        const postCleaned = removeDegenerateZeroAreaFilletFaces(oc, current, scope);
+        if (postCleaned !== current) {
+          scope.track(current);
+          current = postCleaned;
         }
-        return sanitized;
       }
-      scope.track(candidate);
-      if (sanitized !== candidate) {
-        scope.track(sanitized);
+      const check = validateFilletResultIntegrity(oc, targetShape, current, edgeCount, scope);
+      if (check.intact) {
+        return current;
       }
+      scope.track(current);
       return null;
     };
 
@@ -385,21 +395,33 @@ export function makeFilletChamfer(
 
     try {
       const built = tryBuildFillet(baseShape, activeEdges, rationalMode);
-      const merged = mergeSeamSplitBSplineFilletFaces(oc, baseShape, built, scope);
+      let result = built;
+      const merged = mergeSeamSplitBSplineFilletFaces(oc, baseShape, result, scope);
       if (merged) {
         const finalizedMerged = finalizeFilletCandidate(baseShape, merged, activeEdges.length);
         if (finalizedMerged) {
-          scope.track(built);
-          return finalizedMerged;
+          scope.track(result);
+          result = finalizedMerged;
         }
       }
-      return built;
+      const cleanedResult = removeDegenerateZeroAreaFilletFaces(oc, result, scope);
+      if (cleanedResult !== result) {
+        scope.track(result);
+        result = cleanedResult;
+      }
+      return result;
     } catch (batchErr: unknown) {
       // 複合邊界同時圓角失敗（含 WASM 例外或靜默翻轉／塌縮）時，依序退回：
       // 1) Polynomial 模式；2) 週期圓柱縫線重定位恢復；3) 容差預癒合 + SetParams 重試；
       // 4) 前置 UnifySameDomain；5) 4 階段混合圓角重建；6) 逐邊重試
       try {
-        return tryBuildFillet(baseShape, activeEdges, polyMode);
+        const polyBuilt = tryBuildFillet(baseShape, activeEdges, polyMode);
+        const cleanedPoly = removeDegenerateZeroAreaFilletFaces(oc, polyBuilt, scope);
+        if (cleanedPoly !== polyBuilt) {
+          scope.track(polyBuilt);
+          return cleanedPoly;
+        }
+        return polyBuilt;
       } catch {
         // 繼續嘗試縫線重定位、預癒合與分治重建
       }

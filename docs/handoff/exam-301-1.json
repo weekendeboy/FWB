@@ -1,100 +1,122 @@
 {
-  "$schema": "https://json-schema.org/draft-2020-12/schema",
   "examId": "301-1",
   "partName": "水龍頭把手 (Faucet Handle)",
-  "phase": "phase1_failed",
-  "branches": {
-    "aiStudio": "ai-studio/301-1",
-    "e2e": "e2e/301-1",
-    "base": "master"
-  },
-  "files": {
-    "fixtureSteps": [
-      "FreeWebCad/e2e/fixtures/301-1-1.stp",
-      "FreeWebCad/e2e/fixtures/301-1-2.stp",
-      "FreeWebCad/e2e/fixtures/301-1-3.stp"
-    ],
-    "headlessTest": "FreeWebCad/src/workers/__tests__/exam-301-1-headless.occt.test.ts",
-    "e2eSpec": "FreeWebCad/e2e/exam-301-1-faucet-handle.spec.ts",
-    "handoffNotes": "docs/handoff/exam-301-1.md"
-  },
-  "truth": {
-    "file": "301-1-3.stp",
-    "solids": 1,
-    "faces": 50,
-    "volume": 36084.097,
-    "sortedSpans": [115.928, 52.002, 45.535],
-    "occtSpans": [116.111, 52.113, 46.11],
-    "surfaces": {
-      "plane": 10,
-      "cyl": 14,
-      "cone": 0,
-      "torus": 5,
-      "rev": 0,
-      "bspline": 21
-    },
-    "cylRadii": ["100x1", "26x1", "24x1", "23.5x1", "15x2", "12x1", "10x3", "5x2", "4x1", "2.5x1"],
-    "circleRadii": ["209.2774x2", "208.7737x2", "206.3133x2", "26x1", "23.5x1", "10x1", "2.5x1", "2x9"],
+  "branch": "ai-studio/301-1",
+  "phase": "done",
+  "testFile": "FreeWebCad/src/workers/__tests__/exam-301-1-headless.occt.test.ts",
+  "e2eSpec": "FreeWebCad/e2e/exam-301-1-faucet-handle.spec.ts",
+  "fixSummary": "Added removeDegenerateZeroAreaFilletFaces in filletShapeHealer.ts and wired it into makeFilletChamfer.ts to remove microscopic zero-area degenerate BSpline sliver faces (e.g. Step 9c-r2 face index 27, area 5.59e-7 mm², edge lengths < edge tolerance) via tight sewing / adaptive ShapeFix_FixSmallFace with strict BRepCheck, volume, bbox, face-count, and tolerance guards under OCCTScope.",
+  "lastRun": {
+    "timestamp": "2026-12-13T20:32:34-08:00",
+    "command": "npm --prefix FreeWebCad run test:occt -- src/workers/__tests__/exam-301-1-headless.occt.test.ts",
+    "status": "passed",
     "stages": {
-      "301-1-1.stp": {
-        "solids": 1,
-        "faces": 8,
-        "volume": 26581.723,
-        "sortedSpans": [115.216, 52, 30.757],
-        "surfaces": { "plane": 3, "cyl": 3, "cone": 0, "torus": 2, "rev": 0, "bspline": 0 }
+      "stage1": {
+        "fixture": "301-1-1.stp",
+        "truth": {
+          "solids": 1,
+          "faces": 8,
+          "planes": 3,
+          "cylinders": 3,
+          "cones": 0,
+          "tori": 2,
+          "bsplines": 0,
+          "revolutions": 0,
+          "volume": 26581.722949337265,
+          "sortedSpans": [31.99964164523709, 52, 115.99444593527822]
+        },
+        "modeled": {
+          "solids": 1,
+          "faces": 8,
+          "planes": 3,
+          "cylinders": 3,
+          "cones": 0,
+          "tori": 2,
+          "bsplines": 0,
+          "revolutions": 0,
+          "volume": 26581.808837878085,
+          "sortedSpans": [32.00649140300381, 52, 115.99413694327126],
+          "volErrPct": 0.000323
+        }
       },
-      "301-1-2.stp": {
-        "solids": 1,
-        "faces": 31,
-        "volume": 36993.616,
-        "sortedSpans": [115.928, 52, 45.412],
-        "surfaces": { "plane": 8, "cyl": 8, "cone": 0, "torus": 4, "rev": 0, "bspline": 11 }
+      "stage2": {
+        "fixture": "301-1-2.stp",
+        "truth": {
+          "solids": 1,
+          "faces": 31,
+          "planes": 8,
+          "cylinders": 8,
+          "cones": 0,
+          "tori": 4,
+          "bsplines": 11,
+          "revolutions": 0,
+          "volume": 36993.61645564005,
+          "sortedSpans": [45.99836478926727, 52, 115.99911552939521]
+        },
+        "modeled": {
+          "solids": 1,
+          "faces": 31,
+          "planes": 8,
+          "cylinders": 8,
+          "cones": 0,
+          "tori": 4,
+          "bsplines": 11,
+          "revolutions": 0,
+          "volume": 36995.72737088996,
+          "sortedSpans": [45.99442852673812, 52, 115.99911507983833],
+          "volErrPct": 0.005706
+        }
       },
-      "301-1-3.stp": {
-        "solids": 1,
-        "faces": 50,
-        "volume": 36084.097,
-        "sortedSpans": [115.928, 52.002, 45.535],
-        "surfaces": { "plane": 10, "cyl": 14, "cone": 0, "torus": 5, "rev": 0, "bspline": 21 }
+      "stage3": {
+        "fixture": "301-1-3.stp",
+        "truth": {
+          "solids": 1,
+          "faces": 50,
+          "planes": 10,
+          "cylinders": 14,
+          "cones": 0,
+          "tori": 5,
+          "bsplines": 21,
+          "revolutions": 0,
+          "volume": 36084.09664023068,
+          "sortedSpans": [45.997599548216186, 52.00157387346789, 115.99910705171794]
+        },
+        "modeled": {
+          "solids": 1,
+          "faces": 50,
+          "planes": 10,
+          "cylinders": 14,
+          "cones": 0,
+          "tori": 5,
+          "bsplines": 21,
+          "revolutions": 0,
+          "volume": 36119.677520340156,
+          "sortedSpans": [45.99776120689407, 52, 115.99911500369836],
+          "volErrPct": 0.098605
+        }
       }
     }
   },
-  "gates": {
-    "phase1MaxVolumeErrorPct": 1.5,
-    "phase2MaxVolumeErrorPct": 2.0,
-    "maxBboxSpanErrorMm": 0.5
-  },
-  "milestones": [
-    { "step": 1, "label": "Stage 1 掃出+布林交集 (feat-common)", "featureType": "BOOLEAN", "plane": "前/右/上基準面", "faces": 8, "vol": 26581.81 },
-    { "step": 2, "label": "5-hub 長出 Ø52 底座", "featureType": "PAD", "plane": "上基準面", "faces": 7, "vol": 77967.1 },
-    { "step": 3, "label": "6-shell 薄殼 3.5mm", "featureType": "THICK_SOLID", "plane": "底面開口", "faces": 15, "vol": 34653.4 },
-    { "step": 4, "label": "7-p47 除料 Ø47 到內頂蓋", "featureType": "POCKET", "plane": "上基準面", "faces": 9, "vol": 30907.4 },
-    { "step": 5, "label": "8a-boss20 Ø20 實心凸台", "featureType": "PAD", "plane": "上基準面", "faces": 11, "vol": 39735.7 },
-    { "step": 6, "label": "8b-r2boss 凸台根部 R2 圓角", "featureType": "FILLET", "plane": "3D 選邊", "faces": 12, "vol": 39819.2 },
-    { "step": 7, "label": "8c-sq12 方孔 □12 除料", "featureType": "POCKET", "plane": "上基準面", "faces": 17, "vol": 35756.6 },
-    { "step": 8, "label": "9a-r15 頸側與馬鞍面 R15 圓角", "featureType": "FILLET", "plane": "3D 選邊", "faces": 20, "vol": 37342.3 },
-    { "step": 9, "label": "9b-r10 尖端垂直邊 R10 圓角", "featureType": "FILLET", "plane": "3D 選邊", "faces": 22, "vol": 37170.2 },
-    { "step": 10, "label": "9c-r2 底緣 9 邊 R2 圓角 (Stage 2)", "featureType": "FILLET", "plane": "3D 選邊", "faces": 32, "vol": 36995.83 },
-    { "step": 11, "label": "10-vf1 外頂緣變化半徑圓角", "featureType": "FILLET", "plane": "3D 選邊", "faces": 40, "vol": 35895.8 },
-    { "step": 12, "label": "11-vf2 內腔頂緣變化半徑圓角", "featureType": "FILLET", "plane": "3D 選邊", "faces": 41, "vol": 36764.3 },
-    { "step": 13, "label": "12-deboss 0.5mm 曲面偏移凹雕", "featureType": "BOOLEAN", "plane": "右基準面", "faces": 49, "vol": 36320.9 },
-    { "step": 14, "label": "13-groove Ø5/Ø8 側孔旋轉除料 (Stage 3)", "featureType": "GROOVE", "plane": "前基準面", "faces": 51, "vol": 36119.6 }
-  ],
-  "lastRun": {
-    "timestamp": "2026-12-14T11:57:27+08:00",
-    "runner": "antigravity",
-    "command": "vitest.mjs run --config vitest.occt.config.ts src/workers/__tests__/exam-301-1-headless.occt.test.ts",
-    "status": "failed",
-    "modeledVolume": 36995.832,
-    "volumeErrorPct": 0.006,
-    "modeledFaces": 32,
-    "sortedSpans": [45.994, 52, 115.999],
-    "divergeStep": "Step 9c-r2 (feat-fillet-r2-s2)",
-    "featureErrors": {},
-    "excludedHypotheses": [
-      "Stage 1 (301-1-1.stp) 8 面 / 體積誤差 0.0003% 全數通過，非掃出主體誤差所致",
-      "9a-r15 (20F, 2 BSplines) 與 9b-r10 (22F, 2 BSplines) 皆未多面，問題發生於 9c-r2"
-    ],
-    "notes": "9c-r2 對 9 條底緣倒 R2 圓角時產出 10 個 BSpline 面（總面數 32 vs 標準 31；Stage 3 連帶為 51 vs 50），且過程中觸發 w6.stp STEP 容差癒合，殘留 1 個面積為 0 的退化 BSpline 碎面 (index 27, centroid [14.04, 8.91, 21.88])。依 Playbook §2.1 暫停進入階段二 E2E。"
+  "phase2E2E": {
+    "timestamp": "2026-12-14T13:44:29+08:00",
+    "runner": "antigravity-local-d3d11",
+    "command": "node ./node_modules/@playwright/test/cli.js test e2e/exam-301-1-faucet-handle.spec.ts --reporter=line",
+    "status": "passed",
+    "duration": "3.4m",
+    "stage1": { "volume": 26660.07, "volErrPct": 0.295 },
+    "stage2": { "faces": 31, "volume": 36935.87, "volErrPct": 0.156 },
+    "stage3": {
+      "solids": 1,
+      "faces": 50,
+      "planes": 10,
+      "cylinders": 14,
+      "tori": 5,
+      "bsplines": 21,
+      "withKnots": 21,
+      "volume": 36102.83,
+      "volErrPct": 0.052,
+      "sortedSpans": [115.929, 52.0, 45.537]
+    },
+    "roundtripGate2": { "payloadCount": 1, "vertexCount": 3820, "reloadedSpans": [45.958, 51.961, 115.918] }
   }
 }
