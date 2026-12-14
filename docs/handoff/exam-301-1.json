@@ -1,0 +1,122 @@
+{
+  "examId": "301-1",
+  "partName": "水龍頭把手 (Faucet Handle)",
+  "branch": "ai-studio/301-1",
+  "phase": "done",
+  "testFile": "FreeWebCad/src/workers/__tests__/exam-301-1-headless.occt.test.ts",
+  "e2eSpec": "FreeWebCad/e2e/exam-301-1-faucet-handle.spec.ts",
+  "fixSummary": "Added removeDegenerateZeroAreaFilletFaces in filletShapeHealer.ts and wired it into makeFilletChamfer.ts to remove microscopic zero-area degenerate BSpline sliver faces (e.g. Step 9c-r2 face index 27, area 5.59e-7 mm², edge lengths < edge tolerance) via tight sewing / adaptive ShapeFix_FixSmallFace with strict BRepCheck, volume, bbox, face-count, and tolerance guards under OCCTScope.",
+  "lastRun": {
+    "timestamp": "2026-12-13T20:32:34-08:00",
+    "command": "npm --prefix FreeWebCad run test:occt -- src/workers/__tests__/exam-301-1-headless.occt.test.ts",
+    "status": "passed",
+    "stages": {
+      "stage1": {
+        "fixture": "301-1-1.stp",
+        "truth": {
+          "solids": 1,
+          "faces": 8,
+          "planes": 3,
+          "cylinders": 3,
+          "cones": 0,
+          "tori": 2,
+          "bsplines": 0,
+          "revolutions": 0,
+          "volume": 26581.722949337265,
+          "sortedSpans": [31.99964164523709, 52, 115.99444593527822]
+        },
+        "modeled": {
+          "solids": 1,
+          "faces": 8,
+          "planes": 3,
+          "cylinders": 3,
+          "cones": 0,
+          "tori": 2,
+          "bsplines": 0,
+          "revolutions": 0,
+          "volume": 26581.808837878085,
+          "sortedSpans": [32.00649140300381, 52, 115.99413694327126],
+          "volErrPct": 0.000323
+        }
+      },
+      "stage2": {
+        "fixture": "301-1-2.stp",
+        "truth": {
+          "solids": 1,
+          "faces": 31,
+          "planes": 8,
+          "cylinders": 8,
+          "cones": 0,
+          "tori": 4,
+          "bsplines": 11,
+          "revolutions": 0,
+          "volume": 36993.61645564005,
+          "sortedSpans": [45.99836478926727, 52, 115.99911552939521]
+        },
+        "modeled": {
+          "solids": 1,
+          "faces": 31,
+          "planes": 8,
+          "cylinders": 8,
+          "cones": 0,
+          "tori": 4,
+          "bsplines": 11,
+          "revolutions": 0,
+          "volume": 36995.72737088996,
+          "sortedSpans": [45.99442852673812, 52, 115.99911507983833],
+          "volErrPct": 0.005706
+        }
+      },
+      "stage3": {
+        "fixture": "301-1-3.stp",
+        "truth": {
+          "solids": 1,
+          "faces": 50,
+          "planes": 10,
+          "cylinders": 14,
+          "cones": 0,
+          "tori": 5,
+          "bsplines": 21,
+          "revolutions": 0,
+          "volume": 36084.09664023068,
+          "sortedSpans": [45.997599548216186, 52.00157387346789, 115.99910705171794]
+        },
+        "modeled": {
+          "solids": 1,
+          "faces": 50,
+          "planes": 10,
+          "cylinders": 14,
+          "cones": 0,
+          "tori": 5,
+          "bsplines": 21,
+          "revolutions": 0,
+          "volume": 36119.677520340156,
+          "sortedSpans": [45.99776120689407, 52, 115.99911500369836],
+          "volErrPct": 0.098605
+        }
+      }
+    }
+  },
+  "phase2E2E": {
+    "timestamp": "2026-12-14T13:44:29+08:00",
+    "runner": "antigravity-local-d3d11",
+    "command": "node ./node_modules/@playwright/test/cli.js test e2e/exam-301-1-faucet-handle.spec.ts --reporter=line",
+    "status": "passed",
+    "duration": "3.4m",
+    "stage1": { "volume": 26660.07, "volErrPct": 0.295 },
+    "stage2": { "faces": 31, "volume": 36935.87, "volErrPct": 0.156 },
+    "stage3": {
+      "solids": 1,
+      "faces": 50,
+      "planes": 10,
+      "cylinders": 14,
+      "tori": 5,
+      "bsplines": 21,
+      "withKnots": 21,
+      "volume": 36102.83,
+      "volErrPct": 0.052,
+      "sortedSpans": [115.929, 52.0, 45.537]
+    },
+    "roundtripGate2": { "payloadCount": 1, "vertexCount": 3820, "reloadedSpans": [45.958, 51.961, 115.918] }
+  }
+}

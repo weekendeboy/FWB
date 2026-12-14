@@ -301,7 +301,8 @@ describe('Task 3.70: OCCT WASM Exception Bridge, G1 Saddle Consolidation & Hybri
       );
 
       const preFaceCount = countFaces(oc, sR10, scope);
-      expect(preFaceCount).toBeGreaterThanOrEqual(13);
+      // 7 hub faces + 3 R15 faces (2 neck cyls + 1 merged saddle BSpline) + 2 R10 tip cyls = 12 clean faces
+      expect(preFaceCount).toBeGreaterThanOrEqual(12);
 
       const r10Idx = buildSubShapeIndex(oc, sR10, scope);
       let sR10BsplineCount = 0;

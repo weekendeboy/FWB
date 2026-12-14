@@ -51,6 +51,7 @@ import {
   consolidateSmoothSplitBSplineFaces,
   tryPreconditionedNativeFillet,
   sanitizeFilletTolerance,
+  removeDegenerateZeroAreaFilletFaces,
 } from './filletRecovery/filletShapeHealer';
 import {
   assembleSolidsFromClosedShells,
@@ -59,7 +60,12 @@ import {
 } from './shellAssembly';
 
 import { runHybridFilletStageAB } from './filletRecovery/filletHybridStageAB';
-export { healFilletedSolidIfInvalid, tryPreconditionedNativeFillet, sanitizeFilletTolerance };
+export {
+  healFilletedSolidIfInvalid,
+  tryPreconditionedNativeFillet,
+  sanitizeFilletTolerance,
+  removeDegenerateZeroAreaFilletFaces,
+};
 
 export function tryHybridFilletRecovery(
   oc: OpenCascadeInstance,
