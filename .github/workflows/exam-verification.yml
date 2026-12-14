@@ -15,6 +15,7 @@ on:
   pull_request:
     branches:
       - master
+      - verified
     paths:
       - 'FreeWebCad/**'
       - 'docs/handoff/**'
@@ -83,24 +84,35 @@ jobs:
         shell: bash
         env:
           EXAM_ID: ${{ inputs.exam_id }}
+          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          if [ -n "${EXAM_ID}" ]; then
-            target="src/workers/__tests__/exam-${EXAM_ID}-headless.occt.test.ts"
-            if [ ! -f "${target}" ]; then
+          TARGET_ID="${EXAM_ID}"
+          if [ -z "${TARGET_ID}" ] && [[ "${BRANCH_NAME}" =~ ^(ai-studio|gemini|e2e|feat/exam)[/-]([0-9]+-[0-9]+(-[0-9]+)?) ]]; then
+            TARGET_ID="${BASH_REMATCH[2]}"
+            echo "Auto-detected exam ID '${TARGET_ID}' from branch '${BRANCH_NAME}'"
+          fi
+
+          if [ -n "${TARGET_ID}" ]; then
+            target="src/workers/__tests__/exam-${TARGET_ID}-headless.occt.test.ts"
+            if [ -f "${target}" ]; then
+              npx vitest run --config vitest.occt.config.ts "${target}"
+              exit 0
+            elif [ -n "${EXAM_ID}" ]; then
               echo "::error::Headless test not found: FreeWebCad/${target}"
               exit 1
+            else
+              echo "No dedicated exam-${TARGET_ID}-headless.occt.test.ts found; falling back to all exam-* headless tests."
             fi
-            npx vitest run --config vitest.occt.config.ts "${target}"
-          else
-            targets=(src/workers/__tests__/exam-*-headless.occt.test.ts)
-            if [ ${#targets[@]} -eq 0 ]; then
-              echo "No exam-*-headless.occt.test.ts files found; skipping."
-              exit 0
-            fi
-            npx vitest run --config vitest.occt.config.ts "${targets[@]}"
           fi
+
+          targets=(src/workers/__tests__/exam-*-headless.occt.test.ts)
+          if [ ${#targets[@]} -eq 0 ]; then
+            echo "No exam-*-headless.occt.test.ts files found; skipping."
+            exit 0
+          fi
+          npx vitest run --config vitest.occt.config.ts "${targets[@]}"
 
   e2e-full-ui:
     name: Phase 2 - Full-UI Playwright E2E (SwiftShader)
@@ -134,30 +146,41 @@ jobs:
         env:
           EXAM_ID: ${{ inputs.exam_id }}
           E2E_SPEC: ${{ inputs.e2e_spec }}
+          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
         run: |
           set -euo pipefail
           shopt -s nullglob
+          TARGET_ID="${EXAM_ID}"
+          if [ -z "${TARGET_ID}" ] && [ -z "${E2E_SPEC}" ] && [[ "${BRANCH_NAME}" =~ ^(ai-studio|gemini|e2e|feat/exam)[/-]([0-9]+-[0-9]+(-[0-9]+)?) ]]; then
+            TARGET_ID="${BASH_REMATCH[2]}"
+            echo "Auto-detected exam ID '${TARGET_ID}' from branch '${BRANCH_NAME}'"
+          fi
+
           if [ -n "${E2E_SPEC}" ]; then
             if [ ! -f "${E2E_SPEC}" ]; then
               echo "::error::E2E spec not found: FreeWebCad/${E2E_SPEC}"
               exit 1
             fi
             npx playwright test "${E2E_SPEC}" --reporter=line
-          elif [ -n "${EXAM_ID}" ]; then
-            specs=(e2e/exam-${EXAM_ID}-*.spec.ts)
-            if [ ${#specs[@]} -eq 0 ]; then
+          elif [ -n "${TARGET_ID}" ]; then
+            specs=(e2e/exam-${TARGET_ID}-*.spec.ts)
+            if [ ${#specs[@]} -gt 0 ]; then
+              npx playwright test "${specs[@]}" --reporter=line
+              exit 0
+            elif [ -n "${EXAM_ID}" ]; then
               echo "::error::No E2E spec matching e2e/exam-${EXAM_ID}-*.spec.ts"
               exit 1
+            else
+              echo "No dedicated e2e/exam-${TARGET_ID}-*.spec.ts found; falling back to all exam-* specs."
             fi
-            npx playwright test "${specs[@]}" --reporter=line
-          else
-            specs=(e2e/exam-*.spec.ts)
-            if [ ${#specs[@]} -eq 0 ]; then
-              echo "No e2e/exam-*.spec.ts files found; skipping."
-              exit 0
-            fi
-            npx playwright test "${specs[@]}" --reporter=line
           fi
+
+          specs=(e2e/exam-*.spec.ts)
+          if [ ${#specs[@]} -eq 0 ]; then
+            echo "No e2e/exam-*.spec.ts files found; skipping."
+            exit 0
+          fi
+          npx playwright test "${specs[@]}" --reporter=line
 
       - name: Upload Playwright reports & screenshots
         if: always()
