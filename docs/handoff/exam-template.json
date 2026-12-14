@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "examId": "30X-X",
+  "partName": "範例零件名稱",
+  "phase": "phase1_headless",
+  "branches": {
+    "aiStudio": "ai-studio/30X-X",
+    "e2e": "e2e/30X-X",
+    "base": "master"
+  },
+  "files": {
+    "fixtureSteps": [
+      "FreeWebCad/e2e/fixtures/30X-X-1.stp"
+    ],
+    "headlessTest": "FreeWebCad/src/workers/__tests__/exam-30X-X-headless.occt.test.ts",
+    "e2eSpec": "FreeWebCad/e2e/exam-30X-X-part.spec.ts",
+    "handoffNotes": "docs/handoff/exam-30X-X.md"
+  },
+  "truth": {
+    "file": "30X-X-1.stp",
+    "solids": 1,
+    "faces": 0,
+    "volume": 0,
+    "sortedSpans": [0, 0, 0],
+    "occtSpans": [0, 0, 0],
+    "surfaces": {
+      "plane": 0,
+      "cyl": 0,
+      "cone": 0,
+      "torus": 0,
+      "rev": 0,
+      "bspline": 0
+    },
+    "cylRadii": [],
+    "circleRadii": []
+  },
+  "gates": {
+    "phase1MaxVolumeErrorPct": 1.5,
+    "phase2MaxVolumeErrorPct": 2.0,
+    "maxBboxSpanErrorMm": 0.5
+  },
+  "milestones": [
+    {
+      "step": 1,
+      "label": "基底特徵名稱",
+      "featureType": "PAD",
+      "plane": "前基準面 (Z=0)",
+      "faces": 0,
+      "vol": 0
+    }
+  ],
+  "lastRun": {
+    "timestamp": "",
+    "runner": "ai-studio",
+    "command": "",
+    "status": "pending",
+    "modeledVolume": 0,
+    "volumeErrorPct": 0,
+    "modeledFaces": 0,
+    "sortedSpans": [0, 0, 0],
+    "divergeStep": null,
+    "featureErrors": {},
+    "excludedHypotheses": [],
+    "notes": ""
+  }
+}

@@ -1,0 +1,172 @@
+name: Exam Verification Gate (Headless OCCT & Full-UI E2E)
+
+on:
+  push:
+    branches:
+      - 'ai-studio/**'
+      - 'gemini/**'
+      - 'e2e/**'
+      - 'feat/exam-*'
+    paths:
+      - 'FreeWebCad/**'
+      - 'docs/handoff/**'
+      - '.github/workflows/exam-verification.yml'
+
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'FreeWebCad/**'
+      - 'docs/handoff/**'
+      - '.github/workflows/exam-verification.yml'
+
+  workflow_dispatch:
+    inputs:
+      exam_id:
+        description: 'Target exam ID (e.g. 301-2). Leave empty to run all exam-* tests.'
+        required: false
+        default: ''
+        type: string
+      run_e2e:
+        description: 'Also run Playwright full-UI E2E tests (Linux SwiftShader) after headless OCCT passes'
+        required: false
+        default: false
+        type: boolean
+      e2e_spec:
+        description: 'Optional exact E2E spec path relative to FreeWebCad/ (e.g. e2e/exam-301-2-faucet-base.spec.ts)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  headless-occt:
+    name: Phase 1 - Build & Headless OCCT Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: FreeWebCad
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: FreeWebCad/package-lock.json
+
+      - name: Validate docs/handoff JSON files
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in docs/handoff/*.json; do
+            echo "Validating JSON: $f"
+            node -e "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8'))" "$f"
+          done
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check and Vite production build
+        run: npm run build
+
+      - name: Run headless OCCT exam tests
+        shell: bash
+        env:
+          EXAM_ID: ${{ inputs.exam_id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          if [ -n "${EXAM_ID}" ]; then
+            target="src/workers/__tests__/exam-${EXAM_ID}-headless.occt.test.ts"
+            if [ ! -f "${target}" ]; then
+              echo "::error::Headless test not found: FreeWebCad/${target}"
+              exit 1
+            fi
+            npx vitest run --config vitest.occt.config.ts "${target}"
+          else
+            targets=(src/workers/__tests__/exam-*-headless.occt.test.ts)
+            if [ ${#targets[@]} -eq 0 ]; then
+              echo "No exam-*-headless.occt.test.ts files found; skipping."
+              exit 0
+            fi
+            npx vitest run --config vitest.occt.config.ts "${targets[@]}"
+          fi
+
+  e2e-full-ui:
+    name: Phase 2 - Full-UI Playwright E2E (SwiftShader)
+    needs: headless-occt
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_e2e) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-e2e')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: FreeWebCad
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: FreeWebCad/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium & system deps
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E exam specs
+        shell: bash
+        env:
+          EXAM_ID: ${{ inputs.exam_id }}
+          E2E_SPEC: ${{ inputs.e2e_spec }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          if [ -n "${E2E_SPEC}" ]; then
+            if [ ! -f "${E2E_SPEC}" ]; then
+              echo "::error::E2E spec not found: FreeWebCad/${E2E_SPEC}"
+              exit 1
+            fi
+            npx playwright test "${E2E_SPEC}" --reporter=line
+          elif [ -n "${EXAM_ID}" ]; then
+            specs=(e2e/exam-${EXAM_ID}-*.spec.ts)
+            if [ ${#specs[@]} -eq 0 ]; then
+              echo "::error::No E2E spec matching e2e/exam-${EXAM_ID}-*.spec.ts"
+              exit 1
+            fi
+            npx playwright test "${specs[@]}" --reporter=line
+          else
+            specs=(e2e/exam-*.spec.ts)
+            if [ ${#specs[@]} -eq 0 ]; then
+              echo "No e2e/exam-*.spec.ts files found; skipping."
+              exit 0
+            fi
+            npx playwright test "${specs[@]}" --reporter=line
+          fi
+
+      - name: Upload Playwright reports & screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exam-e2e-artifacts-${{ github.run_id }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            FreeWebCad/playwright-report/
+            FreeWebCad/test-results/
+            FreeWebCad/e2e/screenshots/
