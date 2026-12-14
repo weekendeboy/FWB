@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "examId": "302-2",
+  "partName": "302-2（待 AI Studio 依圖紙填入零件名稱）",
+  "phase": "phase1_headless",
+  "branches": {
+    "aiStudio": "ai-studio/302-2",
+    "e2e": "e2e/302-2",
+    "base": "master"
+  },
+  "files": {
+    "fixtureSteps": [
+      "FreeWebCad/e2e/fixtures/302-2-1.stp",
+      "FreeWebCad/e2e/fixtures/302-2-2.stp",
+      "FreeWebCad/e2e/fixtures/302-2-3.stp",
+      "FreeWebCad/e2e/fixtures/302-2-4.stp"
+    ],
+    "headlessTest": "FreeWebCad/src/workers/__tests__/exam-302-2-headless.occt.test.ts",
+    "e2eSpec": "FreeWebCad/e2e/exam-302-2-part.spec.ts",
+    "handoffNotes": "docs/handoff/exam-302-2.md"
+  },
+  "truth": {
+    "file": "302-2-4.stp",
+    "solids": 1,
+    "faces": 92,
+    "volume": 22275.951,
+    "sortedSpans": [63, 63, 35.5],
+    "occtSpans": [63.07, 35.619, 63.073],
+    "surfaces": {
+      "plane": 34,
+      "cyl": 13,
+      "cone": 33,
+      "torus": 2,
+      "rev": 0,
+      "bspline": 6
+    },
+    "cylRadii": ["65x4", "9.75x1", "1x8"],
+    "circleRadii": [
+      "107.05x4",
+      "65.9924x2",
+      "65.6277x4",
+      "65.0426x2",
+      "64.6666x2",
+      "38.1324x2",
+      "31.5x2",
+      "30.9063x2",
+      "29.4988x1",
+      "29.0797x3",
+      "28x1",
+      "27.7556x2"
+    ]
+  },
+  "stages": {
+    "stage1": {
+      "file": "302-2-1.stp",
+      "solids": 1,
+      "faces": 15,
+      "volume": 67484.867,
+      "sortedSpans": [63, 63, 17.205],
+      "occtSpans": [63.045, 25.911, 63.048],
+      "surfaces": {
+        "plane": 3,
+        "cyl": 2,
+        "cone": 7,
+        "torus": 0,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": ["65x2"],
+      "circleRadii": ["107.05x4", "38.1324x2", "31.5x2", "30.9063x2"]
+    },
+    "stage2": {
+      "file": "302-2-2.stp",
+      "solids": 1,
+      "faces": 44,
+      "volume": 20889.031,
+      "sortedSpans": [63, 63, 35.5],
+      "occtSpans": [63.07, 35.619, 63.073],
+      "surfaces": {
+        "plane": 10,
+        "cyl": 13,
+        "cone": 15,
+        "torus": 2,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": ["65x4", "9.75x1", "1x8"],
+      "circleRadii": [
+        "107.05x4",
+        "38.1324x2",
+        "31.5x2",
+        "30.9063x2",
+        "29.4988x1",
+        "29.0797x1",
+        "27.5788x1",
+        "27.4217x1",
+        "23.727x1",
+        "23.5x1",
+        "23x1",
+        "22.742x2"
+      ]
+    },
+    "stage3": {
+      "file": "302-2-3.stp",
+      "solids": 1,
+      "faces": 80,
+      "volume": 21668.109,
+      "sortedSpans": [63, 63, 35.5],
+      "occtSpans": [63.07, 35.619, 63.073],
+      "surfaces": {
+        "plane": 30,
+        "cyl": 13,
+        "cone": 31,
+        "torus": 2,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": ["65x4", "9.75x1", "1x8"],
+      "circleRadii": [
+        "107.05x4",
+        "65.9924x2",
+        "65.6277x4",
+        "65.0426x2",
+        "64.6666x2",
+        "38.1324x2",
+        "31.5x2",
+        "30.9063x2",
+        "29.4988x1",
+        "29.0797x1",
+        "28x1",
+        "27.7556x2"
+      ]
+    },
+    "stage4": {
+      "file": "302-2-4.stp",
+      "solids": 1,
+      "faces": 92,
+      "volume": 22275.951,
+      "sortedSpans": [63, 63, 35.5],
+      "occtSpans": [63.07, 35.619, 63.073],
+      "surfaces": {
+        "plane": 34,
+        "cyl": 13,
+        "cone": 33,
+        "torus": 2,
+        "rev": 0,
+        "bspline": 6
+      },
+      "cylRadii": ["65x4", "9.75x1", "1x8"],
+      "circleRadii": [
+        "107.05x4",
+        "65.9924x2",
+        "65.6277x4",
+        "65.0426x2",
+        "64.6666x2",
+        "38.1324x2",
+        "31.5x2",
+        "30.9063x2",
+        "29.4988x1",
+        "29.0797x3",
+        "28x1",
+        "27.7556x2"
+      ]
+    }
+  },
+  "gates": {
+    "phase1MaxVolumeErrorPct": 1.5,
+    "phase2MaxVolumeErrorPct": 2.0,
+    "maxBboxSpanErrorMm": 0.5
+  },
+  "milestones": [],
+  "lastRun": {
+    "timestamp": "",
+    "runner": "ai-studio",
+    "command": "node scripts/inspect-step.mjs e2e/fixtures/302-2-1.stp e2e/fixtures/302-2-2.stp e2e/fixtures/302-2-3.stp e2e/fixtures/302-2-4.stp",
+    "status": "pending",
+    "modeledVolume": 0,
+    "volumeErrorPct": 0,
+    "modeledFaces": 0,
+    "sortedSpans": [0, 0, 0],
+    "divergeStep": null,
+    "featureErrors": {},
+    "excludedHypotheses": [],
+    "notes": "Initialized with 4-stage STEP Ground Truth; awaiting AI Studio Phase 1 modeling from uploaded drawings/slides."
+  }
+}
