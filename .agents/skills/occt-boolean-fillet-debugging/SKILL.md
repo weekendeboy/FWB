@@ -100,7 +100,25 @@ description: >-
     wrapped in `try/catch`, leaving `BRepCheck_Analyzer` invalid after face
     replacement/sewing. Always pair with `ShapeFix_Shape_2` fallback (`0.1 mm`).
 
-## 6. STEP Export Copy-Protection & Multi-Thickness Shell Invariants
+## 6. Post-Fillet Zero-Area Degenerate BSpline Sliver Removal
+
+- **Singular cusp slivers after `BRepFilletAPI_MakeFillet` / STEP healing**:
+  Oblique or corner-converging fillets (e.g., `301-1` Stage 2 `Step 9c-r2` at
+  `[14.039, 8.909, 21.884]` or `filletHybridRecovery` `sR15`) can leave a
+  microscopic `Geom_BSplineSurface` sliver (`area < 1e-4 mm²`, e.g.,
+  `5.59e-7 mm²` with 2 edges shorter than edge tolerance) causing `+1` face.
+- **`removeDegenerateZeroAreaFilletFaces` (`filletShapeHealer.ts`, wired via
+  `makeFilletChamfer.ts`)**: Strips tiny faces where `nonDegEdgeCount === 0`,
+  `maxEdgeLen <= 0.05 mm` (scaled for `< 10 mm` parts), `allEdgesWithinTolerance`,
+  or `<= 2` edges with `area < 1e-5 mm²`; rebuilds via tight sewing
+  (`1e-3 / 5e-3 / 1e-2`) with adaptive `ShapeFix_FixSmallFace` fallback and 6
+  strict guards (`BRepCheck_Analyzer`, solid count, non-tiny face count, volume
+  drift `<= 1e-4`, bbox drift `<= 1e-2 mm`, max tolerance guard).
+- **Downstream face-count baseline invariant**: Removing pre-existing `0`-area
+  slivers on `sR15` (`11 -> 10` faces) means `filletHybridRecovery.occt.test.ts`
+  `sR10` cleanly yields `12` faces (`7 hub + 3 R15 + 2 R10`), not `13`.
+
+## 7. STEP Export Copy-Protection & Multi-Thickness Shell Invariants
 
 - **`STEPControl_Writer.Transfer` mutates input shapes (`stepWriter.ts`)**:
   Always copy each exported `TopoDS_Shape` with
@@ -114,7 +132,7 @@ description: >-
   offsetting, score cavity chunks by `BRepClass3d_SolidClassifier_2` (`TopAbs_IN`),
   and finish with `unifySameDomain(oc, rawHollow, scope, true, true, true)`.
 
-## 7. Headless OCCT Vitest Event-Loop Yielding
+## 8. Headless OCCT Vitest Event-Loop Yielding
 
 - Uninterrupted synchronous `DAGEngine.recomputeDocument` chains blocking Node's
   event loop `> 60s` trigger `Error: [vitest-worker]: Timeout calling
