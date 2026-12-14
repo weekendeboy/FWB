@@ -122,6 +122,12 @@ export interface gp_Torus extends Deletable {
   MinorRadius(): number;
 }
 
+export interface gp_Sphere extends Deletable {
+  Position(): gp_Ax3;
+  Location(): gp_Pnt;
+  Radius(): number;
+}
+
 export interface gp_Circ extends Deletable {
   Radius(): number;
   Location(): gp_Pnt;
@@ -335,6 +341,7 @@ export interface BRepAdaptor_Surface extends Deletable {
   Cylinder?(): gp_Cylinder;
   Cone?(): gp_Cone;
   Torus?(): gp_Torus;
+  Sphere?(): gp_Sphere;
   FirstUParameter?(): number;
   LastUParameter?(): number;
   FirstVParameter?(): number;

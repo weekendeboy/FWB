@@ -17,6 +17,7 @@ import { useUIStore } from '../../../store/useUIStore';
 import { useCadStore } from '../../../store/useCadStore';
 import {
   FeatureNode,
+  FeatureScopeMode,
   SketchFeature,
   DatumPlaneFeature,
   DatumLineFeature,
@@ -145,6 +146,8 @@ export function usePattern3DController() {
   const [selectedSourceFeatureIds, setSelectedSourceFeatureIds] = useState<string[]>(
     () => preselectedFeatureIds
   );
+  const [bodyScopeMode, setBodyScopeMode] = useState<FeatureScopeMode>('ALL_BODIES');
+  const [targetSolidKeys, setTargetSolidKeys] = useState<string[]>([]);
   const [mergeSolids, setMergeSolids] = useState<boolean>(true);
   const [activePickTarget, setActivePickTarget] = useState<PickTarget>(() =>
     initialType === 'CIRCULAR_PATTERN'
@@ -208,6 +211,8 @@ export function usePattern3DController() {
       const srcIds = editingFeature.sourceFeatureIds ?? [];
       setScopeMode(srcIds.length > 0 ? 'FEATURES' : 'BODY');
       setSelectedSourceFeatureIds([...srcIds]);
+      setBodyScopeMode(editingFeature.scopeMode ?? 'ALL_BODIES');
+      setTargetSolidKeys([...(editingFeature.targetSolidKeys ?? [])]);
       setMergeSolids(editingFeature.mergeSolids !== false);
 
       if (editingFeature.type === 'LINEAR_PATTERN') {
@@ -458,6 +463,8 @@ export function usePattern3DController() {
     circularIsEqualSpacing,
     mirrorFaceRef,
     mirrorPlanePreset,
+    bodyScopeMode,
+    targetSolidKeys,
   }), [
     editingFeatureId,
     editingFeature,
@@ -484,6 +491,8 @@ export function usePattern3DController() {
     circularIsEqualSpacing,
     mirrorFaceRef,
     mirrorPlanePreset,
+    bodyScopeMode,
+    targetSolidKeys,
   ]);
 
   const previewTokenRef = useRef(0);
@@ -617,6 +626,10 @@ export function usePattern3DController() {
     setActivePickTarget,
     scopeMode,
     setScopeMode,
+    bodyScopeMode,
+    setBodyScopeMode,
+    targetSolidKeys,
+    setTargetSolidKeys,
     patternableFeatures,
     selectedSourceFeatureIds,
     toggleSourceFeature,

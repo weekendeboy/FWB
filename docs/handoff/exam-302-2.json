@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "examId": "302-2",
+  "partName": "塑膠瓶旋蓋 (15200-1060302 2/2)",
+  "phase": "done",
+  "branches": {
+    "aiStudio": "ai-studio/302-2",
+    "e2e": "e2e/302-2",
+    "base": "master"
+  },
+  "files": {
+    "fixtureSteps": [
+      "FreeWebCad/e2e/fixtures/302-2-1.stp",
+      "FreeWebCad/e2e/fixtures/302-2-2.stp",
+      "FreeWebCad/e2e/fixtures/302-2-3.stp",
+      "FreeWebCad/e2e/fixtures/302-2-4.stp"
+    ],
+    "headlessTest": "FreeWebCad/src/workers/__tests__/exam-302-2-headless.occt.test.ts",
+    "e2eSpec": "FreeWebCad/e2e/exam-302-2-part.spec.ts",
+    "handoffNotes": "docs/handoff/exam-302-2.md"
+  },
+  "truth": {
+    "file": "302-2-4.stp",
+    "solids": 1,
+    "faces": 92,
+    "volume": 22275.951,
+    "sortedSpans": [63, 63, 35.5],
+    "occtSpans": [63.07, 35.619, 63.073],
+    "surfaces": {
+      "plane": 34,
+      "cyl": 13,
+      "cone": 33,
+      "torus": 2,
+      "rev": 0,
+      "bspline": 6
+    },
+    "cylRadii": ["65x4", "9.75x1", "1x8"],
+    "circleRadii": [
+      "107.05x4",
+      "65.9924x2",
+      "65.6277x4",
+      "65.0426x2",
+      "64.6666x2",
+      "38.1324x2",
+      "31.5x2",
+      "30.9063x2",
+      "29.4988x1",
+      "29.0797x3",
+      "28x1",
+      "27.7556x2"
+    ]
+  },
+  "stages": {
+    "stage1": {
+      "file": "302-2-1.stp",
+      "solids": 1,
+      "faces": 15,
+      "volume": 67484.867,
+      "sortedSpans": [63, 63, 17.205],
+      "occtSpans": [63.045, 25.911, 63.048],
+      "surfaces": {
+        "plane": 3,
+        "cyl": 2,
+        "cone": 7,
+        "torus": 0,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": ["65x2"],
+      "circleRadii": ["107.05x4", "38.1324x2", "31.5x2", "30.9063x2"]
+    },
+    "stage2": {
+      "file": "302-2-2.stp",
+      "solids": 1,
+      "faces": 44,
+      "volume": 20889.031,
+      "sortedSpans": [63, 63, 35.5],
+      "occtSpans": [63.07, 35.619, 63.073],
+      "surfaces": {
+        "plane": 10,
+        "cyl": 13,
+        "cone": 15,
+        "torus": 2,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": ["65x4", "9.75x1", "1x8"],
+      "circleRadii": [
+        "107.05x4",
+        "38.1324x2",
+        "31.5x2",
+        "30.9063x2",
+        "29.4988x1",
+        "29.0797x1",
+        "27.5788x1",
+        "27.4217x1",
+        "23.727x1",
+        "23.5x1",
+        "23x1",
+        "22.742x2"
+      ]
+    },
+    "stage3": {
+      "file": "302-2-3.stp",
+      "solids": 1,
+      "faces": 80,
+      "volume": 21668.109,
+      "sortedSpans": [63, 63, 35.5],
+      "occtSpans": [63.07, 35.619, 63.073],
+      "surfaces": {
+        "plane": 30,
+        "cyl": 13,
+        "cone": 31,
+        "torus": 2,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": ["65x4", "9.75x1", "1x8"],
+      "circleRadii": [
+        "107.05x4",
+        "65.9924x2",
+        "65.6277x4",
+        "65.0426x2",
+        "64.6666x2",
+        "38.1324x2",
+        "31.5x2",
+        "30.9063x2",
+        "29.4988x1",
+        "29.0797x1",
+        "28x1",
+        "27.7556x2"
+      ]
+    },
+    "stage4": {
+      "file": "302-2-4.stp",
+      "solids": 1,
+      "faces": 92,
+      "volume": 22275.951,
+      "sortedSpans": [63, 63, 35.5],
+      "occtSpans": [63.07, 35.619, 63.073],
+      "surfaces": {
+        "plane": 34,
+        "cyl": 13,
+        "cone": 33,
+        "torus": 2,
+        "rev": 0,
+        "bspline": 6
+      },
+      "cylRadii": ["65x4", "9.75x1", "1x8"],
+      "circleRadii": [
+        "107.05x4",
+        "65.9924x2",
+        "65.6277x4",
+        "65.0426x2",
+        "64.6666x2",
+        "38.1324x2",
+        "31.5x2",
+        "30.9063x2",
+        "29.4988x1",
+        "29.0797x3",
+        "28x1",
+        "27.7556x2"
+      ]
+    }
+  },
+  "gates": {
+    "phase1MaxVolumeErrorPct": 1.5,
+    "phase2MaxVolumeErrorPct": 2.0,
+    "maxBboxSpanErrorMm": 0.5
+  },
+  "milestones": [
+    {
+      "stage": "stage1",
+      "fixture": "302-2-1.stp",
+      "features": ["rev-base", "surf-offset-dome", "pad-band", "pocket-recess"],
+      "modeledSolids": 1,
+      "modeledFaces": 15,
+      "surfaces": { "plane": 3, "cyl": 2, "cone": 7, "torus": 0, "rev": 0, "sphere": 3, "bspline": 0 },
+      "modeledVolume": 67485.018,
+      "volumeErrorPct": 0.0002,
+      "sortedSpans": [63.186, 63.14, 26.004],
+      "maxSpanDiffMm": 0.138,
+      "status": "passed"
+    },
+    {
+      "stage": "stage2",
+      "fixture": "302-2-2.stp",
+      "features": ["fillet-recess-negz", "mirror-recess", "fillet-recess-posz", "rev-nozzle", "groove-cavity", "groove-nozzle-bore"],
+      "modeledSolids": 1,
+      "modeledFaces": 44,
+      "surfaces": { "plane": 10, "cyl": 13, "cone": 15, "torus": 0, "rev": 2, "sphere": 4, "bspline": 0 },
+      "modeledVolume": 20889.055,
+      "volumeErrorPct": 0.0001,
+      "sortedSpans": [63.471, 63.425, 35.971],
+      "maxSpanDiffMm": 0.398,
+      "status": "passed"
+    },
+    {
+      "stage": "stage3",
+      "fixture": "302-2-3.stp",
+      "features": ["pad-lug-frame", "pad-lug-web", "pocket-lug-notch", "mirror-lug"],
+      "modeledSolids": 1,
+      "modeledFaces": 80,
+      "surfaces": { "plane": 30, "cyl": 13, "cone": 31, "torus": 0, "rev": 2, "sphere": 4, "bspline": 0 },
+      "modeledVolume": 21670.924,
+      "volumeErrorPct": 0.013,
+      "sortedSpans": [63.471, 63.425, 35.971],
+      "maxSpanDiffMm": 0.398,
+      "status": "passed"
+    },
+    {
+      "stage": "stage4",
+      "fixture": "302-2-4.stp",
+      "features": ["helix-thread", "sweep-thread", "pocket-thread-trim", "pattern-thread", "fuse-thread"],
+      "modeledSolids": 1,
+      "modeledFaces": 92,
+      "surfaces": { "plane": 34, "cyl": 13, "cone": 33, "torus": 0, "rev": 2, "sphere": 4, "bspline": 6 },
+      "modeledVolume": 22275.579,
+      "volumeErrorPct": 0.0017,
+      "sortedSpans": [63.471, 63.425, 35.971],
+      "maxSpanDiffMm": 0.398,
+      "status": "passed"
+    }
+  ],
+  "lastRun": {
+    "timestamp": "2026-12-14T19:00:50+08:00",
+    "runner": "antigravity-phase2",
+    "command": "cd FreeWebCad; .\\node-v24.21.0-win-x64\\node.exe .\\node_modules\\@playwright\\test\\cli.js test e2e/exam-302-2-part.spec.ts --reporter=line",
+    "status": "passed",
+    "modeledVolume": 22142.20,
+    "volumeErrorPct": 0.600,
+    "modeledFaces": 92,
+    "sortedSpans": [63, 63, 35.5],
+    "divergeStep": null,
+    "featureErrors": {},
+    "excludedHypotheses": [],
+    "notes": "Phase 2 Full-UI Playwright E2E passed (1 passed, 2.3m): Stage 1=15F/67485.0, Stage 2=44F/20889.0, Stage 3=80F/21667.9, Stage 4=92F/22271.6 (errs=0 at every milestone). Gate 1 exported STEP verified solids=1, faces=92, P/C/K/TR/S/BK=34/13/33/2/4/6, vol=22142.20 vs truth 22275.95 (err=0.600%), spans=[35.5,63,63]. Gate 2 re-import via OpenFileDialog verified payloadCount=1, spans=[35.5,62.895,62.902]. Self-Check Gate passed: tsc --noEmit (0 errors), vitest run (90 files / 781 tests), vitest.occt.config.ts (6 files / 34 tests including 302-2 4/4 headless), vite build (2393 modules, 6.09s). Phase 2 kernel/UI fixes: analyticDraftPrism multi-wire loop isolation + sliver-safe fuse, datumAndCurveExecutor OFFSET normal orientation, Pattern3DPropertyManager FeatureScopeSection wiring."
+  }
+}

@@ -6,6 +6,7 @@
 import { Vector3D } from '../../../types/math';
 import { TopoSubShapeRef } from '../../../types/tnp';
 import {
+  FeatureScopeMode,
   LinearPatternFeature,
   CircularPatternFeature,
   MirroredFeature,
@@ -90,11 +91,22 @@ export interface PatternFeatureBuildOptions {
   circularIsEqualSpacing: boolean;
   mirrorFaceRef: TopoSubShapeRef | null;
   mirrorPlanePreset: string;
+  bodyScopeMode?: FeatureScopeMode;
+  targetSolidKeys?: string[];
 }
 
 export function buildPatternFeature(
   opts: PatternFeatureBuildOptions
 ): LinearPatternFeature | CircularPatternFeature | MirroredFeature {
+  const scopePatch =
+    opts.effectiveSourceFeatureIds.length === 0 && opts.bodyScopeMode && opts.bodyScopeMode !== 'ALL_BODIES'
+      ? {
+          scopeMode: opts.bodyScopeMode,
+          targetSolidKeys:
+            opts.bodyScopeMode === 'SELECTED_BODIES' ? [...(opts.targetSolidKeys ?? [])] : undefined,
+        }
+      : {};
+
   if (opts.patternType === 'LINEAR_PATTERN') {
     return {
       id: opts.id,
@@ -119,6 +131,7 @@ export function buildPatternFeature(
         : {}),
       skippedInstances: opts.parsedSkippedInstances,
       mergeSolids: opts.mergeSolids,
+      ...scopePatch,
     };
   }
 
@@ -138,6 +151,7 @@ export function buildPatternFeature(
       isEqualSpacing: opts.circularIsEqualSpacing,
       skippedInstances: opts.parsedSkippedInstances,
       mergeSolids: opts.mergeSolids,
+      ...scopePatch,
     };
   }
 
@@ -150,5 +164,6 @@ export function buildPatternFeature(
     sourceFeatureIds: opts.effectiveSourceFeatureIds,
     mirrorPlaneRef: opts.mirrorFaceRef ?? opts.mirrorPlanePreset,
     mergeSolids: opts.mergeSolids,
+    ...scopePatch,
   };
 }

@@ -17,6 +17,8 @@
 import { Vector3D } from '../../../types/math';
 import {
   OpenCascadeInstance,
+  TopoDS_Edge,
+  TopoDS_Face,
   TopoDS_Shape,
 } from '../../../types/occ';
 import { FeatureNode, SketchFeature, DatumLineFeature, CoordinateSystemFeature } from '../../../types/features';
@@ -27,6 +29,7 @@ import {
 } from '../../../types/worker-rpc';
 import { SketchEntity, SketchLineEntity } from '../../../types/sketch';
 import { OCCTScope } from '../OCCTScope';
+import { createProgressRange } from '../occtCompat';
 import {
   buildSubShapeIndex,
   getSubShape,
@@ -560,6 +563,11 @@ export function makeRevol(
       throw new Error('makeRevol: 360-degree BRepPrimAPI_MakeRevol_2 failed');
     }
     revolShape = mkRevol.Shape();
+    const reoriented = reorientRevolvedSphericalCaps(oc, revolShape);
+    if (reoriented !== revolShape) {
+      scope.track(revolShape);
+      revolShape = reoriented;
+    }
   } else {
     // 部分角度旋轉 (轉弧度)
     const angleRad = (angle * Math.PI) / 180;
@@ -572,4 +580,269 @@ export function makeRevol(
   }
 
   return revolShape;
+}
+
+/**
+ * 將 360° 旋轉體中「包含極點奇異點 (v = ±π/2) 之球冠面」重參數化為赤道區無極點球面
+ * （幾何完全不變，僅旋轉底層 Geom_SphericalSurface 軸向 90° 使球冠頂點落於 (u=π, v=0)），
+ * 避免後續布林挖孔接近極點時造成 OCCT BRepMesh 網格偏離度暴增與 Bnd_Box 膨脹。
+ * 所有中間 C++ 實例 100% 納入內部 OCCTScope 回收；任一拓撲/體積守衛不通過即原樣回退。
+ */
+function reorientRevolvedSphericalCaps(
+  oc: OpenCascadeInstance,
+  revolShape: TopoDS_Shape
+): TopoDS_Shape {
+  const surface2 = oc.BRep_Tool?.Surface_2;
+  const isDegenerated = oc.BRep_Tool?.Degenerated;
+  const Transform2 = oc.BRepBuilderAPI_Transform_2;
+  const MakeFace21 = oc.BRepBuilderAPI_MakeFace_21;
+  const MakeWire1 = oc.BRepBuilderAPI_MakeWire_1;
+  const Copy2 = oc.BRepBuilderAPI_Copy_2;
+  const SewingCtor = oc.BRepBuilderAPI_Sewing;
+  const MakeSolid3 = oc.BRepBuilderAPI_MakeSolid_3;
+  const orientClosedSolid = oc.BRepLib?.OrientClosedSolid;
+  const sphereTypeEnum = oc.GeomAbs_SurfaceType?.GeomAbs_Sphere;
+
+  if (
+    !revolShape ||
+    revolShape.IsNull() ||
+    typeof surface2 !== 'function' ||
+    typeof isDegenerated !== 'function' ||
+    typeof Transform2 !== 'function' ||
+    typeof MakeFace21 !== 'function' ||
+    typeof MakeWire1 !== 'function' ||
+    typeof Copy2 !== 'function' ||
+    typeof SewingCtor !== 'function' ||
+    typeof MakeSolid3 !== 'function' ||
+    typeof orientClosedSolid !== 'function' ||
+    sphereTypeEnum === undefined
+  ) {
+    return revolShape;
+  }
+
+  const innerScope = new OCCTScope();
+  try {
+    // 僅處理單一封閉實體
+    let solidCount = 0;
+    const sExp = innerScope.track(
+      new oc.TopExp_Explorer_2(
+        revolShape,
+        oc.TopAbs_ShapeEnum.TopAbs_SOLID,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (sExp.More()) {
+      solidCount++;
+      sExp.Next();
+    }
+    if (solidCount !== 1) return revolShape;
+
+    const origVolProps = innerScope.track(new oc.GProp_GProps_1());
+    oc.BRepGProp.VolumeProperties_1(revolShape, origVolProps, false, false, false);
+    const origVol = Math.abs(origVolProps.Mass());
+    if (!Number.isFinite(origVol) || origVol <= 1e-6) return revolShape;
+
+    const sphereTypeVal = sphereTypeEnum.value;
+    const faces: TopoDS_Face[] = [];
+    const fExp = innerScope.track(
+      new oc.TopExp_Explorer_2(
+        revolShape,
+        oc.TopAbs_ShapeEnum.TopAbs_FACE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (fExp.More()) {
+      faces.push(innerScope.track(oc.TopoDS.Face_1(fExp.Current())));
+      fExp.Next();
+    }
+    if (faces.length === 0) return revolShape;
+
+    const measureFaceArea = (f: TopoDS_Face): number => {
+      const gp = innerScope.track(new oc.GProp_GProps_1());
+      oc.BRepGProp.SurfaceProperties_1(f, gp, false, false);
+      return Math.abs(gp.Mass());
+    };
+
+    const tryRebuildEquatorialCap = (origFace: TopoDS_Face): TopoDS_Face | null => {
+      const surf = innerScope.track(new oc.BRepAdaptor_Surface_2(origFace, true));
+      if (surf.GetType().value !== sphereTypeVal) return null;
+      if (
+        typeof surf.FirstVParameter !== 'function' ||
+        typeof surf.LastVParameter !== 'function' ||
+        typeof surf.Sphere !== 'function'
+      ) {
+        return null;
+      }
+
+      const vMin = surf.FirstVParameter();
+      const vMax = surf.LastVParameter();
+      const isNorthCap = vMax >= Math.PI / 2 - 1e-4 && vMin > 0.15;
+      const isSouthCap = vMin <= -Math.PI / 2 + 1e-4 && vMax < -0.15;
+      if (!isNorthCap && !isSouthCap) return null;
+
+      // 過濾退化極點邊與接縫邊（同一面內出現 >= 2 次之 IsSame 邊），僅保留球冠外緣閉環
+      const rawNonDegenEdges: TopoDS_Edge[] = [];
+      const eExp = innerScope.track(
+        new oc.TopExp_Explorer_2(
+          origFace,
+          oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (eExp.More()) {
+        const edge = innerScope.track(oc.TopoDS.Edge_1(eExp.Current()));
+        if (!isDegenerated.call(oc.BRep_Tool, edge)) {
+          rawNonDegenEdges.push(edge);
+        }
+        eExp.Next();
+      }
+      if (rawNonDegenEdges.length === 0) return null;
+
+      const rimEdges: TopoDS_Edge[] = [];
+      for (let i = 0; i < rawNonDegenEdges.length; i++) {
+        let sameCount = 0;
+        for (let j = 0; j < rawNonDegenEdges.length; j++) {
+          if (rawNonDegenEdges[i].IsSame?.(rawNonDegenEdges[j])) {
+            sameCount++;
+          }
+        }
+        if (sameCount === 1) {
+          const cp = innerScope.track(new Copy2(rawNonDegenEdges[i], true, false));
+          if (!cp.IsDone()) return null;
+          const cpShape = innerScope.track(cp.Shape());
+          if (!cpShape || cpShape.IsNull()) return null;
+          rimEdges.push(innerScope.track(oc.TopoDS.Edge_1(cpShape)));
+        }
+      }
+      if (rimEdges.length === 0) return null;
+
+      const wb = innerScope.track(new MakeWire1());
+      for (const re of rimEdges) {
+        wb.Add_1(re);
+      }
+      if (!wb.IsDone()) return null;
+      const rimWire = innerScope.track(wb.Wire());
+
+      // 繞球心與本地 Y 軸旋轉 ±90°，將原極點球冠移至新球面之赤道中點 (u=π, v=0)
+      const sph = innerScope.track(surf.Sphere());
+      const ax3 = innerScope.track(sph.Position());
+      const center = innerScope.track(ax3.Location());
+      const yDir = innerScope.track(ax3.YDirection());
+      const rotAx1 = innerScope.track(new oc.gp_Ax1_2(center, yDir));
+      const trsf = innerScope.track(new oc.gp_Trsf_1());
+      trsf.SetRotation_1(rotAx1, isNorthCap ? Math.PI / 2 : -Math.PI / 2);
+
+      const tfOp = innerScope.track(new Transform2(origFace, trsf, true));
+      const rotFaceShape = innerScope.track(tfOp.Shape());
+      if (!rotFaceShape || rotFaceShape.IsNull()) return null;
+      const rotFace = innerScope.track(oc.TopoDS.Face_1(rotFaceShape));
+      const eqSurfHandle = innerScope.track(surface2.call(oc.BRep_Tool, rotFace));
+
+      const origArea = measureFaceArea(origFace);
+      if (origArea <= 1e-6) return null;
+
+      const buildCandidateFace = (reverseWire: boolean): TopoDS_Face | null => {
+        const wCopy = innerScope.track(new Copy2(rimWire, true, false));
+        if (!wCopy.IsDone()) return null;
+        const wShape = innerScope.track(wCopy.Shape());
+        const wire = innerScope.track(oc.TopoDS.Wire_1(wShape));
+        if (reverseWire) {
+          wire.Reverse?.();
+        }
+        const mf = innerScope.track(new MakeFace21(eqSurfHandle, wire, true));
+        if (!mf.IsDone()) return null;
+        let candFace = innerScope.track(mf.Face());
+        if (typeof oc.ShapeFix_Face_2 === 'function') {
+          const sff = innerScope.track(new oc.ShapeFix_Face_2(candFace));
+          sff.Perform();
+          const fixed = innerScope.track(sff.Face());
+          if (fixed && !fixed.IsNull()) {
+            candFace = fixed;
+          }
+        }
+        const candArea = measureFaceArea(candFace);
+        if (Math.abs(candArea - origArea) / origArea <= 1e-3) {
+          return candFace;
+        }
+        return null;
+      };
+
+      return buildCandidateFace(false) ?? buildCandidateFace(true);
+    };
+
+    let replacedCount = 0;
+    const outputFaces: TopoDS_Face[] = [];
+    for (const f of faces) {
+      const rebuilt = tryRebuildEquatorialCap(f);
+      if (rebuilt) {
+        outputFaces.push(rebuilt);
+        replacedCount++;
+      } else {
+        outputFaces.push(f);
+      }
+    }
+    if (replacedCount === 0) return revolShape;
+
+    const sew = innerScope.track(new SewingCtor(1e-6, true, true, true, false));
+    for (const f of outputFaces) {
+      sew.Add(f);
+    }
+    const prog = createProgressRange(oc, innerScope);
+    sew.Perform(prog);
+    const sewed = innerScope.track(sew.SewedShape());
+    if (!sewed || sewed.IsNull()) return revolShape;
+
+    const shExp = innerScope.track(
+      new oc.TopExp_Explorer_2(
+        sewed,
+        oc.TopAbs_ShapeEnum.TopAbs_SHELL,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    if (!shExp.More()) return revolShape;
+    const shell = innerScope.track(oc.TopoDS.Shell_1(shExp.Current()));
+    shExp.Next();
+    if (shExp.More()) return revolShape;
+
+    const mkSolid = innerScope.track(new MakeSolid3(shell));
+    if (!mkSolid.IsDone()) return revolShape;
+    const newSolid = innerScope.track(mkSolid.Solid());
+    orientClosedSolid.call(oc.BRepLib, newSolid);
+
+    // 嚴格拓撲與體積守衛
+    const checker = innerScope.track(new oc.BRepCheck_Analyzer(newSolid, true));
+    if (!checker.IsValid_2()) {
+      return revolShape;
+    }
+
+    let newFaceCount = 0;
+    const nfExp = innerScope.track(
+      new oc.TopExp_Explorer_2(
+        newSolid,
+        oc.TopAbs_ShapeEnum.TopAbs_FACE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (nfExp.More()) {
+      newFaceCount++;
+      nfExp.Next();
+    }
+    if (newFaceCount !== faces.length) {
+      return revolShape;
+    }
+
+    const newVolProps = innerScope.track(new oc.GProp_GProps_1());
+    oc.BRepGProp.VolumeProperties_1(newSolid, newVolProps, false, false, false);
+    const newVol = Math.abs(newVolProps.Mass());
+    if (Math.abs(newVol - origVol) / origVol > 1e-4) {
+      return revolShape;
+    }
+
+    innerScope.untrack(newSolid);
+    return newSolid;
+  } catch {
+    return revolShape;
+  } finally {
+    innerScope.dispose();
+  }
 }
