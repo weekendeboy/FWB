@@ -83,6 +83,7 @@
   - **`deltaY > 0`（正值）＝ 放大（拉近鏡頭）**
   - **`deltaY < 0`（負值）＝ 縮小（拉遠鏡頭）**
 - **小特徵繪製前必放大（局部居中＋游標深放大）**：繪製極細特徵（如 `0.3 mm` 退刀槽台階、`R1` 溝槽圓弧、窄階梯 T 型槽、`5°`/`10°` 短斜線或 `Ø3` 小孔）前，先以 `Ctrl + 中鍵拖曳` 將目標草圖座標移至視埠中央，再於該座標游標處連續正向（`deltaY > 0`）滾輪深放大並 `waitForCameraStable(page)`，確保目標點在螢幕上遠大於 `12–16 px` 鎖點半徑，避免被 `snapInference` 吸扁成水平/垂直線或重疊線；標註完成後按最適按鈕恢復全局視角。
+- **非正交斜線／微弧即時控制**：`SketchRibbon` 已於「自動約束」旁並列提供「幾何吸附 (Snap)」切換鈕；手工繪製 `5°`／`25°` 等非正交斜線時，亦可於滑鼠移動與點擊期間按住 **`Alt` 鍵** 暫時略過本次幾何吸附與自動約束推論（無須來回切換 StatusBar 開關）。繪製「圓心起訖弧 (`CENTER`)」第二步指定終點時，狀態列會即時顯示半徑 `R`、張角 `Δθ` 與 `CW/CCW` 方向以利確認微小弧段（如 `0.33 mm` 圓角弧）。
 - **智慧型尺寸選邊優先於選點**：標註平行線間距（如 T 型槽各段寬度 `6 mm / 12 mm`）時，優先點擊兩條平行線段**中段**而非端點，避免因視埠偏小誤吸相鄰頂點造成輪廓歪斜。
 - **執行 `Power Trim` 避讓端點**：`dragSketch2D` 劃過軌跡應穿過目標線段中段，遠離兩端點與其他線段交點。
 - **斜向特徵與角度約束**：遇 `5°`、`10°`、`60°` 等斜向幾何，先繪製建構線（Construction Line）或建立 `ANGLE` 傾斜基準面定位，**嚴禁用水平／垂直矩形偷代斜向卡扣或斜槽**。
@@ -130,7 +131,7 @@
 - 沉頭孔／皿頭孔優先評估 `HolePropertyManager`（`COUNTERBORE` / `COUNTERSINK`），或以明確的「先孔後沉頭＋個別 `CIRCULAR_PATTERN`」實作。
 - 在 `HolePropertyManager` 同時啟用「攻牙內螺紋 (Threaded)」與「沉頭孔 (CB)」自訂實測底孔／沉頭尺寸時，面板內 `input[type="text"]` 依序對應：`nth(0)` 螺紋深度、`nth(1)` 底孔直徑、`nth(2)` 孔深、`nth(3)` 鑽尖角、`nth(4)` 沉頭直徑、`nth(5)` 沉頭深度；確認套用一律點擊 `getByTestId('hole-pm-confirm')`。
 - 操作 `Pattern3DPropertyManager`（含 `LINEAR_PATTERN` / `CIRCULAR_PATTERN` / `MIRRORED`）時：**先選取目標特徵節點（或先設軸向 `X / Y / Z` 與數量）再調整作用域勾選**，避免預設 `BODY + Z 軸 6×` 觸發重度即時預覽。
-- 勾選特徵清單時，checkbox selector 必須限定在特徵勾選列表容器內（勿誤取消「均勻分佈」或「合併實體」等參數 checkbox）；若特徵樹存在多個同名特徵（如多個 `伸長除料`），應明確鎖定目標項目（如 `.last()` 或完整特徵名）並指定對稱基準面（如 `前基準面 (Z=0)`）。
+- 開啟 `Pattern3DPropertyManager` 時會依當下 `selectedIds` 自動帶入特徵樹選取；`PatternScopeSection` 標題列提供「全選 (`pattern-scope-select-all`)」與「清除 (`pattern-scope-clear`)」快捷鈕，可先點擊 `pattern-scope-clear` 或以 `pattern-source-<featureId>` 精準勾選目標（勿誤取消「均勻分佈」或「合併結果」等參數 checkbox），若存在同名特徵（如多個 `伸長除料`）應指定完整索引並明確選擇對稱基準面（如 `前基準面 (Z=0)`）；欲對獨立本體執行陣列（如雙線螺紋）則切換至 `整個實體 (Bodies)` 透過 `FeatureScopeSection` (`feature-scope-mode-SELECTED_BODIES`) 指定。
 
 ### 4.6 多截面放樣與曲面混合造型（`LOFT` / `SURFACE_OFFSET` / `CUT_WITH_SURFACE` / `BOOLEAN`）
 - **多截面放樣（`LOFT`）**：先依空間順序逐一建立基準面與未消耗截面草圖再開啟 `LoftPropertyManager`（預設依未消耗草圖建立正序自動帶入），確認套用前檢查 `loft-section-row-*` 次序是否為單調前進順序。
@@ -138,7 +139,7 @@
   1. 伸長產生工具實體時，務必明確取消勾選 `合併結果 (Merge Result)`，使工具體維持獨立 Solid。
   2. 操作 `SURFACE_OFFSET`（或 `REPLACE_FACE`）選取複數表面時，依序點選後須驗證面板清單與計數標籤已累積全部目標表面（如 `目標表面 (2)`），再點擊 `加入已選面`／調整法向偏移方向與確認。
   3. 開啟 `CUT_WITH_SURFACE`（曲面切除）時，同時於 `<select>` 指定 `切割曲面或基準面`（`偏移曲面`）與 `目標切割實體`（工具體），並依幾何貫穿需求決定是否取消 `自動延伸曲面`。
-  4. **執行 `BOOLEAN (Cut)` 前必清工具清單**：`BooleanPropertyManager` 預設只排除已被上游 `BOOLEAN` / `SPLIT_BODY` 消耗的工具體，**不會自動排除已被 `CUT_WITH_SURFACE` 裁切的原始未合併實體**；開啟 `BOOLEAN` 面板後必須遍歷工具本體清單、取消非目標的未合併原始實體（例如未裁剪的整根 `伸長填料`），僅勾選目標裁剪體（如 `曲面切除`）並斷言 `工具本體 (N)` 數量正確，避免把整根原始工具柱從主體減掉。
+  4. **執行 `BOOLEAN` 前核對工具清單與取代狀態**：`BooleanPropertyManager` (`analyzeBooleanToolCandidates`) 已支援追蹤上游 `scopeMode === 'SELECTED_BODIES'` 之局部編修特徵（如僅裁切獨立螺紋體的 `伸長除料`）並結合 `solidCatalog` 排除已被取代之舊獨立本體（清單標示「已取代」），但面對 `CUT_WITH_SURFACE` 等未納入局部 `targetSolidKeys` 的流程時仍須核對工具清單（必要時使用 `boolean-clear-tools` / `boolean-reset-tools`）並斷言 `工具本體 (N)` 數量與目標名稱正確，避免舊獨立柱體重複參與布林。
   5. 後續若需鏡射工具體後一併減料，鏡射時保持 `mergeSolids = false`，最後再以 `BOOLEAN (Cut)` 明確選定基底主體與兩側工具體執行差集，避免工具體殘留於複合體內。
 
 ### 4.7 螺旋外螺紋與弧形文字凸雕（`HELIX` / `SWEEP` / `SKETCH TEXT`）
@@ -206,7 +207,7 @@
 
 ### 6.2 閘門二：STEP 匯出 ➔ 開新檔 ➔ 重讀往返閉環驗證（階段二專用）
 1. 點擊頂部 `header.getByTestId('btn-new-document')` 建立空白新文件 ➔ `waitForCadAndSolverIdle` ➔ 斷言 `emptyHealth.payloadCount === 0`（確認舊模型與草圖殘留完全清空）。
-2. 點擊 `header.getByRole('button', { name: '開啟', exact: true })` 開啟 `開啟檔案 (Open CAD File)` 對話框 ➔ `setInputFiles(exported.filePath)` ➔ 點擊 `確認開啟 (Open)` ➔ **先等待 `開啟檔案 (Open CAD File)` 對話框完全關閉（`toBeHidden({ timeout: 60000 })`，避免大型 B-Rep STEP 尚在「載入解析中...」時提前讀取狀態）** ➔ 再呼叫 `waitForCadAndSolverIdle(page, 60000)`。
+2. 點擊 `header.getByRole('button', { name: '開啟', exact: true })` 開啟 `開啟檔案 (Open CAD File)` 對話框（`page.getByRole('dialog', { name: /開啟檔案/ })`，具 `aria-modal="true"` 與 `Esc` 關閉）➔ `setInputFiles(exported.filePath)` ➔ 點擊 `確認開啟 (Open)` ➔ **先等待對話框完全關閉（`toBeHidden({ timeout: 60000 })`，避免大型 B-Rep STEP 尚在「載入解析中...」時提前讀取狀態）** ➔ 再呼叫 `waitForCadAndSolverIdle(page, 60000)`。
 3. 斷言重讀後 `reimportedHealth.payloadCount > 0`，且 X / Y / Z 三軸跨距（統一排序方向）與匯出前差異皆 **`<= 0.5 mm`**。
 4. 轉至清晰**等角 3D 視角**並呼叫 `saveStepScreenshot(page, '<part>-step5-reimported.png')` 保存最終截圖供人工視覺覆核。
 
@@ -234,7 +235,7 @@
 - **下拉選單（`<select>`）與強制點擊紀律**：
   - HTML 原生 `<option>` 在未展開的 `<select>` 中 `.isVisible()` **恆為 `false`**；操作任何 `<select>`（如旋轉軸、切割曲面、目標實體、導引曲線）**一律使用 `locator('select').selectOption(...)`**，**嚴禁**對 `<option>` 呼叫 `.isVisible()` 或 `.click()`。
   - **禁止**對「必要步驟」使用 `if (await loc.isVisible())` 容錯靜默跳過；必要按鈕與選項必須直接斷言存在／可選並執行，失敗即當步報錯，不留隱性幾何瑕疵拖累下游。
-- **精準選擇器**：按鈕與文字比對一律優先使用 `data-testid` 或 `{ exact: true }`（例如 `getByRole('button', { name: '開啟', exact: true })`、`getByTestId('btn-new-document')`），避免誤點近似名稱按鈕（如「邊角矩形」vs「中心矩形」、「草圖繪製」vs「草圖文字」）。
+- **精準選擇器**：對話框優先使用 `getByRole('dialog', { name: ... })`（`OpenFileDialog` / `ExportDialog`），按鈕與表單輸入框優先使用 `data-testid`、`aria-label` 或 `{ exact: true }`（例如 `pad-depth-input` / `pocket-depth-input` / `fillet-radius-input` / `pattern-scope-clear` / `boolean-clear-tools`），避免依賴易變動的 `placeholder` 或階層 XPath。
 
 ### 7.3 自動停損規則與低 Token 除錯順序（兩階段分工與 2 次上限）
 - **階段一（幾何／核心除錯）**：若無頭 OCCT 測試未過閘門，優先核對識圖尺寸、特徵順序與 `DocumentTree` 參數；若確認為 `FreeWebCad/src/workers/` 底層幾何核心算子 Bug，在無頭測試內快速定位並清楚回報（或依指示修復），直到階段一全綠才進入階段二。

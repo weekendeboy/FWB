@@ -108,6 +108,9 @@ export function handleDrawToolsPointerDown(ctx: SketchToolActionContext): boolea
     return true;
   }
 
+  const allowAutoConstraints =
+    !ctx.bypassAutoConstraints && useSketchStore.getState().autoConstraintsEnabled;
+
   const {
     activeTool,
     pt,
@@ -204,7 +207,7 @@ export function handleDrawToolsPointerDown(ctx: SketchToolActionContext): boolea
                 ...buildSnapConstraintsForPoint({ entityId: newArc.id, subIndex: newArcStartSub }, lineStartSnap),
                 ...buildSnapConstraintsForPoint({ entityId: newArc.id, subIndex: newArcEndSub }, activeSnapState),
               ];
-              if (polylineLastEntityId && useSketchStore.getState().autoConstraintsEnabled) {
+              if (polylineLastEntityId && allowAutoConstraints) {
                 autoConstraints.push({
                   id: generateId('c-tangent'),
                   type: 'TANGENT',
@@ -270,7 +273,7 @@ export function handleDrawToolsPointerDown(ctx: SketchToolActionContext): boolea
               lineStartSnap.targetEntityId === activeSnapState.targetEntityId &&
               lineStartSnap.quadrantAxis === activeSnapState.quadrantAxis;
 
-            if (!isOppositeQuadrantSameAxis && useSketchStore.getState().autoConstraintsEnabled) {
+            if (!isOppositeQuadrantSameAxis && allowAutoConstraints) {
               if (
                 activeSnapState?.guideHorizontal === true ||
                 activeSnapState?.secondaryConstraint === 'HORIZONTAL' ||
@@ -441,7 +444,7 @@ export function handleDrawToolsPointerDown(ctx: SketchToolActionContext): boolea
                   targets: [{ entityId: l1.id, subIndex: -1 }, { entityId: l2.id, subIndex: -1 }],
                   isDriving: true,
                 });
-                if (useSketchStore.getState().autoConstraintsEnabled) {
+                if (allowAutoConstraints) {
                   if (
                     !rect3Pt2Snap?.targetEntityId &&
                     rect3Pt2Snap?.type === 'HORIZONTAL' &&
@@ -481,7 +484,7 @@ export function handleDrawToolsPointerDown(ctx: SketchToolActionContext): boolea
                 // 平行四邊形底邊水平/垂直自動推論 (偏差 <= 0.75° 且開啟自動約束時自動加上 HORIZONTAL 或 VERTICAL 約束)
                 // 僅在非原點追蹤且具自我對齊時附加約束 (DEF-28)
                 const isOriginTracking = rect3Pt2Snap?.isOriginTracking === true;
-                if (!isOriginTracking && useSketchStore.getState().autoConstraintsEnabled) {
+                if (!isOriginTracking && allowAutoConstraints) {
                   const inf = inferHorizontalOrVertical(p1, p2, 0.75);
                   if (inf === 'HORIZONTAL') {
                     rectConstraints.push({

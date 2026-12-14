@@ -64,6 +64,7 @@ export interface CadState {
   isContourPickingActive: boolean;
   selectedIds: string[];
   selectedSubShapes: TopoSubShapeRef[];
+  hoveredSubShape: TopoSubShapeRef | null;
   selectionMode: SelectionMode;
   activeFeatureId: string | null;
   rollbackIndex: number; // -1 means at the bottom (all features active)
@@ -90,6 +91,7 @@ export interface CadActions {
   ) => void;
   setContourPickingActive: (active: boolean) => void;
   setHoveredContourId: (contourId: string | null) => void;
+  setHoveredSubShape: (subShape: TopoSubShapeRef | null) => void;
   setSelectedContourIds: (contourIds: string[]) => void;
   toggleSelectedContourId: (contourId: string) => void;
   clearContourPickingSession: () => void;

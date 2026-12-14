@@ -1684,10 +1684,10 @@ test.describe('Exam 302-2 塑膠瓶旋蓋 (15200-1060302 2/2) 全 UI 驗證', ()
     });
     expect(targetMirrorVal).not.toBe('');
     await targetBodySel.selectOption(targetMirrorVal);
-    // 取消預設可能勾選之未修整掃掠本體，精準勾選已修整螺紋 (伸長除料3) 與陣列螺紋 (環狀陣列)
+    // 驗證已被 伸長除料3 取代的 掃掠填料1 不再被預設誤勾，僅需確認 伸長除料3 + 環狀陣列1
     const sweepToolCb = leftDock.locator('label', { hasText: /掃掠填料|掃出/ }).locator('input[type="checkbox"]');
-    if ((await sweepToolCb.count()) > 0 && (await sweepToolCb.first().isChecked())) {
-      await sweepToolCb.first().click();
+    if ((await sweepToolCb.count()) > 0) {
+      await expect(sweepToolCb.first()).not.toBeChecked();
     }
     const trimToolCb = leftDock
       .locator('label', { hasText: '伸長除料3' })
@@ -1749,10 +1749,11 @@ test.describe('Exam 302-2 塑膠瓶旋蓋 (15200-1060302 2/2) 全 UI 驗證', ()
     expect(emptyHealth.payloadCount).toBe(0);
 
     await header.getByRole('button', { name: '開啟', exact: true }).click();
-    await expect(page.getByText('開啟檔案 (Open CAD File)')).toBeVisible({ timeout: 10_000 });
-    await page.locator('input[type="file"]').setInputFiles(exported.filePath);
-    await page.getByRole('button', { name: '確認開啟 (Open)' }).click();
-    await expect(page.getByText('開啟檔案 (Open CAD File)')).toBeHidden({ timeout: 60_000 });
+    const openDialog = page.getByRole('dialog', { name: /開啟檔案/ });
+    await expect(openDialog).toBeVisible({ timeout: 10_000 });
+    await openDialog.locator('input[type="file"]').setInputFiles(exported.filePath);
+    await openDialog.getByRole('button', { name: '確認開啟 (Open)' }).click();
+    await expect(openDialog).toBeHidden({ timeout: 60_000 });
     await waitForCadAndSolverIdle(page, 60_000);
 
     const reimportedHealth = await getSolidHealthSnapshot(page);

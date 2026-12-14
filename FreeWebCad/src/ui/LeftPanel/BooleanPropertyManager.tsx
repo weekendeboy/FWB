@@ -25,28 +25,56 @@ import {
   BooleanFeature,
   BooleanOperationType,
   FeatureNode,
+  SolidCatalogEntry,
   isSolidFeature,
 } from '../../types/features';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 import { workerPool } from '../../workers/workerPool';
 
+const NON_SUPERSEDING_PATTERN_TYPES = new Set([
+  'LINEAR_PATTERN',
+  'CIRCULAR_PATTERN',
+  'MIRRORED',
+]);
+
 /**
- * 計算多實體布林預設工具本體清單：
- * 自動排除已被上游 BOOLEAN / SPLIT_BODY 特徵合併消耗的獨立本體，
- * 避免連環建立多組布林特徵時重複勾選已消失之舊工具體 (DEBT-308-1-02)。
+ * 計算多實體布林預設工具本體清單與被取代特徵：
+ * 1) 排除已被上游 BOOLEAN / SPLIT_BODY 特徵合併消耗的獨立本體；
+ * 2) 追蹤具 scopeMode === 'SELECTED_BODIES' 之局部編修特徵（如僅裁切獨立本體的 Pocket/Fillet），
+ *    將原獨立本體標記為已取代，並由最後改寫該實體的特徵繼承為預設獨立工具體。
  */
-export function computeDefaultBooleanToolIds(
+export function analyzeBooleanToolCandidates(
   upstreamFeatures: FeatureNode[],
-  upstreamSolidFeatures: FeatureNode[]
-): string[] {
+  upstreamSolidFeatures: FeatureNode[],
+  solidCatalogEntries?: SolidCatalogEntry[]
+): {
+  defaultToolIds: string[];
+  supersededFeatureIds: Set<string>;
+} {
   const consumedToolIds = new Set<string>();
+  const supersededFeatureIds = new Set<string>();
+  const unmergedFeatureIds = new Set<string>();
+  const solidOwnerByKey = new Map<string, string>();
+
   for (const feat of upstreamFeatures) {
     if (feat.isSuppressed) continue;
+
+    if (
+      ('mergeSolids' in feat && (feat as { mergeSolids?: boolean }).mergeSolids === false) ||
+      feat.type === 'IMPORTED_SOLID'
+    ) {
+      unmergedFeatureIds.add(feat.id);
+      solidOwnerByKey.set(feat.id, feat.id);
+    }
+
     if (feat.type === 'BOOLEAN') {
       for (const toolId of feat.toolBodyFeatureIds) {
         consumedToolIds.add(toolId);
       }
-    } else if (feat.type === 'SPLIT_BODY') {
+      continue;
+    }
+
+    if (feat.type === 'SPLIT_BODY') {
       if (feat.targetSolidFeatureIds) {
         for (const targetId of feat.targetSolidFeatureIds) {
           consumedToolIds.add(targetId);
@@ -57,29 +85,74 @@ export function computeDefaultBooleanToolIds(
           consumedToolIds.add(tool.featureId);
         }
       }
+      continue;
+    }
+
+    const scopeMode = 'scopeMode' in feat ? feat.scopeMode : undefined;
+    const targetKeys = 'targetSolidKeys' in feat ? feat.targetSolidKeys : undefined;
+    if (
+      scopeMode === 'SELECTED_BODIES' &&
+      Array.isArray(targetKeys) &&
+      targetKeys.length > 0 &&
+      !NON_SUPERSEDING_PATTERN_TYPES.has(feat.type)
+    ) {
+      for (const key of targetKeys) {
+        const prevOwner = solidOwnerByKey.get(key) ?? key.split('#')[0];
+        if (prevOwner && prevOwner !== feat.id) {
+          supersededFeatureIds.add(prevOwner);
+          consumedToolIds.add(prevOwner);
+          if (unmergedFeatureIds.has(prevOwner)) {
+            unmergedFeatureIds.add(feat.id);
+          }
+          solidOwnerByKey.set(key, feat.id);
+        }
+      }
     }
   }
 
   const targetId = upstreamSolidFeatures[0]?.id;
+  const liveCatalogSources =
+    solidCatalogEntries && solidCatalogEntries.length > 0
+      ? new Set(solidCatalogEntries.map((e) => e.sourceFeatureId))
+      : null;
+
   const unmerged = upstreamSolidFeatures.filter(
     (f, idx) =>
       idx > 0 &&
       f.id !== targetId &&
       !consumedToolIds.has(f.id) &&
-      (('mergeSolids' in f && (f as { mergeSolids?: boolean }).mergeSolids === false) ||
-        f.type === 'IMPORTED_SOLID')
+      unmergedFeatureIds.has(f.id) &&
+      (!liveCatalogSources || liveCatalogSources.has(f.id))
   );
   if (unmerged.length > 0) {
-    return unmerged.map((f) => f.id);
+    return {
+      defaultToolIds: unmerged.map((f) => f.id),
+      supersededFeatureIds,
+    };
   }
 
   const remaining = upstreamSolidFeatures.filter(
     (f, idx) => idx > 0 && f.id !== targetId && !consumedToolIds.has(f.id)
   );
   if (remaining.length > 0) {
-    return [remaining[remaining.length - 1].id];
+    return {
+      defaultToolIds: [remaining[remaining.length - 1].id],
+      supersededFeatureIds,
+    };
   }
-  return [];
+  return { defaultToolIds: [], supersededFeatureIds };
+}
+
+export function computeDefaultBooleanToolIds(
+  upstreamFeatures: FeatureNode[],
+  upstreamSolidFeatures: FeatureNode[],
+  solidCatalogEntries?: SolidCatalogEntry[]
+): string[] {
+  return analyzeBooleanToolCandidates(
+    upstreamFeatures,
+    upstreamSolidFeatures,
+    solidCatalogEntries
+  ).defaultToolIds;
 }
 
 export const BooleanPropertyManager: React.FC = () => {
@@ -91,6 +164,7 @@ export const BooleanPropertyManager: React.FC = () => {
   } = useUIStore();
   const {
     document,
+    solidCatalog,
     selectedIds,
     addFeature,
     updateFeature,
@@ -130,9 +204,21 @@ export const BooleanPropertyManager: React.FC = () => {
     return upstreamSolidFeatures[0]?.id ?? '';
   }, [upstreamSolidFeatures]);
 
-  const defaultToolIds = useMemo(() => {
-    return computeDefaultBooleanToolIds(upstreamFeatures, upstreamSolidFeatures);
-  }, [upstreamFeatures, upstreamSolidFeatures]);
+  const activeBodyId =
+    document?.activeBodyId ?? document?.bodies[0]?.id ?? 'body-main';
+
+  const activeSolidCatalog = useMemo<SolidCatalogEntry[]>(
+    () => solidCatalog[activeBodyId] ?? [],
+    [solidCatalog, activeBodyId]
+  );
+
+  const { defaultToolIds, supersededFeatureIds } = useMemo(() => {
+    return analyzeBooleanToolCandidates(
+      upstreamFeatures,
+      upstreamSolidFeatures,
+      activeSolidCatalog
+    );
+  }, [upstreamFeatures, upstreamSolidFeatures, activeSolidCatalog]);
 
   const [operation, setOperation] = useState<BooleanOperationType>('FUSE');
   const [targetBodyFeatureId, setTargetBodyFeatureId] = useState<string>(defaultTargetId);
@@ -409,6 +495,28 @@ export const BooleanPropertyManager: React.FC = () => {
               <Layers className="w-3.5 h-3.5 text-cyan-400" />
               工具本體 ({effectiveTools.length})
             </span>
+            <div className="flex items-center gap-2 text-[10px] font-normal">
+              {defaultToolIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setToolBodyFeatureIds(defaultToolIds)}
+                  className="text-cyan-400 hover:text-cyan-300 hover:underline"
+                  data-testid="boolean-reset-tools"
+                >
+                  重設預設
+                </button>
+              )}
+              {effectiveTools.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setToolBodyFeatureIds([])}
+                  className="text-slate-400 hover:text-rose-400 hover:underline"
+                  data-testid="boolean-clear-tools"
+                >
+                  清除
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="max-h-44 overflow-y-auto rounded bg-slate-900/90 border border-slate-700/80 p-1.5 space-y-1">
@@ -425,12 +533,16 @@ export const BooleanPropertyManager: React.FC = () => {
                     ('mergeSolids' in f &&
                       (f as { mergeSolids?: boolean }).mergeSolids === false) ||
                     f.type === 'IMPORTED_SOLID';
+                  const isSuperseded = supersededFeatureIds.has(f.id);
                   return (
                     <label
                       key={f.id}
+                      data-testid={`boolean-tool-option-${f.id}`}
                       className={`flex items-center justify-between px-2 py-1 rounded cursor-pointer border text-[11px] transition-colors ${
                         isChecked
                           ? 'bg-purple-950/60 border-purple-500/50 text-purple-200'
+                          : isSuperseded
+                          ? 'bg-slate-900/40 border-transparent text-slate-500 hover:bg-slate-800/70'
                           : 'bg-slate-850/60 border-transparent text-slate-300 hover:bg-slate-800'
                       }`}
                     >
@@ -443,11 +555,15 @@ export const BooleanPropertyManager: React.FC = () => {
                         />
                         <span className="truncate">{f.name}</span>
                       </div>
-                      {isUnmerged && (
+                      {isSuperseded ? (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-700/60 text-slate-400 border border-slate-600/40 shrink-0 ml-1">
+                          已取代
+                        </span>
+                      ) : isUnmerged ? (
                         <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0 ml-1">
                           獨立本體
                         </span>
-                      )}
+                      ) : null}
                     </label>
                   );
                 })

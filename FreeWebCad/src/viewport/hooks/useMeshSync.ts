@@ -64,6 +64,7 @@ export function useMeshSync({
     selectionMode,
     selectedIds,
     selectedSubShapes,
+    hoveredSubShape,
     highlightedSolidKey,
     activeContourSketchId,
     document,
@@ -498,6 +499,14 @@ export function useMeshSync({
     const groups = Array.from(modelGroupsRef.current.values());
     raycaster.syncSelectedSubShapes(selectedSubShapes, groups);
   }, [selectedSubShapes, activePayloads, document, raycasterRef, modelGroupsRef]);
+
+  // 屬性面板清單懸停子圖元亮顯連動（如 Fillet 邊線清單懸停預覽）
+  useEffect(() => {
+    const raycaster = raycasterRef.current;
+    if (!raycaster || isSketching) return;
+    const groups = Array.from(modelGroupsRef.current.values());
+    raycaster.highlightSubShapeRef(hoveredSubShape, groups);
+  }, [hoveredSubShape, isSketching, activePayloads, document, raycasterRef, modelGroupsRef]);
 
   // 多實體 Solid Bodies 單體高亮連動 (青綠色 #06b6d4)：同步 highlightedSolidKey 與模型更新
   useEffect(() => {

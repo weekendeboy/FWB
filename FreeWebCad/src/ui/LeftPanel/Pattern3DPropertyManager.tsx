@@ -43,7 +43,10 @@ export const Pattern3DPropertyManager: React.FC = () => {
     setTargetSolidKeys,
     patternableFeatures,
     selectedSourceFeatureIds,
+    preselectedSourceCount,
     toggleSourceFeature,
+    clearSourceFeatures,
+    selectAllSourceFeatures,
     linearIsReversed,
     setLinearIsReversed,
     linearDirPreset,
@@ -173,7 +176,10 @@ export const Pattern3DPropertyManager: React.FC = () => {
           setScopeMode={setScopeMode}
           patternableFeatures={patternableFeatures}
           selectedSourceFeatureIds={selectedSourceFeatureIds}
+          preselectedSourceCount={preselectedSourceCount}
           toggleSourceFeature={toggleSourceFeature}
+          clearSourceFeatures={clearSourceFeatures}
+          selectAllSourceFeatures={selectAllSourceFeatures}
         />
 
         {scopeMode === 'BODY' && (

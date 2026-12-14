@@ -475,6 +475,8 @@ export const PadPropertyManager: React.FC = () => {
             </div>
           ) : (
             <select
+              aria-label="選取草圖"
+              data-testid="pad-sketch-select"
               value={selectedSketchId}
               onChange={(e) => {
                 setSelectedSketchId(e.target.value);
@@ -548,6 +550,8 @@ export const PadPropertyManager: React.FC = () => {
               <div className="flex items-center space-x-1.5">
                 <input
                   type="text"
+                  aria-label="深度"
+                  data-testid="pad-depth-input"
                   value={depthExpr}
                   onChange={(e) => setDepthExpr(e.target.value)}
                   placeholder="20 或算式 =Width/2"
@@ -594,6 +598,8 @@ export const PadPropertyManager: React.FC = () => {
             <label className="flex items-center space-x-2 text-[11px] text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
+                aria-label="拔模開/關"
+                data-testid="pad-draft-toggle"
                 checked={hasDraft}
                 onChange={(e) => setHasDraft(e.target.checked)}
                 className="rounded bg-slate-900 border-slate-700 text-blue-500 focus:ring-0"
@@ -606,6 +612,8 @@ export const PadPropertyManager: React.FC = () => {
                 <div className="flex items-center space-x-1.5">
                   <input
                     type="text"
+                    aria-label="拔模角度"
+                    data-testid="pad-draft-angle-input"
                     value={draftAngleExpr}
                     onChange={(e) => setDraftAngleExpr(e.target.value)}
                     placeholder="0"

@@ -139,3 +139,25 @@ description: >-
   "onTaskUpdate"` even if assertions pass. Make multi-stage test builders
   `async` and yield `await new Promise((r) => setTimeout(r, 0));` between
   internal probe recomputes.
+
+## 9. `buildAnalyticDraftedPrism` Multi-Loop Isolation & Grazing-Sliver Guard
+
+- **Why multi-loop profiles fail under UI solver variance**:
+  Passing outer and inner-hole wires' infinite splitting planes and extended
+  cones (`padU`) into a single `BRepAlgoAPI_Splitter_1` lets concentric or
+  nearly tangent outer-vs-hole cones (e.g., `302-2` Stage 3 `pad-lug-frame`
+  where `f-lug-a-top` and `h2-a` share center `(-23, 27), R=3.5`) graze under
+  `~5e-6` `planegcs` tolerance, dropping inner flat walls (`h2-25`,
+  `60 -> 59` faces) or splitting `0.003 mm³` corner slivers that trigger
+  `BRepAlgoAPI_Fuse_3 produced collapsed union`.
+- **Canonical multi-wire & sliver-safe strategy (`analyticDraftPrism.ts`)**:
+  1. When a base cap face (`|dot(n, pullDir)| > 0.99` at `tMin`) has `> 1`
+     closed wire (`BRepTools.OuterWire` + inner hole wires), extract each loop
+     into its own extruded prism (`BRepBuilderAPI_MakeFace_15` +
+     `BRepPrimAPI_MakePrism_1` + `orientAllSolids`), draft outer with
+     `+draftAngleDeg` and each hole plug (`holePad = min(0.05, H * 0.05)`)
+     with `-draftAngleDeg`, then subtract via `cutShapes` + `unifySameDomain`.
+  2. Within single-loop splitting, sort `keptEntries` by descending `mass`
+     before `fuseShapes`, and guard micro tangent slivers
+     (`< Math.min(0.02, totalKeptMass * 5e-4)`) against `collapsed union`
+     without skipping significant solids.

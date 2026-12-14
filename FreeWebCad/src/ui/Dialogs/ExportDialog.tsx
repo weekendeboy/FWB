@@ -9,7 +9,7 @@
  * 4. FreeWebCad (.wcad) - 原生高速暫存格式 (含網格快取)
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Download, X, Layers, Box, CheckCircle2, Sliders, AlertCircle, FileCode } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useCadStore } from '../../store/useCadStore';
@@ -36,6 +36,18 @@ export const ExportDialog: React.FC = () => {
   const [linearDeflection, setLinearDeflection] = useState<number>(0.1);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeDialog !== 'EXPORT') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isExporting) {
+        e.stopPropagation();
+        closeDialog();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeDialog, isExporting, closeDialog]);
 
   if (activeDialog !== 'EXPORT') return null;
 
@@ -170,17 +182,30 @@ export const ExportDialog: React.FC = () => {
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 select-none">
-      <div className="w-full max-w-lg bg-slate-800 border border-slate-700 rounded-lg shadow-2xl flex flex-col overflow-hidden text-slate-100">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 select-none"
+      onClick={() => {
+        if (!isExporting) closeDialog();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="export-dialog-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg bg-slate-800 border border-slate-700 rounded-lg shadow-2xl flex flex-col overflow-hidden text-slate-100"
+      >
         {/* 標題列 */}
         <div className="flex items-center justify-between px-4 py-2.5 bg-slate-900 border-b border-slate-700">
           <div className="flex items-center gap-2 text-sm font-semibold text-blue-400">
             <Download className="w-4 h-4 text-blue-400" />
-            <span>匯出模型 (Export CAD Model)</span>
+            <span id="export-dialog-title">匯出模型 (Export CAD Model)</span>
           </div>
           <button
             type="button"
+            disabled={isExporting}
             onClick={closeDialog}
+            aria-label="關閉對話框"
             className="text-slate-400 hover:text-white rounded p-1 hover:bg-slate-800 transition-colors"
           >
             <X className="w-4 h-4" />

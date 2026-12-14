@@ -139,6 +139,7 @@ export interface SketchToolActionContext {
   sx: number;
   sy: number;
   activeSnapState: SnapInference | null;
+  bypassAutoConstraints?: boolean;
   isConstructionMode: boolean;
   rectMode: string;
   rectCornerRadius: number;
