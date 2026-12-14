@@ -55,6 +55,10 @@ export interface SolidHealthSnapshot {
     spanZ: number;
   } | null;
   volume: number;
+  /** 由 Worker OCCT BRepGProp 解析積分計算之精確 B-Rep 體積（與 headless measureSolidMetrics 同口徑；無實體時為 null） */
+  brepVolume: number | null;
+  /** 由 Worker OCCT BRepGProp 解析積分計算之精確 B-Rep 表面積（無實體時為 null） */
+  brepSurfaceArea: number | null;
 }
 
 /**
@@ -590,7 +594,7 @@ export async function confirmSketchViaUI(page: Page): Promise<void> {
  * [唯讀] 讀取當前 3D 實體之健檢快照（featureErrors、包圍盒、網格頂點/三角面數、封閉體積）
  */
 export async function getSolidHealthSnapshot(page: Page): Promise<SolidHealthSnapshot> {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
     const bridge = window.__test_bridge__;
     if (!bridge) {
       throw new Error('window.__test_bridge__ 未初始化');
@@ -645,6 +649,25 @@ export async function getSolidHealthSnapshot(page: Page): Promise<SolidHealthSna
     }
 
     const hasBBox = Number.isFinite(minX) && Number.isFinite(maxX);
+    let brepVolume: number | null = null;
+    let brepSurfaceArea: number | null = null;
+    const massFeatureId =
+      tipFeatureId ?? (targetPayloads.length === 1 ? targetPayloads[0].featureId : null);
+    if (
+      targetPayloads.length > 0 &&
+      massFeatureId &&
+      typeof bridge.getBRepMassProperties === 'function'
+    ) {
+      try {
+        const mass = await bridge.getBRepMassProperties(massFeatureId);
+        if (mass) {
+          brepVolume = mass.volume;
+          brepSurfaceArea = mass.surfaceArea;
+        }
+      } catch {
+        // 保持相容：若 Worker 尚未就緒或特徵無有效實體，退回 null
+      }
+    }
 
     return {
       featureErrors: { ...(cadState.featureErrors ?? {}) },
@@ -662,6 +685,8 @@ export async function getSolidHealthSnapshot(page: Page): Promise<SolidHealthSna
           }
         : null,
       volume: Math.abs(totalVolume),
+      brepVolume,
+      brepSurfaceArea,
     };
   });
 }

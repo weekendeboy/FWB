@@ -1087,6 +1087,9 @@ export interface CADWorkerAPI {
 
   /** 取得最近一次 recomputeDocument 之 TNP 修復元資料與實體 Tip ID */
   getLastRecomputeMetadata(): Promise<DAGRecomputeMetadata | null>;
+
+  /** 查詢指定特徵（預設為當前實體 Tip）之精確 OCCT B-Rep 體積與表面積 */
+  getBRepMassProperties?(featureId?: string): Promise<BRepMassProperties | null>;
 }
 
 /** 2D 草圖幾何約束求解 Worker API (@salusoft89/planegcs) */

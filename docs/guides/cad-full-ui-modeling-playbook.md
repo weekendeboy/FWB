@@ -195,7 +195,7 @@
    - 注意 STEP `CARTESIAN_POINT` 包含 `AXIS2_PLACEMENT_3D` 與孔特徵切削延伸原點等輔助座標，可能略超出實體外廓（如 `82 mm` 實體出現 `91.5 mm` 輔助跨距）；因此精準包圍盒驗證應嚴格以拓撲頂點 `bbox.sortedSpans` 判定，`cartesian3dSpans` 則設合理寬鬆包絡上限（如最大邊長 `+ 30%`）以防幾何飛點。若比較匯出 STEP 與外部 `.stp` 的 3D 包圍盒，亦須採同源無膨脹之 `BRepMesh_IncrementalMesh` 頂點計算跨距，避免 `BRepBndLib.Add` 附帶各來源檔案不同的 Face Tolerance Gap（可造成 `~0.5–0.7 mm` 系統偏差）干擾判定。
 3. **體積誤差（階段一 `<= 1.5%` ／ 階段二 `<= 2%`）**（當已從標準 `.step` 取得 Ground Truth 體積 `truthVolume > 0` 時）：
    - 階段一：`Math.abs(modeledVolume - truthVolume) / truthVolume <= 0.015`
-   - 階段二：`Math.abs(finalHealth.volume - truthVolume) / truthVolume <= 0.02`（注意 `getSolidHealthSnapshot().volume` 採離散三角網格四面體近似，通常比 OCCT `BRepGProp` 精確 B-Rep 體積小約 `0.5%–0.6%`，屬預期範圍）
+   - 階段二：`Math.abs(finalHealth.volume - truthVolume) / truthVolume <= 0.02`（注意 `getSolidHealthSnapshot().volume` 採離散三角網格四面體近似，通常比 OCCT `BRepGProp` 精確 B-Rep 體積小約 `0.2%–0.6%`；同時可透過 `finalHealth.brepVolume` 與匯出 STEP 實測進行 `<= 0.015` 精確 B-Rep 同口徑比對）
    - **內外複合倒角淨體積方向注意**：當單一 3D 倒角同時作用於外凸緣（`-ΔV`）與較長之內凹角（`+ΔV`，例如 T 型槽 8 邊 `0.5×45°`）時，淨體積變化可能為正值；該步驟健康檢查應驗證「顯著非零合理變化量」（如 `0.5 < |ΔV| < 15`），不應硬寫 `toBeLessThan`，最終仍以 Ground Truth 體積誤差門檻把關。
 4. **關鍵曲面與面數檢查**：
    - `faces` 總面數與標準 `.step` 一致（或精準對齊對應複雜度），且**無 0 厚度殘留薄膜**：

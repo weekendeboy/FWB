@@ -6,6 +6,8 @@ import { useCadStore } from './store/useCadStore';
 import { useSketchStore } from './store/useSketchStore';
 import { useUIStore } from './store/useUIStore';
 import { useHistoryStore } from './store/useHistoryStore';
+import { workerPool } from './workers/workerPool';
+import type { BRepMassProperties } from './types/worker-rpc';
 import type { ViewportController } from './viewport/ViewportController';
 import type { DatumPlaneRenderer } from './viewport/DatumPlaneRenderer';
 import type { ModelMeshGroup } from './viewport/RenderPipeline';
@@ -24,6 +26,7 @@ declare global {
       datumPlaneRenderer?: DatumPlaneRenderer | null;
       modelGroups?: Map<string, ModelMeshGroup> | null;
       selectionRaycaster?: SelectionRaycaster | null;
+      getBRepMassProperties?: (featureId?: string) => Promise<BRepMassProperties | null>;
     };
   }
 }
@@ -34,6 +37,11 @@ if (typeof window !== 'undefined') {
     useSketchStore,
     useUIStore,
     useHistoryStore,
+    getBRepMassProperties: async (featureId?: string) => {
+      const cadWorker = workerPool.getCADWorker();
+      if (typeof cadWorker.getBRepMassProperties !== 'function') return null;
+      return cadWorker.getBRepMassProperties(featureId);
+    },
   };
 }
 

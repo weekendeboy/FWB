@@ -176,6 +176,12 @@ export interface TransferableMeshPayload {
   vertexPositions: Float32Array; // [x, y, z, ...]
 }
 
+/** 實體精確 B-Rep 質量屬性（由 Worker OCCT BRepGProp 解析積分計算） */
+export interface BRepMassProperties {
+  volume: number;
+  surfaceArea: number;
+}
+
 /** CAD Worker WASM Heap 與幾何快取記憶體遙測數據 */
 export interface WorkerMemoryTelemetry {
   wasmHeapBytes: number;
@@ -251,6 +257,9 @@ export interface CADWorkerAPI {
 
   /** 取得最近一次 recomputeDocument 之 TNP 修復元資料與實體 Tip ID */
   getLastRecomputeMetadata(): Promise<DAGRecomputeMetadata | null>;
+
+  /** 查詢指定特徵（預設為當前實體 Tip）之精確 OCCT B-Rep 體積與表面積 */
+  getBRepMassProperties?(featureId?: string): Promise<BRepMassProperties | null>;
 }
 
 /** 2D 草圖幾何約束求解 Worker API (@salusoft89/planegcs) */

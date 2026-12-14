@@ -825,6 +825,15 @@ describe('Task 3.84: 全實體 Feature Scope 擴充與單體匯出 RPC 無頭 OC
     expect(catA.volume).toBeGreaterThan(3950);
     expect(Math.abs(catB.volume - 4000)).toBeLessThan(0.05);
 
+    const massPreCompound = await cadWorkerAPI.getBRepMassProperties?.('pad_b');
+    expect(massPreCompound).not.toBeNull();
+    expect(Math.abs((massPreCompound?.volume ?? 0) - 8000)).toBeLessThan(0.05);
+    expect(Math.abs((massPreCompound?.surfaceArea ?? 0) - 3200)).toBeLessThan(0.1);
+
+    const massTip = await cadWorkerAPI.getBRepMassProperties?.();
+    expect(massTip).not.toBeNull();
+    expect(Math.abs((massTip?.volume ?? 0) - (catA.volume + catB.volume))).toBeLessThan(0.05);
+
     // 驗證 Worker RPC 單體匯出 (Comlink.transfer ArrayBuffer)：STEP 回讀僅 1 Solid + Binary STL 外法向帶號體積精確
     const stepBufA = await cadWorkerAPI.exportSolidSTEP('body-1', 'pad_a');
     const stepBufB = await cadWorkerAPI.exportSolidSTEP('body-1', 'pad_b');

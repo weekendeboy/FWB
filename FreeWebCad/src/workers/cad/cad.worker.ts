@@ -10,6 +10,7 @@
 import * as Comlink from 'comlink';
 import {
   CADWorkerAPI,
+  BRepMassProperties,
   TransferableMeshPayload,
   DAGRecomputeMetadata,
   DAGRepairedFeatureUpdate,
@@ -458,6 +459,45 @@ const cadWorkerAPI: CADWorkerAPI = {
    */
   async getLastRecomputeMetadata(): Promise<DAGRecomputeMetadata | null> {
     return dagEngine.getLastRecomputeMetadata();
+  },
+
+  /**
+   * 查詢指定特徵（預設為當前實體 Tip）之精確 OCCT B-Rep 體積與表面積
+   */
+  async getBRepMassProperties(featureId?: string): Promise<BRepMassProperties | null> {
+    if (!isOCCTLoaded()) return null;
+    const oc = getOC();
+    let targetId = featureId;
+    if (!targetId) {
+      const lastDoc = dagEngine.getLastDocument();
+      const activeBody =
+        lastDoc?.bodies.find((b) => b.id === lastDoc.activeBodyId) ?? lastDoc?.bodies[0];
+      targetId = activeBody?.tipFeatureId ?? undefined;
+    }
+    if (!targetId) return null;
+    const shape = shapeRegistry.get(targetId);
+    if (!shape || shape.IsNull()) return null;
+
+    const scope = new OCCTScope();
+    try {
+      const volProps = scope.track(new oc.GProp_GProps_1());
+      try {
+        oc.BRepGProp.VolumeProperties_1(shape, volProps, false, false, false);
+      } catch {
+        oc.BRepGProp.VolumeProperties_1(shape, volProps, false, false);
+      }
+      const surfProps = scope.track(new oc.GProp_GProps_1());
+      oc.BRepGProp.SurfaceProperties_1(shape, surfProps, false, false);
+      const volume = Math.abs(volProps.Mass());
+      const surfaceArea = Math.abs(surfProps.Mass());
+      if (!Number.isFinite(volume) || !Number.isFinite(surfaceArea)) return null;
+      return { volume, surfaceArea };
+    } catch (err) {
+      console.warn(`cad.worker: getBRepMassProperties failed for ${targetId}:`, err);
+      return null;
+    } finally {
+      scope.dispose();
+    }
   },
 };
 

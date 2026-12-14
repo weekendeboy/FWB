@@ -1174,9 +1174,9 @@ function buildCoonsPassingPointsFromEdges(
   const c11 = botPts[N - 1];
 
   const passing: Pt3[] = [];
-  for (const iu of [3, 5, 7]) {
+  for (const iu of [1, 3, 5, 7, 9]) {
     const u = iu / (N - 1);
-    for (const iv of [3, 5, 7]) {
+    for (const iv of [1, 3, 5, 7, 9]) {
       const v = iv / (N - 1);
       const Tu = topPts[iu];
       const Bu = botPts[iu];
@@ -1979,11 +1979,13 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     await waitForCadAndSolverIdle(page, 90000);
 
     const s1Health = await getSolidHealthSnapshot(page);
+    expect(s1Health.brepVolume).not.toBeNull();
     console.log(
-      `[STAGE1_SEW] vol=${s1Health.volume.toFixed(1)} truth=${truth1.volume.toFixed(1)} err=${(((s1Health.volume - truth1.volume) / truth1.volume) * 100).toFixed(3)}%`
+      `[STAGE1_SEW] meshVol=${s1Health.volume.toFixed(1)} brepVol=${s1Health.brepVolume!.toFixed(1)} truth=${truth1.volume.toFixed(1)} meshErr=${(((s1Health.volume - truth1.volume) / truth1.volume) * 100).toFixed(3)}% brepErr=${(((s1Health.brepVolume! - truth1.volume) / truth1.volume) * 100).toFixed(3)}%`
     );
     expect(s1Health.featureErrors).toEqual({});
     expect(Math.abs(s1Health.volume - truth1.volume) / truth1.volume).toBeLessThanOrEqual(0.02);
+    expect(Math.abs(s1Health.brepVolume! - truth1.volume) / truth1.volume).toBeLessThanOrEqual(0.015);
 
     // =========================================================================
     // Stage 2: 嘴端 R15 圓角 + 變壁厚薄殼 (3mm / 5mm) (301-2-2)
@@ -2011,7 +2013,9 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     await leftDock.getByRole('button', { name: '確認套用' }).click();
     await waitForCadAndSolverIdle(page, 90000);
     const fillet1Health = await getSolidHealthSnapshot(page);
-    console.log(`[STAGE2_R15] vol=${fillet1Health.volume.toFixed(1)}`);
+    console.log(
+      `[STAGE2_R15] meshVol=${fillet1Health.volume.toFixed(1)} brepVol=${(fillet1Health.brepVolume ?? 0).toFixed(1)}`
+    );
     expect(fillet1Health.featureErrors).toEqual({});
 
     // [唯讀] 快照 Stage 2 外殼三角網格供 Stage 4 外觀外框銳邊分類使用
@@ -2067,11 +2071,13 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     await waitForCadAndSolverIdle(page, 180000);
 
     const s2Health = await getSolidHealthSnapshot(page);
+    expect(s2Health.brepVolume).not.toBeNull();
     console.log(
-      `[STAGE2_SHELL] vol=${s2Health.volume.toFixed(1)} truth=${truth2.volume.toFixed(1)} err=${(((s2Health.volume - truth2.volume) / truth2.volume) * 100).toFixed(3)}%`
+      `[STAGE2_SHELL] meshVol=${s2Health.volume.toFixed(1)} brepVol=${s2Health.brepVolume!.toFixed(1)} truth=${truth2.volume.toFixed(1)} meshErr=${(((s2Health.volume - truth2.volume) / truth2.volume) * 100).toFixed(3)}% brepErr=${(((s2Health.brepVolume! - truth2.volume) / truth2.volume) * 100).toFixed(3)}%`
     );
     expect(s2Health.featureErrors).toEqual({});
     expect(Math.abs(s2Health.volume - truth2.volume) / truth2.volume).toBeLessThanOrEqual(0.02);
+    expect(Math.abs(s2Health.brepVolume! - truth2.volume) / truth2.volume).toBeLessThanOrEqual(0.015);
 
     // =========================================================================
     // Stage 3: 70° 閥座 Ø51 + Ø47×24 + Ø38 鍵槽孔 (301-2-3)
@@ -2153,11 +2159,13 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     await waitForCadAndSolverIdle(page, 90000);
 
     const s3Health = await getSolidHealthSnapshot(page);
+    expect(s3Health.brepVolume).not.toBeNull();
     console.log(
-      `[STAGE3_VALVE] vol=${s3Health.volume.toFixed(1)} truth=${truth3.volume.toFixed(1)} err=${(((s3Health.volume - truth3.volume) / truth3.volume) * 100).toFixed(3)}%`
+      `[STAGE3_VALVE] meshVol=${s3Health.volume.toFixed(1)} brepVol=${s3Health.brepVolume!.toFixed(1)} truth=${truth3.volume.toFixed(1)} meshErr=${(((s3Health.volume - truth3.volume) / truth3.volume) * 100).toFixed(3)}% brepErr=${(((s3Health.brepVolume! - truth3.volume) / truth3.volume) * 100).toFixed(3)}%`
     );
     expect(s3Health.featureErrors).toEqual({});
     expect(Math.abs(s3Health.volume - truth3.volume) / truth3.volume).toBeLessThanOrEqual(0.02);
+    expect(Math.abs(s3Health.brepVolume! - truth3.volume) / truth3.volume).toBeLessThanOrEqual(0.015);
 
     // =========================================================================
     // Stage 4: 偏移背壁 + 10° R7 內凸台 + Ø6 + 2×Ø25.4 + Ø19.05 + 外觀 R3 + 閥座根部 R3 (301-2-4)
@@ -2259,7 +2267,9 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     await leftDock.getByRole('button', { name: '確認套用' }).click();
     await waitForCadAndSolverIdle(page, 120000);
     const fuseHealth = await getSolidHealthSnapshot(page);
-    console.log(`[STAGE4_BOSS_FUSE] vol=${fuseHealth.volume.toFixed(1)}`);
+    console.log(
+      `[STAGE4_BOSS_FUSE] meshVol=${fuseHealth.volume.toFixed(1)} brepVol=${(fuseHealth.brepVolume ?? 0).toFixed(1)}`
+    );
     expect(fuseHealth.featureErrors).toEqual({});
 
     // 草圖14 + 伸長除料3: Ø6 10° 斜孔 (MID_PLANE depth=70)
@@ -2304,7 +2314,9 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     await leftDock.getByRole('button', { name: '確認套用' }).click();
     await waitForCadAndSolverIdle(page, 90000);
     const preR3Health = await getSolidHealthSnapshot(page);
-    console.log(`[STAGE4_PRE_R3] vol=${preR3Health.volume.toFixed(1)}`);
+    console.log(
+      `[STAGE4_PRE_R3] meshVol=${preR3Health.volume.toFixed(1)} brepVol=${(preR3Health.brepVolume ?? 0).toFixed(1)}`
+    );
     expect(preR3Health.featureErrors).toEqual({});
 
     // 隱藏基準面進行 Stage 4 兩步 R3 圓角
@@ -2334,7 +2346,9 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     await leftDock.getByRole('button', { name: '確認套用' }).click();
     await waitForCadAndSolverIdle(page, 180000);
     const afterOuterR3 = await getSolidHealthSnapshot(page);
-    console.log(`[STAGE4_OUTER_R3] vol=${afterOuterR3.volume.toFixed(1)}`);
+    console.log(
+      `[STAGE4_OUTER_R3] meshVol=${afterOuterR3.volume.toFixed(1)} brepVol=${(afterOuterR3.brepVolume ?? 0).toFixed(1)}`
+    );
     expect(afterOuterR3.featureErrors).toEqual({});
 
     // 圓角3: 閥座根部 R3 圓角
@@ -2378,14 +2392,23 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     // Playbook §6 雙重 STEP 驗收閘門
     // =========================================================================
     const finalHealth = await getSolidHealthSnapshot(page);
+    expect(finalHealth.brepVolume).not.toBeNull();
     console.log(
-      `[FINAL_VOLUME] ui=${finalHealth.volume.toFixed(2)}, truth=${truth4.volume.toFixed(2)}, relErr=${(((finalHealth.volume - truth4.volume) / truth4.volume) * 100).toFixed(3)}%`
+      `[FINAL_VOLUME] meshVol=${finalHealth.volume.toFixed(2)}, brepVol=${finalHealth.brepVolume!.toFixed(2)}, truth=${truth4.volume.toFixed(2)}, meshErr=${(((finalHealth.volume - truth4.volume) / truth4.volume) * 100).toFixed(3)}%, brepErr=${(((finalHealth.brepVolume! - truth4.volume) / truth4.volume) * 100).toFixed(3)}%`
     );
     expect(finalHealth.featureErrors).toEqual({});
     expect(Math.abs(finalHealth.volume - truth4.volume) / truth4.volume).toBeLessThanOrEqual(0.02);
+    expect(Math.abs(finalHealth.brepVolume! - truth4.volume) / truth4.volume).toBeLessThanOrEqual(0.015);
 
-    // Gate 1: 匯出 STEP 並比對實體數、面數、曲面分類與精確排序包圍盒
+    // Gate 1: 匯出 STEP 並比對實體數、面數、曲面分類、精確 B-Rep 體積與精確排序包圍盒
     const exported = await exportStepViaUI(page, 'exam-301-2-faucet-base-ui', EXPORT_DIR);
+    const exportedStepTruth = await measureGroundTruthStepNode(exported.filePath);
+    console.log(
+      `[GATE1_EXPORTED_STEP_BREP] stepBrepVol=${exportedStepTruth.volume.toFixed(2)}, truth=${truth4.volume.toFixed(2)}, stepBrepErr=${(((exportedStepTruth.volume - truth4.volume) / truth4.volume) * 100).toFixed(3)}%`
+    );
+    expect(Math.abs(exportedStepTruth.volume - truth4.volume) / truth4.volume).toBeLessThanOrEqual(
+      0.015
+    );
     const stepReport = inspectStepFileContent(exported.content);
     console.log(
       '[GATE1_STEP_COUNTS]',
@@ -2462,6 +2485,10 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
 
     const reimportedHealth = await getSolidHealthSnapshot(page);
     expect(reimportedHealth.payloadCount).toBeGreaterThan(0);
+    expect(reimportedHealth.brepVolume).not.toBeNull();
+    console.log(
+      `[GATE2_REIMPORTED] meshVol=${reimportedHealth.volume.toFixed(2)}, brepVol=${reimportedHealth.brepVolume!.toFixed(2)}, truth=${truth4.volume.toFixed(2)}, brepErr=${(((reimportedHealth.brepVolume! - truth4.volume) / truth4.volume) * 100).toFixed(3)}%`
+    );
     const reimportedSpans = sortedSpansOf(reimportedHealth.boundingBox);
     for (let i = 0; i < 3; i++) {
       expect(Math.abs(reimportedSpans[i] - uiMeshSpans[i])).toBeLessThanOrEqual(0.5);
@@ -2469,6 +2496,9 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     expect(Math.abs(reimportedHealth.volume - truth4.volume) / truth4.volume).toBeLessThanOrEqual(
       0.02
     );
+    expect(
+      Math.abs(reimportedHealth.brepVolume! - truth4.volume) / truth4.volume
+    ).toBeLessThanOrEqual(0.015);
 
     await setStandardViewUI(page, '等角視圖');
     await zoomToFitUI(page);

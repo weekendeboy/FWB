@@ -1000,9 +1000,9 @@ function buildStage1Features(oc: OpenCascadeInstance): {
       const c11 = botPts[N - 1];
 
       const passing: Array<{ coords: { x: number; y: number; z: number } }> = [];
-      for (const iu of [3, 5, 7]) {
+      for (const iu of [1, 3, 5, 7, 9]) {
         const u = iu / (N - 1);
-        for (const iv of [3, 5, 7]) {
+        for (const iv of [1, 3, 5, 7, 9]) {
           const v = iv / (N - 1);
           const Tu = topPts[iu];
           const Bu = botPts[iu];
