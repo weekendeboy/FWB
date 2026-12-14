@@ -14,9 +14,10 @@ import {
   ProjectedCurveFeature,
 } from '../../../types/features';
 import {
-  applySketchPlaneAttachment,
+  SketchPlaneDefinition,
 } from '../../../utils/sketchPlaneMath';
 import {
+  computeOffsetDatumPlane,
   computeRotationFromNormalAndXDir,
 } from '../../../utils/datumPlanes';
 import {
@@ -145,9 +146,23 @@ export function executeDatumAndCurveFeature(ctx: FeatureExecutionContext): Featu
           evaluatedDatumPlanes.set(dp.id, rotPln);
           return {};
         }
-        const effPln = applySketchPlaneAttachment(basePln, dp.offsetDistance, dp.isReversed);
+        const offPln = computeOffsetDatumPlane(
+          basePln.origin,
+          basePln.normal,
+          dp.offsetDistance,
+          Boolean(dp.isReversed),
+          basePln.xDir
+        );
+        const effPln: SketchPlaneDefinition = {
+          id: dp.id,
+          name: dp.name,
+          origin: offPln.position,
+          normal: offPln.normal,
+          xDir: offPln.xDir,
+          yDir: offPln.yDir,
+        };
         dp.placement.position = effPln.origin;
-        dp.placement.rotation = computeRotationFromNormalAndXDir(effPln.normal, effPln.xDir);
+        dp.placement.rotation = offPln.rotation;
         evaluatedDatumPlanes.set(dp.id, effPln);
         return {
           repairedFeature: {

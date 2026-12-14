@@ -34,6 +34,10 @@ import {
   orientAllSolids,
   runSplitter,
 } from './makeSurfaceOps';
+import {
+  buildAnalyticDraftedPrism,
+  probePrismLateralFacesForAnalyticDraft,
+} from './draft/analyticDraftPrism';
 
 export interface MakePrismParams {
   /** 2D 草圖輪廓形體 (單一 TopoDS_Face 或多重外框 TopoDS_Compound) */
@@ -221,6 +225,23 @@ export function makePrism(
       throw new Error(
         `makePrism: 拔模角度 (${draftAngle}°) 超出有效幾何範圍 (-89.9° ~ 89.9°)`
       );
+    }
+
+    const pullVec: Vector3D = { x: dx, y: dy, z: dz };
+    const lateralProbe = probePrismLateralFacesForAnalyticDraft(oc, resultSolid, pullVec, scope);
+    if (lateralProbe.hasAdjacentCurved && lateralProbe.allSupportedAnalytic) {
+      scope.track(resultSolid);
+      resultSolid = buildAnalyticDraftedPrism(
+        oc,
+        {
+          undraftedPrism: resultSolid,
+          pullDir: pullVec,
+          neutralOrigin: planeOrigin,
+          draftAngleDeg: draftAngle,
+        },
+        scope
+      );
+      return resultSolid;
     }
 
     const angleRad = (draftAngle * Math.PI) / 180;

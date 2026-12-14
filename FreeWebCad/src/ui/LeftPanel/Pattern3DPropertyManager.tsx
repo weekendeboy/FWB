@@ -20,6 +20,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { PropertyManagerHeader } from './components/PropertyManagerHeader';
+import { FeatureScopeSection } from './components/FeatureScopeSection';
 import { PatternScopeSection } from './pattern3d/PatternScopeSection';
 import { LinearPatternSection } from './pattern3d/LinearPatternSection';
 import { CircularPatternSection } from './pattern3d/CircularPatternSection';
@@ -36,6 +37,10 @@ export const Pattern3DPropertyManager: React.FC = () => {
     setActivePickTarget,
     scopeMode,
     setScopeMode,
+    bodyScopeMode,
+    setBodyScopeMode,
+    targetSolidKeys,
+    setTargetSolidKeys,
     patternableFeatures,
     selectedSourceFeatureIds,
     toggleSourceFeature,
@@ -170,6 +175,16 @@ export const Pattern3DPropertyManager: React.FC = () => {
           selectedSourceFeatureIds={selectedSourceFeatureIds}
           toggleSourceFeature={toggleSourceFeature}
         />
+
+        {scopeMode === 'BODY' && (
+          <FeatureScopeSection
+            isAdditive={false}
+            scopeMode={bodyScopeMode}
+            onScopeModeChange={setBodyScopeMode}
+            targetSolidKeys={targetSolidKeys}
+            onTargetSolidKeysChange={setTargetSolidKeys}
+          />
+        )}
 
         {/* 線性陣列參數設定 */}
         {patternType === 'LINEAR_PATTERN' && (
