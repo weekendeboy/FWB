@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "examId": "303-1",
   "partName": "搪孔器本體",
-  "phase": "phase1_passed",
+  "phase": "done",
   "branches": {
     "aiStudio": "ai-studio/303-1",
     "e2e": "e2e/303-1",
@@ -262,20 +262,28 @@
     }
   ],
   "lastRun": {
-    "timestamp": "2026-12-15T12:08:00+08:00",
-    "runner": "antigravity-local-e2e",
-    "command": "node ./node_modules/@playwright/test/cli.js test e2e/exam-303-1-part.spec.ts --reporter=line",
-    "status": "blocked",
-    "modeledVolume": 0,
-    "volumeErrorPct": 100,
-    "modeledFaces": 0,
-    "sortedSpans": [0, 0, 0],
-    "divergeStep": "S1.4-pocket-side-flats",
+    "timestamp": "2026-12-15T13:46:00+08:00",
+    "runner": "local-playwright-full-ui-e2e",
+    "command": "npx playwright test e2e/exam-303-1-part.spec.ts --reporter=line",
+    "status": "passed",
+    "modeledVolume": 232122.84,
+    "meshVolume": 231933.73,
+    "volumeErrorPct": 0.011,
+    "meshVolumeErrorPct": 0.093,
+    "modeledFaces": 382,
+    "surfaces": {
+      "plane": 240,
+      "cyl": 118,
+      "cone": 8,
+      "torusAndRev": 4,
+      "bsplineAndLinExt": 12
+    },
+    "sortedSpans": [85.977, 85.977, 64.0],
+    "reimportedSpans": [85.977, 85.977, 64.0],
+    "divergeStep": null,
     "featureErrors": {},
-    "excludedHypotheses": [
-      "Hypothesis 1 excluded: scopeMode='ALL_BODIES' + endCondition='MID_PLANE' + 1e-14 float offset on sk4 + 4-step incremental DAGEngine recompute all pass in headless Vitest with 33 faces (payloads=1).",
-      "Hypothesis 2 excluded: micro-offsets (±1e-5 to ±1e-2 mm) on sk2 left dovetail roof (Y=14.5) or ±0.02 mm perturbations on sk1 (Y=52) / sk4 (Y=14.5) all pass in headless Vitest with 33/35/37 faces and never return 0 solids."
-    ],
-    "notes": "Phase 1 headless OCCT verified passed (Stage 1=33F, Stage 2=65F, Stage 3=382F, 15.75s). Phase 2 full-UI Playwright E2E passed S1.1 (8F, 340202.8), S1.2 (21F, 302743.2), S1.3 (27F, 301716.2) with errs=0, then diverged at S1.4-pocket-side-flats with faces=0, solidCatalog={'body-main':[]}, payloads=[{id,kind:'SOLID',v:0}], featureErrors={}. Full browser DocumentTree snapshot saved at docs/handoff/exam-303-1-s14-repro.json. Stopped per 2-try stop-loss rule."
+    "rootCause": "Phase 2 uncovered two additional issues past S1.4: (1) S2.9 COUNTERSINK hole on S1.4 bottom face triggered OCCT HasWarnings=true silent no-op cut at FuzzyValue=0, and active EvolutionHistorySession mutated/disposed ctx.currentTipShape during attempt 1 so fuzzy retries threw in IsSame; (2) Stage 3 Z=+38 close-up zoom crossed near plane in perspective mode, and 草圖1 horizontal lines needed explicit 水平 constraints for exact analytical PLANE/CONICAL_SURFACE.",
+    "fixSummary": "Added EvolutionHistorySession checkpoint/restore and exception-safe IsSame guards in tnpEvolutionHistory.ts/TNPEngine.ts plus HasWarnings+no-op cut detection with checkpoint rollback in booleanCoreExecutor.ts (recovering S2.9 to 63 faces). Updated exam-303-1-part.spec.ts with HolePM sketch selector lookup, Orthographic Z=+38 framing, and 草圖1 early 水平 constraints.",
+    "notes": "Full UI 14-step E2E (S1.1..S3.12b) + Gate 1 (382F, P=240/C=118/K=8/TR=4/B_LE=12, brepVol=232122.84 err=0.011%, spans=[85.977,85.977,64]) + Gate 2 (reimportedSpans=[85.977,85.977,64]) passed cleanly in 2.7m."
   }
 }

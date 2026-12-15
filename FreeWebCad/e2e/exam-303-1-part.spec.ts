@@ -206,17 +206,22 @@ async function setCheckboxByLabelText(
 
 async function selectSketchInCurrentPM(page: Page, sketchNameExactOrPrefix: string): Promise<void> {
   const leftDock = page.locator('aside').first();
-  const select = leftDock.locator('select').first();
-  await expect(select).toBeVisible({ timeout: 5000 });
-  const targetVal = await select.evaluate((el, prefix) => {
-    const opts = Array.from((el as HTMLSelectElement).options);
-    const hit =
-      opts.find((o) => o.text.startsWith(prefix + ' ')) ??
-      opts.find((o) => o.text.includes(prefix));
-    return hit?.value ?? '';
+  const selects = leftDock.locator('select');
+  await expect(selects.first()).toBeVisible({ timeout: 5000 });
+  const match = await selects.evaluateAll((els, prefix) => {
+    for (let idx = 0; idx < els.length; idx++) {
+      const opts = Array.from((els[idx] as HTMLSelectElement).options);
+      const hit =
+        opts.find((o) => o.text.startsWith(prefix + ' ')) ??
+        opts.find((o) => o.text.includes(prefix));
+      if (hit) {
+        return { index: idx, value: hit.value };
+      }
+    }
+    return null;
   }, sketchNameExactOrPrefix);
-  expect(targetVal, `在面板下拉選單找不到草圖: ${sketchNameExactOrPrefix}`).not.toBe('');
-  await select.selectOption(targetVal);
+  expect(match, `在面板下拉選單找不到草圖: ${sketchNameExactOrPrefix}`).not.toBeNull();
+  await selects.nth(match!.index).selectOption(match!.value);
   await page.waitForTimeout(80);
 }
 
@@ -390,10 +395,14 @@ async function drawBSplineSegmentUI(
 }
 
 async function expectSketchEntityCount(page: Page, expectedCount: number, label: string): Promise<void> {
-  const count = await page.evaluate(
-    () => Object.keys(window.__test_bridge__?.useSketchStore.getState().entities ?? {}).length
-  );
-  expect(count, `草圖 ${label} 圖元數量異常 (expected=${expectedCount}, got=${count})`).toBe(
+  const snap = await page.evaluate(() => {
+    const ents = window.__test_bridge__?.useSketchStore.getState().entities ?? {};
+    return { count: Object.keys(ents).length, ents };
+  });
+  if (snap.count !== expectedCount) {
+    console.error(`[Sketch Mismatch ${label}]`, JSON.stringify(snap.ents));
+  }
+  expect(snap.count, `草圖 ${label} 圖元數量異常 (expected=${expectedCount}, got=${snap.count})`).toBe(
     expectedCount
   );
 }
@@ -634,6 +643,25 @@ async function logMilestone(page: Page, label: string, expectedFaces?: number): 
     `[303-1 Milestone ${label}] faces=${info.faces} vol=${(snap.brepVolume ?? snap.volume).toFixed(1)} errs=${info.errKeys.length}`
   );
   expect(info.errKeys, `${label} 出現 featureErrors`).toEqual([]);
+  if (expectedFaces !== undefined && info.faces !== expectedFaces) {
+    const diag = await page.evaluate(() => {
+      const st = window.__test_bridge__?.useCadStore.getState();
+      const body = st?.document?.bodies[0];
+      const feats = body?.features ?? [];
+      return {
+        tipFeatureId: body?.tipFeatureId,
+        rollbackIndex: st?.rollbackIndex,
+        featureStatuses: st?.featureStatuses,
+        tailFeatures: feats.slice(-3),
+        payloadIds: (st?.meshPayloads ?? []).map((p) => ({
+          id: p.featureId,
+          bodyKind: p.bodyKind,
+          posLen: p.facePositions.length,
+        })),
+      };
+    });
+    console.error(`[303-1 Mismatch Diag ${label}]`, JSON.stringify(diag, null, 2));
+  }
   if (expectedFaces !== undefined) {
     expect(info.faces, `${label} 面數分歧 (expected=${expectedFaces}, got=${info.faces})`).toBe(
       expectedFaces
@@ -672,11 +700,12 @@ test.describe('Exam 303-1 搪孔器本體 全 UI 參數化建模與雙重 STEP �
     ]);
     await setConstructionModeUI(page, false);
 
-    // 底段直線 (0,0) -> (39.5,0)
+    // 底段直線 (0,0) -> (39.5,0)，立即施加「水平」約束消除像素斜率殘差，再接 R1.5 圓弧
     await drawMixedPolylineUI(page, [
       { pt: { x: 0, y: 0 }, snap: true, auto: false },
       { pt: { x: 39.5, y: 0 }, snap: false, auto: true },
     ]);
+    await addSketchRelationViaUI(page, [{ x: 20, y: 0 }], '水平');
     // 局部放大底部 R1.5 圓角區
     await frameSketchBoxUI(page, 38.0, -0.8, 42.5, 2.8, 360);
     await drawCenterPointArcUI(
@@ -704,6 +733,10 @@ test.describe('Exam 303-1 搪孔器本體 全 UI 參數化建模與雙重 STEP �
     await frameSketchBoxUI(page, -4, -3, 46, 66, 380);
     await drawMixedPolylineUI(page, [
       { pt: { x: 37, y: 64 }, snap: true, auto: false },
+      { pt: { x: 0, y: 64 }, snap: true, auto: true },
+    ]);
+    await addSketchRelationViaUI(page, [{ x: 18.5, y: 64 }], '水平');
+    await drawMixedPolylineUI(page, [
       { pt: { x: 0, y: 64 }, snap: true, auto: true },
       { pt: { x: 0, y: 0 }, snap: true, auto: true },
     ]);
@@ -1058,7 +1091,7 @@ test.describe('Exam 303-1 搪孔器本體 全 UI 參數化建模與雙重 STEP �
     // =========================================================================
     // STAGE 3: 303-1-3.stp（刻劃線 + 數字「0」+ 外緣 100× 滾花環狀陣列）
     // =========================================================================
-    // Step 11a: 草圖10（前基準面偏移 Z=+38）：30° 刻度線
+    // Step 11a: 草圖10（前基準面偏移 Z=+38）：30° 刻度線 (切正交投影 + 正視於 Z=38，避免近距透視裁切與雙擊判定)
     const t1 = toTickXY(14.0, -0.05);
     const t2 = toTickXY(21.0, -0.05);
     const t3 = toTickXY(21.0, 0.05);
@@ -1066,12 +1099,45 @@ test.describe('Exam 303-1 搪孔器本體 全 UI 參數化建模與雙重 STEP �
     await enterSketchOnDatumPlaneUI(page, '前基準面');
     await header.getByLabel('草圖附著偏移').fill('38');
     await page.waitForTimeout(120);
+    const orthoToggle11a = page.getByRole('button', { name: '透視', exact: true });
+    if (await orthoToggle11a.isVisible()) {
+      await orthoToggle11a.click();
+      await page.waitForTimeout(80);
+    }
+    await header.getByRole('button', { name: '正視於' }).click();
+    await waitForCameraStable(page, 60);
     await frameSketchBoxUI(page, -12, 43, -5, 52, 420);
     await drawMixedPolylineUI(page, [
       { pt: t1, snap: false, auto: false },
       { pt: t2, snap: false, auto: false },
+    ]);
+    await frameSketchBoxUI(
+      page,
+      Math.min(t2.x, t3.x) - 0.4,
+      Math.min(t2.y, t3.y) - 0.4,
+      Math.max(t2.x, t3.x) + 0.4,
+      Math.max(t2.y, t3.y) + 0.4,
+      400
+    );
+    await drawMixedPolylineUI(page, [
+      { pt: t2, snap: true, auto: false },
       { pt: t3, snap: false, auto: false },
+    ]);
+    await frameSketchBoxUI(page, -12, 43, -5, 52, 420);
+    await drawMixedPolylineUI(page, [
+      { pt: t3, snap: true, auto: false },
       { pt: t4, snap: false, auto: false },
+    ]);
+    await frameSketchBoxUI(
+      page,
+      Math.min(t4.x, t1.x) - 0.4,
+      Math.min(t4.y, t1.y) - 0.4,
+      Math.max(t4.x, t1.x) + 0.4,
+      Math.max(t4.y, t1.y) + 0.4,
+      400
+    );
+    await drawMixedPolylineUI(page, [
+      { pt: t4, snap: true, auto: false },
       { pt: t1, snap: true, auto: false },
     ]);
     await expectSketchEntityCount(page, 4, '草圖10-刻度線');
@@ -1093,13 +1159,15 @@ test.describe('Exam 303-1 搪孔器本體 全 UI 參數化建模與雙重 STEP �
     await enterSketchOnDatumPlaneUI(page, '前基準面');
     await header.getByLabel('草圖附著偏移').fill('38');
     await page.waitForTimeout(120);
+    await header.getByRole('button', { name: '正視於' }).click();
+    await waitForCameraStable(page, 60);
     await frameSketchBoxUI(
       page,
-      ZERO_CENTER.x - 1.3,
-      ZERO_CENTER.y - 1.3,
-      ZERO_CENTER.x + 1.3,
-      ZERO_CENTER.y + 1.3,
-      460
+      ZERO_CENTER.x - 1.1,
+      ZERO_CENTER.y - 1.1,
+      ZERO_CENTER.x + 1.1,
+      ZERO_CENTER.y + 1.1,
+      540
     );
     for (let i = 0; i < outerZeroPoles.length; i++) {
       await drawBSplineSegmentUI(page, outerZeroPoles[i], {

@@ -13,10 +13,12 @@ import { captureActiveBuilderEvolution, TopoHistoryProvider } from '../../TNPEng
 import {
   type BooleanOpOptions,
   type BatchBooleanResult,
+  BOOLEAN_FUZZY_RETRY_LADDER,
   isGlueEnabled,
   configureBooleanOp,
   shouldFillBooleanHistory,
   isShapeTopologicallyValid,
+  isHealthyCutShape,
   checkGluePrecondition,
   measureSolidVolume,
   extractSolidsFromShape,
@@ -167,7 +169,7 @@ export function batchBooleanShapes(
       typeof BatchCtor === 'function' &&
       typeof oc.TopTools_ListOfShape_1 === 'function';
 
-    const executeBatchPass = (glueToApply: BooleanGlueMode): TopoDS_Shape => {
+    const executeBatchPass = (glueToApply: BooleanGlueMode, fuzzyOverride?: number): TopoDS_Shape => {
       const argsList = innerScope.track(new oc.TopTools_ListOfShape_1());
       argsList.Append_1(effectiveBase);
       const toolsList = innerScope.track(new oc.TopTools_ListOfShape_1());
@@ -181,6 +183,7 @@ export function batchBooleanShapes(
       configureBooleanOp(oc, mkOp, glueToApply, {
         ...options,
         nonDestructive: options?.nonDestructive ?? true,
+        ...(fuzzyOverride !== undefined ? { fuzzyValue: fuzzyOverride } : {}),
       });
       mkOp.Build();
       if (!mkOp.IsDone()) {
@@ -324,7 +327,41 @@ export function batchBooleanShapes(
           shapeResult = executeBatchPass('OFF');
         }
 
-        const outSolids = extractSolidsFromShape(oc, shapeResult, innerScope);
+        let outSolids = extractSolidsFromShape(oc, shapeResult, innerScope);
+        const batchCutUnhealthy =
+          operation === 'CUT' &&
+          baseVol > 1e-3 &&
+          (outSolids.length === 0 || !isHealthyCutShape(oc, shapeResult, baseVol, innerScope));
+
+        if (
+          batchCutUnhealthy &&
+          options?.fuzzyValue === undefined
+        ) {
+          for (const fuzzyVal of BOOLEAN_FUZZY_RETRY_LADDER) {
+            try {
+              const fuzzyCand = executeBatchPass('OFF', fuzzyVal);
+              const fuzzySolids = extractSolidsFromShape(oc, fuzzyCand, innerScope);
+              if (
+                fuzzySolids.length > 0 &&
+                isHealthyCutShape(oc, fuzzyCand, baseVol, innerScope)
+              ) {
+                if (shapeResult !== effectiveBase && shapeResult !== baseShape) {
+                  innerScope.track(shapeResult);
+                }
+                shapeResult = fuzzyCand;
+                outSolids = fuzzySolids;
+                glueApplied = 'OFF';
+                break;
+              }
+              if (fuzzyCand !== effectiveBase && fuzzyCand !== baseShape) {
+                innerScope.track(fuzzyCand);
+              }
+            } catch {
+              // 繼續嘗試下一級模糊容差
+            }
+          }
+        }
+
         if (outSolids.length === 0) {
           if (shapeResult !== effectiveBase && shapeResult !== baseShape) {
             innerScope.track(shapeResult);

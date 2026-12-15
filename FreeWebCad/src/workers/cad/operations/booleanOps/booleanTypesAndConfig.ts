@@ -31,7 +31,15 @@ export interface BooleanOpOptions {
   guardGlue?: boolean;
   /** UnifySameDomain 化簡時需保護免被合併之拓撲子形體清單 */
   keepShapes?: TopoDS_Shape[];
+  /** OCCT BOPAlgo 模糊容差 (SetFuzzyValue)；未指定時採預設精確 0，僅於微米級近共面退化時由內部重試階梯啟用 */
+  fuzzyValue?: number;
 }
+
+/**
+ * 當標準精確布林 (FuzzyValue = 0) 因微米級草圖鎖點偏移／近共面擦邊產生 0 面空 Compound 或破體時，
+ * 由小到大嘗試之漸進式模糊容差重試階梯（mm），命中首個通過 BRepCheck 與體積守衛之最小容差即止。
+ */
+export const BOOLEAN_FUZZY_RETRY_LADDER: readonly number[] = [1e-6, 1e-5, 1e-4, 1e-3];
 
 export interface UnifySameDomainOptions {
   unifyEdges?: boolean;
@@ -99,8 +107,8 @@ export type UnifySameDomainCtor = new (
 ) => ShapeUpgradeUnifySameDomain;
 
 /**
- * 於布林運算完成後呼叫 OCCT 內建結果簡化 (`SimplifyResult`)，
- * 絕不呼叫當前 WASM 建置中未匯出之 `SetFuzzyValue`。
+ * 於布林運算完成後呼叫 OCCT 內建結果簡化 (`SimplifyResult`)；
+ * `SetFuzzyValue` 僅於支援該方法的 OCCT 7.6+ WASM 建置中，透過 `options.fuzzyValue` 條件式啟用。
  */
 
 export function isPlanarOnlyShape(
@@ -186,12 +194,27 @@ export function configureBooleanOp(
 ): boolean {
   const nonDestructive = options?.nonDestructive ?? true;
   if (mkOp && typeof mkOp === 'object') {
-    const op = mkOp as { SetNonDestructive?: (theFlag: boolean) => void };
+    const op = mkOp as {
+      SetNonDestructive?: (theFlag: boolean) => void;
+      SetFuzzyValue?: (theFuzz: number) => void;
+    };
     if (typeof op.SetNonDestructive === 'function') {
       try {
         op.SetNonDestructive(nonDestructive);
       } catch {
         // 忽略不支援非破壞標記之建構子
+      }
+    }
+    if (
+      options?.fuzzyValue !== undefined &&
+      Number.isFinite(options.fuzzyValue) &&
+      options.fuzzyValue > 0 &&
+      typeof op.SetFuzzyValue === 'function'
+    ) {
+      try {
+        op.SetFuzzyValue(options.fuzzyValue);
+      } catch {
+        // 忽略不支援 SetFuzzyValue 之舊版 WASM 建置
       }
     }
   }
@@ -296,6 +319,23 @@ export function isShapeTopologicallyValid(
   } catch {
     return false;
   }
+}
+
+/**
+ * 檢查布林差集 (CUT) 結果是否為健康正向實體：
+ * 非空、帶正有號體積（防 0 面空 Compound 與反轉殼層）、不超過基底體積且通過 BRepCheck_Analyzer。
+ */
+export function isHealthyCutShape(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape | null | undefined,
+  baseVol: number,
+  scope: OCCTScope
+): boolean {
+  if (!shape || shape.IsNull()) return false;
+  const signedVol = measureSignedVolume(oc, shape, scope);
+  if (signedVol <= 0) return false;
+  if (baseVol > 1e-3 && signedVol > baseVol + 1e-2) return false;
+  return isShapeTopologicallyValid(oc, shape, scope);
 }
 
 /**

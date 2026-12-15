@@ -1018,4 +1018,67 @@ describe('Exam 303-1 (搪孔器本體 15200-1060303 1/3) Headless OCCT 3-Stage V
     expect(volErrPct).toBeLessThanOrEqual(1.5);
     registry.clear();
   }, 240000);
+
+  it('Phase 2 UI Repro (exam-303-1-s14-repro.json): S1.4 micro-grazing POCKET recovers cleanly with faces=33 and non-empty mesh', async () => {
+    await new Promise((r) => setTimeout(r, 50));
+    const reproPath = path.resolve(process.cwd(), '../docs/handoff/exam-303-1-s14-repro.json');
+    expect(fs.existsSync(reproPath)).toBe(true);
+    const repro = JSON.parse(fs.readFileSync(reproPath, 'utf8')) as {
+      document: DocumentTree;
+    };
+    const truth = measureGroundTruthStep(oc, '303-1-1.stp');
+    const registry = new ShapeRegistry();
+    const engine = new DAGEngine(registry);
+    const meshes = engine.recomputeDocument(repro.document, oc);
+    const meta = engine.getLastRecomputeMetadata();
+
+    expect(meta?.featureErrors ?? {}).toEqual({});
+    expect(meta?.solidCatalog?.['body-main']?.length).toBe(1);
+    const solidMesh = meshes.find(
+      (m) => m.featureId === 'pocket-1797308870080' && m.bodyKind === 'SOLID'
+    );
+    expect(solidMesh).toBeDefined();
+    expect(solidMesh!.facePositions.length).toBeGreaterThan(0);
+
+    const finalShape = registry.get('pocket-1797308870080');
+    expect(finalShape).toBeDefined();
+    expect(finalShape!.IsNull()).toBe(false);
+
+    const stepBytes = exportStepFromShapes(oc, [finalShape!]);
+    const modeled = measureStepContent(oc, Buffer.from(stepBytes).toString('utf8'));
+    const volErrPct = (Math.abs(modeled.volume - truth.volume) / truth.volume) * 100;
+
+    console.info('[303-1 S1.4 UI Repro]', {
+      truth: {
+        solids: truth.solids,
+        faces: truth.faces,
+        P: truth.plane,
+        C: truth.cyl,
+        K: truth.cone,
+        T: truth.torus,
+        vol: +truth.volume.toFixed(3),
+      },
+      modeled: {
+        solids: modeled.solids,
+        faces: modeled.faces,
+        P: modeled.plane,
+        C: modeled.cyl,
+        K: modeled.cone,
+        T: modeled.torus,
+        vol: +modeled.volume.toFixed(3),
+        spans: modeled.sortedSpans.map((v) => +v.toFixed(3)),
+        facePositionsLen: solidMesh!.facePositions.length,
+      },
+      volErrPct: +volErrPct.toFixed(4),
+    });
+
+    expect(modeled.solids).toBe(1);
+    expect(modeled.faces).toBe(truth.faces);
+    for (let i = 0; i < 3; i++) {
+      expect(Math.abs(modeled.sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
+    }
+    expect(volErrPct).toBeLessThanOrEqual(1.5);
+    registry.clear();
+  }, 120000);
 });
+
