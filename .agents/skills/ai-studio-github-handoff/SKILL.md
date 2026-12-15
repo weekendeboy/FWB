@@ -21,14 +21,15 @@ description: >-
 
 ## 2. 從 `fwb/master` 安全提取修復（嚴禁整支 merge）
 
-AI Studio 的 Force push 會夾帶雲端啟動 Port 3000 用的暫存設定，**絕對禁止**直接 `git merge fwb/master`：
+AI Studio 的 Force push 會夾帶 `postinstall` 重寫後的 `FreeWebCad/package-lock.json`（遺失 `resolved`/`integrity`）以及上傳投影片至 `public/assets/aistudio/`，**絕對禁止**直接 `git merge fwb/master`：
 
 1. 抓取遠端並檢視差異清單：
    - `git fetch fwb`（Windows 沙盒對 `.git/FETCH_HEAD` 無寫權，需 `BypassSandbox: true`）
    - `git diff --stat verified..fwb/master`
 2. **只簽出幾何／測試／交接檔**至工作分支 `ai-studio/<examId>`（同樣需 `BypassSandbox: true`）：
    - `git checkout fwb/master -- FreeWebCad/src/... docs/handoff/exam-<examId>.json docs/handoff/exam-<examId>.md`
-   - **必須排除的雲端暫存檔**：根目錄 `package.json`、`metadata.json`、`FreeWebCad/package.json`、`FreeWebCad/vite.config.ts`、`FreeWebCad/index.html`。
+   - **既有共用雲端啟動橋接（已納入 `master`/`verified`，切勿刪除以免 AI Studio Pull 後 `bun install` 失敗）**：根目錄 `package.json`、`metadata.json`，以及 `FreeWebCad/vite.config.ts` 內的 `allowedHosts: true` 與 `hmr`。
+   - **必須排除的雲端副作用檔**：`FreeWebCad/package-lock.json`、`public/assets/aistudio/**`、`FreeWebCad/package.json`（非必要不升級套件）、`FreeWebCad/index.html`（禁止破壞 `--base=/FWB/` 部署）。
 
 ## 3. 雙端分階段驗證與常見回歸檢查
 

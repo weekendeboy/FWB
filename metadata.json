@@ -1,0 +1,5 @@
+{
+  "name": "FreeWebCad",
+  "description": "Web-Native Parametric 3D CAD powered by OpenCASCADE.js, PlaneGCS, and Three.js.",
+  "requestFramePermissions": []
+}

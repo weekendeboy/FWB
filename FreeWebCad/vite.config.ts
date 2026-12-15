@@ -12,6 +12,8 @@ export default defineConfig({
     format: 'es',
   },
   server: {
+    allowedHosts: true,
+    hmr: process.env.DISABLE_HMR !== 'true',
     headers: {
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp',
@@ -25,6 +27,7 @@ export default defineConfig({
     },
   },
   preview: {
+    allowedHosts: true,
     headers: {
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp',

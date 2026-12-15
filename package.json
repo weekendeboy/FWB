@@ -1,0 +1,13 @@
+{
+  "name": "freewebcad-root",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "postinstall": "npm --prefix FreeWebCad install --no-audit --no-fund",
+    "dev": "npm --prefix FreeWebCad run dev -- --host 0.0.0.0",
+    "build": "npm --prefix FreeWebCad run build",
+    "preview": "npm --prefix FreeWebCad run preview -- --port 3000 --host 0.0.0.0",
+    "lint": "npm --prefix FreeWebCad exec -- tsc -p FreeWebCad/tsconfig.json --noEmit",
+    "test": "npm --prefix FreeWebCad run test"
+  }
+}
