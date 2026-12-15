@@ -1,0 +1,95 @@
+name: Deploy FreeWebCad to GitHub Pages
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Static Bundle for GitHub Pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: FreeWebCad
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: FreeWebCad/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundle with /FWB/ base
+        run: npx vite build --base=/FWB/
+
+      - name: Inject coi-serviceworker into dist/
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIST_DIR="${PWD}/dist"
+          COI_DIR="${RUNNER_TEMP}/coi-serviceworker"
+          rm -rf "${COI_DIR}" && mkdir -p "${COI_DIR}"
+          (
+            cd "${COI_DIR}"
+            npm init -y >/dev/null
+            npm install --no-save --no-package-lock coi-serviceworker@0.1.7
+          )
+          cp "${COI_DIR}/node_modules/coi-serviceworker/coi-serviceworker.min.js" "${DIST_DIR}/coi-serviceworker.min.js"
+          node <<'EOF'
+          const fs = require('node:fs');
+          const path = 'dist/index.html';
+          let html = fs.readFileSync(path, 'utf8');
+          if (!/<head\b[^>]*>/i.test(html)) {
+            throw new Error('Missing <head> tag in dist/index.html');
+          }
+          const tag = '<script src="/FWB/coi-serviceworker.min.js"></script>';
+          if (!html.includes('coi-serviceworker.min.js')) {
+            html = html.replace(/<head\b[^>]*>/i, (m) => `${m}\n    ${tag}`);
+            fs.writeFileSync(path, html, 'utf8');
+          }
+          const updated = fs.readFileSync(path, 'utf8');
+          if (!updated.includes(tag) || !fs.existsSync('dist/coi-serviceworker.min.js')) {
+            throw new Error('Failed to verify coi-serviceworker injection in dist/');
+          }
+          EOF
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: FreeWebCad/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: build
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
