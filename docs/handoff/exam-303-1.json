@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "examId": "303-1",
+  "partName": "待 AI Studio 依圖紙填入零件名稱 (303-1)",
+  "phase": "phase1_headless",
+  "branches": {
+    "aiStudio": "ai-studio/303-1",
+    "e2e": "e2e/303-1",
+    "base": "master"
+  },
+  "files": {
+    "fixtureSteps": [
+      "FreeWebCad/e2e/fixtures/303-1-1.stp",
+      "FreeWebCad/e2e/fixtures/303-1-2.stp",
+      "FreeWebCad/e2e/fixtures/303-1-3.stp"
+    ],
+    "headlessTest": "FreeWebCad/src/workers/__tests__/exam-303-1-headless.occt.test.ts",
+    "e2eSpec": "FreeWebCad/e2e/exam-303-1-part.spec.ts",
+    "handoffNotes": "docs/handoff/exam-303-1.md"
+  },
+  "truth": {
+    "file": "303-1-3.stp",
+    "solids": 1,
+    "faces": 382,
+    "volume": 232148.679,
+    "sortedSpans": [85.977, 85.977, 64],
+    "occtSpans": [86.17, 64.193, 86.17],
+    "surfaces": {
+      "plane": 240,
+      "cyl": 118,
+      "cone": 8,
+      "torus": 4,
+      "rev": 0,
+      "bspline": 12
+    },
+    "cylRadii": [
+      "43x100",
+      "41x2",
+      "16.5x2",
+      "15.25x1",
+      "15x1",
+      "14x1",
+      "9x2",
+      "8x4",
+      "3.3235x2",
+      "2.5x1",
+      "0.3x2"
+    ],
+    "circleRadii": [
+      "43x200",
+      "41x12",
+      "40.5x2",
+      "40x3",
+      "39.5x4",
+      "37x1",
+      "17.5x1",
+      "16.5x7",
+      "15.25x2",
+      "15x4",
+      "14x2",
+      "9x8"
+    ]
+  },
+  "stages": {
+    "stage1": {
+      "file": "303-1-1.stp",
+      "solids": 1,
+      "faces": 33,
+      "volume": 297104.026,
+      "sortedSpans": [86, 86, 64],
+      "occtSpans": [86.168, 64.193, 86.181],
+      "surfaces": {
+        "plane": 20,
+        "cyl": 5,
+        "cone": 4,
+        "torus": 4,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": ["43x1", "41x2", "0.3x2"],
+      "circleRadii": [
+        "43x2",
+        "41x12",
+        "40.5x2",
+        "40x3",
+        "39.5x4",
+        "37x1"
+      ]
+    },
+    "stage2": {
+      "file": "303-1-2.stp",
+      "solids": 1,
+      "faces": 65,
+      "volume": 232736.514,
+      "sortedSpans": [86, 86, 64],
+      "occtSpans": [86.168, 64.193, 86.181],
+      "surfaces": {
+        "plane": 34,
+        "cyl": 19,
+        "cone": 8,
+        "torus": 4,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": [
+        "43x1",
+        "41x2",
+        "16.5x2",
+        "15.25x1",
+        "15x1",
+        "14x1",
+        "9x2",
+        "8x4",
+        "3.3235x2",
+        "2.5x1",
+        "0.3x2"
+      ],
+      "circleRadii": [
+        "43x2",
+        "41x12",
+        "40.5x2",
+        "40x3",
+        "39.5x4",
+        "37x1",
+        "17.5x1",
+        "16.5x7",
+        "15.25x2",
+        "15x2",
+        "14x2",
+        "9x8"
+      ]
+    },
+    "stage3": {
+      "file": "303-1-3.stp",
+      "solids": 1,
+      "faces": 382,
+      "volume": 232148.679,
+      "sortedSpans": [85.977, 85.977, 64],
+      "occtSpans": [86.17, 64.193, 86.17],
+      "surfaces": {
+        "plane": 240,
+        "cyl": 118,
+        "cone": 8,
+        "torus": 4,
+        "rev": 0,
+        "bspline": 12
+      },
+      "cylRadii": [
+        "43x100",
+        "41x2",
+        "16.5x2",
+        "15.25x1",
+        "15x1",
+        "14x1",
+        "9x2",
+        "8x4",
+        "3.3235x2",
+        "2.5x1",
+        "0.3x2"
+      ],
+      "circleRadii": [
+        "43x200",
+        "41x12",
+        "40.5x2",
+        "40x3",
+        "39.5x4",
+        "37x1",
+        "17.5x1",
+        "16.5x7",
+        "15.25x2",
+        "15x4",
+        "14x2",
+        "9x8"
+      ]
+    }
+  },
+  "gates": {
+    "phase1MaxVolumeErrorPct": 1.5,
+    "phase2MaxVolumeErrorPct": 2.0,
+    "maxBboxSpanErrorMm": 0.5
+  },
+  "milestones": [],
+  "lastRun": {
+    "timestamp": "",
+    "runner": "ai-studio",
+    "command": "node scripts/inspect-step.mjs e2e/fixtures/303-1-1.stp e2e/fixtures/303-1-2.stp e2e/fixtures/303-1-3.stp",
+    "status": "pending",
+    "modeledVolume": 0,
+    "volumeErrorPct": 0,
+    "modeledFaces": 0,
+    "sortedSpans": [0, 0, 0],
+    "divergeStep": null,
+    "featureErrors": {},
+    "excludedHypotheses": [],
+    "notes": "Initialized with 3-stage STEP Ground Truth; awaiting AI Studio Phase 1 modeling from uploaded drawings/slides."
+  }
+}
