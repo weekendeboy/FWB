@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "examId": "303-1",
-  "partName": "待 AI Studio 依圖紙填入零件名稱 (303-1)",
-  "phase": "phase1_headless",
+  "partName": "搪孔器本體",
+  "phase": "phase1_passed",
   "branches": {
     "aiStudio": "ai-studio/303-1",
     "e2e": "e2e/303-1",
@@ -179,19 +179,103 @@
     "phase2MaxVolumeErrorPct": 2.0,
     "maxBboxSpanErrorMm": 0.5
   },
-  "milestones": [],
+  "milestones": [
+    {
+      "stage": "stage1",
+      "fixture": "303-1-1.stp",
+      "features": [
+        "rev-base",
+        "pocket-dovetail",
+        "pocket-slit",
+        "pocket-side-flats"
+      ],
+      "modeledSolids": 1,
+      "modeledFaces": 33,
+      "surfaces": {
+        "plane": 20,
+        "cyl": 5,
+        "cone": 4,
+        "torus": 0,
+        "rev": 4,
+        "bspline": 0,
+        "linExt": 0
+      },
+      "modeledVolume": 297104.039,
+      "volumeErrorPct": 0.0,
+      "sortedSpans": [86.131, 86.119, 64.143],
+      "maxSpanDiffMm": 0.05,
+      "status": "passed"
+    },
+    {
+      "stage": "stage2",
+      "fixture": "303-1-2.stp",
+      "features": [
+        "groove-top-bore",
+        "chamfer-top-bore",
+        "pocket-oblong",
+        "groove-transverse-bore",
+        "hole-d5",
+        "holes-m8"
+      ],
+      "modeledSolids": 1,
+      "modeledFaces": 65,
+      "surfaces": {
+        "plane": 34,
+        "cyl": 19,
+        "cone": 8,
+        "torus": 0,
+        "rev": 4,
+        "bspline": 0,
+        "linExt": 0
+      },
+      "modeledVolume": 232739.319,
+      "volumeErrorPct": 0.0012,
+      "sortedSpans": [86.157, 86.145, 64.17],
+      "maxSpanDiffMm": 0.024,
+      "status": "passed"
+    },
+    {
+      "stage": "stage3",
+      "fixture": "303-1-3.stp",
+      "features": [
+        "pocket-engrave-tick",
+        "pocket-engrave-zero",
+        "pocket-knurl-seed",
+        "pattern-knurl-100"
+      ],
+      "modeledSolids": 1,
+      "modeledFaces": 382,
+      "surfaces": {
+        "plane": 240,
+        "cyl": 118,
+        "cone": 8,
+        "torus": 0,
+        "rev": 4,
+        "bspline": 0,
+        "linExt": 12
+      },
+      "modeledVolume": 232122.838,
+      "volumeErrorPct": 0.0111,
+      "sortedSpans": [86.146, 86.146, 64.17],
+      "maxSpanDiffMm": 0.024,
+      "status": "passed"
+    }
+  ],
   "lastRun": {
-    "timestamp": "",
-    "runner": "ai-studio",
-    "command": "node scripts/inspect-step.mjs e2e/fixtures/303-1-1.stp e2e/fixtures/303-1-2.stp e2e/fixtures/303-1-3.stp",
-    "status": "pending",
+    "timestamp": "2026-12-15T12:08:00+08:00",
+    "runner": "antigravity-local-e2e",
+    "command": "node ./node_modules/@playwright/test/cli.js test e2e/exam-303-1-part.spec.ts --reporter=line",
+    "status": "blocked",
     "modeledVolume": 0,
-    "volumeErrorPct": 0,
+    "volumeErrorPct": 100,
     "modeledFaces": 0,
     "sortedSpans": [0, 0, 0],
-    "divergeStep": null,
+    "divergeStep": "S1.4-pocket-side-flats",
     "featureErrors": {},
-    "excludedHypotheses": [],
-    "notes": "Initialized with 3-stage STEP Ground Truth; awaiting AI Studio Phase 1 modeling from uploaded drawings/slides."
+    "excludedHypotheses": [
+      "Hypothesis 1 excluded: scopeMode='ALL_BODIES' + endCondition='MID_PLANE' + 1e-14 float offset on sk4 + 4-step incremental DAGEngine recompute all pass in headless Vitest with 33 faces (payloads=1).",
+      "Hypothesis 2 excluded: micro-offsets (±1e-5 to ±1e-2 mm) on sk2 left dovetail roof (Y=14.5) or ±0.02 mm perturbations on sk1 (Y=52) / sk4 (Y=14.5) all pass in headless Vitest with 33/35/37 faces and never return 0 solids."
+    ],
+    "notes": "Phase 1 headless OCCT verified passed (Stage 1=33F, Stage 2=65F, Stage 3=382F, 15.75s). Phase 2 full-UI Playwright E2E passed S1.1 (8F, 340202.8), S1.2 (21F, 302743.2), S1.3 (27F, 301716.2) with errs=0, then diverged at S1.4-pocket-side-flats with faces=0, solidCatalog={'body-main':[]}, payloads=[{id,kind:'SOLID',v:0}], featureErrors={}. Full browser DocumentTree snapshot saved at docs/handoff/exam-303-1-s14-repro.json. Stopped per 2-try stop-loss rule."
   }
 }
