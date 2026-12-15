@@ -1,0 +1,289 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "examId": "303-1",
+  "partName": "搪孔器本體",
+  "phase": "done",
+  "branches": {
+    "aiStudio": "ai-studio/303-1",
+    "e2e": "e2e/303-1",
+    "base": "master"
+  },
+  "files": {
+    "fixtureSteps": [
+      "FreeWebCad/e2e/fixtures/303-1-1.stp",
+      "FreeWebCad/e2e/fixtures/303-1-2.stp",
+      "FreeWebCad/e2e/fixtures/303-1-3.stp"
+    ],
+    "headlessTest": "FreeWebCad/src/workers/__tests__/exam-303-1-headless.occt.test.ts",
+    "e2eSpec": "FreeWebCad/e2e/exam-303-1-part.spec.ts",
+    "handoffNotes": "docs/handoff/exam-303-1.md"
+  },
+  "truth": {
+    "file": "303-1-3.stp",
+    "solids": 1,
+    "faces": 382,
+    "volume": 232148.679,
+    "sortedSpans": [85.977, 85.977, 64],
+    "occtSpans": [86.17, 64.193, 86.17],
+    "surfaces": {
+      "plane": 240,
+      "cyl": 118,
+      "cone": 8,
+      "torus": 4,
+      "rev": 0,
+      "bspline": 12
+    },
+    "cylRadii": [
+      "43x100",
+      "41x2",
+      "16.5x2",
+      "15.25x1",
+      "15x1",
+      "14x1",
+      "9x2",
+      "8x4",
+      "3.3235x2",
+      "2.5x1",
+      "0.3x2"
+    ],
+    "circleRadii": [
+      "43x200",
+      "41x12",
+      "40.5x2",
+      "40x3",
+      "39.5x4",
+      "37x1",
+      "17.5x1",
+      "16.5x7",
+      "15.25x2",
+      "15x4",
+      "14x2",
+      "9x8"
+    ]
+  },
+  "stages": {
+    "stage1": {
+      "file": "303-1-1.stp",
+      "solids": 1,
+      "faces": 33,
+      "volume": 297104.026,
+      "sortedSpans": [86, 86, 64],
+      "occtSpans": [86.168, 64.193, 86.181],
+      "surfaces": {
+        "plane": 20,
+        "cyl": 5,
+        "cone": 4,
+        "torus": 4,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": ["43x1", "41x2", "0.3x2"],
+      "circleRadii": [
+        "43x2",
+        "41x12",
+        "40.5x2",
+        "40x3",
+        "39.5x4",
+        "37x1"
+      ]
+    },
+    "stage2": {
+      "file": "303-1-2.stp",
+      "solids": 1,
+      "faces": 65,
+      "volume": 232736.514,
+      "sortedSpans": [86, 86, 64],
+      "occtSpans": [86.168, 64.193, 86.181],
+      "surfaces": {
+        "plane": 34,
+        "cyl": 19,
+        "cone": 8,
+        "torus": 4,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": [
+        "43x1",
+        "41x2",
+        "16.5x2",
+        "15.25x1",
+        "15x1",
+        "14x1",
+        "9x2",
+        "8x4",
+        "3.3235x2",
+        "2.5x1",
+        "0.3x2"
+      ],
+      "circleRadii": [
+        "43x2",
+        "41x12",
+        "40.5x2",
+        "40x3",
+        "39.5x4",
+        "37x1",
+        "17.5x1",
+        "16.5x7",
+        "15.25x2",
+        "15x2",
+        "14x2",
+        "9x8"
+      ]
+    },
+    "stage3": {
+      "file": "303-1-3.stp",
+      "solids": 1,
+      "faces": 382,
+      "volume": 232148.679,
+      "sortedSpans": [85.977, 85.977, 64],
+      "occtSpans": [86.17, 64.193, 86.17],
+      "surfaces": {
+        "plane": 240,
+        "cyl": 118,
+        "cone": 8,
+        "torus": 4,
+        "rev": 0,
+        "bspline": 12
+      },
+      "cylRadii": [
+        "43x100",
+        "41x2",
+        "16.5x2",
+        "15.25x1",
+        "15x1",
+        "14x1",
+        "9x2",
+        "8x4",
+        "3.3235x2",
+        "2.5x1",
+        "0.3x2"
+      ],
+      "circleRadii": [
+        "43x200",
+        "41x12",
+        "40.5x2",
+        "40x3",
+        "39.5x4",
+        "37x1",
+        "17.5x1",
+        "16.5x7",
+        "15.25x2",
+        "15x4",
+        "14x2",
+        "9x8"
+      ]
+    }
+  },
+  "gates": {
+    "phase1MaxVolumeErrorPct": 1.5,
+    "phase2MaxVolumeErrorPct": 2.0,
+    "maxBboxSpanErrorMm": 0.5
+  },
+  "milestones": [
+    {
+      "stage": "stage1",
+      "fixture": "303-1-1.stp",
+      "features": [
+        "rev-base",
+        "pocket-dovetail",
+        "pocket-slit",
+        "pocket-side-flats"
+      ],
+      "modeledSolids": 1,
+      "modeledFaces": 33,
+      "surfaces": {
+        "plane": 20,
+        "cyl": 5,
+        "cone": 4,
+        "torus": 0,
+        "rev": 4,
+        "bspline": 0,
+        "linExt": 0
+      },
+      "modeledVolume": 297104.039,
+      "volumeErrorPct": 0.0,
+      "sortedSpans": [86.131, 86.119, 64.143],
+      "maxSpanDiffMm": 0.05,
+      "status": "passed"
+    },
+    {
+      "stage": "stage2",
+      "fixture": "303-1-2.stp",
+      "features": [
+        "groove-top-bore",
+        "chamfer-top-bore",
+        "pocket-oblong",
+        "groove-transverse-bore",
+        "hole-d5",
+        "holes-m8"
+      ],
+      "modeledSolids": 1,
+      "modeledFaces": 65,
+      "surfaces": {
+        "plane": 34,
+        "cyl": 19,
+        "cone": 8,
+        "torus": 0,
+        "rev": 4,
+        "bspline": 0,
+        "linExt": 0
+      },
+      "modeledVolume": 232739.319,
+      "volumeErrorPct": 0.0012,
+      "sortedSpans": [86.157, 86.145, 64.17],
+      "maxSpanDiffMm": 0.024,
+      "status": "passed"
+    },
+    {
+      "stage": "stage3",
+      "fixture": "303-1-3.stp",
+      "features": [
+        "pocket-engrave-tick",
+        "pocket-engrave-zero",
+        "pocket-knurl-seed",
+        "pattern-knurl-100"
+      ],
+      "modeledSolids": 1,
+      "modeledFaces": 382,
+      "surfaces": {
+        "plane": 240,
+        "cyl": 118,
+        "cone": 8,
+        "torus": 0,
+        "rev": 4,
+        "bspline": 0,
+        "linExt": 12
+      },
+      "modeledVolume": 232122.838,
+      "volumeErrorPct": 0.0111,
+      "sortedSpans": [86.146, 86.146, 64.17],
+      "maxSpanDiffMm": 0.024,
+      "status": "passed"
+    }
+  ],
+  "lastRun": {
+    "timestamp": "2026-12-15T13:46:00+08:00",
+    "runner": "local-playwright-full-ui-e2e",
+    "command": "npx playwright test e2e/exam-303-1-part.spec.ts --reporter=line",
+    "status": "passed",
+    "modeledVolume": 232122.84,
+    "meshVolume": 231933.73,
+    "volumeErrorPct": 0.011,
+    "meshVolumeErrorPct": 0.093,
+    "modeledFaces": 382,
+    "surfaces": {
+      "plane": 240,
+      "cyl": 118,
+      "cone": 8,
+      "torusAndRev": 4,
+      "bsplineAndLinExt": 12
+    },
+    "sortedSpans": [85.977, 85.977, 64.0],
+    "reimportedSpans": [85.977, 85.977, 64.0],
+    "divergeStep": null,
+    "featureErrors": {},
+    "rootCause": "Phase 2 uncovered two additional issues past S1.4: (1) S2.9 COUNTERSINK hole on S1.4 bottom face triggered OCCT HasWarnings=true silent no-op cut at FuzzyValue=0, and active EvolutionHistorySession mutated/disposed ctx.currentTipShape during attempt 1 so fuzzy retries threw in IsSame; (2) Stage 3 Z=+38 close-up zoom crossed near plane in perspective mode, and 草圖1 horizontal lines needed explicit 水平 constraints for exact analytical PLANE/CONICAL_SURFACE.",
+    "fixSummary": "Added EvolutionHistorySession checkpoint/restore and exception-safe IsSame guards in tnpEvolutionHistory.ts/TNPEngine.ts plus HasWarnings+no-op cut detection with checkpoint rollback in booleanCoreExecutor.ts (recovering S2.9 to 63 faces). Updated exam-303-1-part.spec.ts with HolePM sketch selector lookup, Orthographic Z=+38 framing, and 草圖1 early 水平 constraints.",
+    "notes": "Full UI 14-step E2E (S1.1..S3.12b) + Gate 1 (382F, P=240/C=118/K=8/TR=4/B_LE=12, brepVol=232122.84 err=0.011%, spans=[85.977,85.977,64]) + Gate 2 (reimportedSpans=[85.977,85.977,64]) passed cleanly in 2.7m."
+  }
+}

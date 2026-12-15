@@ -259,6 +259,25 @@ export class EvolutionHistorySession {
     this.steps.length = 0;
     this.stepByFeature.clear();
   }
+
+  public restoreSteps(steps: FeatureTopoEvolution[]): void {
+    this.steps = steps.map((s) => ({
+      featureId: s.featureId,
+      inputSourceFeatureId: s.inputSourceFeatureId,
+      faceMap: cloneNumberArrayMap(s.faceMap) ?? new Map<number, number[]>(),
+      edgeMap: cloneNumberArrayMap(s.edgeMap) ?? new Map<number, number[]>(),
+      modifiedFaceMap: cloneNumberArrayMap(s.modifiedFaceMap),
+      generatedFaceMap: cloneNumberArrayMap(s.generatedFaceMap),
+      modifiedEdgeMap: cloneNumberArrayMap(s.modifiedEdgeMap),
+      generatedEdgeMap: cloneNumberArrayMap(s.generatedEdgeMap),
+      deletedFaces: new Set(s.deletedFaces),
+      deletedEdges: new Set(s.deletedEdges),
+    }));
+    this.stepByFeature.clear();
+    for (const s of this.steps) {
+      this.stepByFeature.set(s.featureId, s);
+    }
+  }
 }
 
 interface ActiveEvolutionContext {
@@ -291,17 +310,49 @@ export function getActiveEvolutionHistorySession(): EvolutionHistorySession | un
     : undefined;
 }
 
+export interface ActiveEvolutionCheckpoint {
+  ctx: ActiveEvolutionContext;
+  steps: FeatureTopoEvolution[];
+  currentTipShape: TopoDS_Shape;
+  recorded: boolean;
+}
+
+export function captureActiveEvolutionCheckpoint(): ActiveEvolutionCheckpoint | null {
+  if (activeFeatureContextStack.length === 0) return null;
+  const ctx = activeFeatureContextStack[activeFeatureContextStack.length - 1];
+  return {
+    ctx,
+    steps: ctx.session.cloneSteps(),
+    currentTipShape: ctx.currentTipShape,
+    recorded: ctx.recorded,
+  };
+}
+
+export function restoreActiveEvolutionCheckpoint(
+  checkpoint: ActiveEvolutionCheckpoint | null
+): void {
+  if (!checkpoint) return;
+  const { ctx, steps, currentTipShape, recorded } = checkpoint;
+  ctx.session.restoreSteps(steps);
+  ctx.currentTipShape = currentTipShape;
+  ctx.recorded = recorded;
+}
+
 export function remapActiveEvolutionInputShape(
   prevShape: TopoDS_Shape,
   workingShape: TopoDS_Shape
 ): void {
   if (activeFeatureContextStack.length === 0) return;
   const ctx = activeFeatureContextStack[activeFeatureContextStack.length - 1];
-  if (
-    ctx.currentTipShape === prevShape ||
-    (typeof ctx.currentTipShape?.IsSame === 'function' && ctx.currentTipShape.IsSame(prevShape))
-  ) {
-    ctx.currentTipShape = workingShape;
+  try {
+    if (
+      ctx.currentTipShape === prevShape ||
+      (typeof ctx.currentTipShape?.IsSame === 'function' && ctx.currentTipShape.IsSame(prevShape))
+    ) {
+      ctx.currentTipShape = workingShape;
+    }
+  } catch {
+    // 若先前暫存指標已釋放則安全略過
   }
 }
 
@@ -674,12 +725,12 @@ export function captureActiveBuilderEvolution(
   if (activeFeatureContextStack.length === 0) return;
   if (!inputShape || inputShape.IsNull() || !outputShape || outputShape.IsNull()) return;
   const ctx = activeFeatureContextStack[activeFeatureContextStack.length - 1];
-  const matchesTip =
-    inputShape === ctx.currentTipShape ||
-    (typeof inputShape.IsSame === 'function' && inputShape.IsSame(ctx.currentTipShape));
-  if (!matchesTip) return;
-
   try {
+    const matchesTip =
+      inputShape === ctx.currentTipShape ||
+      (typeof inputShape.IsSame === 'function' && inputShape.IsSame(ctx.currentTipShape));
+    if (!matchesTip) return;
+
     recordBuilderEvolution(
       oc,
       ctx.session,

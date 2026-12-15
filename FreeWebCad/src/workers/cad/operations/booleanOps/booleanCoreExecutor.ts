@@ -9,15 +9,24 @@ import {
 } from '../../../../types/occ';
 import { BooleanOperationType } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
-import { captureActiveBuilderEvolution, TopoHistoryProvider } from '../../TNPEngine';
+import {
+  captureActiveBuilderEvolution,
+  captureActiveEvolutionCheckpoint,
+  restoreActiveEvolutionCheckpoint,
+  TopoHistoryProvider,
+} from '../../TNPEngine';
 import { tryLocalizedBooleanFuse } from '../localizedBooleanFuse';
 import {
   type BooleanOpOptions,
+  BOOLEAN_FUZZY_RETRY_LADDER,
   isPlanarOnlyShape,
   isGlueEnabled,
   createConfiguredBooleanOp,
   shouldFillBooleanHistory,
+  runWithBooleanFillHistory,
   isShapeTopologicallyValid,
+  isHealthyCutShape,
+  measureSignedVolume,
   measureSolidVolume,
   filterDegenerateSliverSolids,
 } from './booleanTypesAndConfig';
@@ -35,6 +44,173 @@ import {
 } from './booleanSliverAndShellHealing';
 import { type BooleanGlueMode } from './booleanTypesAndConfig';
 import { sanitizeInflatedBooleanTolerances } from './booleanToleranceAndCutHealing';
+
+interface CutAttemptOutcome {
+  shape: TopoDS_Shape | null;
+  healthy: boolean;
+  isDone: boolean;
+  hasWarnings: boolean;
+  signedVol: number;
+}
+
+/**
+ * 執行單次布林差集嘗試，所有暫存建構器與中間形體統一由本地 attemptScope 釋放；
+ * 回傳之 `shape` 未受 attemptScope 追蹤，由呼叫端接管生命週期。
+ * 當基底具正體積且 BOPAlgo 原始結果即退化為 0 面空 Compound 時立即早退，
+ * 避免污染 TNP 演化歷史或浪費 Unify / Sewing 運算。
+ */
+function runSingleCutAttempt(
+  oc: OpenCascadeInstance,
+  safeBase: TopoDS_Shape,
+  safeTool: TopoDS_Shape,
+  baseVol: number,
+  glueMode: BooleanGlueMode,
+  simplify: boolean,
+  options?: BooleanOpOptions
+): CutAttemptOutcome {
+  const attemptScope = new OCCTScope();
+  try {
+    const mkCut = createConfiguredBooleanOp(
+      oc,
+      'CUT',
+      safeBase,
+      safeTool,
+      glueMode,
+      attemptScope,
+      options
+    );
+    if (!mkCut.IsDone()) {
+      return { shape: null, healthy: false, isDone: false, hasWarnings: false, signedVol: 0 };
+    }
+    const hasWarnings = Boolean(
+      (mkCut as unknown as { HasWarnings?: () => boolean }).HasWarnings?.()
+    );
+    const preSimplifyRaw = mkCut.Shape();
+    if (!preSimplifyRaw || preSimplifyRaw.IsNull()) {
+      return { shape: preSimplifyRaw ?? null, healthy: false, isDone: true, hasWarnings, signedVol: 0 };
+    }
+    if (baseVol > 1e-3 && countFaces(oc, preSimplifyRaw, attemptScope) === 0) {
+      return { shape: preSimplifyRaw, healthy: false, isDone: true, hasWarnings, signedVol: 0 };
+    }
+
+    if (simplify) {
+      trySimplifyBooleanOp(mkCut);
+    }
+    const rawShape = mkCut.Shape();
+    if (!rawShape || rawShape.IsNull()) {
+      if (preSimplifyRaw !== rawShape) {
+        attemptScope.track(preSimplifyRaw);
+      }
+      return { shape: rawShape ?? null, healthy: false, isDone: true, hasWarnings, signedVol: 0 };
+    }
+
+    const rawFaces = countFaces(oc, rawShape, attemptScope);
+    const rawSignedVol = rawFaces > 0 ? measureSignedVolume(oc, rawShape, attemptScope) : 0;
+    const rawHasValidPositiveVol =
+      rawFaces > 0 && rawSignedVol > 0 && (baseVol <= 1e-3 || rawSignedVol <= baseVol + 1e-2);
+
+    if (shouldFillBooleanHistory(options?.fillHistory) && rawHasValidPositiveVol) {
+      captureActiveBuilderEvolution(
+        oc,
+        safeBase,
+        rawShape,
+        mkCut as unknown as TopoHistoryProvider,
+        attemptScope
+      );
+    }
+
+    let candidate: TopoDS_Shape;
+    if (simplify) {
+      const unified = rawHasValidPositiveVol
+        ? unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes)
+        : runWithBooleanFillHistory(false, () =>
+            unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes)
+          );
+      const cleaned = filterDegenerateSliverSolids(oc, unified, attemptScope);
+      if (cleaned !== unified && unified !== rawShape && unified !== preSimplifyRaw) {
+        attemptScope.track(unified);
+      }
+      candidate = healInvalidBooleanCut(oc, cleaned, preSimplifyRaw, rawShape, baseVol, attemptScope);
+    } else {
+      candidate = healInvalidBooleanCut(oc, rawShape, preSimplifyRaw, rawShape, baseVol, attemptScope);
+    }
+
+    const healthy = isHealthyCutShape(oc, candidate, baseVol, attemptScope);
+    const signedVol = healthy ? measureSignedVolume(oc, candidate, attemptScope) : 0;
+    attemptScope.untrack(candidate);
+    if (preSimplifyRaw !== candidate && !preSimplifyRaw.IsNull()) {
+      attemptScope.track(preSimplifyRaw);
+    }
+    if (rawShape !== candidate && rawShape !== preSimplifyRaw && !rawShape.IsNull()) {
+      attemptScope.track(rawShape);
+    }
+    return { shape: candidate, healthy, isDone: true, hasWarnings, signedVol };
+  } catch {
+    return { shape: null, healthy: false, isDone: false, hasWarnings: false, signedVol: 0 };
+  } finally {
+    attemptScope.dispose();
+  }
+}
+
+/**
+ * 執行布林差集主路徑與漸進式模糊容差 (SetFuzzyValue) 復原階梯：
+ * 預設先以精確容差 (FuzzyValue = 0) 運算，零額外開銷；
+ * 若結果為空 Compound / 負體積 / 拓撲無效，或因近共面容差警告導致靜默未切除 (`HasWarnings` 且體積與基底幾乎相等)，
+ * 依序嘗試 BOOLEAN_FUZZY_RETRY_LADDER，命中首個健康且有效切除之正向實體即採用。
+ */
+function executeCutWithFuzzyFallback(
+  oc: OpenCascadeInstance,
+  safeBase: TopoDS_Shape,
+  safeTool: TopoDS_Shape,
+  baseVol: number,
+  primaryGlue: BooleanGlueMode,
+  simplify: boolean,
+  scope: OCCTScope,
+  options?: BooleanOpOptions
+): CutAttemptOutcome {
+  const beforeBestCheckpoint = captureActiveEvolutionCheckpoint();
+  let best = runSingleCutAttempt(oc, safeBase, safeTool, baseVol, primaryGlue, simplify, options);
+  const noOpTol = Math.max(2e-3, baseVol * 2e-8);
+  const isSuspiciousNoOpCut =
+    best.healthy &&
+    best.hasWarnings &&
+    baseVol > 1e-3 &&
+    Math.abs(baseVol - best.signedVol) <= noOpTol;
+
+  if ((!best.healthy || isSuspiciousNoOpCut) && baseVol > 1e-3 && options?.fuzzyValue === undefined) {
+    const afterBestCheckpoint = isSuspiciousNoOpCut ? captureActiveEvolutionCheckpoint() : null;
+    let recovered = false;
+    for (const fuzzyValue of BOOLEAN_FUZZY_RETRY_LADDER) {
+      restoreActiveEvolutionCheckpoint(beforeBestCheckpoint);
+      const retry = runSingleCutAttempt(oc, safeBase, safeTool, baseVol, 'OFF', simplify, {
+        ...options,
+        fuzzyValue,
+      });
+      const recoversInvalid = !best.healthy && retry.healthy;
+      const recoversNoOp =
+        isSuspiciousNoOpCut &&
+        retry.healthy &&
+        !retry.hasWarnings &&
+        retry.signedVol < baseVol - noOpTol;
+      if ((recoversInvalid || recoversNoOp) && retry.shape && !retry.shape.IsNull()) {
+        if (best.shape && !best.shape.IsNull()) {
+          scope.track(best.shape);
+        }
+        best = retry;
+        recovered = true;
+        break;
+      }
+      if (retry.shape && !retry.shape.IsNull()) {
+        scope.track(retry.shape);
+      }
+    }
+    if (!recovered && afterBestCheckpoint) {
+      restoreActiveEvolutionCheckpoint(afterBestCheckpoint);
+    }
+  }
+
+  return best;
+}
 
 /**
  * 統一 5 大布林運算入口的後置收尾與拓撲防禦管線：
@@ -123,7 +299,9 @@ export function fuseShapes(
   const finalizeFuseCandidate = (cand: TopoDS_Shape): TopoDS_Shape =>
     finalizeBooleanResult(oc, cand, [safeBase, safeTool], scope, options?.keepShapes);
 
-  const runFusePass = (glueMode?: BooleanGlueMode): TopoDS_Shape => {
+  const runFusePass = (glueMode?: BooleanGlueMode, fuzzyOverride?: number): TopoDS_Shape => {
+    const passOptions: BooleanOpOptions | undefined =
+      fuzzyOverride !== undefined ? { ...options, fuzzyValue: fuzzyOverride } : options;
     const mkFuse = createConfiguredBooleanOp(
       oc,
       'FUSE',
@@ -131,7 +309,7 @@ export function fuseShapes(
       safeTool,
       glueMode,
       scope,
-      options
+      passOptions
     );
     if (!mkFuse.IsDone()) {
       throw new Error('BRepAlgoAPI_Fuse_3 failed to compute solid union');
@@ -152,6 +330,7 @@ export function fuseShapes(
     }
     const rawVol = measureSolidVolume(oc, rawShape, scope);
     if (baseVol > 1e-3 && rawVol < baseVol * 0.9) {
+      scope.track(rawShape);
       throw new Error(
         `BRepAlgoAPI_Fuse_3 produced collapsed union (baseVol=${baseVol.toFixed(3)}, outVol=${rawVol.toFixed(6)})`
       );
@@ -186,6 +365,31 @@ export function fuseShapes(
     return finalizeFuseCandidate(unified);
   };
 
+  const runFuseWithFuzzyFallback = (): TopoDS_Shape => {
+    const beforeFuseCheckpoint = captureActiveEvolutionCheckpoint();
+    try {
+      return runFusePass('OFF');
+    } catch (primaryErr) {
+      if (options?.fuzzyValue === undefined && baseVol > 1e-3) {
+        for (const fuzzyValue of BOOLEAN_FUZZY_RETRY_LADDER) {
+          restoreActiveEvolutionCheckpoint(beforeFuseCheckpoint);
+          try {
+            const candidate = runFusePass('OFF', fuzzyValue);
+            if (candidate && !candidate.IsNull() && isShapeTopologicallyValid(oc, candidate, scope)) {
+              return candidate;
+            }
+            if (candidate && !candidate.IsNull()) {
+              scope.track(candidate);
+            }
+          } catch {
+            // 繼續嘗試下一級模糊容差
+          }
+        }
+      }
+      throw primaryErr;
+    }
+  };
+
   // 條件式 SetGlue：僅在純平面實體且顯式請求 glueMode 時試用，並以 <= 0.01% 體積誤差＋BRepCheck 守衛
   const requestedGlue = options?.glueMode;
   if (
@@ -195,7 +399,7 @@ export function fuseShapes(
   ) {
     let stdShape: TopoDS_Shape | null = null;
     try {
-      stdShape = runFusePass('OFF');
+      stdShape = runFuseWithFuzzyFallback();
     } catch {
       stdShape = null;
     }
@@ -224,7 +428,7 @@ export function fuseShapes(
     }
   }
 
-  return runFusePass('OFF');
+  return runFuseWithFuzzyFallback();
 }
 
 /**
@@ -252,43 +456,28 @@ export function cutShapes(
     isGlueEnabled(options?.glueMode) &&
     isPlanarOnlyShape(oc, safeBase, scope) &&
     isPlanarOnlyShape(oc, safeTool, scope);
-  const mkCut = createConfiguredBooleanOp(
+  const primaryGlue: BooleanGlueMode = useCutGlue && options?.glueMode ? options.glueMode : 'OFF';
+
+  const outcome = executeCutWithFuzzyFallback(
     oc,
-    'CUT',
     safeBase,
     safeTool,
-    useCutGlue ? options?.glueMode : 'OFF',
+    baseVol,
+    primaryGlue,
+    true,
     scope,
     options
   );
-  if (!mkCut.IsDone()) {
+  if (!outcome.isDone || !outcome.shape) {
+    if (outcome.shape && !outcome.shape.IsNull()) {
+      scope.track(outcome.shape);
+    }
     throw new Error('BRepAlgoAPI_Cut_3 failed to compute solid subtraction');
   }
-  const preSimplifyRaw = mkCut.Shape();
-  trySimplifyBooleanOp(mkCut);
-  const rawShape = mkCut.Shape();
-  if (!rawShape || rawShape.IsNull()) {
-    if (preSimplifyRaw && !preSimplifyRaw.IsNull()) scope.track(preSimplifyRaw);
-    return rawShape;
+  if (outcome.shape.IsNull()) {
+    return outcome.shape;
   }
-  if (shouldFillBooleanHistory(options?.fillHistory)) {
-    captureActiveBuilderEvolution(
-      oc,
-      safeBase,
-      rawShape,
-      mkCut as unknown as TopoHistoryProvider,
-      scope
-    );
-  }
-  // 對超大型複合結果（如 20+ 字元向量文字聯集後 >120 面）跳過 O(N^2) 全域 UnifySameDomain，
-  // 因 trySimplifyBooleanOp 已完成布林結果簡化，避免 WASM 單執行緒耗時暴增
-  const unified = unifyBooleanShape(oc, rawShape, scope, options?.keepShapes);
-  const cleaned = filterDegenerateSliverSolids(oc, unified, scope);
-  if (cleaned !== unified && unified !== rawShape && unified !== preSimplifyRaw) {
-    scope.track(unified);
-  }
-  const healed = healInvalidBooleanCut(oc, cleaned, preSimplifyRaw, rawShape, baseVol, scope);
-  return finalizeBooleanResult(oc, healed, [safeBase, safeTool], scope, options?.keepShapes);
+  return finalizeBooleanResult(oc, outcome.shape, [safeBase, safeTool], scope, options?.keepShapes);
 }
 
 /**
@@ -380,6 +569,30 @@ export function runSingleBooleanOp(
     operation !== 'COMMON' &&
     isPlanarOnlyShape(oc, safeLeft, scope) &&
     isPlanarOnlyShape(oc, safeRight, scope);
+
+  if (operation === 'CUT') {
+    const primaryGlue: BooleanGlueMode =
+      useSingleGlue && options?.glueMode ? options.glueMode : 'OFF';
+    const outcome = executeCutWithFuzzyFallback(
+      oc,
+      safeLeft,
+      safeRight,
+      leftVol,
+      primaryGlue,
+      simplify,
+      scope,
+      options
+    );
+    if (!outcome.isDone) {
+      if (outcome.shape && !outcome.shape.IsNull()) scope.track(outcome.shape);
+      throw new Error(`布林運算 (${operation}) 失敗：BRepAlgoAPI.IsDone() 為 false`);
+    }
+    if (!outcome.shape || outcome.shape.IsNull()) {
+      throw new Error(`布林運算 (${operation}) 產生空形體`);
+    }
+    return finalizeBooleanResult(oc, outcome.shape, [safeLeft, safeRight], scope, options?.keepShapes);
+  }
+
   const mkOp = createConfiguredBooleanOp(
     oc,
     operation,
@@ -393,21 +606,18 @@ export function runSingleBooleanOp(
     throw new Error(`布林運算 (${operation}) 失敗：BRepAlgoAPI.IsDone() 為 false`);
   }
 
-  const preSimplifyRaw = operation === 'CUT' ? mkOp.Shape() : undefined;
   if (simplify) {
     trySimplifyBooleanOp(mkOp);
   }
 
   const rawShape = mkOp.Shape();
   if (!rawShape || rawShape.IsNull()) {
-    if (preSimplifyRaw && !preSimplifyRaw.IsNull()) scope.track(preSimplifyRaw);
     throw new Error(`布林運算 (${operation}) 產生空形體`);
   }
 
   if (operation === 'FUSE' && leftVol > 1e-3) {
     const outVol = measureSolidVolume(oc, rawShape, scope);
     if (outVol < leftVol * 0.9) {
-      if (preSimplifyRaw && !preSimplifyRaw.IsNull()) scope.track(preSimplifyRaw);
       scope.track(rawShape);
       throw new Error(
         `布林聯集產生體積潰縮 (baseVol=${leftVol.toFixed(3)}, outVol=${outVol.toFixed(6)})`
@@ -416,38 +626,21 @@ export function runSingleBooleanOp(
   }
 
   if (!simplify) {
-    if (operation === 'CUT' && preSimplifyRaw) {
-      const healedCut = healInvalidBooleanCut(oc, rawShape, preSimplifyRaw, rawShape, leftVol, scope);
-      return finalizeBooleanResult(oc, healedCut, [safeLeft, safeRight], scope, options?.keepShapes);
-    }
-    if (preSimplifyRaw && preSimplifyRaw !== rawShape) {
-      scope.track(preSimplifyRaw);
-    }
     return finalizeBooleanResult(oc, rawShape, [safeLeft, safeRight], scope, options?.keepShapes);
   }
 
   // 對超大型複合結果（如 20+ 字元向量文字聯集後 >120 面）跳過 O(N^2) 全域 UnifySameDomain，
   // 因 trySimplifyBooleanOp 已完成布林結果簡化，避免 WASM 單執行緒耗時暴增
   const unified =
-    operation === 'CUT'
-      ? unifyBooleanShape(oc, rawShape, scope, options?.keepShapes)
-      : countFaces(oc, rawShape, scope) > 120
-        ? rawShape
-        : unifySameDomain(oc, rawShape, scope, {
-            unifyEdges: true,
-            unifyFaces: true,
-            concatBSplines: false,
-            safeInputMode: true,
-            keepShapes: options?.keepShapes,
-          });
-  if (operation === 'CUT' && preSimplifyRaw) {
-    const cleaned = filterDegenerateSliverSolids(oc, unified, scope);
-    if (cleaned !== unified && unified !== rawShape && unified !== preSimplifyRaw) {
-      scope.track(unified);
-    }
-    const healed = healInvalidBooleanCut(oc, cleaned, preSimplifyRaw, rawShape, leftVol, scope);
-    return finalizeBooleanResult(oc, healed, [safeLeft, safeRight], scope, options?.keepShapes);
-  }
+    countFaces(oc, rawShape, scope) > 120
+      ? rawShape
+      : unifySameDomain(oc, rawShape, scope, {
+          unifyEdges: true,
+          unifyFaces: true,
+          concatBSplines: false,
+          safeInputMode: true,
+          keepShapes: options?.keepShapes,
+        });
   if (unified !== rawShape) {
     scope.track(rawShape);
   }
