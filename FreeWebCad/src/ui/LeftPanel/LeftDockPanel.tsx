@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
-import { Layers, Sliders, Settings2, Palette } from 'lucide-react';
+import { Settings2, Palette } from 'lucide-react';
+import { FeatureTreeTabIcon, PropertyTabIcon } from '../../components/icons/CadIcons';
 import { useUIStore } from '../../store/useUIStore';
 import { useSketchStore } from '../../store/useSketchStore';
 import { FeatureManagerTree } from './FeatureManagerTree';
@@ -65,7 +66,7 @@ export const LeftDockPanel: React.FC = () => {
           }`}
           title="特徵管理設計樹 (FeatureManager)"
         >
-          <Layers className="w-3.5 h-3.5" />
+          <FeatureTreeTabIcon className="w-3.5 h-3.5" />
           <span>特徵樹</span>
         </button>
 
@@ -79,7 +80,7 @@ export const LeftDockPanel: React.FC = () => {
           }`}
           title="屬性參數管理員 (PropertyManager)"
         >
-          <Sliders className="w-3.5 h-3.5" />
+          <PropertyTabIcon className="w-3.5 h-3.5" />
           <span>屬性</span>
           {(activePropertyManager || isSketching) && (
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />

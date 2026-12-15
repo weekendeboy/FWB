@@ -1,5 +1,9 @@
 import React from 'react';
-import { Ruler, Box, Scissors } from 'lucide-react';
+import {
+  EvaluateMeasureIcon,
+  EvaluateMassPropsIcon,
+  SectionViewIcon,
+} from '../../components/icons/CadIcons';
 import { useUIStore } from '../../store/useUIStore';
 
 interface RibbonButtonProps {
@@ -65,18 +69,18 @@ export const EvaluateRibbon: React.FC = () => {
     <div className="flex items-center gap-0.5">
       <RibbonButton
         label="測量"
-        icon={<Ruler className="w-5 h-5 text-blue-400" />}
+        icon={<EvaluateMeasureIcon className="w-6 h-6" />}
         onClick={handleMeasure}
       />
       <RibbonButton
         label="質量特性"
-        icon={<Box className="w-5 h-5 text-teal-400" />}
+        icon={<EvaluateMassPropsIcon className="w-6 h-6" />}
         onClick={handleMassProperties}
       />
       <RibbonButton
         label="剖面分析"
         active={isSectionViewActive}
-        icon={<Scissors className="w-5 h-5 text-purple-400" />}
+        icon={<SectionViewIcon className="w-6 h-6" />}
         onClick={handleSectionAnalysis}
       />
     </div>

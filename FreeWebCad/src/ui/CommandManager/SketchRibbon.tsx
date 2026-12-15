@@ -5,27 +5,28 @@
 
 import React, { useRef, useEffect } from 'react';
 import {
-  Edit3,
-  Ruler,
-  Minus,
-  Spline,
-  Maximize,
-  Copy,
-  CopyPlus,
-  Dot,
-  Hexagon,
-  FlipHorizontal,
-  Grid,
-  Move,
-  RotateCw,
-  GitMerge,
-  Eye,
-  CheckCircle2,
-  Layers,
-  Type,
-  Lock,
-  Magnet,
-} from 'lucide-react';
+  SketchDrawIcon,
+  SketchFinishIcon,
+  SmartDimensionIcon,
+  SketchLineIcon,
+  SketchBSplineIcon,
+  SketchPolygonIcon,
+  SketchPointIcon,
+  SketchTextIcon,
+  SketchConstructionIcon,
+  SketchExtendIcon,
+  SketchConvertEntitiesIcon,
+  SketchOffsetIcon,
+  SketchMirrorIcon,
+  SketchPatternIcon,
+  SketchMoveIcon,
+  SketchRotateIcon,
+  SketchScaleIcon,
+  SketchJoinIcon,
+  NormalToPlaneIcon,
+  SketchSnapIcon,
+  SketchAutoConstrainIcon,
+} from '../../components/icons/CadIcons';
 import { useSketchStore, SketchActiveTool } from '../../store/useSketchStore';
 import { useUIStore } from '../../store/useUIStore';
 import {
@@ -267,9 +268,9 @@ export const SketchRibbon: React.FC = () => {
         label={isSketching ? '結束草圖' : '草圖繪製'}
         icon={
           isSketching ? (
-            <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+            <SketchFinishIcon className="w-6 h-6" />
           ) : (
-            <Edit3 className="w-5 h-5 text-blue-400" />
+            <SketchDrawIcon className="w-6 h-6" />
           )
         }
         active={isSketching}
@@ -280,7 +281,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 2. 智慧型尺寸標註 */}
       <RibbonButton
         label="智慧型尺寸"
-        icon={<Ruler className="w-5 h-5 text-emerald-400" />}
+        icon={<SmartDimensionIcon className="w-6 h-6" />}
         active={activeTool === 'SMART_DIMENSION'}
         onClick={() => selectTool('SMART_DIMENSION')}
         title="智慧型尺寸 (標註長度、距離、半徑或角度)"
@@ -291,7 +292,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 3. 基礎幾何圖元：直線 */}
       <RibbonButton
         label="直線"
-        icon={<Minus className="w-5 h-5 text-slate-200" />}
+        icon={<SketchLineIcon className="w-6 h-6" />}
         active={activeTool === 'LINE'}
         onClick={() => selectTool('LINE')}
         title="直線 (點擊兩點繪製線段，連續點擊自動接合)"
@@ -309,7 +310,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 5.6. B-Spline 曲線獨立按鈕 */}
       <RibbonButton
         label="B-Spline"
-        icon={<Spline className="w-5 h-5 text-slate-200" />}
+        icon={<SketchBSplineIcon className="w-6 h-6" />}
         active={activeTool === 'BSPLINE'}
         onClick={() => {
           if (!isSketching) {
@@ -327,7 +328,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 7. 正多邊形 */}
       <RibbonButton
         label="正多邊形"
-        icon={<Hexagon className="w-5 h-5 text-slate-200" />}
+        icon={<SketchPolygonIcon className="w-6 h-6" />}
         active={activeTool === 'POLYGON'}
         onClick={handlePolygonClick}
         title="正多邊形 (指定邊數，點選中心與外接/內切半徑)"
@@ -339,7 +340,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 9. 草圖點 */}
       <RibbonButton
         label="點"
-        icon={<Dot className="w-6 h-6 text-slate-200 stroke-[5]" />}
+        icon={<SketchPointIcon className="w-6 h-6" />}
         active={activeTool === 'POINT'}
         onClick={() => selectTool('POINT')}
         title="點 (單擊以在草圖平面建立草圖點)"
@@ -348,7 +349,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 9.5. 草圖向量文字 */}
       <RibbonButton
         label="文字"
-        icon={<Type className="w-5 h-5 text-sky-400" />}
+        icon={<SketchTextIcon className="w-6 h-6" />}
         active={activeTool === 'TEXT'}
         onClick={handleTextToolClick}
         title="草圖文字 (Sketch Text / ShapeString: 產生閉合可拉伸工程字輪廓並支援沿直線/圓弧排列)"
@@ -365,7 +366,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 建構幾何線模式開關 */}
       <RibbonButton
         label="建構線"
-        icon={<Layers className="w-5 h-5 text-amber-400" />}
+        icon={<SketchConstructionIcon className="w-6 h-6" />}
         active={isConstructionMode}
         onClick={() => {
           if (selectedEntityIds.length > 0) {
@@ -386,7 +387,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 12. 顯著一級延伸圖元按鈕 */}
       <RibbonButton
         label="延伸圖元"
-        icon={<Maximize className="w-5 h-5 text-emerald-400" />}
+        icon={<SketchExtendIcon className="w-6 h-6" />}
         active={activeTool === 'EXTEND'}
         onClick={handleExtendClick}
         title="延伸圖元 (Extend: 延伸至鄰近實體邊界)"
@@ -395,7 +396,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 10. 轉換實體圖元 */}
       <RibbonButton
         label="轉換實體"
-        icon={<Copy className="w-5 h-5 text-indigo-400" />}
+        icon={<SketchConvertEntitiesIcon className="w-6 h-6" />}
         active={activeTool === 'CONVERT'}
         onClick={handleConvertEntitiesClick}
         title="轉換實體圖元 (將選取的 3D 實體邊線投影至當前草圖平面)"
@@ -404,7 +405,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 11. 等距圖元 */}
       <RibbonButton
         label="等距圖元"
-        icon={<CopyPlus className="w-5 h-5 text-teal-400" />}
+        icon={<SketchOffsetIcon className="w-6 h-6" />}
         active={activeTool === 'OFFSET'}
         onClick={handleOffsetEntitiesClick}
         title="等距圖元 (對選取的輪廓生成指定距離的等距線條)"
@@ -413,7 +414,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 12. 鏡射圖元 */}
       <RibbonButton
         label="鏡射圖元"
-        icon={<FlipHorizontal className="w-5 h-5 text-cyan-400" />}
+        icon={<SketchMirrorIcon className="w-6 h-6" />}
         active={activeTool === 'MIRROR'}
         onClick={handleMirrorEntitiesClick}
         title="鏡射圖元 (對選取的草圖圖元相對於中心線或實線建立對稱複本)"
@@ -422,7 +423,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 13. 草圖陣列 */}
       <RibbonButton
         label="草圖陣列"
-        icon={<Grid className="w-5 h-5 text-amber-400" />}
+        icon={<SketchPatternIcon className="w-6 h-6" />}
         active={activeTool === 'PATTERN'}
         onClick={handlePatternEntitiesClick}
         title="草圖陣列 (對選取的圖元建立線性或環狀等距分佈實例)"
@@ -431,7 +432,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 14. 移動圖元 */}
       <RibbonButton
         label="移動圖元"
-        icon={<Move className="w-5 h-5 text-indigo-400" />}
+        icon={<SketchMoveIcon className="w-6 h-6" />}
         active={activeTool === 'MOVE'}
         onClick={handleMoveEntitiesClick}
         title="移動圖元 (平移選取的草圖圖元或產生平移複本)"
@@ -440,7 +441,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 15. 旋轉圖元 */}
       <RibbonButton
         label="旋轉圖元"
-        icon={<RotateCw className="w-5 h-5 text-violet-400" />}
+        icon={<SketchRotateIcon className="w-6 h-6" />}
         active={activeTool === 'ROTATE'}
         onClick={handleRotateEntitiesClick}
         title="旋轉圖元 (繞指定中心點旋轉選取的草圖圖元)"
@@ -449,7 +450,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 16. 縮放圖元 */}
       <RibbonButton
         label="縮放圖元"
-        icon={<Maximize className="w-5 h-5 text-fuchsia-400" />}
+        icon={<SketchScaleIcon className="w-6 h-6" />}
         active={activeTool === 'SCALE'}
         onClick={handleScaleEntitiesClick}
         title="縮放圖元 (繞指定基準點等比縮放選取的草圖圖元)"
@@ -458,7 +459,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 17. 合併端點 */}
       <RibbonButton
         label="合併端點"
-        icon={<GitMerge className="w-5 h-5 text-emerald-400" />}
+        icon={<SketchJoinIcon className="w-6 h-6" />}
         active={activeTool === 'JOIN'}
         onClick={handleJoinCurvesClick}
         title="合併端點 (自動搜尋選取圖元最近開放端點並建立重合約束)"
@@ -469,7 +470,7 @@ export const SketchRibbon: React.FC = () => {
       {/* 10. 正視於快捷視角 */}
       <RibbonButton
         label="正視於"
-        icon={<Eye className="w-5 h-5 text-sky-400" />}
+        icon={<NormalToPlaneIcon className="w-6 h-6" />}
         onClick={handleNormalToClick}
         badge="Ctrl+8"
         title="正視於草圖基準面 (Ctrl+8)"
@@ -479,9 +480,9 @@ export const SketchRibbon: React.FC = () => {
       <RibbonButton
         label="幾何吸附"
         icon={
-          <Magnet
-            className={`w-5 h-5 ${
-              snapEnabled ? 'text-sky-400' : 'text-slate-500'
+          <SketchSnapIcon
+            className={`w-6 h-6 transition-opacity ${
+              snapEnabled ? 'opacity-100' : 'opacity-40 grayscale'
             }`}
           />
         }
@@ -493,9 +494,9 @@ export const SketchRibbon: React.FC = () => {
       <RibbonButton
         label="自動約束"
         icon={
-          <Lock
-            className={`w-5 h-5 ${
-              autoConstraintsEnabled ? 'text-emerald-400' : 'text-slate-500'
+          <SketchAutoConstrainIcon
+            className={`w-6 h-6 transition-opacity ${
+              autoConstraintsEnabled ? 'opacity-100' : 'opacity-40 grayscale'
             }`}
           />
         }

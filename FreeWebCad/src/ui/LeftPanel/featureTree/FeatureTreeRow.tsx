@@ -1,27 +1,20 @@
 import React from 'react';
 import {
-  Layers,
   Eye,
   EyeOff,
-  Box,
-  Compass,
-  FileCode,
   Slash,
-  Edit3,
   Sliders,
   Copy,
   AlertTriangle,
-  MoveDiagonal,
-  Crosshair,
-  Move,
   Trash2,
-  RefreshCw,
-  Slice,
-  Spline,
-  Route,
-  Blend,
-  Grid,
 } from 'lucide-react';
+import {
+  FeatureTypeIcon,
+  PadBossIcon,
+  SketchDrawIcon,
+  EditFeatureIcon,
+  MoveBodyIcon,
+} from '../../../components/icons/CadIcons';
 import { useCadStore } from '../../../store/useCadStore';
 import { useUIStore } from '../../../store/useUIStore';
 import {
@@ -167,38 +160,8 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
             >
               <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
             </span>
-          ) : feature.type === 'DATUM_PLANE' ? (
-            <Layers className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-          ) : feature.type === 'DATUM_LINE' ? (
-            <MoveDiagonal className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          ) : feature.type === 'DATUM_POINT' ? (
-            <Crosshair className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-          ) : feature.type === 'COORDINATE_SYSTEM' ? (
-            <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          ) : feature.type === 'HELIX' ? (
-            <RefreshCw className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-          ) : feature.type === 'SPIRAL' ? (
-            <RefreshCw className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          ) : feature.type === 'PROJECTED_CURVE' ? (
-            <Spline className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-          ) : feature.type === 'SKETCH' ? (
-            <FileCode className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-          ) : feature.type === 'MOVE_BODY' ? (
-            <Move className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          ) : feature.type === 'SPLIT_BODY' ? (
-            <Slice className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-          ) : feature.type === 'IMPORTED_SOLID' ? (
-            <Box className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          ) : feature.type === 'SURFACE_SWEEP' ? (
-            <Route className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          ) : feature.type === 'SURFACE_LOFT' ? (
-            <Blend className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-          ) : feature.type === 'SURFACE_BOUNDARY' ? (
-            <Grid className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          ) : isSurfaceFeature(feature) ? (
-            <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           ) : (
-            <Box className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <FeatureTypeIcon feature={feature} className="w-3.5 h-3.5 shrink-0" />
           )}
 
           <span
@@ -353,7 +316,7 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
                   });
                 }}
               >
-                <Box className="w-3 h-3 text-amber-400" />
+                <PadBossIcon className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
@@ -364,7 +327,7 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
                   editSketch(feature.id);
                 }}
               >
-                <Edit3 className="w-3 h-3 text-blue-400" />
+                <SketchDrawIcon className="w-3.5 h-3.5" />
               </button>
             </>
           )}
@@ -382,7 +345,7 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
                 handleEditFeature(feature);
               }}
             >
-              <Edit3 className="w-3 h-3 text-amber-400" />
+              <EditFeatureIcon className="w-3.5 h-3.5" />
             </button>
           )}
 
@@ -397,7 +360,7 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
                 handleOpenMoveBody(feature);
               }}
             >
-              <Move className="w-3 h-3 text-sky-400" />
+              <MoveBodyIcon className="w-3.5 h-3.5" />
             </button>
           )}
 

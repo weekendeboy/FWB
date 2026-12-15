@@ -1,9 +1,9 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
-  Folder,
-  Box,
-  Compass,
-} from 'lucide-react';
+  PartDocumentIcon,
+  CoordSystemIcon,
+  SolidBodyFolderIcon,
+} from '../../components/icons/CadIcons';
 import { useCadStore } from '../../store/useCadStore';
 import { useSketchStore } from '../../store/useSketchStore';
 import { useUIStore } from '../../store/useUIStore';
@@ -372,7 +372,7 @@ export const FeatureManagerTree: React.FC<FeatureManagerTreeProps> = ({
         }`}
         onClick={(e) => handleFeatureClick(document.id, e)}
       >
-        <Box className="w-3.5 h-3.5 text-blue-400 mr-1.5 shrink-0" />
+        <PartDocumentIcon className="w-3.5 h-3.5 mr-1.5 shrink-0" />
         <span className="font-semibold tracking-wide truncate">{document.name}</span>
       </div>
 
@@ -385,7 +385,7 @@ export const FeatureManagerTree: React.FC<FeatureManagerTreeProps> = ({
           onClick={(e) => handleFeatureClick('origin', e)}
         >
           <div className="flex items-center space-x-1.5 truncate">
-            <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <CoordSystemIcon className="w-3.5 h-3.5 shrink-0" />
             <span>原點 (Origin)</span>
           </div>
         </div>
@@ -393,7 +393,7 @@ export const FeatureManagerTree: React.FC<FeatureManagerTreeProps> = ({
         {/* 實體主體 (Body) */}
         <div className="mt-1">
           <div className="flex items-center px-2 py-1 text-slate-400 font-medium text-[11px] uppercase tracking-wider">
-            <Folder className="w-3.5 h-3.5 text-amber-400 mr-1.5" />
+            <SolidBodyFolderIcon className="w-3.5 h-3.5 mr-1.5" />
             <span>{activeBody ? activeBody.name : '實體 (Solid Body)'}</span>
           </div>
 

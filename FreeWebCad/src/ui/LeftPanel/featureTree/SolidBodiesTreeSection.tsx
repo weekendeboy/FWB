@@ -1,5 +1,6 @@
 import React from 'react';
-import { ChevronDown, ChevronRight, Folder, Box } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
+import { SolidBodyFolderIcon, SolidBodyItemIcon } from '../../../components/icons/CadIcons';
 import type { SolidCatalogEntry } from '../../../types/features';
 
 export interface SolidBodiesTreeSectionProps {
@@ -44,7 +45,7 @@ export const SolidBodiesTreeSection: React.FC<SolidBodiesTreeSectionProps> = ({
                     ) : (
                       <ChevronRight className="w-3 h-3 text-slate-400" />
                     )}
-                    <Folder className="w-3.5 h-3.5 text-cyan-400" />
+                    <SolidBodyFolderIcon className="w-3.5 h-3.5" />
                     <span>實體本體 (Solid Bodies)</span>
                   </span>
                   <span
@@ -95,7 +96,7 @@ export const SolidBodiesTreeSection: React.FC<SolidBodiesTreeSectionProps> = ({
                             }`}
                           >
                             <span className="flex items-center gap-1.5 truncate">
-                              <Box className="w-3 h-3 text-cyan-400 shrink-0" />
+                              <SolidBodyItemIcon className="w-3.5 h-3.5 shrink-0" />
                               <span className="truncate">{entry.name}</span>
                               <span className="text-[9px] font-mono text-slate-400 shrink-0">
                                 {entry.solidKey}

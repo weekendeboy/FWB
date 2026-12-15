@@ -1,4 +1,9 @@
 import React from 'react';
+export {
+  SketchCornerRectIcon as CornerRectangleIcon,
+  SketchCenterRectIcon as CenterRectangleIcon,
+  SketchEllipseIcon as EllipseRibbonIcon,
+} from '../../../components/icons/CadIcons';
 
 export interface RibbonButtonProps {
   label: string;
@@ -46,64 +51,4 @@ export const RibbonButton: React.FC<RibbonButtonProps> = ({
 
 export const RibbonDivider: React.FC = () => (
   <div className="w-[1px] h-10 bg-slate-700/80 my-auto mx-1" />
-);
-
-export const CornerRectangleIcon: React.FC<{ className?: string }> = ({
-  className = 'w-5 h-5',
-}) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} stroke="currentColor">
-    <rect
-      x="3.5"
-      y="4.5"
-      width="17"
-      height="15"
-      rx="1"
-      strokeWidth="1.8"
-      className="stroke-slate-200"
-    />
-    <circle cx="3.5" cy="4.5" r="2.5" className="fill-red-500 stroke-slate-900" strokeWidth="1" />
-    <circle cx="20.5" cy="19.5" r="2.5" className="fill-amber-400 stroke-slate-900" strokeWidth="1" />
-  </svg>
-);
-
-export const CenterRectangleIcon: React.FC<{ className?: string }> = ({
-  className = 'w-5 h-5',
-}) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} stroke="currentColor">
-    <line
-      x1="3.5"
-      y1="4.5"
-      x2="20.5"
-      y2="19.5"
-      strokeWidth="1.2"
-      strokeDasharray="2 2"
-      className="stroke-slate-400"
-    />
-    <line
-      x1="20.5"
-      y1="4.5"
-      x2="3.5"
-      y2="19.5"
-      strokeWidth="1.2"
-      strokeDasharray="2 2"
-      className="stroke-slate-400"
-    />
-    <rect
-      x="3.5"
-      y="4.5"
-      width="17"
-      height="15"
-      rx="1"
-      strokeWidth="1.8"
-      className="stroke-slate-200"
-    />
-    <circle cx="12" cy="12" r="2.5" className="fill-red-500 stroke-slate-900" strokeWidth="1" />
-    <circle cx="20.5" cy="19.5" r="2.5" className="fill-amber-400 stroke-slate-900" strokeWidth="1" />
-  </svg>
-);
-
-export const EllipseRibbonIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} stroke="currentColor">
-    <ellipse cx="12" cy="12" rx="9" ry="5.5" strokeWidth="1.8" />
-  </svg>
 );

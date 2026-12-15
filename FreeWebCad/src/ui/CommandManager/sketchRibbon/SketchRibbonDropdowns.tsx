@@ -5,23 +5,31 @@
 
 import React from 'react';
 import {
-  Circle,
-  CircleDot,
-  Spline,
-  Maximize2,
-  Scissors,
-  Disc,
-  Sliders,
-  Maximize,
-} from 'lucide-react';
+  SketchCornerRectIcon,
+  SketchCenterRectIcon,
+  SketchThreePointRectIcon,
+  SketchParallelogramIcon,
+  SketchCenterCircleIcon,
+  SketchThreePointCircleIcon,
+  SketchEllipseIcon,
+  SketchPartialEllipseIcon,
+  SketchParabolaIcon,
+  SketchThreePointArcIcon,
+  SketchCenterArcIcon,
+  SketchTangentArcIcon,
+  SketchStraightSlotIcon,
+  SketchCenterSlotIcon,
+  SketchArcSlotIcon,
+  SketchThreePointArcSlotIcon,
+  SketchFilletIcon,
+  SketchChamferIcon,
+  SketchTrimIcon,
+  SketchExtendIcon,
+  SketchSplitIcon,
+} from '../../../components/icons/CadIcons';
 import { useSketchStore } from '../../../store/useSketchStore';
 import { useUIStore } from '../../../store/useUIStore';
 import { RibbonDropdownButton } from './RibbonDropdownButton';
-import {
-  CornerRectangleIcon,
-  CenterRectangleIcon,
-  EllipseRibbonIcon,
-} from './ribbonToolsConfig';
 import { tryStartSketch } from './sketchStarter';
 
 export const RectDropdownButton: React.FC = () => {
@@ -56,9 +64,13 @@ export const RectDropdownButton: React.FC = () => {
       }
       icon={
         rectMode === 'CENTER' ? (
-          <CenterRectangleIcon className="w-5 h-5 text-blue-400" />
+          <SketchCenterRectIcon className="w-6 h-6" />
+        ) : rectMode === '3POINT' ? (
+          <SketchThreePointRectIcon className="w-6 h-6" />
+        ) : rectMode === 'PARALLELOGRAM' ? (
+          <SketchParallelogramIcon className="w-6 h-6" />
         ) : (
-          <CornerRectangleIcon className="w-5 h-5 text-slate-200" />
+          <SketchCornerRectIcon className="w-6 h-6" />
         )
       }
       active={activeTool === 'RECT'}
@@ -70,7 +82,7 @@ export const RectDropdownButton: React.FC = () => {
           key: 'CORNER',
           label: '邊角矩形',
           description: '兩對角點定義',
-          icon: <CornerRectangleIcon className="w-5 h-5 shrink-0" />,
+          icon: <SketchCornerRectIcon className="w-5 h-5 shrink-0" />,
           active: rectMode === 'CORNER' && activeTool === 'RECT',
           onClick: () => {
             if (!isSketching) tryStartSketch('RECT');
@@ -82,7 +94,7 @@ export const RectDropdownButton: React.FC = () => {
           key: 'CENTER',
           label: '中心矩形',
           description: '中心點向外擴展',
-          icon: <CenterRectangleIcon className="w-5 h-5 shrink-0" />,
+          icon: <SketchCenterRectIcon className="w-5 h-5 shrink-0" />,
           active: rectMode === 'CENTER' && activeTool === 'RECT',
           onClick: () => {
             if (!isSketching) tryStartSketch('RECT');
@@ -94,7 +106,7 @@ export const RectDropdownButton: React.FC = () => {
           key: '3POINT',
           label: '三點矩形',
           description: '兩點定基準邊，一點定高',
-          icon: <Maximize2 className="w-5 h-5 shrink-0 rotate-45" />,
+          icon: <SketchThreePointRectIcon className="w-5 h-5 shrink-0" />,
           active: rectMode === '3POINT' && activeTool === 'RECT',
           onClick: () => {
             if (!isSketching) tryStartSketch('RECT');
@@ -106,7 +118,7 @@ export const RectDropdownButton: React.FC = () => {
           key: 'PARALLELOGRAM',
           label: '平行四邊形',
           description: '兩點定底邊，一點定斜邊',
-          icon: <Maximize2 className="w-5 h-5 shrink-0 skew-x-12" />,
+          icon: <SketchParallelogramIcon className="w-5 h-5 shrink-0" />,
           active: rectMode === 'PARALLELOGRAM' && activeTool === 'RECT',
           onClick: () => {
             if (!isSketching) tryStartSketch('RECT');
@@ -129,7 +141,13 @@ export const CircleDropdownButton: React.FC = () => {
   return (
     <RibbonDropdownButton
       label={circleMode === '3POINT' ? '三點圓' : '圓形'}
-      icon={<Circle className="w-5 h-5 text-slate-200" />}
+      icon={
+        circleMode === '3POINT' ? (
+          <SketchThreePointCircleIcon className="w-6 h-6" />
+        ) : (
+          <SketchCenterCircleIcon className="w-6 h-6" />
+        )
+      }
       active={activeTool === 'CIRCLE'}
       title={`${circleMode === '3POINT' ? '三點圓' : '圓心圓'} (點擊切換)`}
       dropdownTitle="選擇圓形類型"
@@ -145,7 +163,7 @@ export const CircleDropdownButton: React.FC = () => {
           key: 'CENTER',
           label: '圓心圓',
           description: '中心點 + 半徑點',
-          icon: <Circle className="w-5 h-5 shrink-0" />,
+          icon: <SketchCenterCircleIcon className="w-5 h-5 shrink-0" />,
           active: circleMode === 'CENTER' && activeTool === 'CIRCLE',
           onClick: () => {
             if (!isSketching) tryStartSketch('CIRCLE');
@@ -157,7 +175,7 @@ export const CircleDropdownButton: React.FC = () => {
           key: '3POINT',
           label: '三點圓',
           description: '圓周上任三點確定圓',
-          icon: <Circle className="w-5 h-5 shrink-0 stroke-dashed" />,
+          icon: <SketchThreePointCircleIcon className="w-5 h-5 shrink-0" />,
           active: circleMode === '3POINT' && activeTool === 'CIRCLE',
           onClick: () => {
             if (!isSketching) tryStartSketch('CIRCLE');
@@ -178,7 +196,15 @@ export const EllipseDropdownButton: React.FC = () => {
   return (
     <RibbonDropdownButton
       label={activeTool === 'ARC_OF_ELLIPSE' ? '部分橢圓' : activeTool === 'PARABOLA' ? '拋物線' : '橢圓'}
-      icon={<EllipseRibbonIcon className="w-5 h-5 text-slate-200" />}
+      icon={
+        activeTool === 'ARC_OF_ELLIPSE' ? (
+          <SketchPartialEllipseIcon className="w-6 h-6" />
+        ) : activeTool === 'PARABOLA' ? (
+          <SketchParabolaIcon className="w-6 h-6" />
+        ) : (
+          <SketchEllipseIcon className="w-6 h-6" />
+        )
+      }
       active={activeTool === 'ELLIPSE' || activeTool === 'ARC_OF_ELLIPSE' || activeTool === 'PARABOLA'}
       title="橢圓與圓錐曲線 (包含橢圓、部分橢圓弧與拋物線)"
       dropdownTitle="選擇圓錐曲線類型"
@@ -194,7 +220,7 @@ export const EllipseDropdownButton: React.FC = () => {
           key: 'ELLIPSE',
           label: '橢圓',
           description: '中心 + 長短軸端點',
-          icon: <EllipseRibbonIcon className="w-5 h-5 shrink-0" />,
+          icon: <SketchEllipseIcon className="w-5 h-5 shrink-0" />,
           active: activeTool === 'ELLIPSE',
           onClick: () => {
             if (!isSketching) tryStartSketch('ELLIPSE');
@@ -205,7 +231,7 @@ export const EllipseDropdownButton: React.FC = () => {
           key: 'ARC_OF_ELLIPSE',
           label: '部分橢圓弧',
           description: '中心 + 長短軸 + 掃掠角',
-          icon: <CircleDot className="w-5 h-5 shrink-0" />,
+          icon: <SketchPartialEllipseIcon className="w-5 h-5 shrink-0" />,
           active: activeTool === 'ARC_OF_ELLIPSE',
           onClick: () => {
             if (!isSketching) tryStartSketch('ARC_OF_ELLIPSE');
@@ -216,7 +242,7 @@ export const EllipseDropdownButton: React.FC = () => {
           key: 'PARABOLA',
           label: '拋物線',
           description: '頂點 + 焦距 + 開口寬',
-          icon: <Spline className="w-5 h-5 shrink-0" />,
+          icon: <SketchParabolaIcon className="w-5 h-5 shrink-0" />,
           active: activeTool === 'PARABOLA',
           onClick: () => {
             if (!isSketching) tryStartSketch('PARABOLA');
@@ -238,7 +264,15 @@ export const ArcDropdownButton: React.FC = () => {
   return (
     <RibbonDropdownButton
       label={arcMode === 'CENTER' ? '圓心弧' : arcMode === 'TANGENT' ? '相切弧' : '三點弧'}
-      icon={<Spline className="w-5 h-5 text-slate-200" />}
+      icon={
+        arcMode === 'CENTER' ? (
+          <SketchCenterArcIcon className="w-6 h-6" />
+        ) : arcMode === 'TANGENT' ? (
+          <SketchTangentArcIcon className="w-6 h-6" />
+        ) : (
+          <SketchThreePointArcIcon className="w-6 h-6" />
+        )
+      }
       active={activeTool === 'ARC'}
       title={`${arcMode === 'CENTER' ? '圓心弧' : arcMode === 'TANGENT' ? '相切弧' : '三點弧'}`}
       dropdownTitle="選擇圓弧類型"
@@ -254,7 +288,7 @@ export const ArcDropdownButton: React.FC = () => {
           key: '3POINT',
           label: '三點定弧',
           description: '起點、終點、弧上點',
-          icon: <Spline className="w-5 h-5 shrink-0" />,
+          icon: <SketchThreePointArcIcon className="w-5 h-5 shrink-0" />,
           active: arcMode === '3POINT' && activeTool === 'ARC',
           onClick: () => {
             if (!isSketching) tryStartSketch('ARC');
@@ -266,7 +300,7 @@ export const ArcDropdownButton: React.FC = () => {
           key: 'CENTER',
           label: '圓心起訖弧',
           description: '圓心、起點、掃過終點',
-          icon: <Circle className="w-5 h-5 shrink-0 stroke-dashed" />,
+          icon: <SketchCenterArcIcon className="w-5 h-5 shrink-0" />,
           active: arcMode === 'CENTER' && activeTool === 'ARC',
           onClick: () => {
             if (!isSketching) tryStartSketch('ARC');
@@ -278,7 +312,7 @@ export const ArcDropdownButton: React.FC = () => {
           key: 'TANGENT',
           label: '相切弧',
           description: '端點相切平滑過渡',
-          icon: <Disc className="w-5 h-5 shrink-0" />,
+          icon: <SketchTangentArcIcon className="w-5 h-5 shrink-0" />,
           active: arcMode === 'TANGENT' && activeTool === 'ARC',
           onClick: () => {
             if (!isSketching) tryStartSketch('ARC');
@@ -318,7 +352,17 @@ export const SlotDropdownButton: React.FC = () => {
           ? '3點弧槽'
           : '直槽口'
       }
-      icon={<Maximize2 className="w-5 h-5 text-slate-200" />}
+      icon={
+        slotMode === 'CENTER_STRAIGHT' ? (
+          <SketchCenterSlotIcon className="w-6 h-6" />
+        ) : slotMode === 'ARC' ? (
+          <SketchArcSlotIcon className="w-6 h-6" />
+        ) : slotMode === '3POINT_ARC' ? (
+          <SketchThreePointArcSlotIcon className="w-6 h-6" />
+        ) : (
+          <SketchStraightSlotIcon className="w-6 h-6" />
+        )
+      }
       active={activeTool === 'SLOT'}
       title={
         slotMode === 'CENTER_STRAIGHT'
@@ -337,7 +381,7 @@ export const SlotDropdownButton: React.FC = () => {
           key: 'STRAIGHT',
           label: '直槽口',
           description: '兩端圓心 + 槽寬半徑',
-          icon: <Maximize2 className="w-5 h-5 shrink-0" />,
+          icon: <SketchStraightSlotIcon className="w-5 h-5 shrink-0" />,
           active: slotMode === 'STRAIGHT' && activeTool === 'SLOT',
           onClick: () => {
             if (!isSketching) tryStartSketch('SLOT');
@@ -350,7 +394,7 @@ export const SlotDropdownButton: React.FC = () => {
           key: 'CENTER_STRAIGHT',
           label: '中心點直槽口',
           description: '中心點 + 端點圓心 + 半徑',
-          icon: <Maximize className="w-5 h-5 shrink-0" />,
+          icon: <SketchCenterSlotIcon className="w-5 h-5 shrink-0" />,
           active: slotMode === 'CENTER_STRAIGHT' && activeTool === 'SLOT',
           onClick: () => {
             if (!isSketching) tryStartSketch('SLOT');
@@ -363,7 +407,7 @@ export const SlotDropdownButton: React.FC = () => {
           key: 'ARC',
           label: '圓弧槽口',
           description: '圓心起訖弧 + 槽寬半徑',
-          icon: <Spline className="w-5 h-5 shrink-0" />,
+          icon: <SketchArcSlotIcon className="w-5 h-5 shrink-0" />,
           active: slotMode === 'ARC' && activeTool === 'SLOT',
           onClick: () => {
             if (!isSketching) tryStartSketch('SLOT');
@@ -376,7 +420,7 @@ export const SlotDropdownButton: React.FC = () => {
           key: '3POINT_ARC',
           label: '三點圓弧槽口',
           description: '三點定弧 + 槽寬半徑',
-          icon: <Spline className="w-5 h-5 shrink-0" />,
+          icon: <SketchThreePointArcSlotIcon className="w-5 h-5 shrink-0" />,
           active: slotMode === '3POINT_ARC' && activeTool === 'SLOT',
           onClick: () => {
             if (!isSketching) tryStartSketch('SLOT');
@@ -406,9 +450,9 @@ export const FilletChamferDropdownButton: React.FC<FilletChamferProps> = ({
       label={activeTool === 'CHAMFER' ? '草圖倒角' : '草圖圓角'}
       icon={
         activeTool === 'CHAMFER' ? (
-          <Sliders className="w-5 h-5 text-amber-400" />
+          <SketchChamferIcon className="w-6 h-6" />
         ) : (
-          <Disc className="w-5 h-5 text-amber-400" />
+          <SketchFilletIcon className="w-6 h-6" />
         )
       }
       active={activeTool === 'FILLET' || activeTool === 'CHAMFER'}
@@ -420,7 +464,7 @@ export const FilletChamferDropdownButton: React.FC<FilletChamferProps> = ({
           key: 'FILLET',
           label: '草圖圓角',
           description: '兩相交線平滑導圓',
-          icon: <Disc className="w-5 h-5 shrink-0 text-amber-400" />,
+          icon: <SketchFilletIcon className="w-5 h-5 shrink-0" />,
           active: activeTool === 'FILLET',
           onClick: onFilletClick,
         },
@@ -428,7 +472,7 @@ export const FilletChamferDropdownButton: React.FC<FilletChamferProps> = ({
           key: 'CHAMFER',
           label: '草圖倒角',
           description: '角隅斜切切除',
-          icon: <Sliders className="w-5 h-5 shrink-0 text-amber-400" />,
+          icon: <SketchChamferIcon className="w-5 h-5 shrink-0" />,
           active: activeTool === 'CHAMFER',
           onClick: onChamferClick,
         },
@@ -469,7 +513,13 @@ export const TrimDropdownButton: React.FC<TrimDropdownProps> = ({
   return (
     <RibbonDropdownButton
       label={activeTool === 'SPLIT' ? '分割邊線' : '剪裁圖元'}
-      icon={<Scissors className="w-5 h-5 text-rose-400" />}
+      icon={
+        activeTool === 'SPLIT' ? (
+          <SketchSplitIcon className="w-6 h-6" />
+        ) : (
+          <SketchTrimIcon className="w-6 h-6" />
+        )
+      }
       active={activeTool === 'TRIM' || activeTool === 'SPLIT'}
       title={activeTool === 'SPLIT' ? '分割圖元' : '剪裁圖元'}
       dropdownTitle="選擇修剪或分割類型"
@@ -479,7 +529,7 @@ export const TrimDropdownButton: React.FC<TrimDropdownProps> = ({
           key: 'TRIM',
           label: '剪裁圖元',
           description: 'Power Trim 劃過修剪',
-          icon: <Scissors className="w-5 h-5 shrink-0 text-rose-400" />,
+          icon: <SketchTrimIcon className="w-5 h-5 shrink-0" />,
           active: activeTool === 'TRIM',
           onClick: handleTrimClick,
         },
@@ -487,7 +537,7 @@ export const TrimDropdownButton: React.FC<TrimDropdownProps> = ({
           key: 'EXTEND',
           label: '延伸邊線',
           description: '延伸至鄰近實體邊界',
-          icon: <Maximize className="w-5 h-5 shrink-0 text-emerald-400" />,
+          icon: <SketchExtendIcon className="w-5 h-5 shrink-0" />,
           active: activeTool === 'EXTEND',
           onClick: onExtendClick,
         },
@@ -495,7 +545,7 @@ export const TrimDropdownButton: React.FC<TrimDropdownProps> = ({
           key: 'SPLIT',
           label: '分割圖元',
           description: '一點切斷為兩子圖元',
-          icon: <Scissors className="w-5 h-5 shrink-0 text-amber-400 stroke-dashed" />,
+          icon: <SketchSplitIcon className="w-5 h-5 shrink-0" />,
           active: activeTool === 'SPLIT',
           onClick: onSplitClick,
         },

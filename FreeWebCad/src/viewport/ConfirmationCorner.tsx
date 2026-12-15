@@ -1,5 +1,6 @@
 import React from 'react';
-import { Check, X, Edit3 } from 'lucide-react';
+import { Check, X } from 'lucide-react';
+import { SketchDrawIcon } from '../components/icons/CadIcons';
 import { useSketchStore } from '../store/useSketchStore';
 import { useUIStore } from '../store/useUIStore';
 
@@ -63,7 +64,7 @@ export const ConfirmationCorner: React.FC = () => {
           <span className="text-cyan-300 truncate max-w-[120px]">次級工具編輯</span>
         ) : isSketching ? (
           <>
-            <Edit3 className="w-3.5 h-3.5 text-blue-400" />
+            <SketchDrawIcon className="w-3.5 h-3.5" />
             <span className="text-blue-300">草圖繪製中</span>
           </>
         ) : (

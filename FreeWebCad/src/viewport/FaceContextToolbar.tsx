@@ -13,7 +13,11 @@
  */
 
 import React from 'react';
-import { Edit3, Eye, Sliders } from 'lucide-react';
+import {
+  SketchDrawIcon,
+  NormalToPlaneIcon,
+  EditFeatureIcon,
+} from '../components/icons/CadIcons';
 import { SketchPlaneDefinition } from '../utils/sketchPlaneMath';
 
 export interface FaceContextToolbarProps {
@@ -63,7 +67,7 @@ export const FaceContextToolbar: React.FC<FaceContextToolbarProps> = ({
         className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-blue-600/30 hover:border-blue-500/50 border border-transparent transition-colors text-xs text-blue-300 font-medium cursor-pointer"
         title={`草圖繪製 (以 ${planeDef.name} 建立 2D 草圖)`}
       >
-        <Edit3 className="w-3.5 h-3.5 text-blue-400" />
+        <SketchDrawIcon className="w-4 h-4" />
         <span>草圖繪製</span>
       </button>
 
@@ -80,7 +84,7 @@ export const FaceContextToolbar: React.FC<FaceContextToolbarProps> = ({
         className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-sky-600/30 hover:border-sky-500/50 border border-transparent transition-colors text-xs text-sky-300 font-medium cursor-pointer"
         title="正視於 (Ctrl+8)"
       >
-        <Eye className="w-3.5 h-3.5 text-sky-400" />
+        <NormalToPlaneIcon className="w-4 h-4" />
         <span>正視於</span>
       </button>
 
@@ -97,7 +101,7 @@ export const FaceContextToolbar: React.FC<FaceContextToolbarProps> = ({
         className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-amber-600/30 hover:border-amber-500/50 border border-transparent transition-colors text-xs text-amber-300 font-medium cursor-pointer"
         title="編輯特徵 (開啟特徵屬性面板)"
       >
-        <Sliders className="w-3.5 h-3.5 text-amber-400" />
+        <EditFeatureIcon className="w-4 h-4" />
         <span>編輯特徵</span>
       </button>
     </div>

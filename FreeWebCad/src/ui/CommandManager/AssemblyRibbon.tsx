@@ -1,5 +1,11 @@
 import React from 'react';
-import { Box, Compass, Maximize2, RotateCw, ShieldAlert } from 'lucide-react';
+import {
+  AssemblyInsertIcon,
+  AssemblyMateIcon,
+  AssemblyMoveIcon,
+  AssemblyRotateIcon,
+  AssemblyInterferenceIcon,
+} from '../../components/icons/CadIcons';
 import { useUIStore } from '../../store/useUIStore';
 
 interface RibbonButtonProps {
@@ -78,29 +84,29 @@ export const AssemblyRibbon: React.FC = () => {
     <div className="flex items-center gap-0.5">
       <RibbonButton
         label="插入零組件"
-        icon={<Box className="w-5 h-5 text-emerald-400" />}
+        icon={<AssemblyInsertIcon className="w-6 h-6" />}
         onClick={handleInsertComponent}
       />
       <RibbonButton
         label="標準結合"
-        icon={<Compass className="w-5 h-5 text-amber-400" />}
+        icon={<AssemblyMateIcon className="w-6 h-6" />}
         onClick={handleStandardMate}
       />
       <RibbonDivider />
       <RibbonButton
         label="移動組件"
-        icon={<Maximize2 className="w-5 h-5 text-sky-400" />}
+        icon={<AssemblyMoveIcon className="w-6 h-6" />}
         onClick={handleMoveComponent}
       />
       <RibbonButton
         label="旋轉組件"
-        icon={<RotateCw className="w-5 h-5 text-sky-400" />}
+        icon={<AssemblyRotateIcon className="w-6 h-6" />}
         onClick={handleRotateComponent}
       />
       <RibbonDivider />
       <RibbonButton
         label="干涉檢查"
-        icon={<ShieldAlert className="w-5 h-5 text-rose-400" />}
+        icon={<AssemblyInterferenceIcon className="w-6 h-6" />}
         onClick={handleInterferenceCheck}
       />
     </div>

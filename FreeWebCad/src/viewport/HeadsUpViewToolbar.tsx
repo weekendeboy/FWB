@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
+import { Check, ChevronDown } from 'lucide-react';
 import {
-  Maximize,
-  Box,
-  Eye,
-  Scissors,
-  Check,
-  ChevronDown,
-  Sparkles,
-} from 'lucide-react';
+  ViewZoomFitIcon,
+  ViewOrientationCubeIcon,
+  ViewFaceCubeIcon,
+  ViewProjectionIcon,
+  SectionViewIcon,
+  DisplayStyleIcon,
+  DisplayStyleVariantIcon,
+  VisibilityToggleIcon,
+} from '../components/icons/CadIcons';
 import { useUIStore } from '../store/useUIStore';
 import { ViewportStyle } from '../types/viewport';
 
@@ -69,7 +71,7 @@ export const HeadsUpViewToolbar: React.FC = () => {
           window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }));
         }}
       >
-        <Maximize className="w-4 h-4 text-slate-300" />
+        <ViewZoomFitIcon className="w-4 h-4" />
       </button>
 
       <div className="w-[1px] h-4 bg-slate-700/80 my-auto" />
@@ -91,7 +93,7 @@ export const HeadsUpViewToolbar: React.FC = () => {
             setIsVisibilityMenuOpen(false);
           }}
         >
-          <Box className="w-4 h-4 text-blue-400" />
+          <ViewOrientationCubeIcon className="w-4 h-4" />
           <ChevronDown className="w-3 h-3 text-slate-400" />
         </button>
 
@@ -110,8 +112,9 @@ export const HeadsUpViewToolbar: React.FC = () => {
                   );
                   setOrientationDialogOpen(false);
                 }}
-                className="w-full flex items-center justify-between px-3 py-1.5 text-left text-slate-300 hover:bg-slate-700/70 hover:text-white transition-colors"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-300 hover:bg-slate-700/70 hover:text-white transition-colors"
               >
+                <ViewFaceCubeIcon view={opt.id} className="w-4 h-4 shrink-0" />
                 <span>{opt.label}</span>
               </button>
             ))}
@@ -134,6 +137,7 @@ export const HeadsUpViewToolbar: React.FC = () => {
         }
         onClick={toggleCameraProjection}
       >
+        <ViewProjectionIcon isOrtho={cameraProjection === 'ORTHOGRAPHIC'} className="w-3.5 h-3.5" />
         <span>{cameraProjection === 'ORTHOGRAPHIC' ? '正交' : '透視'}</span>
       </button>
 
@@ -148,7 +152,7 @@ export const HeadsUpViewToolbar: React.FC = () => {
         title="剖面檢視 (Section View)"
         onClick={toggleSectionView}
       >
-        <Scissors className="w-4 h-4" />
+        <SectionViewIcon className="w-4 h-4" />
       </button>
 
       <div className="w-[1px] h-4 bg-slate-700/80 my-auto" />
@@ -165,12 +169,12 @@ export const HeadsUpViewToolbar: React.FC = () => {
           className="flex items-center space-x-1 px-2 py-1 hover:text-white hover:bg-slate-700/60 rounded-full transition-colors text-xs"
           title="顯示樣式"
         >
-          <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+          <DisplayStyleIcon className="w-4 h-4" />
           <ChevronDown className="w-3 h-3 text-slate-400" />
         </button>
 
         {isStyleMenuOpen && (
-          <div className="absolute top-full mt-1.5 left-1/2 -translate-x-1/2 w-52 bg-slate-800 border border-slate-700 rounded-lg shadow-2xl py-1 text-xs z-30 font-sans">
+          <div className="absolute top-full mt-1.5 left-1/2 -translate-x-1/2 w-56 bg-slate-800 border border-slate-700 rounded-lg shadow-2xl py-1 text-xs z-30 font-sans">
             {styles.map((s) => (
               <button
                 key={s.id}
@@ -183,7 +187,10 @@ export const HeadsUpViewToolbar: React.FC = () => {
                   viewportStyle === s.id ? 'text-blue-400 font-semibold' : 'text-slate-300'
                 }`}
               >
-                <span>{s.label}</span>
+                <span className="flex items-center gap-2">
+                  <DisplayStyleVariantIcon variant={s.id} className="w-4 h-4 shrink-0" />
+                  <span>{s.label}</span>
+                </span>
                 {viewportStyle === s.id && <Check className="w-3.5 h-3.5 text-blue-400" />}
               </button>
             ))}
@@ -203,7 +210,7 @@ export const HeadsUpViewToolbar: React.FC = () => {
           className="p-1.5 hover:text-white hover:bg-slate-700/60 rounded-full transition-colors"
           title="隱藏/顯示項目 (基準面、軸線、原點、草圖)"
         >
-          <Eye className="w-4 h-4 text-slate-300" />
+          <VisibilityToggleIcon className="w-4 h-4" />
         </button>
 
         {isVisibilityMenuOpen && (
