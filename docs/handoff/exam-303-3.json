@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "examId": "303-3",
+  "partName": "待 AI Studio 依圖紙填入零件名稱 (303-3)",
+  "phase": "phase1_headless",
+  "branches": {
+    "aiStudio": "ai-studio/303-3",
+    "e2e": "e2e/303-3",
+    "base": "master"
+  },
+  "files": {
+    "fixtureSteps": [
+      "FreeWebCad/e2e/fixtures/303-3-1.stp",
+      "FreeWebCad/e2e/fixtures/303-3-2.stp",
+      "FreeWebCad/e2e/fixtures/303-3-3.stp"
+    ],
+    "headlessTest": "FreeWebCad/src/workers/__tests__/exam-303-3-headless.occt.test.ts",
+    "e2eSpec": "FreeWebCad/e2e/exam-303-3-part.spec.ts",
+    "handoffNotes": "docs/handoff/exam-303-3.md"
+  },
+  "truth": {
+    "file": "303-3-3.stp",
+    "solids": 1,
+    "faces": 702,
+    "volume": 13349.761,
+    "sortedSpans": [82, 30, 30],
+    "occtSpans": [82.142, 30.142, 30.142],
+    "surfaces": {
+      "plane": 538,
+      "cyl": 14,
+      "cone": 10,
+      "torus": 2,
+      "rev": 0,
+      "bspline": 138
+    },
+    "cylRadii": [
+      "15x1",
+      "8.5x1",
+      "7x1",
+      "6x2",
+      "5.05x2",
+      "4.95x2",
+      "3.5x1",
+      "1.5x4"
+    ],
+    "circleRadii": [
+      "15x102",
+      "14.5x1",
+      "10x1",
+      "8.5x3",
+      "8x1",
+      "7x4",
+      "6.5x4",
+      "6x7",
+      "5.5x1",
+      "5.05x4",
+      "4.95x4",
+      "4x1"
+    ]
+  },
+  "stages": {
+    "stage1": {
+      "file": "303-3-1.stp",
+      "solids": 1,
+      "faces": 33,
+      "volume": 13387.825,
+      "sortedSpans": [82, 30, 30],
+      "occtSpans": [82.157, 30.132, 30.144],
+      "surfaces": {
+        "plane": 19,
+        "cyl": 10,
+        "cone": 4,
+        "torus": 0,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": [
+        "15x1",
+        "8.5x1",
+        "7x1",
+        "6x2",
+        "3.5x1",
+        "1.5x4"
+      ],
+      "circleRadii": [
+        "15x2",
+        "10x1",
+        "8.5x2",
+        "7x2",
+        "6x4",
+        "3.5x3",
+        "3x6",
+        "1.5x2"
+      ]
+    },
+    "stage2": {
+      "file": "303-3-2.stp",
+      "solids": 1,
+      "faces": 433,
+      "volume": 13383.919,
+      "sortedSpans": [82, 30, 30],
+      "occtSpans": [82.142, 30.142, 30.142],
+      "surfaces": {
+        "plane": 419,
+        "cyl": 10,
+        "cone": 4,
+        "torus": 0,
+        "rev": 0,
+        "bspline": 0
+      },
+      "cylRadii": [
+        "15x1",
+        "8.5x1",
+        "7x1",
+        "6x2",
+        "3.5x1",
+        "1.5x4"
+      ],
+      "circleRadii": [
+        "15x101",
+        "10x1",
+        "8.5x2",
+        "7x2",
+        "6x4",
+        "3.5x3",
+        "3x6",
+        "1.5x2"
+      ]
+    },
+    "stage3": {
+      "file": "303-3-3.stp",
+      "solids": 1,
+      "faces": 702,
+      "volume": 13349.761,
+      "sortedSpans": [82, 30, 30],
+      "occtSpans": [82.142, 30.142, 30.142],
+      "surfaces": {
+        "plane": 538,
+        "cyl": 14,
+        "cone": 10,
+        "torus": 2,
+        "rev": 0,
+        "bspline": 138
+      },
+      "cylRadii": [
+        "15x1",
+        "8.5x1",
+        "7x1",
+        "6x2",
+        "5.05x2",
+        "4.95x2",
+        "3.5x1",
+        "1.5x4"
+      ],
+      "circleRadii": [
+        "15x102",
+        "14.5x1",
+        "10x1",
+        "8.5x3",
+        "8x1",
+        "7x4",
+        "6.5x4",
+        "6x7",
+        "5.5x1",
+        "5.05x4",
+        "4.95x4",
+        "4x1"
+      ]
+    }
+  },
+  "gates": {
+    "phase1MaxVolumeErrorPct": 1.5,
+    "phase2MaxVolumeErrorPct": 2.0,
+    "maxBboxSpanErrorMm": 0.5
+  },
+  "milestones": [],
+  "lastRun": {
+    "timestamp": "",
+    "runner": "ai-studio",
+    "command": "node scripts/inspect-step.mjs e2e/fixtures/303-3-1.stp e2e/fixtures/303-3-2.stp e2e/fixtures/303-3-3.stp",
+    "status": "pending",
+    "modeledVolume": 0,
+    "volumeErrorPct": 0,
+    "modeledFaces": 0,
+    "sortedSpans": [0, 0, 0],
+    "divergeStep": null,
+    "featureErrors": {},
+    "excludedHypotheses": [],
+    "notes": "Initialized with 3-stage STEP Ground Truth; awaiting AI Studio Phase 1 modeling from uploaded drawings/slides."
+  }
+}
