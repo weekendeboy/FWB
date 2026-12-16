@@ -401,4 +401,49 @@ describe('Task 3.3: makeRevol Revolve Boss & Groove OCCT WASM Verification', () 
       }
     }
   });
+
+  it('7. 次微米跨軸求解殘差 (-2.5e-7 mm) 自動貼合旋轉軸並產生精確流形圓柱', async () => {
+    const oc = await loadFreshOCCT();
+    const scope = new OCCTScope();
+    try {
+      const axisLine: SketchEntity = {
+        id: 'axis-line',
+        type: 'LINE',
+        start: { x: 0, y: 0 },
+        end: { x: 20, y: 0 },
+        isConstruction: true,
+      };
+      const entities: Record<string, SketchEntity> = {
+        'axis-line': axisLine,
+        l1: { id: 'l1', type: 'LINE', start: { x: 0, y: 0 }, end: { x: 0, y: 10 }, isConstruction: false },
+        l2: { id: 'l2', type: 'LINE', start: { x: 0, y: 10 }, end: { x: 20, y: 10 }, isConstruction: false },
+        l3: { id: 'l3', type: 'LINE', start: { x: 20, y: 10 }, end: { x: 20, y: -2.5e-7 }, isConstruction: false },
+        l4: { id: 'l4', type: 'LINE', start: { x: 20, y: -2.5e-7 }, end: { x: 0, y: 0 }, isConstruction: false },
+      };
+      const faces = makeWireFaces(oc, entities, SKETCH_PLANE_FRONT, scope);
+      expect(faces).toHaveLength(1);
+      const revol = scope.track(
+        makeRevol(
+          oc,
+          {
+            profileShape: faces[0],
+            axisRef: 'axis-line',
+            angle: 360,
+            sketchPlane: SKETCH_PLANE_FRONT,
+            sketchEntities: entities,
+          },
+          scope
+        )
+      );
+      expect(revol.IsNull()).toBe(false);
+      const analyzer = scope.track(new oc.BRepCheck_Analyzer(revol, true));
+      expect(analyzer.IsValid_1(revol)).toBe(true);
+      const props = scope.track(new oc.GProp_GProps_1());
+      oc.BRepGProp.VolumeProperties_1(revol, props, true, false, false);
+      const expectedVol = Math.PI * 10 * 10 * 20;
+      expect(Math.abs(props.Mass() - expectedVol)).toBeLessThan(1e-2);
+    } finally {
+      scope.dispose();
+    }
+  });
 });

@@ -32,6 +32,136 @@ import {
 } from './sketchLoopBuilder2D';
 import type { NormalizedSketchEntities } from './sketchLoopBuilder2D';
 
+const VERTEX_SNAP_TOL = 1e-3;
+
+/**
+ * 將相鄰距離 <= 1e-3 mm 的直線端點對齊至唯一正規 2D 座標（優先吸附至解析曲線端點錨點），
+ * 使 OCCT BRepBuilderAPI_MakeEdge_3 建立之相鄰拓撲邊在 3D 空間中完全共點（gap === 0），
+ * 根治 PlaneGCS 求解次微米殘差（1e-7 < gap <= 1e-3 mm）觸發 BRepCheck_Analyzer 非流形錯誤。
+ */
+function snapLineEndpointsToCanonical2D(
+  lines: ReadonlyArray<{ start: Point2D; end: Point2D }>,
+  curveAnchors: ReadonlyArray<Point2D>,
+  tol: number = VERTEX_SNAP_TOL
+): Array<{ start: Point2D; end: Point2D }> {
+  const nLines = lines.length;
+  if (nLines === 0) return [];
+
+  const totalPts = nLines * 2;
+  const pts: Point2D[] = new Array(totalPts);
+  for (let i = 0; i < nLines; i++) {
+    pts[i * 2] = lines[i].start;
+    pts[i * 2 + 1] = lines[i].end;
+  }
+
+  // Union-Find 群聚所有距離 <= tol 之不同線段端點
+  const parent = new Int32Array(totalPts);
+  for (let i = 0; i < totalPts; i++) parent[i] = i;
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let curr = x;
+    while (parent[curr] !== r) {
+      const next = parent[curr];
+      parent[curr] = r;
+      curr = next;
+    }
+    return r;
+  };
+  const union = (a: number, b: number): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  for (let a = 0; a < totalPts; a++) {
+    const pa = pts[a];
+    const lineA = a >> 1;
+    for (let b = a + 1; b < totalPts; b++) {
+      if ((b >> 1) === lineA) continue; // 不將同一線段兩端合併
+      const pb = pts[b];
+      if (Math.hypot(pa.x - pb.x, pa.y - pb.y) <= tol) {
+        union(a, b);
+      }
+    }
+  }
+
+  const clusters = new Map<number, number[]>();
+  for (let i = 0; i < totalPts; i++) {
+    const root = find(i);
+    const group = clusters.get(root);
+    if (group) group.push(i);
+    else clusters.set(root, [i]);
+  }
+
+  const resolvedPts: Point2D[] = new Array(totalPts);
+  for (const members of clusters.values()) {
+    // 計算群組中心與最大離散距離
+    let sumX = 0;
+    let sumY = 0;
+    let hasExactOrigin = false;
+    for (const idx of members) {
+      sumX += pts[idx].x;
+      sumY += pts[idx].y;
+      if (Math.hypot(pts[idx].x, pts[idx].y) <= 1e-9) {
+        hasExactOrigin = true;
+      }
+    }
+    const cx = sumX / members.length;
+    const cy = sumY / members.length;
+
+    // 1. 優先對齊最近的解析曲線端點錨點（不扭曲圓弧／圓錐／B-Spline 解析幾何）
+    let bestAnchor: Point2D | null = null;
+    let bestAnchorDist = tol;
+    for (const anc of curveAnchors) {
+      const d = Math.hypot(anc.x - cx, anc.y - cy);
+      if (d <= bestAnchorDist) {
+        bestAnchorDist = d;
+        bestAnchor = anc;
+      }
+    }
+
+    let canonical: Point2D;
+    if (bestAnchor) {
+      canonical = { x: bestAnchor.x, y: bestAnchor.y };
+    } else if (members.length === 1) {
+      canonical = { ...pts[members[0]] };
+    } else {
+      // 檢查群組內是否本就完全重合（gap === 0），若已重合則零改動保留原值
+      const first = pts[members[0]];
+      let maxDiff = 0;
+      for (let k = 1; k < members.length; k++) {
+        const p = pts[members[k]];
+        const d = Math.hypot(p.x - first.x, p.y - first.y);
+        if (d > maxDiff) maxDiff = d;
+      }
+      if (maxDiff === 0) {
+        canonical = { ...first };
+      } else if (hasExactOrigin && Math.hypot(cx, cy) <= tol) {
+        canonical = { x: 0, y: 0 };
+      } else {
+        canonical = { x: cx, y: cy };
+      }
+    }
+
+    for (const idx of members) {
+      resolvedPts[idx] = canonical;
+    }
+  }
+
+  const snapped: Array<{ start: Point2D; end: Point2D }> = new Array(nLines);
+  for (let i = 0; i < nLines; i++) {
+    const s = resolvedPts[i * 2];
+    const e = resolvedPts[i * 2 + 1];
+    if (Math.hypot(e.x - s.x, e.y - s.y) > 1e-4) {
+      snapped[i] = { start: s, end: e };
+    } else {
+      snapped[i] = { start: { ...lines[i].start }, end: { ...lines[i].end } };
+    }
+  }
+  return snapped;
+}
+
 export function buildEdgeSegmentsAndLoops(
   oc: OpenCascadeInstance,
   normalized: NormalizedSketchEntities,
@@ -185,28 +315,7 @@ export function buildEdgeSegmentsAndLoops(
     }
   }
 
-  // 4. 轉換所有直線為 OCCT 邊線
-  for (const line of lines) {
-    const dist = Math.hypot(line.end.x - line.start.x, line.end.y - line.start.y);
-    if (dist <= 1e-4) continue;
-
-    const p1_3d = project2Dto3D(line.start, plane);
-    const p2_3d = project2Dto3D(line.end, plane);
-    const p1 = scope.track(new oc.gp_Pnt_3(p1_3d.x, p1_3d.y, p1_3d.z));
-    const p2 = scope.track(new oc.gp_Pnt_3(p2_3d.x, p2_3d.y, p2_3d.z));
-    const mkEdge = scope.track(new oc.BRepBuilderAPI_MakeEdge_3(p1, p2));
-    if (!mkEdge.IsDone()) continue;
-
-    segments.push({
-      sourceEntityId: line.id,
-      start: { ...line.start },
-      end: { ...line.end },
-      edge: scope.track(mkEdge.Edge()),
-      samples: [{ ...line.start }, { ...line.end }],
-    });
-  }
-
-  // 5. 轉換所有圓弧為 OCCT 邊線
+  // 4. 轉換所有圓弧為 OCCT 邊線（先建立所有解析曲線，以提供直線端點精確錨點）
   for (const arc of arcs) {
     let sweep = (arc.endAngle - arc.startAngle) % (Math.PI * 2);
     if (sweep <= 0) sweep += Math.PI * 2;
@@ -405,6 +514,42 @@ export function buildEdgeSegmentsAndLoops(
       end: samples[samples.length - 1],
       edge,
       samples,
+    });
+  }
+
+  // 8. 轉換所有直線為 OCCT 邊線（先對 <= 1e-3 mm 之端點微隙執行共點正規化與曲線錨點對齊）
+  const curveAnchors: Point2D[] = [];
+  for (const seg of segments) {
+    curveAnchors.push(seg.start, seg.end);
+  }
+  const validLines = lines.filter(
+    (line) => Math.hypot(line.end.x - line.start.x, line.end.y - line.start.y) > 1e-4
+  );
+  const snappedLineEndpoints = snapLineEndpointsToCanonical2D(
+    validLines,
+    curveAnchors,
+    VERTEX_SNAP_TOL
+  );
+  for (let i = 0; i < validLines.length; i++) {
+    const line = validLines[i];
+    const startPt = snappedLineEndpoints[i].start;
+    const endPt = snappedLineEndpoints[i].end;
+    const dist = Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y);
+    if (dist <= 1e-4) continue;
+
+    const p1_3d = project2Dto3D(startPt, plane);
+    const p2_3d = project2Dto3D(endPt, plane);
+    const p1 = scope.track(new oc.gp_Pnt_3(p1_3d.x, p1_3d.y, p1_3d.z));
+    const p2 = scope.track(new oc.gp_Pnt_3(p2_3d.x, p2_3d.y, p2_3d.z));
+    const mkEdge = scope.track(new oc.BRepBuilderAPI_MakeEdge_3(p1, p2));
+    if (!mkEdge.IsDone()) continue;
+
+    segments.push({
+      sourceEntityId: line.id,
+      start: { ...startPt },
+      end: { ...endPt },
+      edge: scope.track(mkEdge.Edge()),
+      samples: [{ ...startPt }, { ...endPt }],
     });
   }
 

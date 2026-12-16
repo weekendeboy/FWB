@@ -256,7 +256,48 @@ export function makeWireFaces(
     // 4. 走訪連接線段與圓弧成封閉線框 (Wire Builder)
     const used = new Uint8Array(segments.length);
     const TOL = 1e-3;
+    const OCCT_CONFUSION = 1e-7;
     let hasUnclosedChain = false;
+
+    const repairPlanarWireMicroGaps = (
+      wire: TopoDS_Wire,
+      maxGap: number
+    ): TopoDS_Wire => {
+      if (
+        typeof oc.ShapeFix_Wire_2 !== 'function' ||
+        typeof oc.BRepBuilderAPI_MakeFace_9 !== 'function'
+      ) {
+        return wire;
+      }
+      try {
+        const pOrig = internalScope.track(
+          new oc.gp_Pnt_3(plane.origin.x, plane.origin.y, plane.origin.z)
+        );
+        const nDir = internalScope.track(
+          new oc.gp_Dir_4(plane.normal.x, plane.normal.y, plane.normal.z)
+        );
+        const pln = internalScope.track(new oc.gp_Pln_3(pOrig, nDir));
+        const mkRef = internalScope.track(
+          new oc.BRepBuilderAPI_MakeFace_9(pln, -1e4, 1e4, -1e4, 1e4)
+        );
+        if (!mkRef.IsDone()) return wire;
+        const refFace = internalScope.track(mkRef.Face());
+        const fixTol = Math.min(2e-3, Math.max(1e-4, maxGap * 2));
+        const fixer = internalScope.track(new oc.ShapeFix_Wire_2(wire, refFace, fixTol));
+        fixer.FixReorder_1?.();
+        fixer.FixConnected_1?.(fixTol);
+        fixer.FixClosed?.(fixTol);
+        if (fixer.Perform()) {
+          const fixedWire = internalScope.track(fixer.Wire());
+          if (!fixedWire.IsNull()) {
+            return fixedWire;
+          }
+        }
+      } catch {
+        // ShapeFix 僅作次微米微隙縫合輔助；最終仍由 BRepCheck_Analyzer 嚴格把關
+      }
+      return wire;
+    };
 
     for (let i = 0; i < segments.length; i++) {
       if (used[i]) continue;
@@ -268,11 +309,14 @@ export function makeWireFaces(
       const loopStart = segments[i].start;
       let currentEnd = segments[i].end;
       const loopPolygon: Point2D[] = [...segments[i].samples];
+      let maxJunctionGap = 0;
 
       let foundNext = true;
       while (foundNext) {
         // 檢查是否已封閉
-        if (Math.hypot(currentEnd.x - loopStart.x, currentEnd.y - loopStart.y) <= TOL) {
+        const closeDist = Math.hypot(currentEnd.x - loopStart.x, currentEnd.y - loopStart.y);
+        if (closeDist <= TOL) {
+          if (closeDist > maxJunctionGap) maxJunctionGap = closeDist;
           break;
         }
 
@@ -281,7 +325,12 @@ export function makeWireFaces(
           if (used[j]) continue;
 
           // 情況 A：順向接合 (start 與 currentEnd 重合)
-          if (Math.hypot(segments[j].start.x - currentEnd.x, segments[j].start.y - currentEnd.y) <= TOL) {
+          const distStart = Math.hypot(
+            segments[j].start.x - currentEnd.x,
+            segments[j].start.y - currentEnd.y
+          );
+          if (distStart <= TOL) {
+            if (distStart > maxJunctionGap) maxJunctionGap = distStart;
             mkWire.Add_1(segments[j].edge);
             currentEnd = segments[j].end;
             loopPolygon.push(...segments[j].samples.slice(1));
@@ -291,7 +340,12 @@ export function makeWireFaces(
           }
 
           // 情況 B：反向接合 (end 與 currentEnd 重合)
-          if (Math.hypot(segments[j].end.x - currentEnd.x, segments[j].end.y - currentEnd.y) <= TOL) {
+          const distEnd = Math.hypot(
+            segments[j].end.x - currentEnd.x,
+            segments[j].end.y - currentEnd.y
+          );
+          if (distEnd <= TOL) {
+            if (distEnd > maxJunctionGap) maxJunctionGap = distEnd;
             mkWire.Add_1(segments[j].edge);
             currentEnd = segments[j].start;
             loopPolygon.push(...[...segments[j].samples].reverse().slice(1));
@@ -303,8 +357,13 @@ export function makeWireFaces(
       }
 
       // 檢查成線是否封閉且合法
-      if (Math.hypot(currentEnd.x - loopStart.x, currentEnd.y - loopStart.y) <= TOL && mkWire.IsDone()) {
-        const wire = internalScope.track(mkWire.Wire());
+      const finalCloseDist = Math.hypot(currentEnd.x - loopStart.x, currentEnd.y - loopStart.y);
+      if (finalCloseDist <= TOL && mkWire.IsDone()) {
+        if (finalCloseDist > maxJunctionGap) maxJunctionGap = finalCloseDist;
+        let wire = internalScope.track(mkWire.Wire());
+        if (maxJunctionGap > OCCT_CONFUSION) {
+          wire = repairPlanarWireMicroGaps(wire, maxJunctionGap);
+        }
         const signedArea = computePolygonSignedArea(loopPolygon);
         // 攔截退化零面積封閉環（例如來回重疊線段構成面積 ≈ 0 之無效線框）
         if (Math.abs(signedArea) <= 1e-6) {
