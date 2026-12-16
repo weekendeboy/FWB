@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "examId": "303-3",
   "partName": "刻度旋轉軸 (15200-1060303 3/3)",
-  "phase": "phase2_stoploss_s11",
+  "phase": "done",
   "branches": {
     "aiStudio": "ai-studio/303-3",
     "e2e": "e2e/303-3",
@@ -15,6 +15,7 @@
       "FreeWebCad/e2e/fixtures/303-3-3.stp"
     ],
     "headlessTest": "FreeWebCad/src/workers/__tests__/exam-303-3-headless.occt.test.ts",
+    "constrainedTest": "FreeWebCad/src/workers/__tests__/exam-303-3-constrained.occt.test.ts",
     "e2eSpec": "FreeWebCad/e2e/exam-303-3-part.spec.ts",
     "reproSnapshot": "docs/handoff/exam-303-3-s11-repro.json",
     "handoffNotes": "docs/handoff/exam-303-3.md"
@@ -193,22 +194,24 @@
     { "step": "S3.12b-chamfer-05", "stage": 3, "faces": 834, "vol": 13350.772 }
   ],
   "lastRun": {
-    "timestamp": "2026-12-16T10:52:22+08:00",
-    "runner": "local-playwright-full-ui-e2e",
-    "command": "npx playwright test e2e/exam-303-3-part.spec.ts --reporter=line",
-    "status": "stopped_s11_non_manifold",
-    "modeledVolume": 0,
-    "volumeErrorPct": 0,
-    "modeledFaces": 0,
-    "sortedSpans": [0, 0, 0],
-    "divergeStep": "S1.1-rev-base",
-    "featureErrors": {
-      "tessellateSketchProfile": "makeWireFaces: Generated face is topologically non-manifold according to BRepCheck_Analyzer."
-    },
-    "excludedHypotheses": [
-      "SmartDimension target/angle misplacement on S1.1 草圖1 (all 13 dims verified applied in trace.zip)",
-      "Zero-length segments or macro open endpoints > 1e-3 mm (checkClosedSketchGeometryUI passed zeroLen=0 & unmatched=[]; headless Stage 1 passed 33F)"
-    ],
-    "notes": "Stop-loss triggered at S1.1 (草圖1 exit -> tessellateSketchProfile / REVOLVE). Captured docs/handoff/exam-303-3-s11-repro.json showing a 4.285e-7 mm gap (1e-7 < gap <= 1e-3) between line-g4b3a.end (-6.6784e-9, 10) and line-yuu8c.start (-6.6784e-9, 9.999999571521784) causing BRepBuilderAPI_MakeWire_1 / BRepCheck_Analyzer failure."
+    "timestamp": "2026-12-16T05:38:48Z",
+    "runner": "playwright-full-ui-e2e-chromium",
+    "command": ".\\node-v24.21.0-win-x64\\node.exe .\\node_modules\\@playwright\\test\\cli.js test e2e/exam-303-3-part.spec.ts --reporter=line",
+    "status": "done",
+    "modeledVolume": 13350.77,
+    "volumeErrorPct": 0.008,
+    "meshVolume": 13295.03,
+    "meshVolumeErrorPct": 0.41,
+    "modeledFaces": 834,
+    "surfaces": { "plane": 808, "cyl": 14, "cone": 10, "torus": 2, "rev": 0, "bspline": 0 },
+    "sortedSpans": [82, 30, 30],
+    "occtSpans": [82.152, 30.152, 30.152],
+    "divergeStep": null,
+    "featureErrors": {},
+    "gate1Passed": true,
+    "gate2Passed": true,
+    "reimportedPayloadCount": 1,
+    "reimportedSpans": [82, 30, 30],
+    "notes": "Phase 1, Phase 1B (exam-303-3-constrained.occt.test.ts + exam-303-3-constrained.wcad), and Phase 2 Full-UI Playwright E2E (exam-303-3-part.spec.ts) all passed 100% through Stage 1-3, Gate 1 (834F, P=808, C=14, K=10, TR=2, B_LE=0, brepVol=13350.77 mm³, 0.008% error), and Gate 2 (STEP roundtrip [82, 30, 30])."
   }
 }

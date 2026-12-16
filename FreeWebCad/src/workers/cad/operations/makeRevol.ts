@@ -35,6 +35,7 @@ import {
   getSubShape,
   resolveSketchLineEntityIdFromEdge,
 } from './tesselate';
+import { makeWireFaces } from './makeWireFace';
 
 export interface MakeRevolParams {
   /** 2D 草圖輪廓形體 (單一 TopoDS_Face 或多重外框 TopoDS_Compound) */
@@ -381,8 +382,8 @@ export function checkProfileCrossesAxis(
   axisDir: Vector3D,
   sketchPlane: SketchPlaneDefinition | undefined,
   scope: OCCTScope
-): void {
-  if (!sketchPlane) return;
+): { hasSubTolAxisCrossing: boolean } {
+  if (!sketchPlane) return { hasSubTolAxisCrossing: false };
 
   const normal = sketchPlane.normal;
   // 檢查旋轉軸是否與草圖平面共面或近乎平行 (|axisDir · normal| <= 0.05)
@@ -391,7 +392,7 @@ export function checkProfileCrossesAxis(
 
   if (Math.abs(dotWithNormal) > 0.05) {
     // 軸線不與草圖平面平行/共面 (例如斜穿或垂直穿透平面)，跳過平面符號距離檢驗
-    return;
+    return { hasSubTolAxisCrossing: false };
   }
 
   // 計算草圖平面內垂直於旋轉軸之法向向量 inPlaneNormal = normal × axisDir
@@ -399,7 +400,7 @@ export function checkProfileCrossesAxis(
   const ny = normal.z * axisDir.x - normal.x * axisDir.z;
   const nz = normal.x * axisDir.y - normal.y * axisDir.x;
   const nLen = Math.hypot(nx, ny, nz);
-  if (nLen < 1e-6) return;
+  if (nLen < 1e-6) return { hasSubTolAxisCrossing: false };
 
   const unx = nx / nLen;
   const uny = ny / nLen;
@@ -473,10 +474,143 @@ export function checkProfileCrossesAxis(
   }
 
   // 若兩側均有超過 10^-5 的點，代表輪廓跨越旋轉軸造成實體自相交
-  if (minSignedDist < -1e-5 && maxSignedDist > 1e-5) {
+  const CROSS_TOL = 1e-5;
+  const OCCT_AXIS_TOL = 5e-8;
+  if (minSignedDist < -CROSS_TOL && maxSignedDist > CROSS_TOL) {
     throw new Error(
       'makeRevol: The sketch profile crosses the axis of revolution, which causes self-intersection. Please adjust the sketch to lie completely on one side of the axis.'
     );
+  }
+
+  // 偵測介於 OCCT Precision::Confusion (~1e-7) 與 1e-5 mm 間之次微米跨軸求解雜訊
+  const hasSubTolAxisCrossing =
+    (minSignedDist < -OCCT_AXIS_TOL && maxSignedDist > CROSS_TOL) ||
+    (maxSignedDist > OCCT_AXIS_TOL && minSignedDist < -CROSS_TOL);
+  return { hasSubTolAxisCrossing };
+}
+
+function countShapeFaces(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): number {
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      shape,
+      oc.TopAbs_ShapeEnum.TopAbs_FACE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  let count = 0;
+  while (exp.More()) {
+    count++;
+    exp.Next();
+  }
+  return count;
+}
+
+/**
+ * 當草圖輪廓因 PlaneGCS 次微米殘差（5e-8 < |d| <= 1e-5 mm）微幅越過旋轉軸時，
+ * 將距離旋轉軸 <= 1e-5 mm 之共面草圖直線端點精確正交投影回旋轉軸線（signedDist === 0），
+ * 並以現有 makeWireFaces 重建乾淨輪廓，避免 BRepPrimAPI_MakeRevol_2 因次微米自交失敗。
+ */
+function snapPlanarSketchProfileToAxis(
+  oc: OpenCascadeInstance,
+  profileShape: TopoDS_Shape,
+  axisOrigin: Vector3D,
+  axisDir: Vector3D,
+  sketchPlane: SketchPlaneDefinition | undefined,
+  sketchEntities: Record<string, SketchEntity> | undefined,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  if (!sketchPlane || !sketchEntities) return null;
+
+  const dotDirN =
+    axisDir.x * sketchPlane.normal.x +
+    axisDir.y * sketchPlane.normal.y +
+    axisDir.z * sketchPlane.normal.z;
+  const offPlane =
+    (axisOrigin.x - sketchPlane.origin.x) * sketchPlane.normal.x +
+    (axisOrigin.y - sketchPlane.origin.y) * sketchPlane.normal.y +
+    (axisOrigin.z - sketchPlane.origin.z) * sketchPlane.normal.z;
+  if (Math.abs(dotDirN) > 1e-5 || Math.abs(offPlane) > 1e-4) {
+    return null;
+  }
+
+  const dx0 = axisOrigin.x - sketchPlane.origin.x;
+  const dy0 = axisOrigin.y - sketchPlane.origin.y;
+  const dz0 = axisOrigin.z - sketchPlane.origin.z;
+  const u0 =
+    dx0 * sketchPlane.xDir.x + dy0 * sketchPlane.xDir.y + dz0 * sketchPlane.xDir.z;
+  const v0 =
+    dx0 * sketchPlane.yDir.x + dy0 * sketchPlane.yDir.y + dz0 * sketchPlane.yDir.z;
+
+  const duRaw =
+    axisDir.x * sketchPlane.xDir.x +
+    axisDir.y * sketchPlane.xDir.y +
+    axisDir.z * sketchPlane.xDir.z;
+  const dvRaw =
+    axisDir.x * sketchPlane.yDir.x +
+    axisDir.y * sketchPlane.yDir.y +
+    axisDir.z * sketchPlane.yDir.z;
+  const dLen = Math.hypot(duRaw, dvRaw);
+  if (dLen < 1e-9) return null;
+  const du = duRaw / dLen;
+  const dv = dvRaw / dLen;
+  const nu = -dv;
+  const nv = du;
+
+  const AXIS_SNAP_TOL = 1e-5;
+  let anySnapped = false;
+  const snappedEntities: Record<string, SketchEntity> = {};
+
+  for (const [id, ent] of Object.entries(sketchEntities)) {
+    if (!ent.isConstruction && ent.type === 'LINE') {
+      const line = ent as SketchLineEntity;
+      const dStart = (line.start.x - u0) * nu + (line.start.y - v0) * nv;
+      const dEnd = (line.end.x - u0) * nu + (line.end.y - v0) * nv;
+      const snapStart = Math.abs(dStart) > 0 && Math.abs(dStart) <= AXIS_SNAP_TOL;
+      const snapEnd = Math.abs(dEnd) > 0 && Math.abs(dEnd) <= AXIS_SNAP_TOL;
+      if (snapStart || snapEnd) {
+        anySnapped = true;
+        snappedEntities[id] = {
+          ...line,
+          start: snapStart
+            ? { x: line.start.x - dStart * nu, y: line.start.y - dStart * nv }
+            : line.start,
+          end: snapEnd
+            ? { x: line.end.x - dEnd * nu, y: line.end.y - dEnd * nv }
+            : line.end,
+        };
+        continue;
+      }
+    }
+    snappedEntities[id] = ent;
+  }
+
+  if (!anySnapped) return null;
+
+  try {
+    const origFaceCount = countShapeFaces(oc, profileShape, scope);
+    const rebuiltFaces = makeWireFaces(oc, snappedEntities, sketchPlane, scope);
+    if (rebuiltFaces.length === 0 || rebuiltFaces.length !== origFaceCount) {
+      return null;
+    }
+    if (rebuiltFaces.length === 1) {
+      return rebuiltFaces[0];
+    }
+    if (!oc.TopoDS_Compound || !oc.BRep_Builder) {
+      return null;
+    }
+    const compound = scope.track(new oc.TopoDS_Compound());
+    const builder = scope.track(new oc.BRep_Builder());
+    builder.MakeCompound(compound);
+    for (const face of rebuiltFaces) {
+      builder.Add(compound, face);
+    }
+    return compound;
+  } catch {
+    return null;
   }
 }
 
@@ -537,8 +671,8 @@ export function makeRevol(
 
   const normalizedAxisDir: Vector3D = { x: dirX, y: dirY, z: dirZ };
 
-  // 2. 輪廓跨越旋轉軸防呆檢查
-  checkProfileCrossesAxis(
+  // 2. 輪廓跨越旋轉軸防呆檢查（並偵測 5e-8 ~ 1e-5 mm 次微米跨軸求解殘差）
+  const { hasSubTolAxisCrossing } = checkProfileCrossesAxis(
     oc,
     profileShape,
     axis.origin,
@@ -546,6 +680,22 @@ export function makeRevol(
     sketchPlane,
     scope
   );
+
+  let effectiveProfileShape: TopoDS_Shape = profileShape;
+  if (hasSubTolAxisCrossing) {
+    const snappedProfile = snapPlanarSketchProfileToAxis(
+      oc,
+      profileShape,
+      axis.origin,
+      normalizedAxisDir,
+      sketchPlane,
+      sketchEntities,
+      scope
+    );
+    if (snappedProfile && !snappedProfile.IsNull()) {
+      effectiveProfileShape = snappedProfile;
+    }
+  }
 
   // 3. 建構 gp_Ax1
   const pnt = scope.track(new oc.gp_Pnt_3(axis.origin.x, axis.origin.y, axis.origin.z));
@@ -557,7 +707,7 @@ export function makeRevol(
 
   if (Math.abs(angle - 360) < 1e-6) {
     // 完整 360 度旋轉
-    const mkRevol = scope.track(new oc.BRepPrimAPI_MakeRevol_2(profileShape, ax1, false));
+    const mkRevol = scope.track(new oc.BRepPrimAPI_MakeRevol_2(effectiveProfileShape, ax1, false));
     mkRevol.Build();
     if (!mkRevol.IsDone()) {
       throw new Error('makeRevol: 360-degree BRepPrimAPI_MakeRevol_2 failed');
@@ -571,7 +721,9 @@ export function makeRevol(
   } else {
     // 部分角度旋轉 (轉弧度)
     const angleRad = (angle * Math.PI) / 180;
-    const mkRevol = scope.track(new oc.BRepPrimAPI_MakeRevol_1(profileShape, ax1, angleRad, false));
+    const mkRevol = scope.track(
+      new oc.BRepPrimAPI_MakeRevol_1(effectiveProfileShape, ax1, angleRad, false)
+    );
     mkRevol.Build();
     if (!mkRevol.IsDone()) {
       throw new Error(`makeRevol: partial-angle (${angle} deg) BRepPrimAPI_MakeRevol_1 failed`);

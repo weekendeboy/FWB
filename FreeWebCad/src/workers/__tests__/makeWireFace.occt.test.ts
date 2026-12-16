@@ -377,4 +377,94 @@ describe('CAD Worker makeWireFace Pipeline (Task 2.4)', () => {
       scope.dispose();
     }
   });
+
+  it('heals sub-micron endpoint micro-gaps (1e-7 < gap <= 1e-3 mm) across line-line, line-arc, and arc-arc junctions without WASM leaks', async () => {
+    const oc = await loadFreshOCCT();
+
+    // Case 1: Line-to-line 4.285e-7 mm 微隙 (模擬 PlaneGCS 次微米殘差)
+    {
+      const scope = new OCCTScope();
+      try {
+        const entities: SketchEntity[] = [
+          { id: 'll-1', type: 'LINE', start: { x: 0, y: 0 }, end: { x: 0, y: 10 }, isConstruction: false },
+          { id: 'll-2', type: 'LINE', start: { x: 0, y: 10 - 4.285e-7 }, end: { x: 20, y: 10 }, isConstruction: false },
+          { id: 'll-3', type: 'LINE', start: { x: 20, y: 10 }, end: { x: 20, y: 0 }, isConstruction: false },
+          { id: 'll-4', type: 'LINE', start: { x: 20, y: 0 }, end: { x: 0, y: 0 }, isConstruction: false },
+        ];
+        const faces = makeWireFaces(oc, entities, SKETCH_PLANE_FRONT, scope);
+        expect(faces).toHaveLength(1);
+        expect(scope.size).toBe(1);
+        const analyzer = scope.track(new oc.BRepCheck_Analyzer(faces[0], true));
+        expect(analyzer.IsValid_1(faces[0])).toBe(true);
+      } finally {
+        scope.dispose();
+      }
+    }
+
+    // Case 2: Line-to-arc 5e-5 mm 微隙 (驗證直線端點吸附至解析圓弧錨點)
+    {
+      const scope = new OCCTScope();
+      try {
+        const entities: SketchEntity[] = [
+          {
+            id: 'la-arc',
+            type: 'ARC',
+            center: { x: 10, y: 0 },
+            radius: 10,
+            startAngle: 0,
+            endAngle: Math.PI,
+            isConstruction: false,
+          },
+          {
+            id: 'la-line',
+            type: 'LINE',
+            start: { x: 0, y: 5e-5 },
+            end: { x: 20, y: -5e-5 },
+            isConstruction: false,
+          },
+        ];
+        const faces = makeWireFaces(oc, entities, SKETCH_PLANE_FRONT, scope);
+        expect(faces).toHaveLength(1);
+        expect(scope.size).toBe(1);
+        const analyzer = scope.track(new oc.BRepCheck_Analyzer(faces[0], true));
+        expect(analyzer.IsValid_1(faces[0])).toBe(true);
+      } finally {
+        scope.dispose();
+      }
+    }
+
+    // Case 3: Arc-to-arc 5e-5 mm 微隙 (驗證 ShapeFix_Wire_2 縫合純曲線接點且無洩漏)
+    {
+      const scope = new OCCTScope();
+      try {
+        const entities: SketchEntity[] = [
+          {
+            id: 'aa-1',
+            type: 'ARC',
+            center: { x: 0, y: 0 },
+            radius: 10,
+            startAngle: 0,
+            endAngle: Math.PI,
+            isConstruction: false,
+          },
+          {
+            id: 'aa-2',
+            type: 'ARC',
+            center: { x: 0, y: -5e-5 },
+            radius: 10,
+            startAngle: Math.PI,
+            endAngle: Math.PI * 2,
+            isConstruction: false,
+          },
+        ];
+        const faces = makeWireFaces(oc, entities, SKETCH_PLANE_FRONT, scope);
+        expect(faces).toHaveLength(1);
+        const analyzer = scope.track(new oc.BRepCheck_Analyzer(faces[0], true));
+        expect(analyzer.IsValid_1(faces[0])).toBe(true);
+      } finally {
+        scope.dispose();
+        expect(scope.size).toBe(0);
+      }
+    }
+  });
 });

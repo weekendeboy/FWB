@@ -52,6 +52,7 @@ import { ShapeRegistry } from '../cad/ShapeRegistry';
 import { DAGEngine } from '../cad/DAGEngine';
 import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
+import { makeWireFaces } from '../cad/operations/makeWireFace';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
 
@@ -1149,6 +1150,10 @@ describe('Exam 303-3 刻度旋轉軸 — 階段一無頭 OCCT 幾何對齊驗證
       const { tipId } = buildStage3(oc, engine, registry, true);
       const shape = registry.get(tipId)!;
       const stepStr = Buffer.from(exportStepFromShapes(oc, [shape])).toString('utf8');
+      if (process.env.DUMP_303_3_STEP) {
+        fs.mkdirSync(path.dirname(process.env.DUMP_303_3_STEP), { recursive: true });
+        fs.writeFileSync(process.env.DUMP_303_3_STEP, stepStr, 'utf8');
+      }
       const modeled = measureStepContent(oc, stepStr);
       const truth = measureGroundTruthStep(oc, '303-3-3.stp');
       const volErr = Math.abs(modeled.volume - truth.volume) / truth.volume;
@@ -1192,4 +1197,74 @@ describe('Exam 303-3 刻度旋轉軸 — 階段一無頭 OCCT 幾何對齊驗證
       registry.clear();
     }
   }, 240000);
+
+  it('S1.1 UI Repro (exam-303-3-s11-repro.json): 次微米微隙草圖成面與旋轉填料應產生有效流形實體', () => {
+    const reproPath = path.resolve(
+      __dirname,
+      '../../../../docs/handoff/exam-303-3-s11-repro.json'
+    );
+    const repro = JSON.parse(fs.readFileSync(reproPath, 'utf8')) as {
+      preExitSketch: {
+        plane: SketchPlaneDefinition;
+        entities: Record<string, SketchEntity>;
+      };
+      postExit: {
+        document: DocumentTree;
+      };
+    };
+
+    // 1. 直接呼叫 makeWireFaces 驗證次微米微隙 (4.285e-7 mm) 成面流形有效
+    const scope = new OCCTScope();
+    try {
+      const faces = makeWireFaces(
+        oc,
+        repro.preExitSketch.entities,
+        repro.preExitSketch.plane,
+        scope
+      );
+      expect(faces.length).toBe(1);
+      const analyzer = scope.track(new oc.BRepCheck_Analyzer(faces[0], true));
+      expect(analyzer.IsValid_1(faces[0])).toBe(true);
+    } finally {
+      scope.dispose();
+    }
+
+    // 2. 透過完整 DocumentTree + DAGEngine 執行 S1.1 旋轉填料，驗證無 featureErrors 且面數=14、體積對齊
+    const docClone: DocumentTree = JSON.parse(JSON.stringify(repro.postExit.document));
+    const mainBody = docClone.bodies[0];
+    const sketchNode = mainBody.features.find((f) => f.type === 'SKETCH') as SketchFeature;
+    expect(sketchNode).toBeDefined();
+    const axisEntity = Object.values(sketchNode.entities).find(
+      (e) => e.isConstruction && e.type === 'LINE'
+    );
+    expect(axisEntity).toBeDefined();
+
+    const revFeature: RevolveFeature = {
+      id: 'revolve-s11-repro',
+      name: '旋轉填料1-S1.1複現驗證',
+      type: 'REVOLVE',
+      isVisible: true,
+      isSuppressed: false,
+      sketchId: sketchNode.id,
+      axisRef: axisEntity!.id,
+      angle: 360,
+      isReversed: false,
+    };
+    mainBody.features.push(revFeature);
+    mainBody.tipFeatureId = revFeature.id;
+
+    const registry = new ShapeRegistry();
+    const engine = new DAGEngine(registry);
+    try {
+      engine.recomputeDocument(docClone, oc);
+      expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
+      const revShape = registry.get(revFeature.id);
+      expect(revShape).toBeDefined();
+      expect(countFaces(oc, revShape!)).toBe(14);
+      const m = measureSolidBRep(oc, revShape!);
+      expect(Math.abs(m.volume - 14060.198) / 14060.198).toBeLessThan(0.005);
+    } finally {
+      registry.clear();
+    }
+  }, 60000);
 });

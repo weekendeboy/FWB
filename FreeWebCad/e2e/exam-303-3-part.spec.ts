@@ -266,22 +266,24 @@ async function frameSketchBoxUI(
     { x: minU, y: maxV },
   ];
 
-  for (let p = 0; p < 3; p++) {
-    const mScr = await screen2D(page, mid);
-    const dx = box.width / 2 - mScr.canvasRelX;
-    const dy = box.height / 2 - mScr.canvasRelY;
-    if (Math.hypot(dx, dy) > 35) {
+  const panToMid = async () => {
+    for (let p = 0; p < 10; p++) {
+      const mScr = await screen2D(page, mid);
+      const dx = box.width / 2 - mScr.canvasRelX;
+      const dy = box.height / 2 - mScr.canvasRelY;
+      if (Math.hypot(dx, dy) <= 35) break;
+      const stepX = Math.max(-box.width * 0.35, Math.min(box.width * 0.35, dx));
+      const stepY = Math.max(-box.height * 0.35, Math.min(box.height * 0.35, dy));
       await page.keyboard.down('Shift');
       await page.mouse.move(cx, cy);
       await page.mouse.down({ button: 'middle' });
-      await page.mouse.move(cx + dx, cy + dy, { steps: 6 });
+      await page.mouse.move(cx + stepX, cy + stepY, { steps: 6 });
       await page.mouse.up({ button: 'middle' });
       await page.keyboard.up('Shift');
       await waitForCameraStable(page, 60);
-    } else {
-      break;
     }
-  }
+  };
+  await panToMid();
 
   for (let iter = 0; iter < 24; iter++) {
     const sc = await Promise.all(corners.map((c) => screen2D(page, c)));
@@ -296,13 +298,14 @@ async function frameSketchBoxUI(
     const outOfBounds =
       minX < box.width * 0.06 ||
       maxX > box.width * 0.94 ||
-      minY < box.height * 0.06 ||
+      minY < box.height * 0.14 ||
       maxY > box.height * 0.94;
 
-    if (outOfBounds || spanPxX > box.width * 0.82 || spanPxY > box.height * 0.82) {
+    if (outOfBounds || spanPxX > box.width * 0.82 || spanPxY > box.height * 0.78) {
       await page.mouse.move(cx, cy);
       await page.mouse.wheel(0, -180);
       await waitForCameraStable(page, 60);
+      await panToMid();
       continue;
     }
 
@@ -310,6 +313,7 @@ async function frameSketchBoxUI(
       await page.mouse.move(cx, cy);
       await page.mouse.wheel(0, 180);
       await waitForCameraStable(page, 60);
+      await panToMid();
       continue;
     }
     break;
@@ -317,6 +321,12 @@ async function frameSketchBoxUI(
 }
 
 async function setConstructionModeUI(page: Page, enabled: boolean): Promise<void> {
+  // 若仍有選取中的圖元，先點左側面板「取消選取」，避免「建構線」按鈕誤將已選圖元轉換成建構線
+  const clearSelBtn = page.locator('aside').first().getByRole('button', { name: '取消選取', exact: true });
+  if (await clearSelBtn.isVisible().catch(() => false)) {
+    await clearSelBtn.click();
+    await page.waitForTimeout(40);
+  }
   const btn = page
     .locator('header button')
     .filter({ has: page.locator('span', { hasText: /^建構線$/ }) })
@@ -388,12 +398,13 @@ async function drawCenterPointArcUI(
   options: { snapCenter?: boolean; snapStart?: boolean; snapEnd?: boolean } = {}
 ): Promise<void> {
   const { snapCenter = false, snapStart = true, snapEnd = false } = options;
+  const keepAuto = snapCenter || snapStart || snapEnd;
   await selectSketchRibbonToolUI(page, '圓心起訖弧', '選擇圓弧類型');
-  await setSketchSnapAndAutoUI(page, snapCenter, false);
+  await setSketchSnapAndAutoUI(page, snapCenter, keepAuto);
   await click2D(page, center);
-  await setSketchSnapAndAutoUI(page, snapStart, false);
+  await setSketchSnapAndAutoUI(page, snapStart, keepAuto);
   await click2D(page, start);
-  await setSketchSnapAndAutoUI(page, snapEnd, false);
+  await setSketchSnapAndAutoUI(page, snapEnd, keepAuto);
   await moveSketch2D(page, viaOnArc.x, viaOnArc.y);
   await click2D(page, end);
   await setSketchSnapAndAutoUI(page, true, true);
@@ -426,9 +437,12 @@ async function expectSketchEntityCount(page: Page, expectedCount: number, label:
 }
 
 async function checkClosedSketchGeometryUI(page: Page, label: string): Promise<void> {
+  const isAlreadyFully = await page.evaluate(
+    () => window.__test_bridge__?.useSketchStore.getState().solverStatus === 'FULLY_CONSTRAINED'
+  );
   const leftDock = page.locator('aside').first();
   const healBtn = leftDock.locator('button:has-text("一鍵自動補齊重合")').first();
-  if (await healBtn.isVisible()) {
+  if (!isAlreadyFully && (await healBtn.isVisible())) {
     await healBtn.click();
     await waitForCadAndSolverIdle(page);
   }
@@ -483,63 +497,199 @@ async function drawExactBevelTickSketchUI(
   sEnd: number,
   label: string
 ): Promise<void> {
-  await frameSketchBoxUI(page, -1.5, -1.0, 4.5, 16.5, 420);
+  await frameSketchBoxUI(page, -3.5, -1.0, 4.5, 16.5, 420);
   await setConstructionModeUI(page, true);
+  // L1: (0,0) -> (0,10) 顯式垂直長 10；bevel: (3,15) -> (0,10) 兩端點獨立無冗餘閉環
   await drawMixedPolylineUI(page, [
-    { pt: { x: 0, y: 0 }, snap: true, auto: false },
+    { pt: { x: 0, y: 0 }, snap: true, auto: true },
     { pt: { x: 0, y: 10 }, snap: false, auto: true },
-    { pt: { x: 0, y: 15 }, snap: false, auto: true },
-    { pt: { x: 3, y: 15 }, snap: false, auto: true },
-    { pt: { x: 0, y: 10 }, snap: true, auto: false },
+  ]);
+  await drawMixedPolylineUI(page, [
+    { pt: { x: 3, y: 15 }, snap: false, auto: false },
+    { pt: { x: 0, y: 10 }, snap: true, auto: true },
   ]);
   await setConstructionModeUI(page, false);
 
+  const hasVertL1 = await page.evaluate(() => {
+    const cs = Object.values(window.__test_bridge__?.useSketchStore.getState().constraints ?? {});
+    return cs.some((c) => c.type === 'VERTICAL');
+  });
+  if (!hasVertL1) {
+    await addSketchRelationViaUI(page, [{ x: 0, y: 5 }], '垂直');
+  }
+
   await placeSmartDimensionUI(page, [{ x: 0, y: 5 }], { x: -1.2, y: 5 }, '10');
-  await placeSmartDimensionUI(page, [{ x: 0, y: 12.5 }], { x: -1.2, y: 12.5 }, '5');
-  await placeSmartDimensionUI(page, [{ x: 1.5, y: 15 }], { x: 1.5, y: 16.0 }, '3');
+
+  const getLiveBevelStart = () =>
+    page.evaluate(() => {
+      const ents = Object.values(window.__test_bridge__?.useSketchStore.getState().entities ?? {});
+      const cons = ents.filter((e) => e.isConstruction && e.type === 'LINE') as {
+        id: string;
+        start: Point2D;
+        end: Point2D;
+      }[];
+      const bevel = cons.find((l) => Math.hypot(l.start.x - 3, l.start.y - 15) < 0.3);
+      return bevel ? bevel.start : { x: 3, y: 15 };
+    });
+
+  await placeSmartDimensionUI(page, [{ x: 0, y: 0 }, await getLiveBevelStart()], { x: 1.5, y: 16.2 }, '3');
+  await placeSmartDimensionUI(page, [{ x: 0, y: 0 }, await getLiveBevelStart()], { x: -2.2, y: 7.5 }, '15');
+  await page
+    .waitForFunction(
+      () => window.__test_bridge__?.useSketchStore.getState().solverStatus === 'FULLY_CONSTRAINED',
+      undefined,
+      { timeout: 5000 }
+    )
+    .catch(() => {});
+
+  const bevelLineDiag = await page.evaluate(() => {
+    const ents = Object.values(window.__test_bridge__?.useSketchStore.getState().entities ?? {});
+    const cons = ents.filter((e) => e.isConstruction && e.type === 'LINE') as {
+      id: string;
+      start: Point2D;
+      end: Point2D;
+    }[];
+    const bevel = cons.find(
+      (l) =>
+        Math.hypot(l.start.x - 3, l.start.y - 15) < 0.2 &&
+        Math.hypot(l.end.x - 0, l.end.y - 10) < 0.2
+    );
+    const st = window.__test_bridge__?.useSketchStore.getState();
+    return {
+      bevel: bevel ? { s: bevel.start, e: bevel.end } : null,
+      dof: st?.solverDof,
+      status: st?.solverStatus,
+    };
+  });
+  console.info(`[${label} bevel]`, JSON.stringify(bevelLineDiag));
+  expect(bevelLineDiag.bevel, `${label} 找不到建構斜線`).not.toBeNull();
+  expect(
+    Math.hypot(bevelLineDiag.bevel!.s.x - 3, bevelLineDiag.bevel!.s.y - 15),
+    `${label} bevel 起點未精準收斂於 (3,15): ${JSON.stringify(bevelLineDiag)}`
+  ).toBeLessThan(1e-8);
+  expect(
+    Math.hypot(bevelLineDiag.bevel!.e.x - 0, bevelLineDiag.bevel!.e.y - 10),
+    `${label} bevel 終點未精準收斂於 (0,10): ${JSON.stringify(bevelLineDiag)}`
+  ).toBeLessThan(1e-8);
 
   const { p1, p2, p3, p4 } = bevelTickCorners(sStart, sEnd);
-  const minX = Math.min(p1.x, p2.x, p3.x, p4.x) - 0.8;
-  const maxX = Math.max(p1.x, p2.x, p3.x, p4.x) + 0.8;
-  const minY = Math.min(p1.y, p2.y, p3.y, p4.y) - 0.8;
-  const maxY = Math.max(p1.y, p2.y, p3.y, p4.y) + 0.8;
-  await frameSketchBoxUI(page, minX, minY, maxX, maxY, 440);
-
-  await drawMixedPolylineUI(page, [
-    { pt: p1, snap: false, auto: false },
-    { pt: p2, snap: false, auto: false },
-    { pt: p3, snap: false, auto: false },
-    { pt: p4, snap: false, auto: false },
-    { pt: p1, snap: true, auto: false },
-  ]);
-
-  const bevelMid = { x: 1.5, y: 12.5 };
+  const L = Math.hypot(3, 5);
+  const sPick = sStart < 1.5 ? 4.8 : 1.2;
+  const bevelPick: Point2D = {
+    x: 3 + sPick * (-3 / L),
+    y: 15 + sPick * (-5 / L),
+  };
   const outerMid = { x: 0.5 * (p1.x + p2.x), y: 0.5 * (p1.y + p2.y) };
   const innerMid = { x: 0.5 * (p3.x + p4.x), y: 0.5 * (p3.y + p4.y) };
   const end12Mid = { x: 0.5 * (p2.x + p3.x), y: 0.5 * (p2.y + p3.y) };
   const end41Mid = { x: 0.5 * (p4.x + p1.x), y: 0.5 * (p4.y + p1.y) };
 
-  // 約束內外壁平行於 (3,15)-(0,10) 錐面、兩端邊正交於內壁
-  await addSketchRelationViaUI(page, [innerMid, bevelMid], '平行');
-  await addSketchRelationViaUI(page, [outerMid, bevelMid], '平行');
+  // 先緊密對準刻度矩形本身繪製並施加兩端正交（無位移）
+  const tickMinX = Math.min(p1.x, p2.x, p3.x, p4.x) - 0.35;
+  const tickMaxX = Math.max(p1.x, p2.x, p3.x, p4.x) + 0.35;
+  const tickMinY = Math.min(p1.y, p2.y, p3.y, p4.y) - 0.35;
+  const tickMaxY = Math.max(p1.y, p2.y, p3.y, p4.y) + 0.35;
+  await frameSketchBoxUI(page, tickMinX, tickMinY, tickMaxX, tickMaxY, 440);
+
+  await drawMixedPolylineUI(page, [
+    { pt: p1, snap: false, auto: true },
+    { pt: p2, snap: false, auto: true },
+    { pt: p3, snap: false, auto: true },
+    { pt: p4, snap: false, auto: true },
+    { pt: p1, snap: true, auto: true },
+  ]);
+
   await addSketchRelationViaUI(page, [end12Mid, innerMid], '正交');
   await addSketchRelationViaUI(page, [end41Mid, innerMid], '正交');
 
-  // 以點到直線距離鎖定精確法向深度 nInner = 0.1、nOuter = -0.2，確保三階段共面零增面合併
+  // 再納入 bevelPick 施加平行與法向深度 0.1 / 0.2 與外邊長約束（每次讀即時座標避免求解偏移失靶）
+  const boxMinX = Math.min(-0.6, p1.x, p2.x, p3.x, p4.x, bevelPick.x) - 0.6;
+  const boxMaxX = Math.max(3.4, p1.x, p2.x, p3.x, p4.x, bevelPick.x) + 0.6;
+  const boxMinY = Math.min(9.5, p1.y, p2.y, p3.y, p4.y, bevelPick.y) - 0.5;
+  const boxMaxY = Math.max(15.5, p1.y, p2.y, p3.y, p4.y, bevelPick.y) + 0.5;
+  await frameSketchBoxUI(page, boxMinX, boxMinY, boxMaxX, boxMaxY, 440);
+
+  const findLiveSeg = (targetMid: Point2D) =>
+    page.evaluate((mid) => {
+      const ents = Object.values(window.__test_bridge__?.useSketchStore.getState().entities ?? {});
+      const solids = ents.filter((e) => !e.isConstruction && e.type === 'LINE') as {
+        id: string;
+        start: Point2D;
+        end: Point2D;
+      }[];
+      let best = solids[0];
+      let bestD = Infinity;
+      for (const l of solids) {
+        const mx = 0.5 * (l.start.x + l.end.x);
+        const my = 0.5 * (l.start.y + l.end.y);
+        const d = Math.hypot(mx - mid.x, my - mid.y);
+        if (d < bestD) {
+          bestD = d;
+          best = l;
+        }
+      }
+      return {
+        start: best.start,
+        end: best.end,
+        mid: { x: 0.5 * (best.start.x + best.end.x), y: 0.5 * (best.start.y + best.end.y) },
+      };
+    }, targetMid);
+
+  const liveInner1 = await findLiveSeg(innerMid);
+  await addSketchRelationViaUI(page, [liveInner1.mid, bevelPick], '平行');
+  const liveOuter1 = await findLiveSeg(outerMid);
+  await addSketchRelationViaUI(page, [liveOuter1.mid, bevelPick], '平行');
+
+  const liveInner2 = await findLiveSeg(innerMid);
   await placeSmartDimensionUI(
     page,
-    [p3, bevelMid],
-    { x: p3.x + 0.8, y: p3.y - 0.3 },
+    [liveInner2.start, bevelPick],
+    { x: liveInner2.start.x + 1.2, y: liveInner2.start.y - 0.5 },
     '0.1'
   );
+  const liveOuter2 = await findLiveSeg(outerMid);
   await placeSmartDimensionUI(
     page,
-    [p1, bevelMid],
-    { x: p1.x - 1.5, y: p1.y + 0.3 },
+    [liveOuter2.start, bevelPick],
+    { x: liveOuter2.start.x - 1.8, y: liveOuter2.start.y + 0.5 },
     '0.2'
   );
 
-  await expectSketchEntityCount(page, 8, label);
+  // 唯讀檢驗內側邊兩端點皆精準落在 nInner = +0.1 面上
+  const nInnerCheck = await page.evaluate(() => {
+    const st = window.__test_bridge__?.useSketchStore.getState();
+    const ents = Object.values(st?.entities ?? {});
+    const solids = ents.filter((e) => !e.isConstruction && e.type === 'LINE') as {
+      start: Point2D;
+      end: Point2D;
+    }[];
+    const normLen = Math.hypot(3, 5);
+    const tx = -3 / normLen;
+    const ty = -5 / normLen;
+    const nx = 5 / normLen;
+    const ny = -3 / normLen;
+    const nDist = (p: Point2D) => (p.x - 3) * nx + (p.y - 15) * ny;
+    const sDist = (p: Point2D) => (p.x - 3) * tx + (p.y - 15) * ty;
+    return {
+      dof: st?.solverDof,
+      status: st?.solverStatus,
+      segs: solids.map((l) => ({
+        ns: +nDist(l.start).toFixed(10),
+        ne: +nDist(l.end).toFixed(10),
+        ss: +sDist(l.start).toFixed(8),
+        se: +sDist(l.end).toFixed(8),
+      })),
+    };
+  });
+  console.info(`[${label} exactCheck]`, JSON.stringify(nInnerCheck));
+  const hasExactInner = nInnerCheck.segs.some(
+    (seg) => Math.abs(seg.ns - 0.1) < 1e-8 && Math.abs(seg.ne - 0.1) < 1e-8
+  );
+  expect(hasExactInner, `${label} 內側邊未對齊 nInner=0.1: ${JSON.stringify(nInnerCheck)}`).toBe(
+    true
+  );
+
+  await expectSketchEntityCount(page, 6, label);
 }
 
 async function orbitToDirUI(
@@ -718,12 +868,12 @@ async function findSolidEdgesInMesh(
         ) {
           continue;
         }
-        const samples = [0.08, 0.16, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.84, 0.92].map(interp);
+        const samples = Array.from({ length: 24 }, (_, idx) => (idx + 0.5) / 24).map(interp);
         samples.sort(
           (a, b) =>
             b.x * pDir.x + b.y * pDir.y + b.z * pDir.z - (a.x * pDir.x + a.y * pDir.y + a.z * pDir.z)
         );
-        out.push({ localIndex: eIdx, pts: samples.slice(0, 6) });
+        out.push({ localIndex: eIdx, pts: samples.slice(0, 12) });
       }
       return out;
     },
@@ -759,6 +909,12 @@ async function pick3DEdgesUI(page: Page, candidates: EdgePickCandidate[]): Promi
       if (after.length === before + 1 && after.includes(`EDGE:${edge.localIndex}`)) {
         picked = true;
         break;
+      }
+      // 若誤點到已選邊線導致取消選取，再點同一點補回，避免數量少算
+      if (after.length < before) {
+        await click3D(page, pt);
+        await page.waitForTimeout(80);
+        continue;
       }
       // 若誤點到非目標邊線，立即點擊面板最後一列移除並重試下一個取樣點
       if (after.length > before) {
@@ -821,22 +977,15 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     // =========================================================================
     // STAGE 1: 303-3-1.stp（旋轉主體 + 軸向Ø3 + 橫向Ø3 + 前端Ø6/六角/Ø7錐孔）
     // =========================================================================
-    // Step 1: 草圖1（右基準面 X=0, u=-Z, v=+Y）：旋轉主體截面
+    // Step 1: 草圖1（右基準面 X=0, u=-Z, v=+Y）：旋轉主體截面（先畫實線輪廓並達完全約束，再畫旋轉軸以免底部重合冗餘）
     await enterSketchOnDatumPlaneUI(page, '右基準面');
-    await frameSketchBoxUI(page, -4, -3, 86, 18, 450);
-    await setConstructionModeUI(page, true);
-    await drawLineSegmentsUI(page, [
-      { x: 0, y: 0 },
-      { x: 82, y: 0 },
-    ]);
-    await setConstructionModeUI(page, false);
 
     // 左端法蘭/軸肩細部放大 [-2, -2, 20, 17]
     await frameSketchBoxUI(page, -2, -2, 20, 17, 450);
     await drawMixedPolylineUI(page, [
-      { pt: { x: 0, y: 0 }, snap: true, auto: false },
+      { pt: { x: 0, y: 0 }, snap: true, auto: true },
       { pt: { x: 0, y: 10 }, snap: false, auto: true },
-      { pt: { x: 3, y: 15 }, snap: false, auto: false },
+      { pt: { x: 3, y: 15 }, snap: false, auto: true },
       { pt: { x: 5, y: 15 }, snap: false, auto: true },
       { pt: { x: 5, y: 8.5 }, snap: false, auto: true },
       { pt: { x: 14, y: 8.5 }, snap: false, auto: true },
@@ -848,14 +997,14 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     // 長軸段 (17.5, 7) -> (57, 7)
     await frameSketchBoxUI(page, 14, 2, 60, 11, 450);
     await drawMixedPolylineUI(page, [
-      { pt: { x: 17.5, y: 7 }, snap: true, auto: false },
+      { pt: { x: 17.5, y: 7 }, snap: true, auto: true },
       { pt: { x: 57, y: 7 }, snap: false, auto: true },
     ]);
 
     // 右端 M12 軸段與 Ø7×5 尾孔 [54, -2, 85, 10]
     await frameSketchBoxUI(page, 54, -2, 85, 10, 440);
     await drawMixedPolylineUI(page, [
-      { pt: { x: 57, y: 7 }, snap: true, auto: false },
+      { pt: { x: 57, y: 7 }, snap: true, auto: true },
       { pt: { x: 57, y: 6 }, snap: false, auto: true },
       { pt: { x: 82, y: 6 }, snap: false, auto: true },
       { pt: { x: 82, y: 3.5 }, snap: false, auto: true },
@@ -866,9 +1015,37 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     // 底部回閉 (77, 0) -> (0, 0)
     await frameSketchBoxUI(page, -4, -3, 86, 18, 450);
     await drawMixedPolylineUI(page, [
-      { pt: { x: 77, y: 0 }, snap: true, auto: false },
+      { pt: { x: 77, y: 0 }, snap: true, auto: true },
       { pt: { x: 0, y: 0 }, snap: true, auto: true },
     ]);
+
+    // 確保 14 條軸對齊實線皆具備精準 H/V 約束（避免 snap:false 漏掉導致垂直階梯成 89.99999° 錐面）
+    const missingHv = await page.evaluate(() => {
+      const st = window.__test_bridge__?.useSketchStore.getState();
+      const ents = Object.values(st?.entities ?? {}).filter(
+        (e) => !e.isConstruction && e.type === 'LINE'
+      ) as { id: string; start: Point2D; end: Point2D }[];
+      const cs = Object.values(st?.constraints ?? {});
+      const out: { id: string; rel: '水平' | '垂直'; mid: Point2D }[] = [];
+      for (const l of ents) {
+        const dx = Math.abs(l.end.x - l.start.x);
+        const dy = Math.abs(l.end.y - l.start.y);
+        const mx = 0.5 * (l.start.x + l.end.x);
+        const my = 0.5 * (l.start.y + l.end.y);
+        if (dx < 0.2 && dy > 0.3) {
+          const hasV = cs.some((c) => c.type === 'VERTICAL' && c.targets.some((t) => t.entityId === l.id));
+          if (!hasV) out.push({ id: l.id, rel: '垂直', mid: { x: mx, y: my } });
+        } else if (dy < 0.2 && dx > 0.3) {
+          const hasH = cs.some((c) => c.type === 'HORIZONTAL' && c.targets.some((t) => t.entityId === l.id));
+          if (!hasH) out.push({ id: l.id, rel: '水平', mid: { x: mx, y: my } });
+        }
+      }
+      return out;
+    });
+    for (const item of missingHv) {
+      await frameSketchBoxUI(page, item.mid.x - 4, item.mid.y - 4, item.mid.x + 4, item.mid.y + 4, 380);
+      await addSketchRelationViaUI(page, [item.mid], item.rel);
+    }
 
     // 尺寸鎖定關鍵半徑與軸向分段長度
     await frameSketchBoxUI(page, -3, -3, 25, 18, 460);
@@ -915,9 +1092,51 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     await frameSketchBoxUI(page, -4, -3, 86, 18, 450);
     await placeSmartDimensionUI(page, [{ x: 37, y: 7 }], { x: 37, y: 10 }, '39.5');
     await placeSmartDimensionUI(page, [{ x: 69.5, y: 6 }], { x: 69.5, y: 9 }, '25');
+    await frameSketchBoxUI(page, 54, 2, 62, 10, 420);
+    await placeSmartDimensionUI(page, [{ x: 57, y: 6.5 }], { x: 55.2, y: 6.5 }, '1');
     await frameSketchBoxUI(page, 74, -2, 84, 8, 400);
     await placeSmartDimensionUI(page, [{ x: 79.5, y: 3.5 }], { x: 79.5, y: 5.0 }, '5');
     await placeSmartDimensionUI(page, [{ x: 77, y: 1.75 }], { x: 75.5, y: 1.75 }, '3.5');
+
+    // 最後繪製水平旋轉建構中心線 (0,0)->(86,0)，避免 (77,0) 誤吸產生冗餘
+    await frameSketchBoxUI(page, -4, -3, 90, 18, 450);
+    await setConstructionModeUI(page, true);
+    await drawMixedPolylineUI(page, [
+      { pt: { x: 0, y: 0 }, snap: true, auto: true },
+      { pt: { x: 86, y: 0 }, snap: false, auto: true },
+    ]);
+    await setConstructionModeUI(page, false);
+    const axisHasHoriz = await page.evaluate(() => {
+      const st = window.__test_bridge__?.useSketchStore.getState();
+      const cons = Object.values(st?.entities ?? {}).find(
+        (e) => e.isConstruction && e.type === 'LINE'
+      );
+      if (!cons) return true;
+      const cs = Object.values(st?.constraints ?? {});
+      return cs.some((c) => c.type === 'HORIZONTAL' && c.targets.some((t) => t.entityId === cons.id));
+    });
+    if (!axisHasHoriz) {
+      await addSketchRelationViaUI(page, [{ x: 84, y: 0 }], '水平');
+    }
+
+    await page
+      .waitForFunction(
+        () => window.__test_bridge__?.useSketchStore.getState().solverStatus === 'FULLY_CONSTRAINED',
+        undefined,
+        { timeout: 5000 }
+      )
+      .catch(() => {});
+    const sk1Diag = await page.evaluate(() => {
+      const st = window.__test_bridge__?.useSketchStore.getState();
+      const verts = Object.values(st?.entities ?? {})
+        .filter((e) => !e.isConstruction && e.type === 'LINE')
+        .map((e) => e as { start: Point2D; end: Point2D })
+        .filter((l) => Math.abs(l.start.x - l.end.x) < 0.2)
+        .map((l) => ({ x: +l.start.x.toFixed(6), dx: Math.abs(l.start.x - l.end.x) }));
+      return { status: st?.solverStatus, dof: st?.solverDof, maxVertDx: Math.max(...verts.map((v) => v.dx)) };
+    });
+    console.info('[草圖1 diag]', JSON.stringify(sk1Diag));
+    expect(sk1Diag.maxVertDx, `草圖1 垂直邊傾斜過大: ${JSON.stringify(sk1Diag)}`).toBeLessThan(1e-9);
 
     await expectSketchEntityCount(page, 16, '草圖1-旋轉主體截面');
     await checkClosedSketchGeometryUI(page, '草圖1-旋轉主體截面');
@@ -1018,20 +1237,20 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     await sidesInput.fill('6');
     // 「內切圓」對應 sketchDrawCurveTools polygonMode==='INSCRIBED' (Rv=R, startAngle=theta0)
     await leftDock.getByRole('button', { name: /內切圓/ }).click();
-    await setSketchSnapAndAutoUI(page, true, true);
-    await click2D(page, { x: 0, y: 0 });
     await setSketchSnapAndAutoUI(page, false, false);
-    await click2D(page, { x: HEX_RADIUS, y: 0 });
+    await click2D(page, { x: 0.4, y: 0.4 });
+    await click2D(page, { x: 0.4 + HEX_RADIUS, y: 0.4 });
     await setSketchSnapAndAutoUI(page, true, true);
     await leftDock.locator('button[title*="完成多邊形"]').click();
-    // 上下水平邊約束並標註正六角外接圓直徑 = 2 * 6 / sqrt(3) 或單邊長 = 6 / sqrt(3)
-    await addSketchRelationViaUI(page, [{ x: 0, y: 3.0 }], '水平');
+    // 先鎖定上邊水平與對邊距離 AF = 6.0 mm（此時中心在 (0.4, 0.4)，距 refCircle 頂部尚有 0.46 mm 不會誤點圓周），再重合至原點 (0,0)
+    await addSketchRelationViaUI(page, [{ x: 0.4, y: 3.4 }], '水平');
     await placeSmartDimensionUI(
       page,
-      [{ x: 0, y: 3.0 }],
-      { x: 0, y: 4.5 },
-      (6 / SQRT3).toFixed(6)
+      [{ x: 0.4, y: -2.6 }, { x: 0.4, y: 3.4 }],
+      { x: 4.9, y: 0.4 },
+      '6'
     );
+    await addSketchRelationViaUI(page, [{ x: 0, y: 0 }, { x: 0.4, y: 0.4 }], '重合');
     await expectSketchEntityCount(page, 8, '草圖5-前端六角孔');
     await confirmSketchViaUI(page);
     await monitor.assertClean();
@@ -1049,13 +1268,13 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     await enterSketchOnDatumPlaneUI(page, '前基準面');
     await frameSketchBoxUI(page, -5.5, -5.5, 5.5, 5.5, 400);
     await selectSketchRibbonToolUI(page, '圓形');
-    await setSketchSnapAndAutoUI(page, true, true);
-    await click2D(page, { x: 0, y: 0 });
     await setSketchSnapAndAutoUI(page, false, false);
-    await click2D(page, { x: 3.5, y: 0 });
+    await click2D(page, { x: 0.4, y: 0.4 });
+    await click2D(page, { x: 3.9, y: 0.4 });
     await page.keyboard.press('Escape');
     await setSketchSnapAndAutoUI(page, true, true);
-    await placeSmartDimensionUI(page, [{ x: 0, y: 3.5 }], { x: 4.5, y: 4.5 }, '7');
+    await placeSmartDimensionUI(page, [{ x: 0.4, y: 3.9 }], { x: 4.5, y: 4.5 }, '7');
+    await addSketchRelationViaUI(page, [{ x: 0, y: 0 }, { x: 0.4, y: 0.4 }], '重合');
     await expectSketchEntityCount(page, 1, '草圖6-前端Ø7錐孔');
     await confirmSketchViaUI(page);
     await monitor.assertClean();
@@ -1114,6 +1333,7 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     await leftDock.getByTestId('pocket-depth-input').fill('0.1');
     await confirmPropertyManagerUI(page);
     await monitor.assertClean();
+    await logMilestone(page, 'S2.7a-pocket-tick-med');
 
     await openFeatureFromTabUI(page, '環狀陣列');
     await leftDock.getByRole('button', { name: '特徵 (Features)', exact: true }).click();
@@ -1140,6 +1360,7 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     await leftDock.getByTestId('pocket-depth-input').fill('0.1');
     await confirmPropertyManagerUI(page);
     await monitor.assertClean();
+    await logMilestone(page, 'S2.8a-pocket-tick-long');
 
     await openFeatureFromTabUI(page, '環狀陣列');
     await leftDock.getByRole('button', { name: '特徵 (Features)', exact: true }).click();
@@ -1162,17 +1383,17 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     await enterSketchOnDatumPlaneUI(page, '前基準面');
     await frameSketchBoxUI(page, -2.5, 3.6, 1.5, 6.4, 460);
     await drawMixedPolylineUI(page, [
-      { pt: sym.bBL, snap: false, auto: false },
-      { pt: sym.bTL, snap: false, auto: false },
-      { pt: sym.bTR, snap: false, auto: false },
-      { pt: sym.a1, snap: false, auto: false },
-      { pt: sym.a2, snap: false, auto: false },
-      { pt: sym.a3, snap: false, auto: false },
-      { pt: sym.a4, snap: false, auto: false },
+      { pt: sym.bBL, snap: false, auto: true },
+      { pt: sym.bTL, snap: false, auto: true },
+      { pt: sym.bTR, snap: false, auto: true },
+      { pt: sym.a1, snap: false, auto: true },
+      { pt: sym.a2, snap: false, auto: true },
+      { pt: sym.a3, snap: false, auto: true },
+      { pt: sym.a4, snap: false, auto: true },
     ]);
 
-    // 外弧 R5.05 (a4 -> a5)
-    await frameSketchBoxUI(page, -2.0, 4.1, 1.4, 5.7, 460);
+    // 外弧 R5.05 (a4 -> a5)：視埠必須包含圓心 (0,0)
+    await frameSketchBoxUI(page, -2.2, -0.6, 1.6, 5.8, 440);
     await drawCenterPointArcUI(page, { x: 0, y: 0 }, sym.a4, sym.arcOuterMid, sym.a5, {
       snapCenter: true,
       snapStart: true,
@@ -1189,12 +1410,12 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
       420
     );
     await drawMixedPolylineUI(page, [
-      { pt: sym.a5, snap: true, auto: false },
-      { pt: sym.a6, snap: false, auto: false },
+      { pt: sym.a5, snap: true, auto: true },
+      { pt: sym.a6, snap: false, auto: true },
     ]);
 
-    // 內弧 R4.95 (a6 -> a7)
-    await frameSketchBoxUI(page, -2.0, 4.1, 1.4, 5.7, 460);
+    // 內弧 R4.95 (a6 -> a7)：視埠必須包含圓心 (0,0)
+    await frameSketchBoxUI(page, -2.2, -0.6, 1.6, 5.8, 440);
     await drawCenterPointArcUI(page, { x: 0, y: 0 }, sym.a6, sym.arcInnerMid, sym.a7, {
       snapCenter: true,
       snapStart: true,
@@ -1204,16 +1425,16 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     // 下箭翼與底邊閉合 a7 -> a8 -> a9 -> a10 -> bBR -> bBL
     await frameSketchBoxUI(page, -2.4, 3.6, 0.8, 5.8, 460);
     await drawMixedPolylineUI(page, [
-      { pt: sym.a7, snap: true, auto: false },
-      { pt: sym.a8, snap: false, auto: false },
-      { pt: sym.a9, snap: false, auto: false },
-      { pt: sym.a10, snap: false, auto: false },
-      { pt: sym.bBR, snap: false, auto: false },
-      { pt: sym.bBL, snap: true, auto: false },
+      { pt: sym.a7, snap: true, auto: true },
+      { pt: sym.a8, snap: false, auto: true },
+      { pt: sym.a9, snap: false, auto: true },
+      { pt: sym.a10, snap: false, auto: true },
+      { pt: sym.bBR, snap: false, auto: true },
+      { pt: sym.bBL, snap: true, auto: true },
     ]);
 
-    // 鎖定 R5.05 與 R4.95 精確弧半徑
-    await frameSketchBoxUI(page, -2.2, 4.0, 1.5, 5.8, 440);
+    // 鎖定 R5.05 與 R4.95 精確弧半徑（緊密縮放區分兩同心弧 0.1mm 間距）
+    await frameSketchBoxUI(page, -1.5, 4.1, 1.3, 5.7, 440);
     await placeSmartDimensionUI(page, [sym.arcOuterMid], { x: -0.2, y: 5.5 }, '5.05');
     await placeSmartDimensionUI(page, [sym.arcInnerMid], { x: -0.2, y: 4.3 }, '4.95');
     await expectSketchEntityCount(page, 14, '草圖10-雙箭頭符號半側');
@@ -1332,11 +1553,20 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     await setDatumVisibilityUI(page, false);
     await openFeatureFromTabUI(page, '圓角');
     await zoomToFitUI(page);
-    await orbitToDirUI(page, { x: 0.52, y: 0.44, z: -0.73 }, { x: 0, y: 0, z: -10 });
+    await orbitToDirUI(page, { x: 0.38, y: 0.32, z: -0.87 }, { x: 0, y: 0, z: -10 });
+    {
+      const box = await getCanvasBox(page);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      for (let z = 0; z < 5; z++) {
+        await page.mouse.wheel(0, 220);
+        await page.waitForTimeout(50);
+      }
+      await waitForCameraStable(page, 80);
+    }
     const filletEdges = await findSolidEdgesInMesh(
       page,
       'e => { const r = Math.hypot(e.mid.x, e.mid.y); const flat = Math.abs(e.start.z - e.end.z) < 0.05; return flat && ((Math.abs(e.mid.z + 5) < 0.08 && Math.abs(r - 8.5) < 0.25) || (Math.abs(e.mid.z + 14) < 0.08 && Math.abs(r - 6.0) < 0.25)); }',
-      { x: 0.52, y: 0.44, z: -0.73 }
+      { x: 0.38, y: 0.32, z: -0.87 }
     );
     expect(filletEdges.length).toBe(2);
     await pick3DEdgesUI(page, filletEdges);
@@ -1353,6 +1583,15 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     await openFeatureFromTabUI(page, '倒角');
     await zoomToFitUI(page);
     await orbitToDirUI(page, { x: 0.52, y: 0.44, z: -0.73 }, { x: 0, y: 0, z: -41 });
+    {
+      const box = await getCanvasBox(page);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      for (let z = 0; z < 2; z++) {
+        await page.mouse.wheel(0, 220);
+        await page.waitForTimeout(50);
+      }
+      await waitForCameraStable(page, 80);
+    }
     const chamferRearEdges = await findSolidEdgesInMesh(
       page,
       'e => { const r = Math.hypot(e.mid.x, e.mid.y); const flat = Math.abs(e.start.z - e.end.z) < 0.05; const targets = [[-5, 15.0], [-14, 8.5], [-57, 7.0], [-82, 6.0], [-82, 3.5]]; return flat && targets.some(([tz, tr]) => Math.abs(e.mid.z - tz) < 0.08 && Math.abs(r - tr) < 0.35); }',
@@ -1364,6 +1603,15 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
 
     // 切至斜前視角過越 R15 法蘭遮擋，拾取面向 +Z 之 (Z=-17.5, R7)
     await orbitToDirUI(page, { x: 0.65, y: 0.55, z: 0.52 }, { x: 0, y: 0, z: -17.5 });
+    {
+      const box = await getCanvasBox(page);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      for (let z = 0; z < 4; z++) {
+        await page.mouse.wheel(0, 220);
+        await page.waitForTimeout(50);
+      }
+      await waitForCameraStable(page, 80);
+    }
     const chamferFrontEdge = await findSolidEdgesInMesh(
       page,
       'e => Math.abs(e.start.z - e.end.z) < 0.05 && Math.abs(e.mid.z + 17.5) < 0.08 && Math.abs(Math.hypot(e.mid.x, e.mid.y) - 7.0) < 0.35',
