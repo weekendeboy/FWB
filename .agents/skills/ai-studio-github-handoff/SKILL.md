@@ -24,7 +24,7 @@ description: >-
 AI Studio 的 Force push 會夾帶 `postinstall` 重寫後的 `FreeWebCad/package-lock.json`（遺失 `resolved`/`integrity`）以及上傳投影片至 `public/assets/aistudio/`，**絕對禁止**直接 `git merge fwb/master`：
 
 1. 抓取遠端並檢視差異清單：
-   - `git fetch fwb`（Windows 沙盒對 `.git/FETCH_HEAD` 無寫權，需 `BypassSandbox: true`）
+   - `git fetch fwb`（Windows 沙盒對 `.git/FETCH_HEAD` 與 `.git/index.lock` 均無寫入權，凡 `fetch / checkout / add / commit / merge / tag / push` 等 git 寫入指令一律採 `BypassSandbox: true`）
    - `git diff --stat verified..fwb/master`
 2. **只簽出幾何／測試／交接檔**至工作分支 `ai-studio/<examId>`（同樣需 `BypassSandbox: true`）：
    - `git checkout fwb/master -- FreeWebCad/src/... docs/handoff/exam-<examId>.json docs/handoff/exam-<examId>.md`
@@ -40,4 +40,20 @@ AI Studio 的 Force push 會夾帶 `postinstall` 重寫後的 `FreeWebCad/packag
    - Playwright 在 Windows 沙盒內雖可啟動 Vite 與 Chromium，但測試結束關閉 `webServer` 子進程時會卡住；請依 Playbook §7.1 一律以 `BypassSandbox: true` 執行：
      `& ".\node-v24.21.0-win-x64\node.exe" .\node_modules\@playwright\test\cli.js test e2e/<spec>.spec.ts --reporter=line`
 3. **收尾與推送**：
-   - 更新 `docs/handoff/exam-<examId>.json`（`"phase": "done"`）與 `.md`，通過完整 Self-Check Gate（`tsc --noEmit`、`vitest run`、`vite build`）後，經使用者同意再 `--no-ff` 併入 `master` / `verified`、建立 `baseline-<examId>-phase2` tag 並推送 `fwb`。
+   - 確認根目錄 AI Studio 橋接檔皆處於追蹤狀態：`git ls-files package.json metadata.json FreeWebCad/vite.config.ts`。
+   - 更新 `docs/handoff/exam-<examId>.json`（`"phase": "done"`）與 `.md`，通過完整 Self-Check Gate（`tsc --noEmit`、`vitest run`、`vite build`）後，經使用者同意再：
+     1. 於工作分支提交後 `--no-ff` 併入本機 `master`（並 `git branch -f verified master`）；
+     2. 建立本機／遠端版次標籤（如 `exam-<examId>-pass` 或 `baseline-<examId>-phase2`）；
+     3. 推送雙遠端：`git push fwb master:verified`（fast-forward）、`git push --force-with-lease fwb master:master`（清掉遠端 `fwb/master` 先前夾帶鎖檔的 AI Studio Force Push 分叉歷史），以及 `git push fwb tag <tagName>`。
+
+## 4. 階段 1B（無頭全約束）交接給 AI Studio 的標準提示詞範本
+
+當階段 1A（純座標無頭 OCCT `exam-<id>-headless.occt.test.ts`）對齊完成、需請 AI Studio 接手建立 `FreeWebCad/src/workers/__tests__/exam-<id>-constrained.occt.test.ts` 時，派工提示詞一律必須包含以下四項硬規定：
+
+```text
+請依 docs/handoff/exam-<id>.md 與 exam-<id>-headless.occt.test.ts 為 Exam <id> 建立階段 1B 無頭全約束測試：FreeWebCad/src/workers/__tests__/exam-<id>-constrained.occt.test.ts，並嚴格遵守：
+1. 正式 PlaneGCS WASM 全約束驗證：所有草圖一律經由官方 PlaneGCSSolver（WASM）實際求解，並斷言每張草圖皆達成 DOF === 0（FULLY_CONSTRAINED）、redundants === 0、conflicting === 0。
+2. 嚴禁濫用 FIXED 約束：除原點錨定（ORIGIN）外，其餘所有頂點與圖元一律由真實幾何關係（HORIZONTAL/VERTICAL/PARALLEL/PERPENDICULAR/TANGENT/COINCIDENT/CONCENTRIC 等）與工程尺寸（DISTANCE/DISTANCE_X/DISTANCE_Y/RADIUS/ANGLE）驅動，禁止以 FIXED 鎖座標替代。
+3. 強制初始座標微擾（±0.3 ~ 0.5 mm）：送入 PlaneGCSSolver 求解前，必須對所有非原點初始座標施加 ±0.3 ~ 0.5 mm 的偏移擾動，驗證求解器確實能由偏離初值收斂回精確工程尺寸（同時真實重現 PlaneGCS 微小求解殘差，提早暴露 3D 布林擦邊、共面合併失敗或次微米跨軸等核心 Bug）。
+4. 支援 EXPORT_WCAD=1 匯出：當環境變數 EXPORT_WCAD=1 時，於 Stage 3 通過後匯出帶完整草圖實體與約束紀錄之 docs/handoff/exam-<id>-constrained.wcad（並執行 .wcad 讀回健檢斷言）。
+```

@@ -1,6 +1,6 @@
 # FreeWebCAD 全 UI 參數化建模與 E2E 驗收標準指南（Playbook — 兩階段驗證法）
 
-> **用途**：未來每次進行新零件建模規劃與測試實作前，先依 [docs/INDEX.md](../INDEX.md) 確認需讀取的章節（階段一先讀 `§1–§4`、`§6.1`、`§7.1`；階段二再讀 `§2.2`、`§5`、`§6`、`§7.2–§7.3`），並嚴格遵守 **「兩階段驗證法：階段一（無頭 OCCT 幾何對齊）➔ 階段二（100% 全 UI Playwright 模擬）」**，對照使用者提供的「零件工程圖紙＋標準 `.step` 檔案（Ground Truth）＋大概繪製流程圖」執行規劃、建模與雙重 STEP 驗收。階段一未 100% 達標前，**嚴禁啟動階段二**。
+> **用途**：未來每次進行新零件建模規劃與測試實作前，先依 [docs/INDEX.md](../INDEX.md) 確認需讀取的章節（階段 1A/1B 先讀 `§1–§4`、`§6.1`、`§7.1`；階段 2 再讀 `§2.2`、`§5`、`§6`、`§7.2–§7.3`），並嚴格遵守 **「三段式標準驗證管線：階段 1A（純無頭 OCCT）➔ 階段 1B（無頭 PlaneGCS 全約束）➔ 階段 2（100% 全 UI Playwright E2E）」**，對照使用者提供的「零件工程圖紙＋標準 `.step` 檔案（Ground Truth）＋大概繪製流程圖」執行規劃、建模與雙重 STEP 驗收。階段 1A/1B 未 100% 達標前，**嚴禁啟動階段 2**。
 
 ---
 
@@ -36,23 +36,24 @@
 
 ---
 
-## 二、兩階段標準驗證流程（強制閘門：先無頭幾何對齊 ➔ 再全 UI 模擬）
+## 二、三段式標準驗證管線（階段 1A ➔ 階段 1B ➔ 階段 2）
 
-所有新零件一律依下列兩階段順序驗證，嚴禁跳過階段一直接撰寫全 UI 測試。
+所有新零件一律依下列三段式順序驗證，嚴禁跳過階段 1A/1B 直接撰寫全 UI 測試。
 
-### 2.1 階段一：無頭 OCCT 幾何對齊驗證（先不開 Playwright）
-1. **目標**：優先排除「識圖錯誤、半徑算錯、特徵順序不當、OCCT 核心 Bug」，確保 FreeWebCAD 的 `DocumentTree` + `DAGEngine` 能精準建出與標準 `.step` 吻合的 3D 模型。
-2. **實作方式**：
-   - 依使用者流程圖與圖紙尺寸，建立獨立的無頭 OCCT 測試檔：`FreeWebCad/src/workers/__tests__/exam-<題號>-headless.occt.test.ts`（使用 `vitest.occt.config.ts` 執行）。
+### 2.1 階段 1A（純無頭 OCCT）與階段 1B（無頭 PlaneGCS 全約束）
+1. **階段 1A 目標**：優先排除「識圖錯誤、半徑算錯、特徵順序不當、OCCT 核心 Bug」，建立 `FreeWebCad/src/workers/__tests__/exam-<題號>-headless.occt.test.ts`（純幾何座標驅動），確保 FreeWebCAD 的 `DocumentTree` + `DAGEngine` 能精準建出與標準 `.step` 吻合的 3D 模型。
+2. **階段 1B 目標（無頭 PlaneGCS 全約束 + 微擾殘差壓力測試）**：於 `FreeWebCad/src/workers/__tests__/exam-<題號>-constrained.occt.test.ts` 將全部草圖改以正式 `PlaneGCSSolver`（WASM）從 `±0.3 ~ 0.5 mm` 初始座標微擾收斂至 `DOF === 0`、`redundants === 0`（禁用非原點 `FIXED`），驗證帶求解殘差下 `DAGEngine` 仍能零錯誤通過 Stage 1–3，並支援 `EXPORT_WCAD=1` 匯出完整約束 `.wcad` 檔供 UI 預覽與基準對照。
+3. **實作方式**：
+   - 依使用者流程圖與圖紙尺寸，分別建立階段 1A（`FreeWebCad/src/workers/__tests__/exam-<題號>-headless.occt.test.ts`）與階段 1B（`exam-<題號>-constrained.occt.test.ts`，使用 `vitest.occt.config.ts` 執行）。
    - 直接透過專案正式的 `DocumentTree` 資料結構呼叫 `DAGEngine` 重算與 `exportStepFromShapes`／`exportStepFromDoc` 匯出 `.step`，**禁止改寫或繞過正式幾何算子**；所有暫存 OCCT 物件與快取須嚴格納入 `OCCTScope` 與 `ShapeRegistry` 釋放。
-3. **階段一硬閘門（未全數達標前，嚴禁進入階段二）**：
+4. **階段 1A/1B 硬閘門（未全數達標前，嚴禁進入階段 2）**：
    - `featureErrors` 為空，合法單一水密實體（`MANIFOLD_SOLID_BREP === 1`）。
    - 與標準 `.step` 比對：
      - 排序包圍盒 `dx × dy × dz` 誤差 **`<= 0.5 mm`**；
      - 實體體積（Volume）相對誤差 **`<= 1.5%`**；
      - 總面數與各類曲面數（平面 / 圓柱 / 圓錐 / 圓環，含 OCCT 解析等價之 `SURFACE_OF_REVOLUTION`）與標準檔一致，且**無 0 厚度殘留薄膜**。
-   - 若階段一暴露出 `FreeWebCad/src/workers/` 底層幾何核心 Bug，先在無頭測試裡快速定位並回報（或依指示修復）直到階段一全綠。
-4. **階段一完成回報與低 Token 交接閘門**：
+   - 若階段 1A/1B 暴露出 `FreeWebCad/src/workers/` 底層幾何核心 Bug，先在無頭測試裡快速定位並回報（或依指示修復）直到階段 1A 與 1B 皆全綠。
+5. **階段 1A/1B 完成回報與低 Token 交接閘門**：
    - 輸出無頭對齊數據表（體積、排序包圍盒、總面數與各類曲面分類對照標準 `.step`）與關鍵里程碑 `{ step, faces, vol }` 基準清單，**先暫停並等待使用者確認**（或依使用者明確授權確認無誤後進入階段二）。
    - **階段切換節流建議**：階段一確認定案後，建議執行 `/compact` 或開新對話執行階段二，僅帶入定案特徵樹與 `{ step, faces, vol }` 基準 JSON（PDF/PPTX 尺寸已轉為文字座標表者，階段二不再重複載入圖檔）。
 
@@ -84,6 +85,9 @@
   - **`deltaY < 0`（負值）＝ 縮小（拉遠鏡頭）**
 - **小特徵繪製前必放大（局部居中＋游標深放大）**：繪製極細特徵（如 `0.3 mm` 退刀槽台階、`R1` 溝槽圓弧、窄階梯 T 型槽、`5°`/`10°` 短斜線或 `Ø3` 小孔）前，先以 `Ctrl + 中鍵拖曳` 將目標草圖座標移至視埠中央，再於該座標游標處連續正向（`deltaY > 0`）滾輪深放大並 `waitForCameraStable(page)`，確保目標點在螢幕上遠大於 `12–16 px` 鎖點半徑，避免被 `snapInference` 吸扁成水平/垂直線或重疊線；標註完成後按最適按鈕恢復全局視角。
 - **非正交斜線／微弧即時控制**：`SketchRibbon` 已於「自動約束」旁並列提供「幾何吸附 (Snap)」切換鈕；手工繪製 `5°`／`25°` 等非正交斜線時，亦可於滑鼠移動與點擊期間按住 **`Alt` 鍵** 暫時略過本次幾何吸附與自動約束推論（無須來回切換 StatusBar 開關）。繪製「圓心起訖弧 (`CENTER`)」第二步指定終點時，狀態列會即時顯示半徑 `R`、張角 `Δθ` 與 `CW/CCW` 方向以利確認微小弧段（如 `0.33 mm` 圓角弧）。
+- **HUD 淨空與視框對中**：自動縮框 helper（如 `frameSketchBoxUI`）平移單步位移應夾限於畫布寬高的 `±35%` 並迭代收斂至中心 `<= 35 px`，且頂部邊界至少保留 `minY >= 0.14 * box.height` 淨空，避免上方圖元落入 Heads-Up 工具列（`y ≈ 130–172 px`）攔截點擊。
+- **`auto: false` 會丟失折線與圓弧重合約束**：`buildSnapConstraintsForPoint` 在 `autoConstraintsEnabled === false` 時會直接回傳 `[]`；因此折線交接點、回閉原點與 `drawCenterPointArcUI` 第三擊建立端點時必須保持 `auto: true`，而 `snap: false` 的純軸對齊線段於標註前應檢查並顯式補上 `'垂直'` / `'水平'`。
+- **切換「建構線」前必先取消選取**：Header 的 `建構線` 按鈕在仍有選取圖元時會切換該已選圖元的 `isConstruction` 屬性而非切換繪製模式；呼叫 `setConstructionModeUI` 前必須先點擊面板「取消選取」。
 - **智慧型尺寸選邊優先於選點**：標註平行線間距（如 T 型槽各段寬度 `6 mm / 12 mm`）時，優先點擊兩條平行線段**中段**而非端點，避免因視埠偏小誤吸相鄰頂點造成輪廓歪斜。
 - **執行 `Power Trim` 避讓端點**：`dragSketch2D` 劃過軌跡應穿過目標線段中段，遠離兩端點與其他線段交點。
 - **斜向特徵與角度約束**：遇 `5°`、`10°`、`60°` 等斜向幾何，先繪製建構線（Construction Line）或建立 `ANGLE` 傾斜基準面定位，**嚴禁用水平／垂直矩形偷代斜向卡扣或斜槽**。
@@ -92,6 +96,8 @@
 - 重要草圖結束前應補齊關鍵尺寸與幾何關係（目標 `DOF = 0`，不處於 `CONFLICTING`），避免只靠未約束像素點擊座標硬撐。
 - **曲面／切線接縫輪廓嚴禁用純點擊近似**：凡後續會接續 `UP_TO_SURFACE` + `Fuse` + 曲面交界大圓角（如馬鞍面 `R15`）或 `Sweep` 交集切割的輪廓，`1e-5` ~ `2e-3 mm` 的螢幕量化誤差都可能導致下游 `ChFi3d` 失敗；繪製後必須先套用幾何關係（`垂直`、`同心` 等），再用 `SmartDimension` 精確鎖定半徑與原點距離，並以唯讀檢查確認核心參數無偏移。
 - `makeWireFace.ts` 與 `booleanOps.ts` 已內建零面積封閉環與退化聯集防護，但腳本仍應避免來回重複點擊同一線段導致草圖無法成面。
+- **消除 `1 redundants` 防止 Levenberg-Marquardt 次微米殘差擊穿 `1e-7 mm`**：當草圖存在冗餘閉環（如封閉三角形建構線、雙端重合又重複軸線吸附）引發 `Sketcher Redundant solving: 1 redundants` 時，求解器會停止在 `~2e-7 ~ 8e-7 mm` 殘差。對後續須執行共面 `UnifySameDomain` 合併（如斜面多階刻劃 `nInner = +0.1`）或正交旋轉台階（`草圖1` 垂直肩牆）之草圖，應拆成無冗餘開鏈建構線（如獨立 `L1 + bevel`、最後再畫超出輪廓的旋轉軸）並等待 `solverStatus === 'FULLY_CONSTRAINED'`，驗證 `maxVertDx < 1e-9` 與基準端點 `< 1e-8`，否則 `1.5e-7 rad` 微斜會使端面變成 `CONICAL_SURFACE` 並讓下游圓角／倒角退化為 `B_SPLINE_SURFACE`。
+- **原點多邊形／圓先偏移再重合＋斜線長度避標註圖標**：以原點為中心的正多邊形或圓（如 `草圖5/6`）直接點擊 `(0, 0)` 易無法綁定中心重合或角度定死；改先於 `(0.4, 0.4)`（`snap: false`）畫出輪廓、設定方向（`水平`）與尺寸後，再對中心與 `(0, 0)` 套用「重合」。斜線加標平行長度時應避開中點 `0.20 mm`／`//` 圖標改點 `25%` 處並將放置點沿斜線法向拉開，避免誤觸 `水平距離`。
 
 ### 3.5 草圖附著面與掃掠基準面選擇（優先基準面偏移／實際路徑座標對齊）
 - **實測機制**：直接點選 3D 實體網格平面建立草圖時，UI 預覽以網格面質心（`extractSketchPlaneFromMeshFace`）作為草圖原點，但 Worker 內 `DAGEngine` 重算時會以 OCCT B-Rep 面之 UV 原點（`extractPlaneFromSolidFace`）覆寫 `sk.plane`，易導致草圖點位／孔位漂移。
@@ -145,6 +151,7 @@
 ### 4.7 螺旋外螺紋與弧形文字凸雕（`HELIX` / `SWEEP` / `SKETCH TEXT`）
 - **雙線外螺紋標準流程**：先於頸部圓柱面建立 `基準軸 (CYLINDER_AXIS)` ➔ 建立螺紋起點位移 `基準面` ➔ 建立 `螺旋曲線 (HELIX)` ➔ 繪製牙型截面草圖 ➔ `掃掠填料`（明確選取曲線與輔助脊線 `基準軸`，且取消 `合併結果`）➔ `環狀陣列 (COUNT=2, Y 軸)` ➔ `布林聯集 (Fuse)` 將雙線螺紋併入瓶身。
 - **瓶底弧形文字凸雕**：先繪製弧形建構導引線，於文字工具填入內容／字高／對齊並以 `<select>` 綁定 `guideEntityId` 後產生輪廓，後續伸長方向須確認朝向瓶底實體內側（視基準面法向切換 `反轉方向`）。
+- **連續多發獨立 `文字` 工具（如 `0~9` 刻度數字）**：`sketchDrawToolsHandler` 在點選放置或編輯文字後會維持 `editingGroupId != null`，若未確認即點選下一個位置只會更新既有文字群組；迴圈建立多組獨立文字時，每次皆須重選 `文字` ➔ 填寫文字／字高／字距／旋轉角／對齊 ➔ 點擊基準點 ➔ 點擊 `sketch-text-confirm-btn` 歸零 `editingGroupId`。
 
 ---
 
@@ -173,6 +180,7 @@
 - 切換草圖工具統一透過 `selectSketchRibbonToolUI(page, ...)`（冪等判斷 `bg-blue-600`，避免重複點擊意外取消啟用狀態）。
 - 每個草圖確認（`confirmSketchViaUI`）與每個 3D 特徵點擊「確認套用」後，必須呼叫 `waitForCadAndSolverIdle(page, 45000)` 等待 Worker 重算與 Mesh 同步完成，並以 `getSolidHealthSnapshot(page)` 斷言 `featureErrors` 為 `{}`。
 - **關鍵里程碑幾何與面數快驗（Milestone Fast-Fail）**：`featureErrors === {}` 僅保證無例外，無法揪出「繞錯軸、法向反向、布林未扣減、UP_TO_SURFACE 誤選外底面」等靜默幾何錯誤。於重大旋轉（`REVOLVE` / `GROOVE`）、`CUT_WITH_SURFACE`、`BOOLEAN`、`THICK_SOLID`、`PAD/POCKET (UP_TO_SURFACE)` 與大圓角完成後，應同步檢查體積增減方向、包圍盒跨距，以及**對照階段一無頭基準的當前總面數（`faces`）**，確保一旦出現多面或少面在當步立即停損，不帶著錯模往下游跑。
+- **Stage 1 結尾曲面型別快篩（Plane / Cyl / Cone 前置攔截）**：多階段題型（Stage 1/2/3）於階段二 E2E 跑完 Stage 1 結尾里程碑時，應順帶匯出或檢驗當下 STEP 曲面分類計數（`plane / cyl / cone` 對齊 Stage 1 標準 `.stp`），提早攔截旋轉截面微傾斜造成的 `89.99999°` 錐面降級（避免帶著假通過的平面一路跑到最終 Gate 1 才發現下游圓角／倒角退化成 `B_SPLINE_SURFACE`）。
 
 ### 5.3 禁止偷簡化聲明（遇到軟體限制必停損）
 - 若實作某個真實幾何特徵時，確認為 FreeWebCAD 軟體功能或幾何核心限制（例如 `PAD/POCKET` 缺 `UP_TO_FACE`、多開口 `THICK_SOLID` 在特定拓撲必敗、`LOFT` 無導引線導致自交）而無法畫出工程圖幾何：
