@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "examId": "303-3",
-  "partName": "待 AI Studio 依圖紙填入零件名稱 (303-3)",
-  "phase": "phase1_headless",
+  "partName": "刻度旋轉軸 (15200-1060303 3/3)",
+  "phase": "phase2_stoploss_s11",
   "branches": {
     "aiStudio": "ai-studio/303-3",
     "e2e": "e2e/303-3",
@@ -16,6 +16,7 @@
     ],
     "headlessTest": "FreeWebCad/src/workers/__tests__/exam-303-3-headless.occt.test.ts",
     "e2eSpec": "FreeWebCad/e2e/exam-303-3-part.spec.ts",
+    "reproSnapshot": "docs/handoff/exam-303-3-s11-repro.json",
     "handoffNotes": "docs/handoff/exam-303-3.md"
   },
   "truth": {
@@ -173,19 +174,41 @@
     "phase2MaxVolumeErrorPct": 2.0,
     "maxBboxSpanErrorMm": 0.5
   },
-  "milestones": [],
+  "milestones": [
+    { "step": "S1.1-rev-base", "stage": 1, "faces": 14, "vol": 14060.198 },
+    { "step": "S1.2-hole-axial-d3", "stage": 1, "faces": 16, "vol": 13739.988 },
+    { "step": "S1.3-pocket-cross-d3", "stage": 1, "faces": 19, "vol": 13659.612 },
+    { "step": "S1.4a-hole-front-d6", "stage": 1, "faces": 21, "vol": 13416.428 },
+    { "step": "S1.4b-pocket-hex-af6", "stage": 1, "faces": 32, "vol": 13393.207 },
+    { "step": "S1.5-pocket-csink-d7", "stage": 1, "faces": 33, "vol": 13387.825 },
+    { "step": "S2.6a-pocket-tick-short", "stage": 2, "faces": 37, "vol": 13387.795 },
+    { "step": "S2.6b-pattern-tick-100", "stage": 2, "faces": 433, "vol": 13384.795 },
+    { "step": "S2.7-pattern-tick-20", "stage": 2, "faces": 433, "vol": 13384.495 },
+    { "step": "S2.8-pattern-tick-10", "stage": 2, "faces": 433, "vol": 13384.395 },
+    { "step": "S3.9-pocket-symbol-half", "stage": 3, "faces": 448, "vol": 13384.342 },
+    { "step": "S3.10-mirror-symbol", "stage": 3, "faces": 463, "vol": 13384.289 },
+    { "step": "S3.11a-pocket-text-001", "stage": 3, "faces": 564, "vol": 13383.959 },
+    { "step": "S3.11b-pocket-text-digits", "stage": 3, "faces": 826, "vol": 13382.199 },
+    { "step": "S3.12a-fillet-r05", "stage": 3, "faces": 828, "vol": 13387.163 },
+    { "step": "S3.12b-chamfer-05", "stage": 3, "faces": 834, "vol": 13350.772 }
+  ],
   "lastRun": {
-    "timestamp": "",
-    "runner": "ai-studio",
-    "command": "node scripts/inspect-step.mjs e2e/fixtures/303-3-1.stp e2e/fixtures/303-3-2.stp e2e/fixtures/303-3-3.stp",
-    "status": "pending",
+    "timestamp": "2026-12-16T10:52:22+08:00",
+    "runner": "local-playwright-full-ui-e2e",
+    "command": "npx playwright test e2e/exam-303-3-part.spec.ts --reporter=line",
+    "status": "stopped_s11_non_manifold",
     "modeledVolume": 0,
     "volumeErrorPct": 0,
     "modeledFaces": 0,
     "sortedSpans": [0, 0, 0],
-    "divergeStep": null,
-    "featureErrors": {},
-    "excludedHypotheses": [],
-    "notes": "Initialized with 3-stage STEP Ground Truth; awaiting AI Studio Phase 1 modeling from uploaded drawings/slides."
+    "divergeStep": "S1.1-rev-base",
+    "featureErrors": {
+      "tessellateSketchProfile": "makeWireFaces: Generated face is topologically non-manifold according to BRepCheck_Analyzer."
+    },
+    "excludedHypotheses": [
+      "SmartDimension target/angle misplacement on S1.1 草圖1 (all 13 dims verified applied in trace.zip)",
+      "Zero-length segments or macro open endpoints > 1e-3 mm (checkClosedSketchGeometryUI passed zeroLen=0 & unmatched=[]; headless Stage 1 passed 33F)"
+    ],
+    "notes": "Stop-loss triggered at S1.1 (草圖1 exit -> tessellateSketchProfile / REVOLVE). Captured docs/handoff/exam-303-3-s11-repro.json showing a 4.285e-7 mm gap (1e-7 < gap <= 1e-3) between line-g4b3a.end (-6.6784e-9, 10) and line-yuu8c.start (-6.6784e-9, 9.999999571521784) causing BRepBuilderAPI_MakeWire_1 / BRepCheck_Analyzer failure."
   }
 }

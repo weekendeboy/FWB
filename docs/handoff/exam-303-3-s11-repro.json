@@ -1,0 +1,1400 @@
+{
+  "capturedAt": "2026-12-16T02:52:16.555Z",
+  "consoleErrors": [
+    "cad.worker: tessellateSketchProfile failed for sketch-1797389513198: Error: makeWireFaces: Generated face is topologically non-manifold according to BRepCheck_Analyzer.\n    at makeWireFaces (http://127.0.0.1:3000/src/workers/cad/operations/makeWireFace.ts:330:15)\n    at Object.tessellateSketchProfile (http://127.0.0.1:3000/src/workers/cad/cad.worker.ts?worker_file&type=module:295:23)\n    at callback (http://127.0.0.1:3000/node_modules/.vite/deps/comlink.js?v=e8500099:91:36)"
+  ],
+  "preExitSketch": {
+    "plane": {
+      "id": "plane-right",
+      "name": "右基準面",
+      "origin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "normal": {
+        "x": 1,
+        "y": 0,
+        "z": 0
+      },
+      "xDir": {
+        "x": 0,
+        "y": 0,
+        "z": -1
+      },
+      "yDir": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      }
+    },
+    "entities": {
+      "line-1797389514745-xgvg5": {
+        "id": "line-1797389514745-xgvg5",
+        "type": "LINE",
+        "start": {
+          "x": 0,
+          "y": 0
+        },
+        "end": {
+          "x": 81.99999920912079,
+          "y": 0
+        },
+        "isConstruction": true
+      },
+      "line-1797389516919-g4b3a": {
+        "id": "line-1797389516919-g4b3a",
+        "type": "LINE",
+        "start": {
+          "x": 0,
+          "y": 0
+        },
+        "end": {
+          "x": -6.678423147832291e-9,
+          "y": 10
+        },
+        "isConstruction": false
+      },
+      "line-1797389517192-yuu8c": {
+        "id": "line-1797389517192-yuu8c",
+        "type": "LINE",
+        "start": {
+          "x": -6.678423147832291e-9,
+          "y": 9.999999571521784
+        },
+        "end": {
+          "x": 3,
+          "y": 14.99999993879656
+        },
+        "isConstruction": false
+      },
+      "line-1797389517490-al7c8": {
+        "id": "line-1797389517490-al7c8",
+        "type": "LINE",
+        "start": {
+          "x": 3,
+          "y": 14.99999993879656
+        },
+        "end": {
+          "x": 5,
+          "y": 14.999999897994268
+        },
+        "isConstruction": false
+      },
+      "line-1797389517698-yh3if": {
+        "id": "line-1797389517698-yh3if",
+        "type": "LINE",
+        "start": {
+          "x": 5,
+          "y": 14.999999897994268
+        },
+        "end": {
+          "x": 5.000000997586428,
+          "y": 8.500000126682215
+        },
+        "isConstruction": false
+      },
+      "line-1797389517888-pwj5r": {
+        "id": "line-1797389517888-pwj5r",
+        "type": "LINE",
+        "start": {
+          "x": 5.000000997586428,
+          "y": 8.500000126682215
+        },
+        "end": {
+          "x": 13.999999009625988,
+          "y": 8.500000354710101
+        },
+        "isConstruction": false
+      },
+      "line-1797389518069-r59uy": {
+        "id": "line-1797389518069-r59uy",
+        "type": "LINE",
+        "start": {
+          "x": 13.999999009625988,
+          "y": 8.500000354710101
+        },
+        "end": {
+          "x": 13.999999300912533,
+          "y": 5.999999882062143
+        },
+        "isConstruction": false
+      },
+      "line-1797389518253-1tow5": {
+        "id": "line-1797389518253-1tow5",
+        "type": "LINE",
+        "start": {
+          "x": 13.999999300912533,
+          "y": 5.999999882062143
+        },
+        "end": {
+          "x": 17.499999300912535,
+          "y": 5.999999852577677
+        },
+        "isConstruction": false
+      },
+      "line-1797389518470-knhy4": {
+        "id": "line-1797389518470-knhy4",
+        "type": "LINE",
+        "start": {
+          "x": 17.499999300912535,
+          "y": 5.999999852577677
+        },
+        "end": {
+          "x": 17.499999837161504,
+          "y": 7.000000326658059
+        },
+        "isConstruction": false
+      },
+      "line-1797389519972-w53xc": {
+        "id": "line-1797389519972-w53xc",
+        "type": "LINE",
+        "start": {
+          "x": 17.499999837161504,
+          "y": 7.000000326658059
+        },
+        "end": {
+          "x": 56.999999837161496,
+          "y": 7.000001063971967
+        },
+        "isConstruction": false
+      },
+      "line-1797389521278-4vkpw": {
+        "id": "line-1797389521278-4vkpw",
+        "type": "LINE",
+        "start": {
+          "x": 56.999999837161496,
+          "y": 7.000001063971967
+        },
+        "end": {
+          "x": 56.99999960406517,
+          "y": 5.999999447010741
+        },
+        "isConstruction": false
+      },
+      "line-1797389521457-to6gq": {
+        "id": "line-1797389521457-to6gq",
+        "type": "LINE",
+        "start": {
+          "x": 56.99999960406517,
+          "y": 5.999999447010741
+        },
+        "end": {
+          "x": 81.99999960406517,
+          "y": 5.99999944701074
+        },
+        "isConstruction": false
+      },
+      "line-1797389521686-no86b": {
+        "id": "line-1797389521686-no86b",
+        "type": "LINE",
+        "start": {
+          "x": 81.99999960406517,
+          "y": 5.99999944701074
+        },
+        "end": {
+          "x": 81.9999986750374,
+          "y": 3.5000007582647594
+        },
+        "isConstruction": false
+      },
+      "line-1797389521876-toy7u": {
+        "id": "line-1797389521876-toy7u",
+        "type": "LINE",
+        "start": {
+          "x": 81.9999986750374,
+          "y": 3.5000007582647594
+        },
+        "end": {
+          "x": 76.9999986750374,
+          "y": 3.499999752791748
+        },
+        "isConstruction": false
+      },
+      "line-1797389522066-irwlg": {
+        "id": "line-1797389522066-irwlg",
+        "type": "LINE",
+        "start": {
+          "x": 76.9999986750374,
+          "y": 3.499999752791748
+        },
+        "end": {
+          "x": 76.9999986750374,
+          "y": -2.472082520910135e-7
+        },
+        "isConstruction": false
+      },
+      "line-1797389523779-0wwo5": {
+        "id": "line-1797389523779-0wwo5",
+        "type": "LINE",
+        "start": {
+          "x": 76.9999986750374,
+          "y": -2.472082520910135e-7
+        },
+        "end": {
+          "x": 0,
+          "y": 0
+        },
+        "isConstruction": false
+      }
+    },
+    "constraints": {
+      "c-fixed-1797389514746-2r9y2": {
+        "id": "c-fixed-1797389514746-2r9y2",
+        "type": "FIXED",
+        "targets": [
+          {
+            "entityId": "line-1797389514745-xgvg5",
+            "subIndex": 0
+          }
+        ],
+        "isDriving": true
+      },
+      "c-horiz-1797389514746-zoihi": {
+        "id": "c-horiz-1797389514746-zoihi",
+        "type": "HORIZONTAL",
+        "targets": [
+          {
+            "entityId": "line-1797389514745-xgvg5",
+            "subIndex": -1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-fixed-1797389516919-rfwxa": {
+        "id": "c-fixed-1797389516919-rfwxa",
+        "type": "FIXED",
+        "targets": [
+          {
+            "entityId": "line-1797389516919-g4b3a",
+            "subIndex": 0
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389517490-hi3r1": {
+        "id": "c-coinc-1797389517490-hi3r1",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389517490-al7c8",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389517192-yuu8c",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389517698-d4gch": {
+        "id": "c-coinc-1797389517698-d4gch",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389517698-yh3if",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389517490-al7c8",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389517888-vhozm": {
+        "id": "c-coinc-1797389517888-vhozm",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389517888-pwj5r",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389517698-yh3if",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389518069-d541r": {
+        "id": "c-coinc-1797389518069-d541r",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389518069-r59uy",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389517888-pwj5r",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389518253-4puil": {
+        "id": "c-coinc-1797389518253-4puil",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389518253-1tow5",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389518069-r59uy",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389518471-ri0c6": {
+        "id": "c-coinc-1797389518471-ri0c6",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389518470-knhy4",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389518253-1tow5",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389519972-i5g37": {
+        "id": "c-coinc-1797389519972-i5g37",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389519972-w53xc",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389518470-knhy4",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389521278-ncumt": {
+        "id": "c-coinc-1797389521278-ncumt",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389521278-4vkpw",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389519972-w53xc",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389521457-m1dua": {
+        "id": "c-coinc-1797389521457-m1dua",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389521457-to6gq",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389521278-4vkpw",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389521686-iarjv": {
+        "id": "c-coinc-1797389521686-iarjv",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389521686-no86b",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389521457-to6gq",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389521876-hzguo": {
+        "id": "c-coinc-1797389521876-hzguo",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389521876-toy7u",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389521686-no86b",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389522066-4139d": {
+        "id": "c-coinc-1797389522066-4139d",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389522066-irwlg",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389521876-toy7u",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-coinc-1797389523779-4cqqp": {
+        "id": "c-coinc-1797389523779-4cqqp",
+        "type": "COINCIDENT",
+        "targets": [
+          {
+            "entityId": "line-1797389523779-0wwo5",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389522066-irwlg",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "c-fixed-1797389523779-nni6h": {
+        "id": "c-fixed-1797389523779-nni6h",
+        "type": "FIXED",
+        "targets": [
+          {
+            "entityId": "line-1797389523779-0wwo5",
+            "subIndex": 1
+          }
+        ],
+        "isDriving": true
+      },
+      "dim-len-1797389525262-73ex9": {
+        "id": "dim-len-1797389525262-73ex9",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "line-1797389516919-g4b3a"
+          }
+        ],
+        "value": 10,
+        "isDriving": true
+      },
+      "dim-len-1797389525880-u9j6z": {
+        "id": "dim-len-1797389525880-u9j6z",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "line-1797389517490-al7c8"
+          }
+        ],
+        "value": 2,
+        "isDriving": true
+      },
+      "dim-distance_x-1797389526639-lh7wo": {
+        "id": "dim-distance_x-1797389526639-lh7wo",
+        "type": "DISTANCE_X",
+        "targets": [
+          {
+            "entityId": "ORIGIN",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389517192-yuu8c",
+            "subIndex": 1
+          }
+        ],
+        "value": 3,
+        "isDriving": true
+      },
+      "dim-dist-p2l-1797389527424-hsp9h": {
+        "id": "dim-dist-p2l-1797389527424-hsp9h",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "ORIGIN",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389517490-al7c8"
+          }
+        ],
+        "value": 15,
+        "isDriving": true
+      },
+      "dim-dist-p2l-1797389528177-7t1lt": {
+        "id": "dim-dist-p2l-1797389528177-7t1lt",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "ORIGIN",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389517888-pwj5r"
+          }
+        ],
+        "value": 8.5,
+        "isDriving": true
+      },
+      "dim-dist-p2l-1797389529049-zektt": {
+        "id": "dim-dist-p2l-1797389529049-zektt",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "ORIGIN",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389518069-r59uy"
+          }
+        ],
+        "value": 14,
+        "isDriving": true
+      },
+      "dim-len-1797389529722-ww4zh": {
+        "id": "dim-len-1797389529722-ww4zh",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "line-1797389518253-1tow5"
+          }
+        ],
+        "value": 3.5,
+        "isDriving": true
+      },
+      "dim-dist-p2l-1797389530566-ucnbg": {
+        "id": "dim-dist-p2l-1797389530566-ucnbg",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "ORIGIN",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389518253-1tow5"
+          }
+        ],
+        "value": 6,
+        "isDriving": true
+      },
+      "dim-dist-p2l-1797389531308-gpnb0": {
+        "id": "dim-dist-p2l-1797389531308-gpnb0",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "ORIGIN",
+            "subIndex": 0
+          },
+          {
+            "entityId": "line-1797389519972-w53xc"
+          }
+        ],
+        "value": 7,
+        "isDriving": true
+      },
+      "dim-len-1797389532807-h8ocd": {
+        "id": "dim-len-1797389532807-h8ocd",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "line-1797389519972-w53xc"
+          }
+        ],
+        "value": 39.5,
+        "isDriving": true
+      },
+      "dim-len-1797389533425-ligfq": {
+        "id": "dim-len-1797389533425-ligfq",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "line-1797389521457-to6gq"
+          }
+        ],
+        "value": 25,
+        "isDriving": true
+      },
+      "dim-len-1797389535252-04z74": {
+        "id": "dim-len-1797389535252-04z74",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "line-1797389521876-toy7u"
+          }
+        ],
+        "value": 5,
+        "isDriving": true
+      },
+      "dim-len-1797389535853-v48ai": {
+        "id": "dim-len-1797389535853-v48ai",
+        "type": "DISTANCE",
+        "targets": [
+          {
+            "entityId": "line-1797389522066-irwlg"
+          }
+        ],
+        "value": 3.5,
+        "isDriving": true
+      }
+    }
+  },
+  "postExit": {
+    "document": {
+      "id": "doc-1797389511349",
+      "name": "Part1",
+      "unit": "MMGS",
+      "bodies": [
+        {
+          "id": "body-main",
+          "name": "實體 (Body)",
+          "placement": {
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0,
+              "w": 1
+            }
+          },
+          "tipFeatureId": null,
+          "features": [
+            {
+              "id": "plane-front",
+              "name": "前基準面",
+              "type": "DATUM_PLANE",
+              "isVisible": true,
+              "isSuppressed": false,
+              "placement": {
+                "position": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotation": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0,
+                  "w": 1
+                }
+              },
+              "offsetDistance": 0
+            },
+            {
+              "id": "plane-top",
+              "name": "上基準面",
+              "type": "DATUM_PLANE",
+              "isVisible": true,
+              "isSuppressed": false,
+              "placement": {
+                "position": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotation": {
+                  "x": -0.7071067811865476,
+                  "y": 0,
+                  "z": 0,
+                  "w": 0.7071067811865476
+                }
+              },
+              "offsetDistance": 0
+            },
+            {
+              "id": "plane-right",
+              "name": "右基準面",
+              "type": "DATUM_PLANE",
+              "isVisible": true,
+              "isSuppressed": false,
+              "placement": {
+                "position": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotation": {
+                  "x": 0,
+                  "y": 0.7071067811865476,
+                  "z": 0,
+                  "w": 0.7071067811865476
+                }
+              },
+              "offsetDistance": 0
+            },
+            {
+              "id": "sketch-1797389513198",
+              "name": "草圖1",
+              "type": "SKETCH",
+              "isVisible": true,
+              "isSuppressed": false,
+              "supportPlaneId": "plane-right",
+              "plane": {
+                "id": "plane-right",
+                "name": "右基準面",
+                "origin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "normal": {
+                  "x": 1,
+                  "y": 0,
+                  "z": 0
+                },
+                "xDir": {
+                  "x": 0,
+                  "y": 0,
+                  "z": -1
+                },
+                "yDir": {
+                  "x": 0,
+                  "y": 1,
+                  "z": 0
+                }
+              },
+              "attachmentOffset": 0,
+              "isPlaneReversed": false,
+              "entities": {
+                "line-1797389514745-xgvg5": {
+                  "id": "line-1797389514745-xgvg5",
+                  "type": "LINE",
+                  "start": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "end": {
+                    "x": 81.99999920912079,
+                    "y": 0
+                  },
+                  "isConstruction": true
+                },
+                "line-1797389516919-g4b3a": {
+                  "id": "line-1797389516919-g4b3a",
+                  "type": "LINE",
+                  "start": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "end": {
+                    "x": -6.678423147832291e-9,
+                    "y": 10
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389517192-yuu8c": {
+                  "id": "line-1797389517192-yuu8c",
+                  "type": "LINE",
+                  "start": {
+                    "x": -6.678423147832291e-9,
+                    "y": 9.999999571521784
+                  },
+                  "end": {
+                    "x": 3,
+                    "y": 14.99999993879656
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389517490-al7c8": {
+                  "id": "line-1797389517490-al7c8",
+                  "type": "LINE",
+                  "start": {
+                    "x": 3,
+                    "y": 14.99999993879656
+                  },
+                  "end": {
+                    "x": 5,
+                    "y": 14.999999897994268
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389517698-yh3if": {
+                  "id": "line-1797389517698-yh3if",
+                  "type": "LINE",
+                  "start": {
+                    "x": 5,
+                    "y": 14.999999897994268
+                  },
+                  "end": {
+                    "x": 5.000000997586428,
+                    "y": 8.500000126682215
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389517888-pwj5r": {
+                  "id": "line-1797389517888-pwj5r",
+                  "type": "LINE",
+                  "start": {
+                    "x": 5.000000997586428,
+                    "y": 8.500000126682215
+                  },
+                  "end": {
+                    "x": 13.999999009625988,
+                    "y": 8.500000354710101
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389518069-r59uy": {
+                  "id": "line-1797389518069-r59uy",
+                  "type": "LINE",
+                  "start": {
+                    "x": 13.999999009625988,
+                    "y": 8.500000354710101
+                  },
+                  "end": {
+                    "x": 13.999999300912533,
+                    "y": 5.999999882062143
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389518253-1tow5": {
+                  "id": "line-1797389518253-1tow5",
+                  "type": "LINE",
+                  "start": {
+                    "x": 13.999999300912533,
+                    "y": 5.999999882062143
+                  },
+                  "end": {
+                    "x": 17.499999300912535,
+                    "y": 5.999999852577677
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389518470-knhy4": {
+                  "id": "line-1797389518470-knhy4",
+                  "type": "LINE",
+                  "start": {
+                    "x": 17.499999300912535,
+                    "y": 5.999999852577677
+                  },
+                  "end": {
+                    "x": 17.499999837161504,
+                    "y": 7.000000326658059
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389519972-w53xc": {
+                  "id": "line-1797389519972-w53xc",
+                  "type": "LINE",
+                  "start": {
+                    "x": 17.499999837161504,
+                    "y": 7.000000326658059
+                  },
+                  "end": {
+                    "x": 56.999999837161496,
+                    "y": 7.000001063971967
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389521278-4vkpw": {
+                  "id": "line-1797389521278-4vkpw",
+                  "type": "LINE",
+                  "start": {
+                    "x": 56.999999837161496,
+                    "y": 7.000001063971967
+                  },
+                  "end": {
+                    "x": 56.99999960406517,
+                    "y": 5.999999447010741
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389521457-to6gq": {
+                  "id": "line-1797389521457-to6gq",
+                  "type": "LINE",
+                  "start": {
+                    "x": 56.99999960406517,
+                    "y": 5.999999447010741
+                  },
+                  "end": {
+                    "x": 81.99999960406517,
+                    "y": 5.99999944701074
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389521686-no86b": {
+                  "id": "line-1797389521686-no86b",
+                  "type": "LINE",
+                  "start": {
+                    "x": 81.99999960406517,
+                    "y": 5.99999944701074
+                  },
+                  "end": {
+                    "x": 81.9999986750374,
+                    "y": 3.5000007582647594
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389521876-toy7u": {
+                  "id": "line-1797389521876-toy7u",
+                  "type": "LINE",
+                  "start": {
+                    "x": 81.9999986750374,
+                    "y": 3.5000007582647594
+                  },
+                  "end": {
+                    "x": 76.9999986750374,
+                    "y": 3.499999752791748
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389522066-irwlg": {
+                  "id": "line-1797389522066-irwlg",
+                  "type": "LINE",
+                  "start": {
+                    "x": 76.9999986750374,
+                    "y": 3.499999752791748
+                  },
+                  "end": {
+                    "x": 76.9999986750374,
+                    "y": -2.472082520910135e-7
+                  },
+                  "isConstruction": false
+                },
+                "line-1797389523779-0wwo5": {
+                  "id": "line-1797389523779-0wwo5",
+                  "type": "LINE",
+                  "start": {
+                    "x": 76.9999986750374,
+                    "y": -2.472082520910135e-7
+                  },
+                  "end": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "isConstruction": false
+                }
+              },
+              "constraints": {
+                "c-fixed-1797389514746-2r9y2": {
+                  "id": "c-fixed-1797389514746-2r9y2",
+                  "type": "FIXED",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389514745-xgvg5",
+                      "subIndex": 0
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-horiz-1797389514746-zoihi": {
+                  "id": "c-horiz-1797389514746-zoihi",
+                  "type": "HORIZONTAL",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389514745-xgvg5",
+                      "subIndex": -1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-fixed-1797389516919-rfwxa": {
+                  "id": "c-fixed-1797389516919-rfwxa",
+                  "type": "FIXED",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389516919-g4b3a",
+                      "subIndex": 0
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389517490-hi3r1": {
+                  "id": "c-coinc-1797389517490-hi3r1",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389517490-al7c8",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389517192-yuu8c",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389517698-d4gch": {
+                  "id": "c-coinc-1797389517698-d4gch",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389517698-yh3if",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389517490-al7c8",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389517888-vhozm": {
+                  "id": "c-coinc-1797389517888-vhozm",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389517888-pwj5r",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389517698-yh3if",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389518069-d541r": {
+                  "id": "c-coinc-1797389518069-d541r",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389518069-r59uy",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389517888-pwj5r",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389518253-4puil": {
+                  "id": "c-coinc-1797389518253-4puil",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389518253-1tow5",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389518069-r59uy",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389518471-ri0c6": {
+                  "id": "c-coinc-1797389518471-ri0c6",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389518470-knhy4",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389518253-1tow5",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389519972-i5g37": {
+                  "id": "c-coinc-1797389519972-i5g37",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389519972-w53xc",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389518470-knhy4",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389521278-ncumt": {
+                  "id": "c-coinc-1797389521278-ncumt",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389521278-4vkpw",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389519972-w53xc",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389521457-m1dua": {
+                  "id": "c-coinc-1797389521457-m1dua",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389521457-to6gq",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389521278-4vkpw",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389521686-iarjv": {
+                  "id": "c-coinc-1797389521686-iarjv",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389521686-no86b",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389521457-to6gq",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389521876-hzguo": {
+                  "id": "c-coinc-1797389521876-hzguo",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389521876-toy7u",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389521686-no86b",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389522066-4139d": {
+                  "id": "c-coinc-1797389522066-4139d",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389522066-irwlg",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389521876-toy7u",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-coinc-1797389523779-4cqqp": {
+                  "id": "c-coinc-1797389523779-4cqqp",
+                  "type": "COINCIDENT",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389523779-0wwo5",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389522066-irwlg",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "c-fixed-1797389523779-nni6h": {
+                  "id": "c-fixed-1797389523779-nni6h",
+                  "type": "FIXED",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389523779-0wwo5",
+                      "subIndex": 1
+                    }
+                  ],
+                  "isDriving": true
+                },
+                "dim-len-1797389525262-73ex9": {
+                  "id": "dim-len-1797389525262-73ex9",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389516919-g4b3a"
+                    }
+                  ],
+                  "value": 10,
+                  "isDriving": true
+                },
+                "dim-len-1797389525880-u9j6z": {
+                  "id": "dim-len-1797389525880-u9j6z",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389517490-al7c8"
+                    }
+                  ],
+                  "value": 2,
+                  "isDriving": true
+                },
+                "dim-distance_x-1797389526639-lh7wo": {
+                  "id": "dim-distance_x-1797389526639-lh7wo",
+                  "type": "DISTANCE_X",
+                  "targets": [
+                    {
+                      "entityId": "ORIGIN",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389517192-yuu8c",
+                      "subIndex": 1
+                    }
+                  ],
+                  "value": 3,
+                  "isDriving": true
+                },
+                "dim-dist-p2l-1797389527424-hsp9h": {
+                  "id": "dim-dist-p2l-1797389527424-hsp9h",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "ORIGIN",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389517490-al7c8"
+                    }
+                  ],
+                  "value": 15,
+                  "isDriving": true
+                },
+                "dim-dist-p2l-1797389528177-7t1lt": {
+                  "id": "dim-dist-p2l-1797389528177-7t1lt",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "ORIGIN",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389517888-pwj5r"
+                    }
+                  ],
+                  "value": 8.5,
+                  "isDriving": true
+                },
+                "dim-dist-p2l-1797389529049-zektt": {
+                  "id": "dim-dist-p2l-1797389529049-zektt",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "ORIGIN",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389518069-r59uy"
+                    }
+                  ],
+                  "value": 14,
+                  "isDriving": true
+                },
+                "dim-len-1797389529722-ww4zh": {
+                  "id": "dim-len-1797389529722-ww4zh",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389518253-1tow5"
+                    }
+                  ],
+                  "value": 3.5,
+                  "isDriving": true
+                },
+                "dim-dist-p2l-1797389530566-ucnbg": {
+                  "id": "dim-dist-p2l-1797389530566-ucnbg",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "ORIGIN",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389518253-1tow5"
+                    }
+                  ],
+                  "value": 6,
+                  "isDriving": true
+                },
+                "dim-dist-p2l-1797389531308-gpnb0": {
+                  "id": "dim-dist-p2l-1797389531308-gpnb0",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "ORIGIN",
+                      "subIndex": 0
+                    },
+                    {
+                      "entityId": "line-1797389519972-w53xc"
+                    }
+                  ],
+                  "value": 7,
+                  "isDriving": true
+                },
+                "dim-len-1797389532807-h8ocd": {
+                  "id": "dim-len-1797389532807-h8ocd",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389519972-w53xc"
+                    }
+                  ],
+                  "value": 39.5,
+                  "isDriving": true
+                },
+                "dim-len-1797389533425-ligfq": {
+                  "id": "dim-len-1797389533425-ligfq",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389521457-to6gq"
+                    }
+                  ],
+                  "value": 25,
+                  "isDriving": true
+                },
+                "dim-len-1797389535252-04z74": {
+                  "id": "dim-len-1797389535252-04z74",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389521876-toy7u"
+                    }
+                  ],
+                  "value": 5,
+                  "isDriving": true
+                },
+                "dim-len-1797389535853-v48ai": {
+                  "id": "dim-len-1797389535853-v48ai",
+                  "type": "DISTANCE",
+                  "targets": [
+                    {
+                      "entityId": "line-1797389522066-irwlg"
+                    }
+                  ],
+                  "value": 3.5,
+                  "isDriving": true
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "activeBodyId": "body-main",
+      "rollbackIndex": -1,
+      "variables": {}
+    },
+    "featureErrors": {}
+  }
+}
