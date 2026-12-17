@@ -306,6 +306,7 @@ additionalCppCode: |
   #include <BRepTools.hxx>
   #include <BRepTools_Modification.hxx>
   #include <BRepTools_Modifier.hxx>
+  #include <BRepTools_ReShape.hxx>
   #include <BRepTools_WireExplorer.hxx>
   #include <ChFiDS_TypeOfConcavity.hxx>
   #include <Geom_BSplineCurve.hxx>
@@ -1602,14 +1603,52 @@ additionalCppCode: |
 
         // Phase 3: Split closed 360-deg periodic faces into two halves to prevent multi-intersection cache drops
         if (doDivideClosedFaces) {
-          ShapeUpgrade_ClosedFaceDivide divider(cur);
-          divider.SetNbSplitPoints(1);
-          divider.Perform();
-          TopoDS_Shape divided = divider.Result();
-          if (!divided.IsNull()) {
-            BRepCheck_Analyzer chk(divided, Standard_True, Standard_False);
-            if (chk.IsValid()) {
-              cur = divided;
+          if (cur.ShapeType() == TopAbs_FACE) {
+            ShapeUpgrade_ClosedFaceDivide divider(TopoDS::Face(cur));
+            divider.SetNbSplitPoints(1);
+            divider.Perform();
+            TopoDS_Shape divided = divider.Result();
+            if (!divided.IsNull()) {
+              BRepCheck_Analyzer chk(divided, Standard_True, Standard_False);
+              if (chk.IsValid()) {
+                cur = divided;
+              }
+            }
+          } else {
+            TopTools_IndexedMapOfShape faceMap;
+            TopExp::MapShapes(cur, TopAbs_FACE, faceMap);
+            opencascade::handle<BRepTools_ReShape> reshaper = new BRepTools_ReShape();
+            int replacedCount = 0;
+            for (Standard_Integer fi = 1; fi <= faceMap.Extent(); ++fi) {
+              const TopoDS_Face f = TopoDS::Face(faceMap.FindKey(fi));
+              ShapeUpgrade_ClosedFaceDivide divider(f);
+              divider.SetNbSplitPoints(1);
+              if (divider.Perform()) {
+                TopoDS_Shape dividedFace = divider.Result();
+                if (!dividedFace.IsNull() && !dividedFace.IsSame(f)) {
+                  BRep_Builder bb;
+                  TopoDS_Compound comp;
+                  bb.MakeCompound(comp);
+                  int subFaceCount = 0;
+                  for (TopExp_Explorer subExp(dividedFace, TopAbs_FACE); subExp.More(); subExp.Next()) {
+                    bb.Add(comp, TopoDS::Face(subExp.Current()));
+                    ++subFaceCount;
+                  }
+                  if (subFaceCount > 1) {
+                    reshaper->Replace(f, comp);
+                    ++replacedCount;
+                  }
+                }
+              }
+            }
+            if (replacedCount > 0) {
+              TopoDS_Shape divided = reshaper->Apply(cur, TopAbs_SHAPE);
+              if (!divided.IsNull()) {
+                BRepCheck_Analyzer chk(divided, Standard_True, Standard_False);
+                if (chk.IsValid()) {
+                  cur = divided;
+                }
+              }
             }
           }
         }
