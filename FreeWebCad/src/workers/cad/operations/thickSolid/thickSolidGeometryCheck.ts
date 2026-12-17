@@ -40,6 +40,10 @@ export interface MakeThickSolidParams {
   isOutward?: boolean;
   closingTolerance?: number;
   faceThicknessOverrides?: ThickSolidFaceOverride[];
+  /** Sprint 1 軟逾時截止預算 (ms)；超過預算時主動中止深層回退鏈 */
+  deadlineMs?: number;
+  /** Sprint 1 控制位元遮罩 (SHELL_V2_OPTIONS) */
+  optionsBitmask?: number;
 }
 
 /**

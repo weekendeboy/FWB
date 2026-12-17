@@ -25,6 +25,7 @@ import {
   tryMakeThickSolidWithSanityCheck,
 } from './thickSolidGeometryCheck';
 import { shellCoreWithPocketFallback } from './thickSolidPocketAndFlangeFallback';
+import { buildNonPlanarCapFacesForWire } from './thickSolidNonPlanarCap';
 import { type FaceTopologyInfo, getPlaneEnumValue, matchFacesOnShape } from './thickSolidGeometryCheck';
 
 export function findCollapsingFilletFaces(
@@ -477,11 +478,14 @@ export function buildCapFacesFromFreeEdges(
 
     if (!mkWire.IsDone()) return null;
     const wire = scope.track(mkWire.Wire());
-    const mkFace = scope.track(new oc.BRepBuilderAPI_MakeFace_15(wire, true));
-    if (!mkFace.IsDone()) return null;
-    const cap = scope.track(mkFace.Face());
-    if (!cap || cap.IsNull()) return null;
-    capFaces.push(cap);
+    const capRes = buildNonPlanarCapFacesForWire(oc, wire, scope, {
+      tol: 1e-3,
+      allowExtendedSkirt: true,
+    });
+    if (!capRes || capRes.faces.length === 0) return null;
+    for (const f of capRes.faces) {
+      capFaces.push(f);
+    }
   }
 
   return capFaces.length > 0 ? capFaces : null;

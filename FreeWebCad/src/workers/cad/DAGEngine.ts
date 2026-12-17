@@ -19,6 +19,7 @@ import {
   FeatureNode,
   SolidCatalogEntry,
   SketchFeature,
+  ThickSolidFeature,
   DatumPlaneFeature,
   DatumLineFeature,
   DatumPointFeature,
@@ -37,6 +38,7 @@ import {
   EvaluatedDatumLinePose,
   EvaluatedDatumPointPose,
   EvaluatedCoordSystemPose,
+  ShellSandboxInputPayload,
 } from '../../types/worker-rpc';
 import { getCoordSystemAxesFromPlacement } from './operations/makeDatum';
 import { ShapeRegistry } from './ShapeRegistry';
@@ -71,11 +73,13 @@ import {
   EvolutionForwardTrace,
   EvolutionBackwardOrigin,
   recordBuilderEvolution,
+  requireMatchingSubShape,
   runWithEvolutionHistorySession,
   runWithFeatureEvolutionContext,
   queryEvolutionForward,
   queryEvolutionBackward,
 } from './TNPEngine';
+import { encodeShapeForSandboxTransfer } from './operations/thickSolid/shellBinTransfer';
 
 export {
   extractPlaneFromSolidFace,
@@ -147,6 +151,10 @@ export class DAGEngine {
   private lastDocument: DocumentTree | null = null;
   private tipMeshCache = new Map<string, TipMeshCacheEntry>();
   private lastEvolutionSteps: FeatureTopoEvolution[] = [];
+  private precomputedShellResults = new Map<
+    string,
+    { fingerprint: string; shape?: TopoDS_Shape; errorMessage?: string }
+  >();
 
   constructor(shapeRegistry: ShapeRegistry) {
     this.shapeRegistry = shapeRegistry;
@@ -184,6 +192,170 @@ export class DAGEngine {
     this.bodyEffectiveSignatures.clear();
     this.tipMeshCache.clear();
     this.lastEvolutionSteps = [];
+    this.clearPrecomputedShellResults();
+  }
+
+  /**
+   * 存入來自隔離抽殼沙盒之預計算結果（或失敗診斷），覆寫舊形體時強制 .delete() 防止 WASM 洩漏
+   */
+  public setPrecomputedShellResult(
+    featureId: string,
+    fingerprint: string,
+    shape: TopoDS_Shape | null,
+    errorMessage?: string
+  ): void {
+    const existing = this.precomputedShellResults.get(featureId);
+    if (existing?.shape && existing.shape !== shape) {
+      try {
+        existing.shape.delete();
+      } catch {
+        // ignore already deleted
+      }
+    }
+    this.precomputedShellResults.set(featureId, {
+      fingerprint,
+      ...(shape && !shape.IsNull() ? { shape } : {}),
+      ...(errorMessage ? { errorMessage } : {}),
+    });
+  }
+
+  /**
+   * 釋放所有尚未被消費之隔離沙盒預計算形體
+   */
+  public clearPrecomputedShellResults(): void {
+    for (const entry of this.precomputedShellResults.values()) {
+      if (entry.shape) {
+        try {
+          entry.shape.delete();
+        } catch {
+          // ignore already deleted
+        }
+      }
+    }
+    this.precomputedShellResults.clear();
+  }
+
+  /**
+   * 擷取指定 THICK_SOLID 特徵上游基底實體與 0-based 開口面索引，封裝為無網格二進位流供隔離沙盒執行。
+   * 若目標特徵已存在於文件中且其指紋與上游皆命中快取，回傳 null 以跳過重複計算。
+   */
+  public prepareShellSandboxInput(
+    doc: DocumentTree,
+    targetFeature: FeatureNode,
+    oc: OpenCascadeInstance
+  ): ShellSandboxInputPayload | null {
+    if (targetFeature.type !== 'THICK_SOLID' || targetFeature.isSuppressed) {
+      return null;
+    }
+    const ts = targetFeature as ThickSolidFeature;
+    const hasFaceOverrides = Boolean(ts.faceThicknessOverrides && ts.faceThicknessOverrides.length > 0);
+    if (hasFaceOverrides) {
+      return null;
+    }
+
+    const activeBodyId = doc.activeBodyId ?? doc.bodies[0]?.id;
+    const targetBody =
+      doc.bodies.find((b) => b.features.some((f) => f.id === ts.id)) ??
+      doc.bodies.find((b) => b.id === activeBodyId) ??
+      doc.bodies[0];
+    if (!targetBody) return null;
+
+    const isBodyActive = targetBody.id === activeBodyId;
+    const rIdx = isBodyActive ? (doc.rollbackIndex ?? -1) : -1;
+    const effective = rIdx >= 0 ? targetBody.features.slice(0, rIdx + 1) : targetBody.features;
+    const existingIdx = effective.findIndex((f) => f.id === ts.id);
+    const upstreamFeatures = existingIdx >= 0 ? effective.slice(0, existingIdx) : effective;
+
+    // 確認上游最後一個實體是否存在於 ShapeRegistry；若缺少則先同步執行上游前綴
+    let baseSolid: TopoDS_Shape | undefined;
+    let baseSolidId: string | null = null;
+    for (let i = upstreamFeatures.length - 1; i >= 0; i--) {
+      const f = upstreamFeatures[i];
+      if (!f.isSuppressed && isSolidFeature(f)) {
+        baseSolidId = f.id;
+        const candidate = this.shapeRegistry.get(f.id);
+        if (candidate && !candidate.IsNull()) {
+          baseSolid = candidate;
+        }
+        break;
+      }
+    }
+
+    if (!baseSolid && baseSolidId) {
+      const upstreamDoc: DocumentTree = {
+        ...doc,
+        activeBodyId: targetBody.id,
+        rollbackIndex: -1,
+        bodies: doc.bodies.map((b) =>
+          b.id === targetBody.id ? { ...b, features: upstreamFeatures } : b
+        ),
+      };
+      this.recomputeDocument(upstreamDoc, oc);
+      const refreshed = this.shapeRegistry.get(baseSolidId);
+      if (refreshed && !refreshed.IsNull()) {
+        baseSolid = refreshed;
+      }
+    }
+
+    if (!baseSolid || baseSolid.IsNull()) {
+      return null;
+    }
+
+    // 計算與 recomputeDocument 一致的指紋；若目標已在樹中且快取未失效則無需呼叫沙盒
+    const upstreamSolidFp = baseSolidId ? (this.featureFingerprints.get(baseSolidId) ?? '') : '';
+    const featuresForGraph =
+      existingIdx >= 0 ? effective.slice(0, existingIdx + 1) : [...upstreamFeatures, ts];
+    const { upstreamMap } = this.buildDependencyGraph(featuresForGraph);
+    const upstreamDeps = upstreamMap.get(ts.id) ?? [];
+    const upstreamRefFp = buildUpstreamRefFingerprint({
+      feat: ts,
+      upstreamDeps,
+      upstreamSolidFingerprint: upstreamSolidFp,
+      featureFingerprints: this.featureFingerprints,
+      evaluatedSketchPlanes: new Map(),
+      evaluatedDatumPlanes: new Map(),
+      evaluatedDatumLines: new Map(),
+      evaluatedDatumPoints: new Map(),
+      evaluatedCoordSystems: new Map(),
+    });
+    const currentFp = this.computeFingerprint(ts, upstreamRefFp);
+
+    if (
+      existingIdx >= 0 &&
+      this.featureFingerprints.get(ts.id) === currentFp &&
+      this.shapeRegistry.has(ts.id)
+    ) {
+      return null;
+    }
+
+    const scope = new OCCTScope();
+    try {
+      const openingFaceIndices: number[] = [];
+      for (const faceRef of ts.openingFaces) {
+        const match = requireMatchingSubShape(
+          oc,
+          baseSolid,
+          faceRef,
+          ts.name || ts.id,
+          scope
+        );
+        openingFaceIndices.push(match.resolvedIndex);
+      }
+      const encoded = encodeShapeForSandboxTransfer(oc, baseSolid, scope);
+      const signedOffset = ts.isOutward ? Math.abs(ts.thickness) : -Math.abs(ts.thickness);
+      return {
+        featureId: ts.id,
+        fingerprint: currentFp,
+        shapeBuffer: encoded.buffer,
+        format: encoded.format,
+        openingFaceIndices,
+        signedOffset,
+        closingTolerance: 1e-3,
+        hasFaceOverrides: false,
+      };
+    } finally {
+      scope.dispose();
+    }
   }
 
   public getLastEvolutionSteps(): readonly FeatureTopoEvolution[] {
@@ -560,37 +732,66 @@ export class DAGEngine {
         const prevSolid: TopoDS_Shape | undefined = currentSolid;
         const prevSolidId: string | null = lastSolidId;
         try {
-          const evoRun: {
-            result: FeatureExecutionResult;
-            recorded: boolean;
-            inputTipShape?: TopoDS_Shape;
-          } =
-            runWithFeatureEvolutionContext<FeatureExecutionResult>(
-              evolutionSession,
-              feat.id,
-              prevSolidId,
-              prevSolid,
-              () =>
-                executeFeature({
-                  oc,
-                  feat,
-                  allFeatures,
-                  currentSolid,
-                  evaluatedSketchPlanes,
-                  evaluatedDatumPlanes,
-                  evaluatedDatumLines,
-                  evaluatedDatumPoints,
-                  evaluatedCoordSystems,
-                  shapeRegistry: this.shapeRegistry,
-                  getFeatureTool: (id) => this.getFeatureTool(id),
-                  setFeatureTool: (id, op, shape) => this.setFeatureTool(id, op, shape),
-                  scope,
-                  bodyId: body.id,
-                  solidRegistry: this.solidRegistry,
-                })
-            );
-          const execRes: FeatureExecutionResult = evoRun.result;
-          const recorded: boolean = evoRun.recorded;
+          let execRes: FeatureExecutionResult;
+          let recorded = false;
+          let inputTipShape: TopoDS_Shape | undefined = prevSolid;
+
+          const precomputedShell =
+            feat.type === 'THICK_SOLID' ? this.precomputedShellResults.get(feat.id) : undefined;
+          if (precomputedShell && precomputedShell.fingerprint === currentFp) {
+            this.precomputedShellResults.delete(feat.id);
+            if (precomputedShell.errorMessage) {
+              if (precomputedShell.shape) {
+                try {
+                  precomputedShell.shape.delete();
+                } catch {
+                  // ignore
+                }
+              }
+              throw new Error(precomputedShell.errorMessage);
+            }
+            if (!precomputedShell.shape || precomputedShell.shape.IsNull()) {
+              throw new Error(`THICK_SOLID ${feat.id}: Sandbox returned empty shell shape`);
+            }
+            this.shapeRegistry.set(feat.id, precomputedShell.shape);
+            execRes = {
+              newSolid: precomputedShell.shape,
+              lastSolidId: feat.id,
+            };
+          } else {
+            const evoRun: {
+              result: FeatureExecutionResult;
+              recorded: boolean;
+              inputTipShape?: TopoDS_Shape;
+            } =
+              runWithFeatureEvolutionContext<FeatureExecutionResult>(
+                evolutionSession,
+                feat.id,
+                prevSolidId,
+                prevSolid,
+                () =>
+                  executeFeature({
+                    oc,
+                    feat,
+                    allFeatures,
+                    currentSolid,
+                    evaluatedSketchPlanes,
+                    evaluatedDatumPlanes,
+                    evaluatedDatumLines,
+                    evaluatedDatumPoints,
+                    evaluatedCoordSystems,
+                    shapeRegistry: this.shapeRegistry,
+                    getFeatureTool: (id) => this.getFeatureTool(id),
+                    setFeatureTool: (id, op, shape) => this.setFeatureTool(id, op, shape),
+                    scope,
+                    bodyId: body.id,
+                    solidRegistry: this.solidRegistry,
+                  })
+              );
+            execRes = evoRun.result;
+            recorded = evoRun.recorded;
+            inputTipShape = evoRun.inputTipShape;
+          }
 
           if (
             !recorded &&
@@ -604,7 +805,7 @@ export class DAGEngine {
               evolutionSession,
               feat.id,
               prevSolidId,
-              evoRun.inputTipShape ?? prevSolid,
+              inputTipShape ?? prevSolid,
               execRes.newSolid,
               undefined,
               scope

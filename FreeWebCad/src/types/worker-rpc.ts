@@ -260,6 +260,87 @@ export interface CADWorkerAPI {
 
   /** 查詢指定特徵（預設為當前實體 Tip）之精確 OCCT B-Rep 體積與表面積 */
   getBRepMassProperties?(featureId?: string): Promise<BRepMassProperties | null>;
+
+  /** Sprint 1: 擷取目標實體之無網格 BinTools/BRep 二進位流與 0-based 開口面索引供隔離沙盒抽殼 */
+  prepareShellSandboxInput?(
+    doc: DocumentTree,
+    targetFeature: FeatureNode
+  ): Promise<ShellSandboxInputPayload | null>;
+
+  /** Sprint 1: 將隔離沙盒算完之抽殼實體二進位流（或逾時失敗診斷）注入主狀態 DAGEngine */
+  injectPrecomputedShellResult?(
+    featureId: string,
+    fingerprint: string,
+    shapeBuffer: ArrayBuffer | null,
+    format: ShellTransferFormat,
+    errorMessage?: string
+  ): Promise<void>;
+}
+
+/** 抽殼跨執行緒二進位交換格式（優先 OCCT BinTools，未重建 WASM 前無縫相容無網格 ASCII BRep） */
+export type ShellTransferFormat = 'BINTOOLS' | 'BREP_ASCII';
+
+/** C++ ShellPreflightReport 風險位元遮罩（與 FwcKernelFacade.hpp 嚴格對齊） */
+export const SHELL_RISK_FLAGS = {
+  MULTI_SHELL_CAVITY: 1,
+  NON_FINITE_BSPLINE: 2,
+  SHARP_SMOOTH_CHAIN: 4,
+  NONCOPLANAR_CREASE_OPENING: 8,
+  SINGLE_FACE_OFFSET_COLLAPSE: 16,
+  CHECK_INPUT_DATA_FAILED: 32,
+  PERIODIC_REVOLUTION_PRESENT: 64,
+} as const;
+
+export const SHELL_V2_OPTIONS = {
+  NORMALIZE_ANALYTIC: 1,
+  DIVIDE_CLOSED_FACES: 2,
+  PACK_BIN_RESULT: 4,
+  PREFLIGHT_ONLY: 8,
+} as const;
+
+export interface ShellSandboxInputPayload {
+  featureId: string;
+  fingerprint: string;
+  shapeBuffer: ArrayBuffer;
+  format: ShellTransferFormat;
+  openingFaceIndices: number[];
+  signedOffset: number;
+  closingTolerance: number;
+  hasFaceOverrides: boolean;
+}
+
+export interface ShellSandboxRunRequest {
+  featureId: string;
+  shapeBuffer: ArrayBuffer;
+  format: ShellTransferFormat;
+  openingFaceIndices: number[];
+  signedOffset: number;
+  closingTolerance: number;
+  softDeadlineMs: number;
+  optionsBitmask: number;
+  wantPreviewMesh: boolean;
+}
+
+export interface ShellSandboxRunResponse {
+  ok: boolean;
+  timedOut: boolean;
+  hardTerminated?: boolean;
+  statusCode: number;
+  riskFlags: number;
+  totalMs: number;
+  format: ShellTransferFormat;
+  shapeBuffer?: ArrayBuffer;
+  previewMesh?: TransferableMeshPayload;
+  preflightJson?: string;
+  timingsJson?: string;
+  errorMessage?: string;
+}
+
+/** Sprint 1 隔離抽殼沙盒 Worker API（無文件狀態、可隨時硬 terminate()） */
+export interface ShellSandboxWorkerAPI {
+  initFromModule(wasmModule: WebAssembly.Module): Promise<boolean>;
+  initFromBinary(wasmBinary: ArrayBuffer): Promise<boolean>;
+  runShellSolidV2(request: ShellSandboxRunRequest): Promise<ShellSandboxRunResponse>;
 }
 
 /** 2D 草圖幾何約束求解 Worker API (@salusoft89/planegcs) */

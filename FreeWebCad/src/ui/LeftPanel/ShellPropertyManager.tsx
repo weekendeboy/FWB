@@ -267,8 +267,7 @@ export const ShellPropertyManager: React.FC = () => {
     const timer = window.setTimeout(() => {
       if (previewTokenRef.current !== currentToken) return;
       workerPool
-        .getCADWorker()
-        .generateFeaturePreview(document, tempShell)
+        .scheduleFeaturePreview(document, tempShell)
         .then((payload: TransferableMeshPayload | null) => {
           if (previewTokenRef.current === currentToken) {
             if (payload) {
@@ -276,7 +275,7 @@ export const ShellPropertyManager: React.FC = () => {
               setErrorMessage(null);
             } else {
               setPreviewMeshPayload(null);
-              setErrorMessage('薄殼壁厚過大或造成幾何內部自相交潰縮');
+              setErrorMessage(null);
             }
           }
         })

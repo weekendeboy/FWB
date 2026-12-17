@@ -15,6 +15,8 @@ import {
   DAGRecomputeMetadata,
   DAGRepairedFeatureUpdate,
   WorkerMemoryTelemetry,
+  ShellSandboxInputPayload,
+  ShellTransferFormat,
 } from '../../types/worker-rpc';
 import { DocumentTree, PartBody } from '../../types/document';
 import {
@@ -49,6 +51,7 @@ import { readBrepStream } from './io/brepReader';
 import { loadStepToMesh } from './io/stepReader';
 import { exportStepFromDoc } from './io/stepWriter';
 import { exportStlFromDoc } from './io/stlWriter';
+import { decodeShapeFromSandboxTransfer } from './operations/thickSolid/shellBinTransfer';
 
 export { tesselateShape };
 
@@ -199,6 +202,7 @@ const cadWorkerAPI: CADWorkerAPI = {
   async rehydrateDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]> {
     dagEngine.clearFingerprints();
     dagEngine.clearFeatureTools();
+    dagEngine.clearPrecomputedShellResults();
     shapeRegistry.clear();
     return this.recomputeDocument(doc);
   },
@@ -451,6 +455,7 @@ const cadWorkerAPI: CADWorkerAPI = {
     shapeRegistry.clear();
     dagEngine.clearFeatureTools();
     dagEngine.clearFingerprints();
+    dagEngine.clearPrecomputedShellResults();
     dagEngine.resetStats();
   },
 
@@ -495,6 +500,54 @@ const cadWorkerAPI: CADWorkerAPI = {
     } catch (err) {
       console.warn(`cad.worker: getBRepMassProperties failed for ${targetId}:`, err);
       return null;
+    } finally {
+      scope.dispose();
+    }
+  },
+
+  /**
+   * Sprint 1: 擷取抽殼上游基底實體之無網格二進位流與 0-based 開口面索引供隔離沙盒執行
+   */
+  async prepareShellSandboxInput(
+    doc: DocumentTree,
+    targetFeature: FeatureNode
+  ): Promise<ShellSandboxInputPayload | null> {
+    if (!isOCCTLoaded()) return null;
+    const oc = getOC();
+    const payload = dagEngine.prepareShellSandboxInput(doc, targetFeature, oc);
+    if (!payload) return null;
+    return Comlink.transfer(payload, [payload.shapeBuffer]);
+  },
+
+  /**
+   * Sprint 1: 接收隔離抽殼沙盒產出之無網格二進位實體流（或錯誤訊息）並注入主狀態 DAGEngine
+   */
+  async injectPrecomputedShellResult(
+    featureId: string,
+    fingerprint: string,
+    shapeBuffer: ArrayBuffer | null,
+    format: ShellTransferFormat,
+    errorMessage?: string
+  ): Promise<void> {
+    if (!isOCCTLoaded()) return;
+    if (!shapeBuffer || shapeBuffer.byteLength === 0 || errorMessage) {
+      dagEngine.setPrecomputedShellResult(
+        featureId,
+        fingerprint,
+        null,
+        errorMessage ?? '隔離抽殼沙盒未回傳有效幾何形體'
+      );
+      return;
+    }
+    const oc = getOC();
+    const scope = new OCCTScope();
+    try {
+      const shape = decodeShapeFromSandboxTransfer(oc, shapeBuffer, format, scope);
+      scope.untrack(shape);
+      dagEngine.setPrecomputedShellResult(featureId, fingerprint, shape);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      dagEngine.setPrecomputedShellResult(featureId, fingerprint, null, msg);
     } finally {
       scope.dispose();
     }
