@@ -54,8 +54,10 @@ export function getEffectiveSelectionMode(
     }
     return 'EDGE';
   }
+  if (featureType === 'CHAMFER') {
+    return baseMode === 'FACE' ? 'FACE' : 'EDGE';
+  }
   if (
-    featureType === 'CHAMFER' ||
     featureType === 'REVOLVE' ||
     featureType === 'GROOVE' ||
     featureType === 'LINEAR_PATTERN' ||

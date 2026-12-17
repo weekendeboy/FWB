@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "examId": "304-1",
+  "partName": "果菜機本體 (15200-1060304 1/3)",
+  "phase": "done",
+  "branches": {
+    "aiStudio": "ai-studio/304-1",
+    "e2e": "e2e/304-1",
+    "base": "master"
+  },
+  "files": {
+    "fixtureSteps": [
+      "FreeWebCad/e2e/fixtures/304-1-1.stp",
+      "FreeWebCad/e2e/fixtures/304-1-2.stp",
+      "FreeWebCad/e2e/fixtures/304-1-3.stp"
+    ],
+    "headlessTest": "FreeWebCad/src/workers/__tests__/exam-304-1-headless.occt.test.ts",
+    "constrainedTest": "FreeWebCad/src/workers/__tests__/exam-304-1-constrained.occt.test.ts",
+    "constrainedWcad": "docs/handoff/exam-304-1-constrained.wcad",
+    "e2eSpec": "FreeWebCad/e2e/exam-304-1-part.spec.ts",
+    "handoffNotes": "docs/handoff/exam-304-1.md"
+  },
+  "truth": {
+    "file": "304-1-3.stp",
+    "solids": 1,
+    "faces": 204,
+    "volume": 563275.725,
+    "sortedSpans": [215, 206.5, 148],
+    "occtSpans": [206.601, 215.101, 148.088],
+    "surfaces": {
+      "plane": 128,
+      "cyl": 48,
+      "cone": 0,
+      "torus": 8,
+      "rev": 0,
+      "bspline": 20
+    },
+    "cylRadii": [
+      "155x4",
+      "150x4",
+      "74x2",
+      "71.5x1",
+      "70x1",
+      "69x2",
+      "68.5x2",
+      "65x1",
+      "30x3",
+      "25x1",
+      "24x2",
+      "18x2"
+    ],
+    "circleRadii": [
+      "155x8",
+      "152x4",
+      "150x32",
+      "74x4",
+      "71.5x2",
+      "70x14",
+      "69x4",
+      "68.5x4",
+      "65x6",
+      "49.1431x4",
+      "47.1243x12",
+      "45x12"
+    ]
+  },
+  "stages": {
+    "stage1": {
+      "file": "304-1-1.stp",
+      "solids": 1,
+      "faces": 26,
+      "volume": 2488526.661,
+      "sortedSpans": [195, 169, 148],
+      "occtSpans": [169.11, 195.11, 148.097],
+      "surfaces": {
+        "plane": 21,
+        "cyl": 4,
+        "cone": 0,
+        "torus": 0,
+        "rev": 0,
+        "bspline": 1
+      },
+      "cylRadii": [
+        "74x2",
+        "70x1",
+        "30x1"
+      ],
+      "circleRadii": [
+        "300.5x1",
+        "74x4",
+        "70x7",
+        "45x1",
+        "30x1"
+      ]
+    },
+    "stage2": {
+      "file": "304-1-2.stp",
+      "solids": 1,
+      "faces": 111,
+      "volume": 542892.696,
+      "sortedSpans": [215, 206.5, 148],
+      "occtSpans": [206.605, 215.105, 148.092],
+      "surfaces": {
+        "plane": 67,
+        "cyl": 35,
+        "cone": 0,
+        "torus": 0,
+        "rev": 0,
+        "bspline": 9
+      },
+      "cylRadii": [
+        "155x4",
+        "150x4",
+        "74x2",
+        "71.5x1",
+        "70x1",
+        "69x2",
+        "68.5x2",
+        "65x1",
+        "30x1",
+        "25x1",
+        "18x2",
+        "16.5x1"
+      ],
+      "circleRadii": [
+        "300.5x1",
+        "155x8",
+        "150x8",
+        "74x4",
+        "71.5x2",
+        "70x14",
+        "69x4",
+        "68.5x4",
+        "65x6",
+        "49.1431x4",
+        "47.1243x5",
+        "45x1"
+      ]
+    },
+    "stage3": {
+      "file": "304-1-3.stp",
+      "solids": 1,
+      "faces": 204,
+      "volume": 563275.725,
+      "sortedSpans": [215, 206.5, 148],
+      "occtSpans": [206.601, 215.101, 148.088],
+      "surfaces": {
+        "plane": 128,
+        "cyl": 48,
+        "cone": 0,
+        "torus": 8,
+        "rev": 0,
+        "bspline": 20
+      },
+      "cylRadii": [
+        "155x4",
+        "150x4",
+        "74x2",
+        "71.5x1",
+        "70x1",
+        "69x2",
+        "68.5x2",
+        "65x1",
+        "30x3",
+        "25x1",
+        "24x2",
+        "18x2"
+      ],
+      "circleRadii": [
+        "155x8",
+        "152x4",
+        "150x32",
+        "74x4",
+        "71.5x2",
+        "70x14",
+        "69x4",
+        "68.5x4",
+        "65x6",
+        "49.1431x4",
+        "47.1243x12",
+        "45x12"
+      ]
+    }
+  },
+  "gates": {
+    "phase1MaxVolumeErrorPct": 1.5,
+    "phase2MaxVolumeErrorPct": 2.0,
+    "maxBboxSpanErrorMm": 0.5
+  },
+  "milestones": [
+    { "step": "S1-end-pattern-flute-4", "stage": 1, "faces": 26, "vol": 2487919.336 },
+    { "step": "S2.1a-rev-cavity-body", "stage": 2, "faces": 32, "vol": 4881043.953 },
+    { "step": "S2.1b-pad-cavity-spout", "stage": 2, "faces": 36, "vol": 4936287.931 },
+    { "step": "S2.1c-pattern-cavity-flute-4", "stage": 2, "faces": 55, "vol": 4855667.387 },
+    { "step": "S2.1-bool-cut-cavity", "stage": 2, "faces": 53, "vol": 432498.924 },
+    { "step": "S2.2-pad-base-outer", "stage": 2, "faces": 63, "vol": 744483.974 },
+    { "step": "S2.4-pocket-base-inner", "stage": 2, "faces": 72, "vol": 529195.473 },
+    { "step": "S2.5-bool-fuse-base", "stage": 2, "faces": 84, "vol": 521334.246 },
+    { "step": "S2.6-pad-handle-web", "stage": 2, "faces": 93, "vol": 528695.874 },
+    { "step": "S2.7-pad-handle-flange", "stage": 2, "faces": 109, "vol": 541829.417 },
+    { "step": "S2-end-pad-handle-boss", "stage": 2, "faces": 111, "vol": 542403.817 },
+    { "step": "S3.1-pad-lugs", "stage": 3, "faces": 125, "vol": 543732.406 },
+    { "step": "S3.2-pattern-lugs-4", "stage": 3, "faces": 173, "vol": 547718.193 },
+    { "step": "S3.3-chamfer-lug-1", "stage": 3, "faces": 174, "vol": 547682.108 },
+    { "step": "S3.3-chamfer-lug-2", "stage": 3, "faces": 175, "vol": 547646.023 },
+    { "step": "S3.3-chamfer-lug-3", "stage": 3, "faces": 176, "vol": 547609.939 },
+    { "step": "S3.3-chamfer-lug-4", "stage": 3, "faces": 177, "vol": 547573.855 },
+    { "step": "S3.4-pad-split-ring", "stage": 3, "faces": 187, "vol": 564161.158 },
+    { "step": "S3.5-pocket-center-hole", "stage": 3, "faces": 188, "vol": 563375.760 },
+    { "step": "S3.6-fillet-base-top-r3", "stage": 3, "faces": 196, "vol": 562662.894 },
+    { "step": "S3.7-fillet-handle-r15", "stage": 3, "faces": 200, "vol": 562849.029 },
+    { "step": "S3-end-fillet-handle-r5", "stage": 3, "faces": 204, "vol": 562779.502 }
+  ],
+  "phase1Results": {
+    "strategy": "Route A1 (standard multi-body exact 5 mm inward-offset cavity + BOOLEAN CUT)",
+    "phase1A": {
+      "stage1": { "solids": 1, "faces": 26, "volume": 2487919.337, "volumeErrorPct": 0.0244, "surfaces": { "plane": 21, "cyl": 4, "cone": 0, "torus": 0, "rev": 1, "bspline": 0 }, "occtSpans": [195.102, 169.102, 148.088] },
+      "stage2": { "solids": 1, "faces": 111, "volume": 542403.800, "volumeErrorPct": 0.0901, "surfaces": { "plane": 67, "cyl": 35, "cone": 0, "torus": 0, "rev": 9, "bspline": 0 }, "occtSpans": [215.101, 206.601, 148.087] },
+      "stage3": { "solids": 1, "faces": 204, "volume": 562779.503, "volumeErrorPct": 0.0881, "surfaces": { "plane": 128, "cyl": 48, "cone": 0, "torus": 8, "rev": 20, "bspline": 0 }, "occtSpans": [215.101, 206.601, 148.087] }
+    },
+    "phase1B": {
+      "sketchesTotal": 17,
+      "allFullyConstrained": true,
+      "maxDof": 0,
+      "perturbationRangeMm": [0.3, 0.5],
+      "stage1": { "solids": 1, "faces": 26, "volume": 2487919.325, "volumeErrorPct": 0.0244 },
+      "stage2": { "solids": 1, "faces": 111, "volume": 542403.801, "volumeErrorPct": 0.0901 },
+      "stage3": { "solids": 1, "faces": 204, "volume": 562779.493, "volumeErrorPct": 0.0881, "occtSpans": [215.101, 206.601, 148.087] },
+      "wcadBytes": 298777
+    }
+  },
+  "phase2Results": {
+    "command": "node ./node_modules/@playwright/test/cli.js test e2e/exam-304-1-part.spec.ts --reporter=line",
+    "duration": "12.8m",
+    "sketchesTotal": 17,
+    "allFullyConstrained": true,
+    "maxDof": 0,
+    "milestones": {
+      "stage1End": { "step": "S1-end-pattern-flute-4", "solids": 1, "faces": 26, "vol": 2487639.660 },
+      "stage2End": { "step": "S2-end-pad-handle-boss", "solids": 1, "faces": 111, "vol": 542128.360 },
+      "stage3End": { "step": "S3-end-fillet-handle-r5", "solids": 1, "faces": 204, "vol": 562504.262 }
+    },
+    "gate1": {
+      "solids": 1,
+      "faces": 204,
+      "surfaces": { "plane": 128, "cyl": 48, "cone": 0, "torus": 8, "revPlusBspline": 20 },
+      "meshVol": 560717.65,
+      "brepVol": 562504.26,
+      "truthVol": 563275.73,
+      "volErrPct": 0.454,
+      "brepVolErrPct": 0.137,
+      "spans": [215, 206.5, 148],
+      "truthSpans": [215, 206.5, 148]
+    },
+    "gate2": {
+      "payloadCount": 1,
+      "reimportedSpans": [215, 206.5, 148]
+    }
+  },
+  "lastRun": {
+    "timestamp": "2026-12-17T07:24:08Z",
+    "runner": "antigravity-local",
+    "command": "node ./node_modules/@playwright/test/cli.js test e2e/exam-304-1-part.spec.ts --reporter=line",
+    "status": "passed",
+    "modeledVolume": 562504.262,
+    "volumeErrorPct": 0.137,
+    "modeledFaces": 204,
+    "surfaces": { "plane": 128, "cyl": 48, "cone": 0, "torus": 8, "rev": 20, "bspline": 0 },
+    "sortedSpans": [215, 206.5, 148],
+    "divergeStep": null,
+    "featureErrors": {},
+    "excludedHypotheses": [
+      "Native MakeThickSolidByJoin (GeomAbs_Arc/Intersection/Defeaturing) hangs >6 min on non-coplanar dual-opening crease + SurfaceOfRevolution x 4 sharp-ridge flutes.",
+      "Heavy BRepAlgoAPI_Splitter fallback works on BSpline .stp (~53s) but still hangs >6 min on SurfaceOfRevolution DAGEngine solid; reverted to keep makeThickSolid.ts lean."
+    ],
+    "notes": "Phase 2 Full-UI Playwright E2E passed 100% (17 sketches FULLY_CONSTRAINED DOF=0, 22 modeling milestones, Gate 1 brepVolErrPct=0.137%, volErrPct=0.454%, exact surface counts P=128/C=48/K=0/TR=8/REV_B=20, spans [215,206.5,148], and Gate 2 roundtrip STEP import [215,206.5,148]). Fixed UI FeatureScopeSection enablement for feature CircularPattern and CHAMFER FACE selection mode in getEffectiveSelectionMode."
+  }
+}
