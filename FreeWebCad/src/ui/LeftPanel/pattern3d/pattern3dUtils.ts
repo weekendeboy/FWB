@@ -99,7 +99,9 @@ export function buildPatternFeature(
   opts: PatternFeatureBuildOptions
 ): LinearPatternFeature | CircularPatternFeature | MirroredFeature {
   const scopePatch =
-    opts.effectiveSourceFeatureIds.length === 0 && opts.bodyScopeMode && opts.bodyScopeMode !== 'ALL_BODIES'
+    opts.bodyScopeMode &&
+    opts.bodyScopeMode !== 'ALL_BODIES' &&
+    (opts.effectiveSourceFeatureIds.length === 0 || opts.mergeSolids !== false)
       ? {
           scopeMode: opts.bodyScopeMode,
           targetSolidKeys:

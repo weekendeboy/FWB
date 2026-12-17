@@ -182,7 +182,7 @@ export const Pattern3DPropertyManager: React.FC = () => {
           selectAllSourceFeatures={selectAllSourceFeatures}
         />
 
-        {scopeMode === 'BODY' && (
+        {(scopeMode === 'BODY' || mergeSolids) && (
           <FeatureScopeSection
             isAdditive={false}
             scopeMode={bodyScopeMode}
