@@ -28,8 +28,8 @@ export interface EncodedShapeTransfer {
 
 function getBinaryBufferCtor(oc: OpenCascadeInstance): (new () => FwcBinaryBuffer) | null {
   const mod = oc as OCWithHeap;
-  if (typeof mod.FwcBinaryBuffer === 'function') return mod.FwcBinaryBuffer;
   if (typeof mod.FwcBinaryBuffer_1 === 'function') return mod.FwcBinaryBuffer_1;
+  if (typeof mod.FwcBinaryBuffer === 'function') return mod.FwcBinaryBuffer;
   return null;
 }
 
