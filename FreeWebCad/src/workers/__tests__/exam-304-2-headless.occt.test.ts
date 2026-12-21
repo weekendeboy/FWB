@@ -11,7 +11,7 @@
  *   4. 總面數與各類曲面分類一致，無 0 厚度殘留薄膜
  */
 
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { loadFreshOCCT } from './helpers/loadRealOCCT';
@@ -1192,45 +1192,9 @@ function buildWingPadSketch(): SketchFeature {
   ]);
 }
 
-async function recomputeWithYield(
-  engine: DAGEngine,
-  registry: ShapeRegistry,
-  docId: string,
-  features: FeatureNode[],
-  oc: OpenCascadeInstance,
-  checkpoints: string[]
-): Promise<void> {
-  let lastT = Date.now();
-  for (let i = 0; i < features.length; i++) {
-    const f = features[i];
-    if (checkpoints.includes(f.id)) {
-      await new Promise((r) => setTimeout(r, 5));
-      engine.recomputeDocument(makeDoc(docId, features.slice(0, i + 1)), oc);
-      const dt = Date.now() - lastT;
-      lastT = Date.now();
-      const errs = engine.getLastRecomputeMetadata()?.featureErrors ?? {};
-      const sh = registry.get(f.id);
-      let info = 'NULL';
-      if (sh && !sh.IsNull()) {
-        const m = measureSolidMetrics(oc, sh);
-        const sc = new OCCTScope();
-        const faces = buildSubShapeIndex(oc, sh, sc).faces.length;
-        sc.dispose();
-        info = JSON.stringify({ step: f.id, faces, vol: Number(m.volume.toFixed(1)) });
-      }
-      process.stderr.write(`[${docId}:${f.id}] ${dt}ms errs=${JSON.stringify(errs)} ${info}\n`);
-      if (Object.keys(errs).length > 0) break;
-    }
-  }
-}
-
-async function buildStage3Features(
-  oc: OpenCascadeInstance,
-  registry: ShapeRegistry,
-  engine: DAGEngine
+async function buildStage3TailFeatures(
+  oc: OpenCascadeInstance
 ): Promise<FeatureNode[]> {
-  const s2Features = buildStage2Features(oc, registry, engine, true);
-
   // 1. 葉片旋轉環 (r = 30.4..60, y = 0..1 + R30/R29)
   const rInner = 30.4;
   const sin60 = Math.sqrt(3) / 2;
@@ -1273,11 +1237,13 @@ async function buildStage3Features(
   };
 
   // 僅單獨求值 [skWingPad, padWing] (<50ms) 以取得尖端垂直邊 (r ≈ 60) 參考
-  engine.recomputeDocument(makeDoc('tmp-pad-wing', [skWingPad, padWing]), oc);
-  expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
-  const padWingShape = registry.get('pad-wing')!;
+  const tmpReg = new ShapeRegistry();
+  const tmpEng = new DAGEngine(tmpReg);
   const tipEdgeRefs: ReturnType<typeof createTopoSubShapeRef>[] = [];
-  {
+  try {
+    tmpEng.recomputeDocument(makeDoc('tmp-pad-wing', [skWingPad, padWing]), oc);
+    expect(tmpEng.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
+    const padWingShape = tmpReg.get('pad-wing')!;
     const scope = new OCCTScope();
     try {
       const idx = buildSubShapeIndex(oc, padWingShape, scope);
@@ -1303,8 +1269,9 @@ async function buildStage3Features(
     } finally {
       scope.dispose();
     }
+  } finally {
+    tmpReg.clear();
   }
-  registry.clear();
   process.stderr.write(`[STAGE3 TIP EDGES] ${tipEdgeRefs.length}\n`);
   expect(tipEdgeRefs.length).toBe(1);
 
@@ -1420,19 +1387,6 @@ async function buildStage3Features(
     mergeSolids: false,
   };
 
-  const mvOuterBack: MoveCopyBodyFeature = {
-    id: 'mv-outer-back',
-    name: '復位-外殼副本歸位',
-    type: 'MOVE_BODY',
-    isVisible: false,
-    isSuppressed: false,
-    sourceFeatureIds: ['mv-outer-copy'],
-    translation: { x: -500, y: 0, z: 0 },
-    rotationEulerDeg: { x: 0, y: 0, z: 0 },
-    pivot: { x: 0, y: 0, z: 0 },
-    copyBody: false,
-  };
-
   const trimHexOut: BooleanFeature = {
     id: 'trim-hex-out',
     name: '相交-六角筋裁於外殼內',
@@ -1441,21 +1395,8 @@ async function buildStage3Features(
     isSuppressed: false,
     operation: 'COMMON',
     targetBodyFeatureId: 'pad-hex',
-    toolBodyFeatureIds: ['mv-outer-back'],
+    toolBodyFeatureIds: ['pat-l1-mir-4'],
     simplifyResult: false,
-  };
-
-  const mvShellBack: MoveCopyBodyFeature = {
-    id: 'mv-shell-back',
-    name: '復位-薄殼副本歸位',
-    type: 'MOVE_BODY',
-    isVisible: false,
-    isSuppressed: false,
-    sourceFeatureIds: ['mv-shell-copy'],
-    translation: { x: -500, y: 0, z: 0 },
-    rotationEulerDeg: { x: 0, y: 0, z: 0 },
-    pivot: { x: 0, y: 0, z: 0 },
-    copyBody: false,
   };
 
   const trimHex: BooleanFeature = {
@@ -1466,7 +1407,7 @@ async function buildStage3Features(
     isSuppressed: false,
     operation: 'CUT',
     targetBodyFeatureId: 'trim-hex-out',
-    toolBodyFeatureIds: ['mv-shell-back'],
+    toolBodyFeatureIds: ['shell-1mm'],
     simplifyResult: true,
   };
 
@@ -1483,7 +1424,6 @@ async function buildStage3Features(
   };
 
   return [
-    ...s2Features,
     skWingRev,
     revWing,
     skWingPad,
@@ -1496,9 +1436,7 @@ async function buildStage3Features(
     datumY25,
     skHex,
     padHex,
-    mvOuterBack,
     trimHexOut,
-    mvShellBack,
     trimHex,
     fuseStage3,
   ];
@@ -1509,6 +1447,26 @@ describe('階段一：15200-1060304 2/3 (榨汁機轉座) 無頭 OCCT 幾何對�
   let truth1: StepMetrics;
   let truth2: StepMetrics;
   let truth3: StepMetrics;
+  let sharedRegistry: ShapeRegistry | null = null;
+  let sharedEngine: DAGEngine | null = null;
+  let sharedS2Features: FeatureNode[] | null = null;
+
+  function ensureStage2(): { registry: ShapeRegistry; engine: DAGEngine; s2Features: FeatureNode[] } {
+    if (!sharedRegistry || !sharedEngine || !sharedS2Features) {
+      sharedRegistry = new ShapeRegistry();
+      sharedEngine = new DAGEngine(sharedRegistry);
+      sharedS2Features = buildStage2Features(oc, sharedRegistry, sharedEngine, false);
+      sharedEngine.recomputeDocument(makeDoc('doc-s2-s3', sharedS2Features), oc);
+    }
+    return { registry: sharedRegistry, engine: sharedEngine, s2Features: sharedS2Features };
+  }
+
+  afterAll(() => {
+    sharedRegistry?.clear();
+    sharedRegistry = null;
+    sharedEngine = null;
+    sharedS2Features = null;
+  });
 
   beforeAll(async () => {
     oc = await loadFreshOCCT();
@@ -1568,45 +1526,11 @@ describe('階段一：15200-1060304 2/3 (榨汁機轉座) 無頭 OCCT 幾何對�
   });
 
   it('Stage 2：4× 環狀陣列 + 1mm 薄殼對齊 304-2-2.stp', async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const registry = new ShapeRegistry();
-    const engine = new DAGEngine(registry);
-    // 先求值至 Stage 1 以取得法向 (約 2s)，再重用同一 registry 逐步求值並印出每段耗時
-    const features = buildStage2Features(oc, registry, engine);
-    const checkpoints = ['fuse-stage1', 'cut-l1-mir', 'pat-l2-3', 'pat-l1-4', 'pat-l1-mir-4', 'fuse-inner-1', 'shell-a', 'cut-l1-in-mir', 'shell-1mm'];
-    let lastT = Date.now();
-    for (let i = 0; i < features.length; i++) {
-      const f = features[i];
-      if (checkpoints.includes(f.id)) {
-        await new Promise((r) => setTimeout(r, 5));
-        engine.recomputeDocument(makeDoc('doc-s2', features.slice(0, i + 1)), oc);
-        const dt = Date.now() - lastT;
-        lastT = Date.now();
-        const errs = engine.getLastRecomputeMetadata()?.featureErrors ?? {};
-        const sh = registry.get(f.id);
-        let info = 'NULL';
-        if (sh && !sh.IsNull()) {
-          const m = measureSolidMetrics(oc, sh);
-          const sc = new OCCTScope();
-          const faces = buildSubShapeIndex(oc, sh, sc).faces.length;
-          sc.dispose();
-          info = JSON.stringify({ faces, vol: Number(m.volume.toFixed(1)) });
-        }
-        process.stderr.write(`[PROFILE ${f.id}] ${dt}ms errs=${JSON.stringify(errs)} ${info}\n`);
-        if (Object.keys(errs).length > 0) {
-          for (const sid of ['surf-l2-fill', 'surf-l2-in', 'surf-l2-in-ext', 'rev-l2-in-wedge']) {
-            const ss = registry.get(sid);
-            if (ss && !ss.IsNull()) {
-              const sm = measureSolidMetrics(oc, ss);
-              process.stderr.write(`[DBG ${sid}] min=${JSON.stringify(sm.min.map(v=>Number(v.toFixed(2))))} max=${JSON.stringify(sm.max.map(v=>Number(v.toFixed(2))))}\n`);
-            }
-          }
-          break;
-        }
-      }
-    }
-
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const t0 = Date.now();
+    const { registry, engine } = ensureStage2();
     const meta = engine.getLastRecomputeMetadata();
+    console.log(`[STAGE2 WALL] ${Date.now() - t0}ms`);
     console.log('[STAGE2 ERRORS]', JSON.stringify(meta?.featureErrors ?? {}));
     expect(meta?.featureErrors ?? {}).toEqual({});
 
@@ -1618,8 +1542,6 @@ describe('階段一：15200-1060304 2/3 (榨汁機轉座) 無頭 OCCT 幾何對�
     const volErrPct = (Math.abs(metrics.volume - truth2.volume) / truth2.volume) * 100;
     console.log('[STAGE2 METRICS]', JSON.stringify({ ...metrics, volErrPct: Number(volErrPct.toFixed(3)) }));
 
-    registry.clear();
-
     expect(metrics.solids).toBe(1);
     expect(Math.abs(metrics.sortedSpans[0] - truth2.sortedSpans[0])).toBeLessThanOrEqual(0.5);
     expect(Math.abs(metrics.sortedSpans[1] - truth2.sortedSpans[1])).toBeLessThanOrEqual(0.5);
@@ -1628,26 +1550,16 @@ describe('階段一：15200-1060304 2/3 (榨汁機轉座) 無頭 OCCT 幾何對�
   }, 600_000);
 
   it('Stage 3：3片弧形葉片 + R5 圓角 + 內側六角補強筋對齊 304-2-3.stp', async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const registry = new ShapeRegistry();
-    const engine = new DAGEngine(registry);
-    const features = await buildStage3Features(oc, registry, engine);
-    await recomputeWithYield(engine, registry, 'doc-s3', features, oc, [
-      'fuse-stage1',
-      'pat-l2-3',
-      'pat-l1-mir-4',
-      'fuse-inner-1',
-      'shell-a',
-      'shell-1mm',
-      'fillet-r5',
-      'common-wings',
-      'fuse-wings-3',
-      'trim-hex-out',
-      'trim-hex',
-      'fuse-stage3',
-    ]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const t0 = Date.now();
+    const { registry, engine, s2Features } = ensureStage2();
+    const s3Tail = await buildStage3TailFeatures(oc);
+    const features = [...s2Features, ...s3Tail];
+    engine.recomputeDocument(makeDoc('doc-s2-s3', features), oc);
 
+    const stats = engine.getExecutionStats();
     const meta = engine.getLastRecomputeMetadata();
+    console.log(`[STAGE3 WALL] ${Date.now() - t0}ms stats=${JSON.stringify(stats)}`);
     console.log('[STAGE3 ERRORS]', JSON.stringify(meta?.featureErrors ?? {}));
     expect(meta?.featureErrors ?? {}).toEqual({});
 
@@ -1658,8 +1570,6 @@ describe('階段一：15200-1060304 2/3 (榨汁機轉座) 無頭 OCCT 幾何對�
     const metrics = measureStepBytes(oc, stepBytes);
     const volErrPct = (Math.abs(metrics.volume - truth3.volume) / truth3.volume) * 100;
     console.log('[STAGE3 METRICS]', JSON.stringify({ ...metrics, volErrPct: Number(volErrPct.toFixed(3)) }));
-
-    registry.clear();
 
     expect(metrics.solids).toBe(1);
     expect(Math.abs(metrics.sortedSpans[0] - truth3.sortedSpans[0])).toBeLessThanOrEqual(0.5);
