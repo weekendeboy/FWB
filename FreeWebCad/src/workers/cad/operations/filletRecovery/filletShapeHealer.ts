@@ -707,8 +707,135 @@ export function healViaStepRoundTrip(
   }
 }
 
+function countUniqueSubShapes(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  shapeEnum: number,
+  scope: OCCTScope
+): number {
+  const seen: TopoDS_Shape[] = [];
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(shape, shapeEnum, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
+  );
+  while (exp.More()) {
+    const cur = scope.track(exp.Current());
+    if (!seen.some((s) => (typeof s.IsSame === 'function' ? s.IsSame(cur) : s === cur))) {
+      seen.push(cur);
+    }
+    exp.Next();
+  }
+  return seen.length;
+}
+
+function tryLightweightReSewHeal(
+  oc: OpenCascadeInstance,
+  rawResult: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  if (
+    typeof oc.BRepBuilderAPI_Sewing !== 'function' ||
+    typeof oc.BRepBuilderAPI_MakeSolid_3 !== 'function' ||
+    !oc.BRepLib?.OrientClosedSolid
+  ) {
+    return null;
+  }
+
+  const origSolids = countUniqueSubShapes(oc, rawResult, oc.TopAbs_ShapeEnum.TopAbs_SOLID, scope);
+  if (origSolids !== 1) return null;
+  const origFaces = countUniqueSubShapes(oc, rawResult, oc.TopAbs_ShapeEnum.TopAbs_FACE, scope);
+  const origVolProps = scope.track(new oc.GProp_GProps_1());
+  oc.BRepGProp.VolumeProperties_1(rawResult, origVolProps, false, false, false);
+  const origVol = origVolProps.Mass();
+  if (!Number.isFinite(origVol) || origVol <= 1e-6) return null;
+
+  for (const tol of [1e-3, 1e-2]) {
+    const tryScope = new OCCTScope();
+    try {
+      const sew = tryScope.track(new oc.BRepBuilderAPI_Sewing(tol, true, true, true, false));
+      const fExp = tryScope.track(
+        new oc.TopExp_Explorer_2(
+          rawResult,
+          oc.TopAbs_ShapeEnum.TopAbs_FACE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      const addedFaces: TopoDS_Shape[] = [];
+      while (fExp.More()) {
+        const cur = tryScope.track(fExp.Current());
+        if (!addedFaces.some((f) => (typeof f.IsSame === 'function' ? f.IsSame(cur) : f === cur))) {
+          addedFaces.push(cur);
+          sew.Add(tryScope.track(oc.TopoDS.Face_1(cur)));
+        }
+        fExp.Next();
+      }
+      sew.Perform(createProgressRange(oc, tryScope));
+      const sewed = tryScope.track(sew.SewedShape());
+      if (!sewed || sewed.IsNull()) continue;
+
+      const sExp = tryScope.track(
+        new oc.TopExp_Explorer_2(
+          sewed,
+          oc.TopAbs_ShapeEnum.TopAbs_SHELL,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      const shells: TopoDS_Shape[] = [];
+      while (sExp.More()) {
+        const cur = tryScope.track(sExp.Current());
+        if (!shells.some((s) => (typeof s.IsSame === 'function' ? s.IsSame(cur) : s === cur))) {
+          shells.push(cur);
+        }
+        sExp.Next();
+      }
+      if (shells.length === 0) continue;
+
+      const firstShell = tryScope.track(oc.TopoDS.Shell_1(shells[0]));
+      const mkSol = tryScope.track(new oc.BRepBuilderAPI_MakeSolid_3(firstShell));
+      for (let i = 1; i < shells.length; i++) {
+        const nextShell = tryScope.track(oc.TopoDS.Shell_1(shells[i]));
+        if (typeof mkSol.Add === 'function') {
+          mkSol.Add(nextShell);
+        }
+      }
+      if (!mkSol.IsDone()) continue;
+
+      const rawSol = tryScope.track(mkSol.Shape());
+      const sol = tryScope.track(oc.TopoDS.Solid_1(rawSol));
+      oc.BRepLib.OrientClosedSolid(sol);
+
+      const newSolids = countUniqueSubShapes(oc, sol, oc.TopAbs_ShapeEnum.TopAbs_SOLID, tryScope);
+      const newFaces = countUniqueSubShapes(oc, sol, oc.TopAbs_ShapeEnum.TopAbs_FACE, tryScope);
+      if (newSolids !== 1 || newFaces !== origFaces) continue;
+
+      const newVolProps = tryScope.track(new oc.GProp_GProps_1());
+      oc.BRepGProp.VolumeProperties_1(sol, newVolProps, false, false, false);
+      const newVol = newVolProps.Mass();
+      if (!Number.isFinite(newVol) || newVol <= 0) continue;
+      if (Math.abs(newVol - origVol) / origVol > 0.001) continue;
+
+      const checker = tryScope.track(new oc.BRepCheck_Analyzer(sol, true));
+      if (!checker.IsValid_1(sol)) continue;
+
+      console.info('[filletShapeHealer] lightweight ReSew healed fillet result', {
+        tol,
+        faces: newFaces,
+        origVol: Math.round(origVol * 100) / 100,
+        newVol: Math.round(newVol * 100) / 100,
+      });
+      tryScope.untrack(sol);
+      scope.track(sol);
+      return sol;
+    } catch {
+      // 單一容差失敗則繼續嘗試下一級或退回 ShapeFix
+    } finally {
+      tryScope.dispose();
+    }
+  }
+  return null;
+}
+
 /**
- * 對圓角運算產出的實體執行 ShapeFix_Shape_2 與 STEP XSAlgo 拓撲容差修復
+ * 對圓角運算產出的實體執行輕量 ReSew、ShapeFix_Shape_2 與 STEP XSAlgo 拓撲容差修復
  */
 export function healFilletedSolidIfInvalid(
   oc: OpenCascadeInstance,
@@ -718,6 +845,11 @@ export function healFilletedSolidIfInvalid(
   void scope;
   const internalScope = new OCCTScope();
   try {
+    const resewed = tryLightweightReSewHeal(oc, rawResult, internalScope);
+    if (resewed) {
+      internalScope.untrack(resewed);
+      return resewed;
+    }
     const fixed = healShapeWithShapeFix(oc, rawResult, internalScope);
     if (fixed !== rawResult) {
       const check1 = internalScope.track(new oc.BRepCheck_Analyzer(fixed, true));

@@ -159,6 +159,106 @@ function getShapeOrientation(shape: TopoDS_Shape): number {
   return 0;
 }
 
+function collectSolidShells(
+  oc: OpenCascadeInstance,
+  solidShape: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape[] {
+  const shells: TopoDS_Shape[] = [];
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      solidShape,
+      oc.TopAbs_ShapeEnum.TopAbs_SHELL,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (exp.More()) {
+    const cur = scope.track(exp.Current());
+    if (!shells.some((s) => (typeof s.IsSame === 'function' ? s.IsSame(cur) : s === cur))) {
+      shells.push(cur);
+    }
+    exp.Next();
+  }
+  return shells;
+}
+
+function buildForwardSolidFromShells(
+  oc: OpenCascadeInstance,
+  shells: TopoDS_Shape[],
+  reverseShells: boolean,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  if (shells.length === 0 || typeof oc.BRepBuilderAPI_MakeSolid_3 !== 'function') {
+    return null;
+  }
+  const localScope = new OCCTScope();
+  try {
+    const rev0 = shells[0].Reversed;
+    const firstRaw =
+      reverseShells && typeof rev0 === 'function'
+        ? localScope.track(rev0.call(shells[0]))
+        : shells[0];
+    const firstShell = localScope.track(oc.TopoDS.Shell_1(firstRaw));
+    const mkSolid = localScope.track(new oc.BRepBuilderAPI_MakeSolid_3(firstShell));
+    for (let i = 1; i < shells.length; i++) {
+      const revNext = shells[i].Reversed;
+      const nextRaw =
+        reverseShells && typeof revNext === 'function'
+          ? localScope.track(revNext.call(shells[i]))
+          : shells[i];
+      const nextShell = localScope.track(oc.TopoDS.Shell_1(nextRaw));
+      if (typeof mkSolid.Add === 'function') {
+        mkSolid.Add(nextShell);
+      }
+    }
+    if (!mkSolid.IsDone()) return null;
+    const rawSolid = localScope.track(mkSolid.Shape());
+    const solid = localScope.track(oc.TopoDS.Solid_1(rawSolid));
+    oc.BRepLib.OrientClosedSolid(solid);
+    const { mass } = computeSolidCentroid(oc, solid, localScope);
+    const checker = localScope.track(new oc.BRepCheck_Analyzer(solid, true));
+    if (
+      getShapeOrientation(solid) === 0 &&
+      Number.isFinite(mass) &&
+      mass > 0 &&
+      checker.IsValid_1(solid)
+    ) {
+      localScope.untrack(solid);
+      scope.track(solid);
+      return solid;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    localScope.dispose();
+  }
+}
+
+export function normalizeClosedSolidForward(
+  oc: OpenCascadeInstance,
+  solidShape: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape {
+  if (solidShape.ShapeType() !== oc.TopAbs_ShapeEnum.TopAbs_SOLID) {
+    return solidShape;
+  }
+  const { mass } = computeSolidCentroid(oc, solidShape, scope);
+  if (getShapeOrientation(solidShape) === 0 && Number.isFinite(mass) && mass > 0) {
+    const checker = scope.track(new oc.BRepCheck_Analyzer(solidShape, true));
+    if (checker.IsValid_1(solidShape)) {
+      return solidShape;
+    }
+  }
+  const shells = collectSolidShells(oc, solidShape, scope);
+  const direct = buildForwardSolidFromShells(oc, shells, false, scope);
+  if (direct) return direct;
+  const reversed = buildForwardSolidFromShells(oc, shells, true, scope);
+  if (reversed) return reversed;
+  console.warn('[makeSurfaceOps] normalizeClosedSolidForward: unable to rebuild FORWARD solid, keeping original');
+  return solidShape;
+}
+
 export function orientAllSolids(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
@@ -734,20 +834,21 @@ export function sewSurfaces(
     const rawSolid = scope.track(mkSolid.Shape());
     const solid = scope.track(oc.TopoDS.Solid_1(rawSolid));
     oc.BRepLib.OrientClosedSolid(solid);
+    const normalizedSolid = normalizeClosedSolidForward(oc, solid, scope);
 
-    const checker = scope.track(new oc.BRepCheck_Analyzer(solid, true));
-    if (!checker.IsValid_1(solid)) {
+    const checker = scope.track(new oc.BRepCheck_Analyzer(normalizedSolid, true));
+    if (!checker.IsValid_1(normalizedSolid)) {
       throw new Error('曲面縫合轉實體失敗：生成的封閉實體未通過拓撲合法性驗證');
     }
 
     if (mergeSolids && currentSolid && !currentSolid.IsNull()) {
-      const fused = fuseShapes(oc, currentSolid, solid, scope);
+      const fused = fuseShapes(oc, currentSolid, normalizedSolid, scope);
       scope.untrack(fused);
       return fused;
     }
 
-    scope.untrack(solid);
-    return solid;
+    scope.untrack(normalizedSolid);
+    return normalizedSolid;
   }
 
   scope.untrack(sewed);
