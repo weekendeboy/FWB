@@ -885,38 +885,7 @@ function computeTightTrimmedDiagonal(
   if (!shape || shape.IsNull() || !(fallbackDiag > 1e-6)) return fallbackDiag;
   if (shapeHasCachedTriangulation(oc, shape, scope)) return fallbackDiag;
 
-  const bndLibAny = oc.BRepBndLib as unknown as {
-    AddOptimal?: (
-      s: TopoDS_Shape,
-      box: InstanceType<typeof oc.Bnd_Box_1>,
-      useTriangulation?: boolean,
-      useShapeTolerance?: boolean
-    ) => void;
-  };
-  let bestDiag = fallbackDiag;
-
-  if (typeof bndLibAny?.AddOptimal === 'function' && typeof oc.Bnd_Box_1 === 'function') {
-    try {
-      const optBox = scope.track(new oc.Bnd_Box_1());
-      bndLibAny.AddOptimal(shape, optBox, false, false);
-      if (!optBox.IsVoid()) {
-        const cMin = scope.track(optBox.CornerMin());
-        const cMax = scope.track(optBox.CornerMax());
-        const optDiag = Math.hypot(
-          cMax.X() - cMin.X(),
-          cMax.Y() - cMin.Y(),
-          cMax.Z() - cMin.Z()
-        );
-        if (Number.isFinite(optDiag) && optDiag > 1e-3 && optDiag < bestDiag) {
-          bestDiag = optDiag;
-        }
-      }
-    } catch {
-      // Fall through to vertex + curve sampling
-    }
-  }
-
-  // Fallback: sample vertices and multi-points along non-linear edges
+  // Fast vertex + curved-edge sampling first so tight shapes skip expensive BRepBndLib.AddOptimal
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   const grow = (x: number, y: number, z: number): void => {
@@ -929,6 +898,7 @@ function computeTightTrimmedDiagonal(
     if (z > maxZ) maxZ = z;
   };
 
+  let sampledDiag = NaN;
   try {
     if (typeof oc.TopExp_Explorer_2 === 'function' && typeof oc.BRep_Tool?.Pnt === 'function') {
       const vExp = scope.track(
@@ -939,7 +909,7 @@ function computeTightTrimmedDiagonal(
         )
       );
       while (vExp.More()) {
-        const v = scope.track(oc.TopoDS.Vertex_1(vExp.Current()));
+        const v = scope.track(oc.TopoDS.Vertex_1(scope.track(vExp.Current())));
         const p = scope.track(oc.BRep_Tool.Pnt(v));
         grow(p.X(), p.Y(), p.Z());
         vExp.Next();
@@ -956,7 +926,7 @@ function computeTightTrimmedDiagonal(
       );
       const lineType = oc.GeomAbs_CurveType?.GeomAbs_Line?.value;
       while (eExp.More()) {
-        const e = scope.track(oc.TopoDS.Edge_1(eExp.Current()));
+        const e = scope.track(oc.TopoDS.Edge_1(scope.track(eExp.Current())));
         const isDegen =
           typeof oc.BRep_Tool?.Degenerated === 'function' ? oc.BRep_Tool.Degenerated(e) : false;
         if (!isDegen) {
@@ -985,15 +955,51 @@ function computeTightTrimmedDiagonal(
         eExp.Next();
       }
     }
+
+    if (Number.isFinite(minX) && Number.isFinite(maxX)) {
+      sampledDiag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+    }
   } catch {
-    return bestDiag;
+    sampledDiag = NaN;
   }
 
-  if (Number.isFinite(minX) && Number.isFinite(maxX)) {
-    const sampledDiag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
-    if (sampledDiag > 1e-3 && bestDiag > sampledDiag * 1.5) {
-      return sampledDiag;
+  if (Number.isFinite(sampledDiag) && sampledDiag > 1e-3 && fallbackDiag <= sampledDiag * 1.25) {
+    return fallbackDiag;
+  }
+
+  const bndLibAny = oc.BRepBndLib as unknown as {
+    AddOptimal?: (
+      s: TopoDS_Shape,
+      box: InstanceType<typeof oc.Bnd_Box_1>,
+      useTriangulation?: boolean,
+      useShapeTolerance?: boolean
+    ) => void;
+  };
+  let bestDiag = fallbackDiag;
+
+  if (typeof bndLibAny?.AddOptimal === 'function' && typeof oc.Bnd_Box_1 === 'function') {
+    try {
+      const optBox = scope.track(new oc.Bnd_Box_1());
+      bndLibAny.AddOptimal(shape, optBox, false, false);
+      if (!optBox.IsVoid()) {
+        const cMin = scope.track(optBox.CornerMin());
+        const cMax = scope.track(optBox.CornerMax());
+        const optDiag = Math.hypot(
+          cMax.X() - cMin.X(),
+          cMax.Y() - cMin.Y(),
+          cMax.Z() - cMin.Z()
+        );
+        if (Number.isFinite(optDiag) && optDiag > 1e-3 && optDiag < bestDiag) {
+          bestDiag = optDiag;
+        }
+      }
+    } catch {
+      // Fall through to sampledDiag check
     }
+  }
+
+  if (Number.isFinite(sampledDiag) && sampledDiag > 1e-3 && bestDiag > sampledDiag * 1.5) {
+    return sampledDiag;
   }
   return bestDiag;
 }
