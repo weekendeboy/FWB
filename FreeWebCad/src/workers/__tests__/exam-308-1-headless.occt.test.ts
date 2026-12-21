@@ -455,7 +455,7 @@ function buildStage1PostDraftFeatures(draftFeat: DraftFeature): FeatureNode[] {
     sketchId: 'sk-top',
     depth: 15,
     isSymmetric: false,
-    isReversed: false,
+    isReversed: true,
     draftAngle: 1,
     mergeSolids: true,
   } as PadFeature);
@@ -548,7 +548,7 @@ function buildStage2Features(draftFeat: DraftFeature): FeatureNode[] {
     sketchId: 'sk-boss',
     depth: 20,
     isSymmetric: false,
-    isReversed: true,
+    isReversed: false,
     draftAngle: 1,
     mergeSolids: true,
   } as PadFeature);
@@ -714,7 +714,7 @@ function buildStage3PreFilletFeatures(draftFeat: DraftFeature): FeatureNode[] {
     sketchId: 'sk-slot14',
     depth: 3,
     isThroughAll: false,
-    isReversed: false,
+    isReversed: true,
   } as PocketFeature);
   f.push({
     id: 'pat-slot14',
