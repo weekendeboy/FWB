@@ -771,11 +771,14 @@ function recoverNullFaceTriangulation(
           }
         }
 
-        const stripPCurves = options?.skipTier1 === true;
-        const cleanOuter = buildCleanWireFromNonDegenerateEdges(oc, wires[outerIdx], scope, stripPCurves);
-        if (cleanOuter) {
+        const stripAttempts = options?.skipTier1 === true ? [true] : [false, true];
+        for (const stripPCurves of stripAttempts) {
+          const cleanOuter = buildCleanWireFromNonDegenerateEdges(oc, wires[outerIdx], scope, stripPCurves);
+          if (!cleanOuter) continue;
           // Inside=false avoids CheckInside() failing on pure 3D edges that have no 2D PCurves yet.
-          const mf = scope.track(new oc.BRepBuilderAPI_MakeFace_21(surfHandle, cleanOuter, false));
+          const mf = scope.track(
+            new oc.BRepBuilderAPI_MakeFace_21(surfHandle, cleanOuter, !stripPCurves)
+          );
           for (let i = 0; i < wires.length; i++) {
             if (i === outerIdx) continue;
             const cleanInner = buildCleanWireFromNonDegenerateEdges(oc, wires[i], scope, stripPCurves);
