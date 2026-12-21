@@ -712,6 +712,14 @@ export interface FwcCapResult extends Deletable {
   ErrorMessage(): string;
 }
 
+export interface FwcShapeDiagResult extends Deletable {
+  IsOk(): boolean;
+  StatusCode(): number;
+  IsValid(): boolean;
+  DiagnosticsJson(): string;
+  ErrorMessage(): string;
+}
+
 export interface FwcKernelFacade_Static {
   OcctVersion(): string;
   FuzzyBoolean(
@@ -768,6 +776,44 @@ export interface FwcKernelFacade_Static {
     tol: number,
     allowExtendedSkirt: boolean
   ): FwcCapResult;
+  /** Sprint 2 (available after custom WASM rebuild) */
+  OffsetShapeWithDeadline?(
+    inputBuf: FwcBinaryBuffer,
+    offsetValue: number,
+    tolerance: number,
+    mode: number,
+    joinType: number,
+    deadlineMs: number
+  ): FwcShellResult;
+  /** Sprint 2 (available after custom WASM rebuild) */
+  BuildVolumeFromFaces?(
+    facesBuf: FwcBinaryBuffer,
+    refSolidBuf: FwcBinaryBuffer,
+    fuzzyValue: number,
+    deadlineMs: number,
+    optionsBitmask: number
+  ): FwcShellResult;
+  /** Sprint 2 (available after custom WASM rebuild) */
+  BuildOffsetCavityVolume?(
+    solidBuf: FwcBinaryBuffer,
+    faceOffsetsCsv: string,
+    extendDistanceMm: number,
+    fuzzyValue: number,
+    deadlineMs: number,
+    optionsBitmask: number
+  ): FwcShellResult;
+  /** Sprint 2 (available after custom WASM rebuild) */
+  HealShellOrSolid?(
+    inputBuf: FwcBinaryBuffer,
+    tolerance: number,
+    mode: number,
+    deadlineMs: number
+  ): FwcShellResult;
+  /** Sprint 2 (available after custom WASM rebuild) */
+  InspectShapeDiagnostics?(
+    inputBuf: FwcBinaryBuffer,
+    freeBoundTol: number
+  ): FwcShapeDiagResult;
 }
 
 export interface BRepBuilderAPI_Sewing extends Deletable {

@@ -102,6 +102,33 @@ jobs:
                 echo "HEADER_MISSING: ${H}"
               fi
             done
+            echo "--- Sprint 2 OCCT Header & Signature Audit ---"
+            for H in BOPAlgo_MakerVolume.hxx GeomLib.hxx BRepOffsetAPI_MakeOffsetShape.hxx ShapeFix_Solid.hxx ShapeFix_Shell.hxx ShapeAnalysis_FreeBounds.hxx TopTools_HSequenceOfShape.hxx BRepCheck_Analyzer.hxx BRepCheck_Result.hxx BRepCheck_ListOfStatus.hxx BRepGProp.hxx GProp_GProps.hxx BRepLib.hxx; do
+              FOUND=$(find /occt /opencascade.js /usr /opt -maxdepth 8 -name "${H}" 2>/dev/null | head -n 1 || true)
+              if [ -n "${FOUND}" ]; then
+                echo "S2_HEADER_OK: ${H} -> ${FOUND}"
+              else
+                echo "S2_HEADER_MISSING: ${H}"
+              fi
+            done
+            probe_sig() {
+              local hdr="$1"
+              local pat="$2"
+              local fpath
+              fpath=$(find /occt /opencascade.js /usr /opt -maxdepth 8 -name "${hdr}" 2>/dev/null | head -n 1 || true)
+              if [ -n "${fpath}" ]; then
+                echo "SIG ${hdr} (${pat}):"
+                grep -nE "${pat}" "${fpath}" | head -n 12 || true
+              fi
+            }
+            probe_sig "BOPAlgo_MakerVolume.hxx" "SetArguments|SetIntersect|SetAvoidInternalShapes|Perform"
+            probe_sig "GeomLib.hxx" "ExtendSurfByLength"
+            probe_sig "BRepOffsetAPI_MakeOffsetShape.hxx" "PerformByJoin|PerformBySimple"
+            probe_sig "ShapeFix_Solid.hxx" "Perform|SolidFromShell|Message_ProgressRange"
+            probe_sig "ShapeFix_Shell.hxx" "Perform|Message_ProgressRange"
+            probe_sig "ShapeAnalysis_FreeBounds.hxx" "GetClosedWires|GetOpenWires|ShapeAnalysis_FreeBounds"
+            probe_sig "BRepCheck_Analyzer.hxx" "Result|IsValid"
+            probe_sig "BRepLib.hxx" "ExtendFace"
           ' || true)
           echo "${VER_LINE}"
           PARSED_VER=$(echo "${VER_LINE}" | grep -E "OCC_VERSION_" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9._-]+)?' | head -n 1 || true)
@@ -126,6 +153,7 @@ jobs:
               "FwcShellPreflightReport",
               "FwcShellResult",
               "FwcCapResult",
+              "FwcShapeDiagResult",
               "FwcKernelFacade",
           }
           avail = set()

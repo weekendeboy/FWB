@@ -239,6 +239,7 @@ mainBuild:
     - symbol: FwcShellPreflightReport
     - symbol: FwcShellResult
     - symbol: FwcCapResult
+    - symbol: FwcShapeDiagResult
     - symbol: FwcKernelFacade
 
 generateTypescriptDefinitions: true
@@ -254,6 +255,7 @@ additionalCppCode: |
   #include <cmath>
   #include <cstdint>
   #include <iomanip>
+  #include <queue>
   #include <sstream>
   #include <string>
   #include <vector>
@@ -276,6 +278,8 @@ additionalCppCode: |
   #define FWC_HAS_BINTOOLS_FORMAT_VERSION 0
   #endif
 
+  #include <Bnd_Box.hxx>
+  #include <BOPAlgo_MakerVolume.hxx>
   #include <BRep_Builder.hxx>
   #include <BRep_Tool.hxx>
   #include <BRepAdaptor_Curve.hxx>
@@ -284,13 +288,19 @@ additionalCppCode: |
   #include <BRepAlgoAPI_Common.hxx>
   #include <BRepAlgoAPI_Cut.hxx>
   #include <BRepAlgoAPI_Fuse.hxx>
+  #include <BRepBndLib.hxx>
   #include <BRepBuilderAPI_Copy.hxx>
   #include <BRepBuilderAPI_FindPlane.hxx>
   #include <BRepBuilderAPI_MakeEdge.hxx>
   #include <BRepBuilderAPI_MakeFace.hxx>
+  #include <BRepBuilderAPI_MakeSolid.hxx>
   #include <BRepBuilderAPI_MakeWire.hxx>
   #include <BRepBuilderAPI_Sewing.hxx>
   #include <BRepCheck_Analyzer.hxx>
+  #include <BRepCheck_ListIteratorOfListOfStatus.hxx>
+  #include <BRepCheck_ListOfStatus.hxx>
+  #include <BRepCheck_Result.hxx>
+  #include <BRepCheck_Status.hxx>
   #include <BRepGProp.hxx>
   #include <BRepGProp_Face.hxx>
   #include <BRepLProp_SLProps.hxx>
@@ -302,6 +312,7 @@ additionalCppCode: |
   #include <BRepOffset_Mode.hxx>
   #include <BRepOffset_Status.hxx>
   #include <BRepOffsetAPI_MakeFilling.hxx>
+  #include <BRepOffsetAPI_MakeOffsetShape.hxx>
   #include <BRepOffsetAPI_ThruSections.hxx>
   #include <BRepTools.hxx>
   #include <BRepTools_Modification.hxx>
@@ -309,6 +320,8 @@ additionalCppCode: |
   #include <BRepTools_ReShape.hxx>
   #include <BRepTools_WireExplorer.hxx>
   #include <ChFiDS_TypeOfConcavity.hxx>
+  #include <Geom_BezierSurface.hxx>
+  #include <Geom_BoundedSurface.hxx>
   #include <Geom_BSplineCurve.hxx>
   #include <Geom_BSplineSurface.hxx>
   #include <Geom_Circle.hxx>
@@ -330,13 +343,18 @@ additionalCppCode: |
   #include <GeomConvert.hxx>
   #include <GeomFill_BSplineCurves.hxx>
   #include <GeomFill_FillingStyle.hxx>
+  #include <GeomLib.hxx>
   #include <GProp_GProps.hxx>
   #include <NCollection_DataMap.hxx>
   #include <Poly_Triangulation.hxx>
+  #include <Precision.hxx>
+  #include <ShapeAnalysis_FreeBounds.hxx>
   #include <ShapeCustom.hxx>
   #include <ShapeCustom_Surface.hxx>
   #include <ShapeFix_Face.hxx>
   #include <ShapeFix_Shape.hxx>
+  #include <ShapeFix_Shell.hxx>
+  #include <ShapeFix_Solid.hxx>
   #include <ShapeFix_Wire.hxx>
   #include <ShapeUpgrade_ClosedFaceDivide.hxx>
   #include <TColgp_Array1OfDir.hxx>
@@ -345,6 +363,7 @@ additionalCppCode: |
   #include <TopExp.hxx>
   #include <TopExp_Explorer.hxx>
   #include <TopLoc_Location.hxx>
+  #include <TopTools_HSequenceOfShape.hxx>
   #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
   #include <TopTools_IndexedMapOfShape.hxx>
   #include <TopTools_ListIteratorOfListOfShape.hxx>
@@ -355,6 +374,8 @@ additionalCppCode: |
   #include <TopoDS_Edge.hxx>
   #include <TopoDS_Face.hxx>
   #include <TopoDS_Shape.hxx>
+  #include <TopoDS_Shell.hxx>
+  #include <TopoDS_Solid.hxx>
   #include <TopoDS_Wire.hxx>
   #include <gp_Ax1.hxx>
   #include <gp_Ax3.hxx>
@@ -995,6 +1016,366 @@ additionalCppCode: |
     std::string myErrorMessage;
   };
 
+  class FwcShapeDiagResult {
+  public:
+    FwcShapeDiagResult()
+      : myOk(false), myStatusCode(-1), myIsValid(false) {}
+
+    FwcShapeDiagResult(
+      bool ok,
+      int statusCode,
+      bool isValid,
+      const std::string& diagnosticsJson,
+      const std::string& errorMessage
+    )
+      : myOk(ok),
+        myStatusCode(statusCode),
+        myIsValid(isValid),
+        myDiagnosticsJson(diagnosticsJson),
+        myErrorMessage(errorMessage) {}
+
+    bool IsOk() const { return myOk; }
+    int StatusCode() const { return myStatusCode; }
+    bool IsValid() const { return myIsValid; }
+    std::string DiagnosticsJson() const { return myDiagnosticsJson; }
+    std::string ErrorMessage() const { return myErrorMessage; }
+
+  private:
+    bool myOk;
+    int myStatusCode;
+    bool myIsValid;
+    std::string myDiagnosticsJson;
+    std::string myErrorMessage;
+  };
+
+  namespace fwc_detail {
+
+  inline std::string JsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+      switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+          if (static_cast<unsigned char>(c) < 0x20) {
+            out += ' ';
+          } else {
+            out += c;
+          }
+          break;
+      }
+    }
+    return out;
+  }
+
+  inline std::string SurfaceTypeName(GeomAbs_SurfaceType st) {
+    switch (st) {
+      case GeomAbs_Plane: return "Plane";
+      case GeomAbs_Cylinder: return "Cylinder";
+      case GeomAbs_Cone: return "Cone";
+      case GeomAbs_Sphere: return "Sphere";
+      case GeomAbs_Torus: return "Torus";
+      case GeomAbs_BezierSurface: return "BezierSurface";
+      case GeomAbs_BSplineSurface: return "BSplineSurface";
+      case GeomAbs_SurfaceOfRevolution: return "SurfaceOfRevolution";
+      case GeomAbs_SurfaceOfExtrusion: return "SurfaceOfExtrusion";
+      case GeomAbs_OffsetSurface: return "OffsetSurface";
+      default: return "OtherSurface";
+    }
+  }
+
+  inline std::string OrientationName(TopAbs_Orientation o) {
+    switch (o) {
+      case TopAbs_FORWARD: return "FORWARD";
+      case TopAbs_REVERSED: return "REVERSED";
+      case TopAbs_INTERNAL: return "INTERNAL";
+      case TopAbs_EXTERNAL: return "EXTERNAL";
+      default: return "UNKNOWN";
+    }
+  }
+
+  inline std::string BRepCheckStatusName(BRepCheck_Status st) {
+    switch (st) {
+      case BRepCheck_NoError: return "NoError";
+      case BRepCheck_InvalidPointOnCurve: return "InvalidPointOnCurve";
+      case BRepCheck_InvalidPointOnCurveOnSurface: return "InvalidPointOnCurveOnSurface";
+      case BRepCheck_InvalidPointOnSurface: return "InvalidPointOnSurface";
+      case BRepCheck_No3DCurve: return "No3DCurve";
+      case BRepCheck_Multiple3DCurve: return "Multiple3DCurve";
+      case BRepCheck_Invalid3DCurve: return "Invalid3DCurve";
+      case BRepCheck_NoCurveOnSurface: return "NoCurveOnSurface";
+      case BRepCheck_InvalidCurveOnSurface: return "InvalidCurveOnSurface";
+      case BRepCheck_InvalidCurveOnClosedSurface: return "InvalidCurveOnClosedSurface";
+      case BRepCheck_InvalidSameRangeFlag: return "InvalidSameRangeFlag";
+      case BRepCheck_InvalidSameParameterFlag: return "InvalidSameParameterFlag";
+      case BRepCheck_InvalidDegeneratedFlag: return "InvalidDegeneratedFlag";
+      case BRepCheck_FreeEdge: return "FreeEdge";
+      case BRepCheck_InvalidMultiConnexity: return "InvalidMultiConnexity";
+      case BRepCheck_InvalidRange: return "InvalidRange";
+      case BRepCheck_EmptyWire: return "EmptyWire";
+      case BRepCheck_RedundantEdge: return "RedundantEdge";
+      case BRepCheck_SelfIntersectingWire: return "SelfIntersectingWire";
+      case BRepCheck_NoSurface: return "NoSurface";
+      case BRepCheck_InvalidWire: return "InvalidWire";
+      case BRepCheck_RedundantWire: return "RedundantWire";
+      case BRepCheck_Intersectingwires: return "IntersectingWires";
+      case BRepCheck_InvalidImbricationOfWires: return "InvalidImbricationOfWires";
+      case BRepCheck_EmptyShell: return "EmptyShell";
+      case BRepCheck_RedundantFace: return "RedundantFace";
+      case BRepCheck_InvalidImbricationOfShells: return "InvalidImbricationOfShells";
+      case BRepCheck_UnorientableShape: return "UnorientableShape";
+      case BRepCheck_NotClosed: return "NotClosed";
+      case BRepCheck_NotConnected: return "NotConnected";
+      case BRepCheck_SubshapeNotInShape: return "SubshapeNotInShape";
+      case BRepCheck_BadOrientation: return "BadOrientation";
+      case BRepCheck_BadOrientationOfSubshape: return "BadOrientationOfSubshape";
+      case BRepCheck_InvalidPolygonOnTriangulation: return "InvalidPolygonOnTriangulation";
+      case BRepCheck_InvalidToleranceValue: return "InvalidToleranceValue";
+      case BRepCheck_EnclosedRegion: return "EnclosedRegion";
+      case BRepCheck_CheckFail: return "CheckFail";
+      default: return "UnknownStatus";
+    }
+  }
+
+  inline std::string FormatFailureMessage(const Standard_Failure& ex, const char* fallback) {
+    const char* msg = ex.GetMessageString();
+    if (msg && msg[0] != '\0') {
+      return std::string(msg);
+    }
+    if (!ex.DynamicType().IsNull() && ex.DynamicType()->Name()) {
+      return std::string(ex.DynamicType()->Name());
+    }
+    return std::string(fallback ? fallback : "OCCT Standard_Failure");
+  }
+
+  struct FaceOffsetEntry {
+    int faceIdx;
+    double signedOffset;
+  };
+
+  inline std::vector<FaceOffsetEntry> ParseFaceOffsetsCsv(const std::string& csv) {
+    std::vector<FaceOffsetEntry> out;
+    std::istringstream iss(csv);
+    std::string token;
+    while (std::getline(iss, token, ',')) {
+      const size_t colon = token.find(':');
+      if (colon == std::string::npos) continue;
+      try {
+        const int idx = std::stoi(token.substr(0, colon));
+        const double off = std::stod(token.substr(colon + 1));
+        if (idx >= 0 && std::isfinite(off)) {
+          out.push_back({ idx, off });
+        }
+      } catch (...) {
+        // Skip malformed entry
+      }
+    }
+    return out;
+  }
+
+  inline bool ComputeSafeBBox(const TopoDS_Shape& shape, double outMin[3], double outMax[3]) {
+    if (shape.IsNull()) return false;
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box, Standard_False);
+    if (box.IsVoid()) return false;
+    box.Get(outMin[0], outMin[1], outMin[2], outMax[0], outMax[1], outMax[2]);
+    for (int i = 0; i < 3; ++i) {
+      if (!std::isfinite(outMin[i]) || !std::isfinite(outMax[i])) return false;
+    }
+    return true;
+  }
+
+  inline double ComputeMaxBBoxSpan(const double mn[3], const double mx[3]) {
+    return std::max({ mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2], 0.0 });
+  }
+
+  inline bool IsInsideBBoxWithTol(
+    const double innerMin[3],
+    const double innerMax[3],
+    const double outerMin[3],
+    const double outerMax[3],
+    double tol
+  ) {
+    for (int i = 0; i < 3; ++i) {
+      if (innerMin[i] < outerMin[i] - tol || innerMax[i] > outerMax[i] + tol) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  inline std::string BuildShapeDiagnosticsJson(
+    const TopoDS_Shape& shape,
+    double freeBoundTol,
+    bool& outIsValid
+  ) {
+    outIsValid = false;
+    if (shape.IsNull()) {
+      return "{\"error\":\"null-shape\"}";
+    }
+
+    TopTools_IndexedMapOfShape solidMap, shellMap, faceMap, edgeMap, vertexMap;
+    TopExp::MapShapes(shape, TopAbs_SOLID, solidMap);
+    TopExp::MapShapes(shape, TopAbs_SHELL, shellMap);
+    TopExp::MapShapes(shape, TopAbs_FACE, faceMap);
+    TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
+    TopExp::MapShapes(shape, TopAbs_VERTEX, vertexMap);
+
+    BRepCheck_Analyzer chk(shape, Standard_True, Standard_False);
+    outIsValid = chk.IsValid() == Standard_True;
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(4);
+    oss << "{\"solidCount\":" << solidMap.Extent()
+        << ",\"shellCount\":" << shellMap.Extent()
+        << ",\"faceCount\":" << faceMap.Extent()
+        << ",\"edgeCount\":" << edgeMap.Extent()
+        << ",\"vertexCount\":" << vertexMap.Extent()
+        << ",\"isValid\":" << (outIsValid ? "true" : "false");
+
+    // Per-solid metrics
+    oss << ",\"solids\":[";
+    for (Standard_Integer si = 1; si <= solidMap.Extent(); ++si) {
+      if (si > 1) oss << ',';
+      const TopoDS_Shape& s = solidMap.FindKey(si);
+      GProp_GProps gp;
+      BRepGProp::VolumeProperties(s, gp, Standard_False, Standard_False, Standard_False);
+      oss << "{\"idx\":" << (si - 1)
+          << ",\"orientation\":\"" << OrientationName(s.Orientation()) << "\""
+          << ",\"volume\":" << gp.Mass() << "}";
+    }
+    oss << "]";
+
+    // BRepCheck_Analyzer::Result issue walk (capped at 50 entries)
+    int totalIssueCount = 0;
+    int emittedIssues = 0;
+    oss << ",\"checkIssues\":[";
+    auto inspectMap = [&](const TopTools_IndexedMapOfShape& mp, const char* kind) {
+      for (Standard_Integer idx = 1; idx <= mp.Extent(); ++idx) {
+        const TopoDS_Shape& sub = mp.FindKey(idx);
+        const opencascade::handle<BRepCheck_Result>& res = chk.Result(sub);
+        if (res.IsNull()) continue;
+        for (BRepCheck_ListIteratorOfListOfStatus it(res->Status()); it.More(); it.Next()) {
+          if (it.Value() == BRepCheck_NoError) continue;
+          ++totalIssueCount;
+          if (emittedIssues < 50) {
+            if (emittedIssues > 0) oss << ',';
+            oss << "{\"kind\":\"" << kind << "\",\"idx\":" << (idx - 1)
+                << ",\"status\":\"" << BRepCheckStatusName(it.Value()) << "\"}";
+            ++emittedIssues;
+          }
+        }
+      }
+    };
+    inspectMap(solidMap, "SOLID");
+    inspectMap(shellMap, "SHELL");
+    inspectMap(faceMap, "FACE");
+    inspectMap(edgeMap, "EDGE");
+    inspectMap(vertexMap, "VERTEX");
+    oss << "],\"totalIssueCount\":" << totalIssueCount;
+
+    // Edge incidence histogram + face connected-component island detection
+    TopTools_IndexedDataMapOfShapeListOfShape edge2Faces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edge2Faces);
+    int inc0 = 0, inc1 = 0, inc2 = 0, incGe3 = 0;
+    for (Standard_Integer ei = 1; ei <= edge2Faces.Extent(); ++ei) {
+      const int n = edge2Faces.FindFromIndex(ei).Extent();
+      if (n == 0) ++inc0;
+      else if (n == 1) ++inc1;
+      else if (n == 2) ++inc2;
+      else ++incGe3;
+    }
+    oss << ",\"edgeIncidence\":{\"inc0\":" << inc0
+        << ",\"inc1Free\":" << inc1
+        << ",\"inc2Manifold\":" << inc2
+        << ",\"incGe3NonManifold\":" << incGe3 << "}";
+
+    const int nFaces = faceMap.Extent();
+    std::vector<bool> visited(static_cast<size_t>(nFaces + 1), false);
+    std::vector<std::pair<int, bool>> islands; // (faceCount, hasFreeEdge)
+    for (Standard_Integer fi = 1; fi <= nFaces; ++fi) {
+      if (visited[static_cast<size_t>(fi)]) continue;
+      int compFaces = 0;
+      bool hasFree = false;
+      std::queue<Standard_Integer> q;
+      q.push(fi);
+      visited[static_cast<size_t>(fi)] = true;
+      while (!q.empty()) {
+        const Standard_Integer cur = q.front();
+        q.pop();
+        ++compFaces;
+        const TopoDS_Shape& curFace = faceMap.FindKey(cur);
+        for (TopExp_Explorer eExp(curFace, TopAbs_EDGE); eExp.More(); eExp.Next()) {
+          const TopoDS_Shape& e = eExp.Current();
+          const Standard_Integer eIdx = edge2Faces.FindIndex(e);
+          if (eIdx <= 0) continue;
+          const TopTools_ListOfShape& adj = edge2Faces.FindFromIndex(eIdx);
+          if (adj.Extent() <= 1) {
+            hasFree = true;
+          }
+          for (TopTools_ListIteratorOfListOfShape it(adj); it.More(); it.Next()) {
+            const Standard_Integer nxt = faceMap.FindIndex(it.Value());
+            if (nxt > 0 && !visited[static_cast<size_t>(nxt)]) {
+              visited[static_cast<size_t>(nxt)] = true;
+              q.push(nxt);
+            }
+          }
+        }
+      }
+      islands.push_back({ compFaces, hasFree });
+    }
+    oss << ",\"islandCount\":" << islands.size() << ",\"islands\":[";
+    for (size_t i = 0; i < islands.size() && i < 30; ++i) {
+      if (i > 0) oss << ',';
+      oss << "{\"faceCount\":" << islands[i].first
+          << ",\"hasFreeEdge\":" << (islands[i].second ? "true" : "false") << "}";
+    }
+    oss << "]";
+
+    // ShapeAnalysis_FreeBounds closed/open loop stats (capped at 30 loops)
+    const double fbTol = freeBoundTol > 0.0 ? freeBoundTol : 1e-3;
+    try {
+      ShapeAnalysis_FreeBounds fb(shape, fbTol, Standard_False, Standard_True);
+      const TopoDS_Compound closedWires = fb.GetClosedWires();
+      const TopoDS_Compound openWires = fb.GetOpenWires();
+      TopTools_IndexedMapOfShape closedMap, openMap;
+      if (!closedWires.IsNull()) TopExp::MapShapes(closedWires, TopAbs_WIRE, closedMap);
+      if (!openWires.IsNull()) TopExp::MapShapes(openWires, TopAbs_WIRE, openMap);
+      oss << ",\"freeBounds\":{\"tol\":" << fbTol
+          << ",\"closedLoopCount\":" << closedMap.Extent()
+          << ",\"openLoopCount\":" << openMap.Extent()
+          << ",\"closedLoops\":[";
+      for (Standard_Integer wi = 1; wi <= closedMap.Extent() && wi <= 30; ++wi) {
+        if (wi > 1) oss << ',';
+        const TopoDS_Shape& w = closedMap.FindKey(wi);
+        TopTools_IndexedMapOfShape wEdges;
+        TopExp::MapShapes(w, TopAbs_EDGE, wEdges);
+        double bmin[3] = { 0, 0, 0 }, bmax[3] = { 0, 0, 0 };
+        const bool okBox = ComputeSafeBBox(w, bmin, bmax);
+        oss << "{\"edgeCount\":" << wEdges.Extent();
+        if (okBox) {
+          oss << ",\"min\":[" << bmin[0] << ',' << bmin[1] << ',' << bmin[2]
+              << "],\"max\":[" << bmax[0] << ',' << bmax[1] << ',' << bmax[2] << "]";
+        }
+        oss << "}";
+      }
+      oss << "]}";
+    } catch (const Standard_Failure& ex) {
+      oss << ",\"freeBounds\":{\"error\":\"" << JsonEscape(FormatFailureMessage(ex, "FreeBounds failed")) << "\"}";
+    }
+
+    oss << "}";
+    return oss.str();
+  }
+
+  } // namespace fwc_detail
+
   class FwcKernelFacade {
   public:
     // Risk flag bitmask constants (mirrored in TS worker-rpc.ts)
@@ -1601,56 +1982,10 @@ additionalCppCode: |
           }
         }
 
-        // Phase 3: Split closed 360-deg periodic faces into two halves to prevent multi-intersection cache drops
+        // Phase 3: Split closed 360-deg periodic faces disabled on OCCT 7.6.2
+        // (ShapeUpgrade_ClosedFaceDivide::Perform triggers getWasmTableEntry(0) trap).
         if (doDivideClosedFaces) {
-          if (cur.ShapeType() == TopAbs_FACE) {
-            ShapeUpgrade_ClosedFaceDivide divider(TopoDS::Face(cur));
-            divider.SetNbSplitPoints(1);
-            divider.Perform();
-            TopoDS_Shape divided = divider.Result();
-            if (!divided.IsNull()) {
-              BRepCheck_Analyzer chk(divided, Standard_True, Standard_False);
-              if (chk.IsValid()) {
-                cur = divided;
-              }
-            }
-          } else {
-            TopTools_IndexedMapOfShape faceMap;
-            TopExp::MapShapes(cur, TopAbs_FACE, faceMap);
-            opencascade::handle<BRepTools_ReShape> reshaper = new BRepTools_ReShape();
-            int replacedCount = 0;
-            for (Standard_Integer fi = 1; fi <= faceMap.Extent(); ++fi) {
-              const TopoDS_Face f = TopoDS::Face(faceMap.FindKey(fi));
-              ShapeUpgrade_ClosedFaceDivide divider(f);
-              divider.SetNbSplitPoints(1);
-              if (divider.Perform()) {
-                TopoDS_Shape dividedFace = divider.Result();
-                if (!dividedFace.IsNull() && !dividedFace.IsSame(f)) {
-                  BRep_Builder bb;
-                  TopoDS_Compound comp;
-                  bb.MakeCompound(comp);
-                  int subFaceCount = 0;
-                  for (TopExp_Explorer subExp(dividedFace, TopAbs_FACE); subExp.More(); subExp.Next()) {
-                    bb.Add(comp, TopoDS::Face(subExp.Current()));
-                    ++subFaceCount;
-                  }
-                  if (subFaceCount > 1) {
-                    reshaper->Replace(f, comp);
-                    ++replacedCount;
-                  }
-                }
-              }
-            }
-            if (replacedCount > 0) {
-              TopoDS_Shape divided = reshaper->Apply(cur, TopAbs_SHAPE);
-              if (!divided.IsNull()) {
-                BRepCheck_Analyzer chk(divided, Standard_True, Standard_False);
-                if (chk.IsValid()) {
-                  cur = divided;
-                }
-              }
-            }
-          }
+          return cur;
         }
 
         return cur;
@@ -1735,7 +2070,22 @@ additionalCppCode: |
         );
       }
 
-      // Stage B: Analytical Normalization + Periodic Face Split
+      // Hard guard: block DIVIDE_CLOSED_FACES (bit 1 / value 2) before touching ShapeUpgrade_ClosedFaceDivide
+      if (optDivide) {
+        std::ostringstream tm;
+        tm << std::fixed << std::setprecision(2)
+           << "{\"preflightMs\":" << pre.PreflightMs()
+           << ",\"normalizeMs\":0,\"solveMs\":0,\"validateMs\":0,\"totalMs\":"
+           << (fwc_detail::NowMs() - tStart) << "}";
+        return FwcShellResult(
+          false, false, -7, pre.RiskFlags(),
+          fwc_detail::NowMs() - tStart, TopoDS_Shape(), FwcBinaryBuffer(),
+          pre.SummaryJson(), tm.str(),
+          "DIVIDE_CLOSED_FACES disabled on OCCT 7.6.2 (known getWasmTableEntry trap)"
+        );
+      }
+
+      // Stage B: Analytical Normalization
       const double tNorm0 = fwc_detail::NowMs();
       TopTools_IndexedMapOfShape origFaceMap;
       TopExp::MapShapes(inputSolid, TopAbs_FACE, origFaceMap);
@@ -1753,9 +2103,22 @@ additionalCppCode: |
         }
       }
 
+      // Track whether any opening face is a SurfaceOfRevolution (diagnostic metadata only)
+      bool openHasRevolution = false;
+      for (int idx0 : openIndices) {
+        if (idx0 >= 0 && idx0 < origFaceMap.Extent()) {
+          const TopoDS_Face f = TopoDS::Face(origFaceMap.FindKey(idx0 + 1));
+          BRepAdaptor_Surface adapt(f, Standard_False);
+          if (adapt.GetType() == GeomAbs_SurfaceOfRevolution) {
+            openHasRevolution = true;
+            break;
+          }
+        }
+      }
+
       TopoDS_Shape workSolid = inputSolid;
-      if (optNorm || optDivide) {
-        workSolid = NormalizeSolidForShell(inputSolid, signedOffset, optNorm, optDivide, 1e-3);
+      if (optNorm) {
+        workSolid = NormalizeSolidForShell(inputSolid, signedOffset, optNorm, false, 1e-3);
       }
       const double normalizeMs = fwc_detail::NowMs() - tNorm0;
 
@@ -1866,6 +2229,7 @@ additionalCppCode: |
            << ",\"normalizeMs\":" << normalizeMs
            << ",\"solveMs\":" << solveMs
            << ",\"validateMs\":" << validateMs
+           << ",\"openHasRevolution\":" << (openHasRevolution ? "true" : "false")
            << ",\"totalMs\":" << (fwc_detail::NowMs() - tStart) << "}";
 
         if (!valid) {
@@ -1888,6 +2252,7 @@ additionalCppCode: |
            << "{\"preflightMs\":" << pre.PreflightMs()
            << ",\"normalizeMs\":" << normalizeMs
            << ",\"solveMs\":" << (fwc_detail::NowMs() - tSolve0)
+           << ",\"openHasRevolution\":" << (openHasRevolution ? "true" : "false")
            << ",\"validateMs\":0,\"totalMs\":" << (fwc_detail::NowMs() - tStart) << "}";
         return FwcShellResult(
           false, solveProg->HasTimedOut(), -6, pre.RiskFlags(),
@@ -2121,6 +2486,672 @@ additionalCppCode: |
         return FwcCapResult(
           false, -1, fwc_detail::NowMs() - t0, outFaces,
           msg ? std::string(msg) : "BuildNonPlanarCapFaces Standard_Failure"
+        );
+      }
+    }
+
+    /**
+     * 11. Sprint 2: OffsetShapeWithDeadline
+     *     mode: 0 = PerformByJoin, 1 = PerformBySimple
+     *     joinType: 0 = GeomAbs_Arc, 1 = GeomAbs_Intersection
+     *     Decodes Standard_Failure::GetMessageString() directly in C++ (no raw Emscripten int pointer).
+     */
+    static FwcShellResult OffsetShapeWithDeadline(
+      const FwcBinaryBuffer& inputBuf,
+      double offsetValue,
+      double tolerance,
+      int mode,
+      int joinType,
+      double deadlineMs
+    ) {
+      const double tStart = fwc_detail::NowMs();
+      const double budgetMs = deadlineMs > 0.0 ? deadlineMs : 5000.0;
+      const TopoDS_Shape shape = ReadBinShape(inputBuf);
+      if (shape.IsNull()) {
+        return FwcShellResult(
+          false, false, -1, 0, fwc_detail::NowMs() - tStart,
+          TopoDS_Shape(), FwcBinaryBuffer(), "{}", "{\"elapsedMs\":0}",
+          "OffsetShapeWithDeadline: null input shape"
+        );
+      }
+
+      opencascade::handle<fwc_detail::FwcDeadlineProgress> prog =
+        new fwc_detail::FwcDeadlineProgress(budgetMs);
+      try {
+        BRepOffsetAPI_MakeOffsetShape mkOffset;
+        const GeomAbs_JoinType jt = joinType == 1 ? GeomAbs_Intersection : GeomAbs_Arc;
+        const double tol = tolerance > 0.0 ? tolerance : 1e-3;
+        if (mode == 1) {
+          mkOffset.PerformBySimple(shape, offsetValue);
+        } else {
+          mkOffset.PerformByJoin(
+            shape, offsetValue, tol, BRepOffset_Skin,
+            Standard_False, Standard_False, jt, Standard_False, prog->Start()
+          );
+        }
+        const double elapsedMs = fwc_detail::NowMs() - tStart;
+        std::ostringstream tm;
+        tm << std::fixed << std::setprecision(2) << "{\"elapsedMs\":" << elapsedMs << "}";
+
+        if (prog->HasTimedOut()) {
+          return FwcShellResult(
+            false, true, 1, 0, elapsedMs,
+            TopoDS_Shape(), FwcBinaryBuffer(), "{}", tm.str(),
+            "OffsetShapeWithDeadline: soft deadline exceeded"
+          );
+        }
+        if (!mkOffset.IsDone()) {
+          return FwcShellResult(
+            false, false, -2, 0, elapsedMs,
+            TopoDS_Shape(), FwcBinaryBuffer(), "{}", tm.str(),
+            "OffsetShapeWithDeadline: IsDone() returned false"
+          );
+        }
+        const TopoDS_Shape res = mkOffset.Shape();
+        if (res.IsNull()) {
+          return FwcShellResult(
+            false, false, -3, 0, elapsedMs,
+            TopoDS_Shape(), FwcBinaryBuffer(), "{}", tm.str(),
+            "OffsetShapeWithDeadline: returned null shape"
+          );
+        }
+        FwcBinaryBuffer packed = WriteBinShape(res);
+        return FwcShellResult(
+          true, false, 0, 0, fwc_detail::NowMs() - tStart,
+          res, packed, "{}", tm.str(), ""
+        );
+      } catch (const Standard_Failure& ex) {
+        const double elapsedMs = fwc_detail::NowMs() - tStart;
+        std::ostringstream tm;
+        tm << std::fixed << std::setprecision(2) << "{\"elapsedMs\":" << elapsedMs << "}";
+        return FwcShellResult(
+          false, prog->HasTimedOut(), -6, 0, elapsedMs,
+          TopoDS_Shape(), FwcBinaryBuffer(), "{}", tm.str(),
+          fwc_detail::FormatFailureMessage(ex, "OffsetShapeWithDeadline Standard_Failure")
+        );
+      } catch (const std::exception& ex) {
+        const double elapsedMs = fwc_detail::NowMs() - tStart;
+        std::ostringstream tm;
+        tm << std::fixed << std::setprecision(2) << "{\"elapsedMs\":" << elapsedMs << "}";
+        return FwcShellResult(
+          false, false, -7, 0, elapsedMs,
+          TopoDS_Shape(), FwcBinaryBuffer(), "{}", tm.str(),
+          std::string(ex.what())
+        );
+      } catch (...) {
+        const double elapsedMs = fwc_detail::NowMs() - tStart;
+        std::ostringstream tm;
+        tm << std::fixed << std::setprecision(2) << "{\"elapsedMs\":" << elapsedMs << "}";
+        return FwcShellResult(
+          false, false, -8, 0, elapsedMs,
+          TopoDS_Shape(), FwcBinaryBuffer(), "{}", tm.str(),
+          "OffsetShapeWithDeadline: unknown C++ exception"
+        );
+      }
+    }
+
+    /**
+     * 12. Sprint 2: BuildVolumeFromFaces
+     *     optionsBitmask:
+     *       bit 0 (1): runShapeFix (ShapeFix_Shell + ShapeFix_Solid)
+     *       bit 1 (2): strictInsideRefBBox
+     *       bit 2 (4): requireSmallerThanRefVol
+     *       bit 3 (8): orientForward
+     */
+    static FwcShellResult BuildVolumeFromFaces(
+      const FwcBinaryBuffer& facesBuf,
+      const FwcBinaryBuffer& refSolidBuf,
+      double fuzzyValue,
+      double deadlineMs,
+      int optionsBitmask
+    ) {
+      const double tStart = fwc_detail::NowMs();
+      const TopoDS_Shape facesShape = ReadBinShape(facesBuf);
+      const TopoDS_Shape refSolid = refSolidBuf.ByteLength() > 0 ? ReadBinShape(refSolidBuf) : TopoDS_Shape();
+      return BuildVolumeFromFacesImpl(
+        facesShape, refSolid, fuzzyValue, deadlineMs, optionsBitmask, tStart, "", 0.0, 0.0
+      );
+    }
+
+    /**
+     * 13. Sprint 2: BuildOffsetCavityVolume
+     *     Note: For closed multi-thickness shells (e.g. exam-301-2), this constructs the inner cavity solid
+     *     (swallowed faces are trimmed naturally by BOPAlgo_MakerVolume); caller performs FuzzyBoolean cut.
+     */
+    static FwcShellResult BuildOffsetCavityVolume(
+      const FwcBinaryBuffer& solidBuf,
+      const std::string& faceOffsetsCsv,
+      double extendDistanceMm,
+      double fuzzyValue,
+      double deadlineMs,
+      int optionsBitmask
+    ) {
+      const double tStart = fwc_detail::NowMs();
+      const TopoDS_Shape solid = ReadBinShape(solidBuf);
+      if (solid.IsNull()) {
+        return FwcShellResult(
+          false, false, -1, 0, fwc_detail::NowMs() - tStart,
+          TopoDS_Shape(), FwcBinaryBuffer(), "{}", "{}",
+          "BuildOffsetCavityVolume: null input solid"
+        );
+      }
+
+      const auto entries = fwc_detail::ParseFaceOffsetsCsv(faceOffsetsCsv);
+      if (entries.empty()) {
+        return FwcShellResult(
+          false, false, -2, 0, fwc_detail::NowMs() - tStart,
+          TopoDS_Shape(), FwcBinaryBuffer(), "{}", "{}",
+          "BuildOffsetCavityVolume: empty or invalid faceOffsetsCsv"
+        );
+      }
+
+      TopTools_IndexedMapOfShape faceMap;
+      TopExp::MapShapes(solid, TopAbs_FACE, faceMap);
+
+      BRep_Builder builder;
+      TopoDS_Compound collectedFaces;
+      builder.MakeCompound(collectedFaces);
+
+      double offsetMsTotal = 0.0;
+      double extendMsTotal = 0.0;
+      int builtFaceCount = 0;
+
+      std::ostringstream perFaceJson;
+      perFaceJson << std::fixed << std::setprecision(3) << "[";
+      bool firstEntry = true;
+
+      for (const auto& ent : entries) {
+        if (ent.faceIdx < 0 || ent.faceIdx >= faceMap.Extent()) continue;
+        if (!firstEntry) perFaceJson << ',';
+        firstEntry = false;
+
+        const TopoDS_Face srcFace = TopoDS::Face(faceMap.FindKey(ent.faceIdx + 1));
+        BRepAdaptor_Surface srcAdapt(srcFace, Standard_False);
+        const GeomAbs_SurfaceType st = srcAdapt.GetType();
+        const std::string stName = fwc_detail::SurfaceTypeName(st);
+
+        bool simpleValid = false;
+        TopoDS_Face offFace = srcFace;
+        std::string warning;
+
+        const double tOff0 = fwc_detail::NowMs();
+        if (std::abs(ent.signedOffset) > 1e-7) {
+          try {
+            BRepOffsetAPI_MakeOffsetShape mkOff;
+            mkOff.PerformBySimple(srcFace, ent.signedOffset);
+            if (mkOff.IsDone() && !mkOff.Shape().IsNull()) {
+              TopExp_Explorer fExp(mkOff.Shape(), TopAbs_FACE);
+              if (fExp.More()) {
+                offFace = TopoDS::Face(fExp.Current());
+                simpleValid = !offFace.IsNull();
+              } else {
+                warning = "PerformBySimple produced 0 faces";
+              }
+            } else {
+              warning = "PerformBySimple IsDone()==false";
+            }
+          } catch (const Standard_Failure& ex) {
+            warning = fwc_detail::FormatFailureMessage(ex, "PerformBySimple Standard_Failure");
+          }
+        } else {
+          simpleValid = true;
+        }
+        offsetMsTotal += (fwc_detail::NowMs() - tOff0);
+
+        std::string extMode = "none";
+        bool extOk = false;
+        const double tExt0 = fwc_detail::NowMs();
+        TopoDS_Face finalFace = offFace;
+
+        if (simpleValid && extendDistanceMm > 1e-6) {
+          double beforeMin[3] = { 0, 0, 0 }, beforeMax[3] = { 0, 0, 0 };
+          const bool hasBeforeBox = fwc_detail::ComputeSafeBBox(offFace, beforeMin, beforeMax);
+          const double beforeSpan = hasBeforeBox ? fwc_detail::ComputeMaxBBoxSpan(beforeMin, beforeMax) : 0.0;
+
+          BRepAdaptor_Surface offAdapt(offFace, Standard_False);
+          const GeomAbs_SurfaceType offSt = offAdapt.GetType();
+          const Standard_Boolean uClosed = offAdapt.IsUClosed();
+          const Standard_Boolean vClosed = offAdapt.IsVClosed();
+
+          if (offSt == GeomAbs_BSplineSurface || offSt == GeomAbs_BezierSurface) {
+            extMode = "geomlib-bounded";
+            try {
+              TopLoc_Location loc;
+              opencascade::handle<Geom_Surface> rawSurf = BRep_Tool::Surface(offFace, loc);
+              opencascade::handle<Geom_BoundedSurface> baseBounded =
+                opencascade::handle<Geom_BoundedSurface>::DownCast(rawSurf);
+              if (!baseBounded.IsNull()) {
+                auto tryExtend = [&](int cont) -> TopoDS_Face {
+                  opencascade::handle<Geom_Geometry> copiedGeom = baseBounded->Copy();
+                  opencascade::handle<Geom_BoundedSurface> bs =
+                    opencascade::handle<Geom_BoundedSurface>::DownCast(copiedGeom);
+                  if (bs.IsNull()) return TopoDS_Face();
+                  if (!uClosed) {
+                    GeomLib::ExtendSurfByLength(bs, extendDistanceMm, cont, Standard_True, Standard_False);
+                    GeomLib::ExtendSurfByLength(bs, extendDistanceMm, cont, Standard_True, Standard_True);
+                  }
+                  if (!vClosed) {
+                    GeomLib::ExtendSurfByLength(bs, extendDistanceMm, cont, Standard_False, Standard_False);
+                    GeomLib::ExtendSurfByLength(bs, extendDistanceMm, cont, Standard_False, Standard_True);
+                  }
+                  Standard_Real u1 = 0.0, u2 = 0.0, v1 = 0.0, v2 = 0.0;
+                  bs->Bounds(u1, u2, v1, v2);
+                  if (!std::isfinite(u1) || !std::isfinite(u2) || !std::isfinite(v1) || !std::isfinite(v2)) {
+                    return TopoDS_Face();
+                  }
+                  BRepBuilderAPI_MakeFace mkFace(bs, u1, u2, v1, v2, Precision::Confusion());
+                  if (!mkFace.IsDone()) return TopoDS_Face();
+                  TopoDS_Face cand = mkFace.Face();
+                  if (!loc.IsIdentity()) {
+                    cand.Move(loc);
+                  }
+                  double afterMin[3] = { 0, 0, 0 }, afterMax[3] = { 0, 0, 0 };
+                  if (!fwc_detail::ComputeSafeBBox(cand, afterMin, afterMax)) {
+                    return TopoDS_Face();
+                  }
+                  const double afterSpan = fwc_detail::ComputeMaxBBoxSpan(afterMin, afterMax);
+                  if (beforeSpan > 1e-4 && afterSpan > beforeSpan * 8.0) {
+                    return TopoDS_Face();
+                  }
+                  return cand;
+                };
+
+                TopoDS_Face cand = tryExtend(1);
+                if (cand.IsNull()) {
+                  extMode = "geomlib-bounded-c0";
+                  cand = tryExtend(0);
+                }
+                if (!cand.IsNull()) {
+                  finalFace = cand;
+                  extOk = true;
+                } else {
+                  warning = warning.empty() ? "GeomLib::ExtendSurfByLength rejected (bbox/bounds)" : warning;
+                }
+              } else {
+                warning = warning.empty() ? "DownCast Geom_BoundedSurface failed" : warning;
+              }
+            } catch (const Standard_Failure& ex) {
+              warning = fwc_detail::FormatFailureMessage(ex, "GeomLib::ExtendSurfByLength Standard_Failure");
+            }
+          } else if (
+            offSt == GeomAbs_Plane ||
+            offSt == GeomAbs_Cylinder ||
+            offSt == GeomAbs_Cone ||
+            offSt == GeomAbs_SurfaceOfExtrusion
+          ) {
+            extMode = "breplib-analytic";
+            try {
+              TopoDS_Face extFace;
+              BRepLib::ExtendFace(
+                offFace, extendDistanceMm,
+                !uClosed, !uClosed, !vClosed, !vClosed, extFace
+              );
+              if (!extFace.IsNull()) {
+                finalFace = extFace;
+                extOk = true;
+              }
+            } catch (const Standard_Failure& ex) {
+              warning = fwc_detail::FormatFailureMessage(ex, "BRepLib::ExtendFace Standard_Failure");
+            }
+          } else {
+            extMode = "skipped-analytic-closed-or-revol";
+            extOk = true;
+          }
+        }
+        const double thisExtMs = fwc_detail::NowMs() - tExt0;
+        extendMsTotal += thisExtMs;
+
+        if (simpleValid && !finalFace.IsNull()) {
+          builder.Add(collectedFaces, finalFace);
+          ++builtFaceCount;
+        }
+
+        perFaceJson << "{\"faceIdx\":" << ent.faceIdx
+                    << ",\"surfType\":\"" << stName << "\""
+                    << ",\"signedOffset\":" << ent.signedOffset
+                    << ",\"simpleValid\":" << (simpleValid ? "true" : "false")
+                    << ",\"extMode\":\"" << extMode << "\""
+                    << ",\"extOk\":" << (extOk ? "true" : "false")
+                    << ",\"extMs\":" << thisExtMs
+                    << ",\"warning\":\"" << fwc_detail::JsonEscape(warning) << "\"}";
+      }
+      perFaceJson << "]";
+
+      if (builtFaceCount == 0) {
+        return FwcShellResult(
+          false, false, -3, 0, fwc_detail::NowMs() - tStart,
+          TopoDS_Shape(), FwcBinaryBuffer(), perFaceJson.str(), "{}",
+          "BuildOffsetCavityVolume: 0 valid offset faces built"
+        );
+      }
+
+      return BuildVolumeFromFacesImpl(
+        collectedFaces, solid, fuzzyValue, deadlineMs, optionsBitmask,
+        tStart, perFaceJson.str(), offsetMsTotal, extendMsTotal
+      );
+    }
+
+    /**
+     * 14. Sprint 2: HealShellOrSolid
+     *     mode: 0 = ShapeFix_Shell + ShapeFix_Solid, 1 = ShapeFix_SolidOnly, 2 = ShapeFix_ShellOnly
+     */
+    static FwcShellResult HealShellOrSolid(
+      const FwcBinaryBuffer& inputBuf,
+      double tolerance,
+      int mode,
+      double deadlineMs
+    ) {
+      const double tStart = fwc_detail::NowMs();
+      const double budgetMs = deadlineMs > 0.0 ? deadlineMs : 5000.0;
+      const TopoDS_Shape shape = ReadBinShape(inputBuf);
+      if (shape.IsNull()) {
+        return FwcShellResult(
+          false, false, -1, 0, fwc_detail::NowMs() - tStart,
+          TopoDS_Shape(), FwcBinaryBuffer(), "{}", "{}",
+          "HealShellOrSolid: null input shape"
+        );
+      }
+
+      const double tol = tolerance > 0.0 ? tolerance : 1e-3;
+      const bool beforeValid = BRepCheck_Analyzer(shape, Standard_True, Standard_False).IsValid() == Standard_True;
+      const double beforeVol = fwc_detail::ComputeShapeVolumeExact(shape);
+      opencascade::handle<fwc_detail::FwcDeadlineProgress> prog =
+        new fwc_detail::FwcDeadlineProgress(budgetMs);
+
+      try {
+        TopoDS_Shape cur = shape;
+        if (mode == 0 || mode == 2) {
+          if (cur.ShapeType() == TopAbs_SHELL) {
+            ShapeFix_Shell sfs;
+            sfs.Init(TopoDS::Shell(cur));
+            sfs.SetPrecision(tol);
+            sfs.SetMaxTolerance(tol * 100.0);
+            sfs.Perform(prog->Start());
+            if (!sfs.Shape().IsNull()) cur = sfs.Shape();
+          } else {
+            opencascade::handle<BRepTools_ReShape> reshaper = new BRepTools_ReShape();
+            int replaced = 0;
+            for (TopExp_Explorer exp(cur, TopAbs_SHELL); exp.More(); exp.Next()) {
+              const TopoDS_Shell sh = TopoDS::Shell(exp.Current());
+              ShapeFix_Shell sfs;
+              sfs.Init(sh);
+              sfs.SetPrecision(tol);
+              sfs.SetMaxTolerance(tol * 100.0);
+              if (sfs.Perform(prog->Start()) && !sfs.Shape().IsNull()) {
+                reshaper->Replace(sh, sfs.Shape());
+                ++replaced;
+              }
+            }
+            if (replaced > 0) {
+              TopoDS_Shape applied = reshaper->Apply(cur);
+              if (!applied.IsNull()) cur = applied;
+            }
+          }
+        }
+
+        if (mode == 0 || mode == 1) {
+          if (cur.ShapeType() == TopAbs_SOLID) {
+            ShapeFix_Solid sfd;
+            sfd.Init(TopoDS::Solid(cur));
+            sfd.SetPrecision(tol);
+            sfd.SetMaxTolerance(tol * 100.0);
+            sfd.Perform(prog->Start());
+            if (!sfd.Shape().IsNull()) cur = sfd.Shape();
+          } else {
+            ShapeFix_Solid sfd;
+            sfd.SetPrecision(tol);
+            sfd.SetMaxTolerance(tol * 100.0);
+            TopExp_Explorer shExp(cur, TopAbs_SHELL);
+            if (shExp.More()) {
+              TopoDS_Solid rebuilt = sfd.SolidFromShell(TopoDS::Shell(shExp.Current()));
+              if (!rebuilt.IsNull()) cur = rebuilt;
+            }
+          }
+        }
+
+        const bool afterValid = BRepCheck_Analyzer(cur, Standard_True, Standard_False).IsValid() == Standard_True;
+        const double afterVol = fwc_detail::ComputeShapeVolumeExact(cur);
+        TopTools_IndexedMapOfShape solids;
+        TopExp::MapShapes(cur, TopAbs_SOLID, solids);
+        const double elapsedMs = fwc_detail::NowMs() - tStart;
+
+        std::ostringstream diag;
+        diag << std::fixed << std::setprecision(4)
+             << "{\"beforeValid\":" << (beforeValid ? "true" : "false")
+             << ",\"afterValid\":" << (afterValid ? "true" : "false")
+             << ",\"beforeVolume\":" << beforeVol
+             << ",\"afterVolume\":" << afterVol
+             << ",\"solidCount\":" << solids.Extent() << "}";
+        std::ostringstream tm;
+        tm << std::fixed << std::setprecision(2) << "{\"elapsedMs\":" << elapsedMs << "}";
+        FwcBinaryBuffer packed = WriteBinShape(cur);
+        return FwcShellResult(
+          true, prog->HasTimedOut(), 0, 0, elapsedMs,
+          cur, packed, diag.str(), tm.str(), ""
+        );
+      } catch (const Standard_Failure& ex) {
+        return FwcShellResult(
+          false, prog->HasTimedOut(), -6, 0, fwc_detail::NowMs() - tStart,
+          TopoDS_Shape(), FwcBinaryBuffer(), "{}", "{}",
+          fwc_detail::FormatFailureMessage(ex, "HealShellOrSolid Standard_Failure")
+        );
+      }
+    }
+
+    /**
+     * 15. Sprint 2: InspectShapeDiagnostics
+     *     Combines counts/volume/orientation + BRepCheck_Analyzer::Result + FreeBounds & island detection.
+     */
+    static FwcShapeDiagResult InspectShapeDiagnostics(
+      const FwcBinaryBuffer& inputBuf,
+      double freeBoundTol
+    ) {
+      try {
+        const TopoDS_Shape shape = ReadBinShape(inputBuf);
+        if (shape.IsNull()) {
+          return FwcShapeDiagResult(false, -1, false, "{}", "InspectShapeDiagnostics: null input shape");
+        }
+        bool isValid = false;
+        const std::string json = fwc_detail::BuildShapeDiagnosticsJson(shape, freeBoundTol, isValid);
+        return FwcShapeDiagResult(true, 0, isValid, json, "");
+      } catch (const Standard_Failure& ex) {
+        return FwcShapeDiagResult(
+          false, -6, false, "{}",
+          fwc_detail::FormatFailureMessage(ex, "InspectShapeDiagnostics Standard_Failure")
+        );
+      } catch (const std::exception& ex) {
+        return FwcShapeDiagResult(false, -7, false, "{}", std::string(ex.what()));
+      }
+    }
+
+  private:
+    static FwcShellResult BuildVolumeFromFacesImpl(
+      const TopoDS_Shape& facesShape,
+      const TopoDS_Shape& refSolid,
+      double fuzzyValue,
+      double deadlineMs,
+      int optionsBitmask,
+      double tStart,
+      const std::string& perFaceJson,
+      double offsetMsTotal,
+      double extendMsTotal
+    ) {
+      const double budgetMs = deadlineMs > 0.0 ? deadlineMs : 10000.0;
+      const bool runShapeFix = (optionsBitmask & 1) != 0;
+      const bool strictInsideRefBBox = (optionsBitmask & 2) != 0;
+      const bool requireSmallerThanRefVol = (optionsBitmask & 4) != 0;
+      const bool orientForward = (optionsBitmask & 8) != 0;
+
+      TopTools_ListOfShape faceList;
+      for (TopExp_Explorer exp(facesShape, TopAbs_FACE); exp.More(); exp.Next()) {
+        faceList.Append(exp.Current());
+      }
+      if (faceList.IsEmpty()) {
+        return FwcShellResult(
+          false, false, -1, 0, fwc_detail::NowMs() - tStart,
+          TopoDS_Shape(), FwcBinaryBuffer(), "{}", "{}",
+          "BuildVolumeFromFaces: 0 faces in input"
+        );
+      }
+
+      double refMin[3] = { 0, 0, 0 }, refMax[3] = { 0, 0, 0 };
+      const bool hasRefBBox = !refSolid.IsNull() && fwc_detail::ComputeSafeBBox(refSolid, refMin, refMax);
+      const double refVol = !refSolid.IsNull() ? fwc_detail::ComputeShapeVolumeExact(refSolid) : 0.0;
+
+      const double tMv0 = fwc_detail::NowMs();
+      opencascade::handle<fwc_detail::FwcDeadlineProgress> prog =
+        new fwc_detail::FwcDeadlineProgress(std::max(100.0, budgetMs - (tMv0 - tStart)));
+
+      try {
+        BOPAlgo_MakerVolume mv;
+        mv.SetArguments(faceList);
+        mv.SetIntersect(Standard_True);
+        mv.SetAvoidInternalShapes(Standard_True);
+        mv.SetRunParallel(Standard_False);
+        mv.SetNonDestructive(Standard_True);
+        if (fuzzyValue > 0.0) {
+          mv.SetFuzzyValue(fuzzyValue);
+        }
+        mv.Perform(prog->Start());
+        const double makerVolumeMs = fwc_detail::NowMs() - tMv0;
+
+        if (prog->HasTimedOut()) {
+          return FwcShellResult(
+            false, true, 1, 0, fwc_detail::NowMs() - tStart,
+            TopoDS_Shape(), FwcBinaryBuffer(), "{}", "{}",
+            "BuildVolumeFromFaces: soft deadline exceeded during BOPAlgo_MakerVolume"
+          );
+        }
+        if (mv.HasErrors()) {
+          std::ostringstream tm;
+          tm << std::fixed << std::setprecision(2)
+             << "{\"offsetMs\":" << offsetMsTotal
+             << ",\"extendMs\":" << extendMsTotal
+             << ",\"makerVolumeMs\":" << makerVolumeMs
+             << ",\"fixMs\":0,\"totalMs\":" << (fwc_detail::NowMs() - tStart) << "}";
+          return FwcShellResult(
+            false, false, -4, 0, fwc_detail::NowMs() - tStart,
+            TopoDS_Shape(), FwcBinaryBuffer(), "{}", tm.str(),
+            "BOPAlgo_MakerVolume reported HasErrors()"
+          );
+        }
+
+        const double tFix0 = fwc_detail::NowMs();
+        const TopoDS_Shape mvShape = mv.Shape();
+        TopTools_IndexedMapOfShape solidMap;
+        if (!mvShape.IsNull()) {
+          TopExp::MapShapes(mvShape, TopAbs_SOLID, solidMap);
+        }
+
+        TopoDS_Shape bestSolid;
+        bool bestValid = false;
+        double bestVol = -1.0;
+
+        std::ostringstream cands;
+        cands << std::fixed << std::setprecision(4) << "[";
+        for (Standard_Integer si = 1; si <= solidMap.Extent(); ++si) {
+          if (si > 1) cands << ',';
+          TopoDS_Shape cand = solidMap.FindKey(si);
+          if (runShapeFix) {
+            ShapeFix_Solid sfd;
+            sfd.Init(TopoDS::Solid(cand));
+            sfd.SetPrecision(1e-3);
+            sfd.SetMaxTolerance(0.1);
+            sfd.Perform(prog->Start());
+            if (!sfd.Shape().IsNull()) cand = sfd.Shape();
+          }
+          if (orientForward && cand.Orientation() == TopAbs_REVERSED) {
+            TopTools_IndexedMapOfShape shMap;
+            TopExp::MapShapes(cand, TopAbs_SHELL, shMap);
+            if (shMap.Extent() == 1) {
+              BRepBuilderAPI_MakeSolid mkSol(TopoDS::Shell(shMap.FindKey(1)));
+              if (mkSol.IsDone()) {
+                TopoDS_Solid rebuilt = mkSol.Solid();
+                BRepLib::OrientClosedSolid(rebuilt);
+                cand = rebuilt;
+              }
+            }
+          }
+
+          TopTools_IndexedMapOfShape fMap;
+          TopExp::MapShapes(cand, TopAbs_FACE, fMap);
+          GProp_GProps gp;
+          BRepGProp::VolumeProperties(cand, gp, Standard_False, Standard_False, Standard_False);
+          const double vol = std::abs(gp.Mass());
+          const bool isValid = BRepCheck_Analyzer(cand, Standard_True, Standard_False).IsValid() == Standard_True;
+
+          double cMin[3] = { 0, 0, 0 }, cMax[3] = { 0, 0, 0 };
+          const bool hasCBox = fwc_detail::ComputeSafeBBox(cand, cMin, cMax);
+          std::string rejectReason;
+          if (strictInsideRefBBox && hasRefBBox && (!hasCBox || !fwc_detail::IsInsideBBoxWithTol(cMin, cMax, refMin, refMax, 0.5))) {
+            rejectReason = "outside-ref-bbox";
+          } else if (requireSmallerThanRefVol && refVol > 1e-4 && vol >= refVol * 0.999) {
+            rejectReason = "not-smaller-than-ref-vol";
+          } else if (vol <= 1e-4) {
+            rejectReason = "zero-volume";
+          }
+
+          if (rejectReason.empty()) {
+            const bool better = bestSolid.IsNull()
+              || (isValid && !bestValid)
+              || (isValid == bestValid && vol > bestVol);
+            if (better) {
+              bestSolid = cand;
+              bestValid = isValid;
+              bestVol = vol;
+            }
+          }
+
+          cands << "{\"idx\":" << (si - 1)
+                << ",\"faceCount\":" << fMap.Extent()
+                << ",\"signedVolume\":" << gp.Mass()
+                << ",\"orientation\":\"" << fwc_detail::OrientationName(cand.Orientation()) << "\""
+                << ",\"isValid\":" << (isValid ? "true" : "false")
+                << ",\"rejected\":\"" << rejectReason << "\"}";
+        }
+        cands << "]";
+        const double fixMs = fwc_detail::NowMs() - tFix0;
+
+        bool diagValid = false;
+        const std::string bestDiag = bestSolid.IsNull()
+          ? "{}"
+          : fwc_detail::BuildShapeDiagnosticsJson(bestSolid, 1e-3, diagValid);
+
+        std::ostringstream preJson;
+        preJson << "{\"candidateCount\":" << solidMap.Extent()
+                << ",\"hasWarnings\":" << (mv.HasWarnings() ? "true" : "false")
+                << ",\"candidates\":" << cands.str()
+                << ",\"bestDiag\":" << bestDiag;
+        if (!perFaceJson.empty()) {
+          preJson << ",\"faces\":" << perFaceJson;
+        }
+        preJson << "}";
+
+        std::ostringstream tm;
+        tm << std::fixed << std::setprecision(2)
+           << "{\"offsetMs\":" << offsetMsTotal
+           << ",\"extendMs\":" << extendMsTotal
+           << ",\"makerVolumeMs\":" << makerVolumeMs
+           << ",\"fixMs\":" << fixMs
+           << ",\"totalMs\":" << (fwc_detail::NowMs() - tStart) << "}";
+
+        if (bestSolid.IsNull()) {
+          return FwcShellResult(
+            false, false, -5, 0, fwc_detail::NowMs() - tStart,
+            TopoDS_Shape(), FwcBinaryBuffer(), preJson.str(), tm.str(),
+            "BuildVolumeFromFaces: no valid candidate solid matched filters"
+          );
+        }
+        FwcBinaryBuffer packed = WriteBinShape(bestSolid);
+        return FwcShellResult(
+          true, false, 0, 0, fwc_detail::NowMs() - tStart,
+          bestSolid, packed, preJson.str(), tm.str(), ""
+        );
+      } catch (const Standard_Failure& ex) {
+        return FwcShellResult(
+          false, prog->HasTimedOut(), -6, 0, fwc_detail::NowMs() - tStart,
+          TopoDS_Shape(), FwcBinaryBuffer(), "{}", "{}",
+          fwc_detail::FormatFailureMessage(ex, "BuildVolumeFromFaces Standard_Failure")
         );
       }
     }
