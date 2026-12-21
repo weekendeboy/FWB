@@ -109,15 +109,76 @@ function sewFaceList(
   return sewed;
 }
 
-function tryOffsetShape(
+export interface OffsetShapeAttemptResult {
+  shape: TopoDS_Shape | null;
+  error: string | null;
+  elapsedMs: number;
+  skipped?: boolean;
+}
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+function formatOffsetError(err: unknown): string {
+  if (err instanceof Error && err.message) {
+    return `${err.name}: ${err.message}`;
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return err.trim();
+  }
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim()) {
+      return msg.trim();
+    }
+  }
+  try {
+    return String(err);
+  } catch {
+    return 'unknown OCCT offset error';
+  }
+}
+
+function logOffsetAttemptFailure(
+  stage: string,
+  signedOffset: number,
+  result: OffsetShapeAttemptResult
+): void {
+  console.warn('[thickSolidMultiThickness] tryOffsetShape failed', {
+    stage,
+    signedOffset,
+    elapsedMs: Number(result.elapsedMs.toFixed(2)),
+    skipped: result.skipped ?? false,
+    error: result.error,
+  });
+}
+
+/**
+ * 執行單次 BRepOffsetAPI_MakeOffsetShape.PerformByJoin 並回傳完整診斷資訊（不靜默吞錯）。
+ * 注意：deadlineMs 僅在進入同步 C++ 呼叫前攔截；單次 PerformByJoin 內部中斷仍須仰賴 C++ FwcDeadlineProgress。
+ */
+export function tryOffsetShape(
   oc: OpenCascadeInstance,
   target: TopoDS_Shape,
   signedOffset: number,
   closingTolerance: number,
   joinType: unknown,
   scope: OCCTScope,
-  removeIntEdges = false
-): TopoDS_Shape | null {
+  removeIntEdges = false,
+  deadlineMs?: number
+): OffsetShapeAttemptResult {
+  if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && nowMs() >= deadlineMs) {
+    return {
+      shape: null,
+      error: 'budget-exhausted',
+      elapsedMs: 0,
+      skipped: true,
+    };
+  }
+  const t0 = nowMs();
   try {
     const mkOffset = scope.track(createMakeOffsetShape(oc));
     const prog = createProgressRange(oc, scope);
@@ -132,13 +193,24 @@ function tryOffsetShape(
       removeIntEdges,
       prog
     );
-    if (!mkOffset.IsDone()) return null;
+    const elapsedMs = Math.max(0, nowMs() - t0);
+    if (!mkOffset.IsDone()) {
+      return { shape: null, error: 'PerformByJoin IsDone() returned false', elapsedMs };
+    }
     const res = scope.track(mkOffset.Shape());
-    if (!res || res.IsNull()) return null;
-    if (collectFaces(oc, res, scope).length === 0) return null;
-    return res;
-  } catch {
-    return null;
+    if (!res || res.IsNull()) {
+      return { shape: null, error: 'PerformByJoin returned null shape', elapsedMs };
+    }
+    if (collectFaces(oc, res, scope).length === 0) {
+      return { shape: null, error: 'PerformByJoin produced 0 faces', elapsedMs };
+    }
+    return { shape: res, error: null, elapsedMs };
+  } catch (err: unknown) {
+    return {
+      shape: null,
+      error: formatOffsetError(err),
+      elapsedMs: Math.max(0, nowMs() - t0),
+    };
   }
 }
 
@@ -351,14 +423,24 @@ function buildOffsetShellsForGroup(
         const subShell = sewFaceList(oc, sub, 1e-4, scope);
         let subRes: TopoDS_Shape | null = null;
         for (const jt of joinTypes) {
-          const cand = tryOffsetShape(oc, subShell, signed, closingTolerance, jt, scope);
+          const candAttempt = tryOffsetShape(oc, subShell, signed, closingTolerance, jt, scope);
+          const cand = candAttempt.shape;
           if (cand) {
             const ok = inward
               ? isOffsetOnInwardSideOfSolid(oc, solid, cand, scope)
               : !isOffsetOnInwardSideOfSolid(oc, solid, cand, scope);
-            subRes = ok ? cand : tryOffsetShape(oc, subShell, -signed, closingTolerance, jt, scope) ?? cand;
+            if (ok) {
+              subRes = cand;
+            } else {
+              const flipAttempt = tryOffsetShape(oc, subShell, -signed, closingTolerance, jt, scope);
+              if (!flipAttempt.shape) {
+                logOffsetAttemptFailure('subGroup.flip', -signed, flipAttempt);
+              }
+              subRes = flipAttempt.shape ?? cand;
+            }
             break;
           }
+          logOffsetAttemptFailure('subGroup', signed, candAttempt);
         }
         if (subRes) {
           subPairs.push({ groupShell: subShell, offsetShell: subRes });
@@ -375,7 +457,8 @@ function buildOffsetShellsForGroup(
 
   let offsetShell: TopoDS_Shape | null = null;
   for (const jt of joinTypes) {
-    const candidate = tryOffsetShape(oc, groupShell, signed, closingTolerance, jt, scope);
+    const candidateAttempt = tryOffsetShape(oc, groupShell, signed, closingTolerance, jt, scope);
+    const candidate = candidateAttempt.shape;
     if (candidate) {
       const sideOk = inward
         ? isOffsetOnInwardSideOfSolid(oc, solid, candidate, scope)
@@ -384,7 +467,8 @@ function buildOffsetShellsForGroup(
         offsetShell = candidate;
         break;
       }
-      const flipped = tryOffsetShape(oc, groupShell, -signed, closingTolerance, jt, scope);
+      const flippedAttempt = tryOffsetShape(oc, groupShell, -signed, closingTolerance, jt, scope);
+      const flipped = flippedAttempt.shape;
       if (flipped) {
         const flippedOk = inward
           ? isOffsetOnInwardSideOfSolid(oc, solid, flipped, scope)
@@ -393,7 +477,11 @@ function buildOffsetShellsForGroup(
           offsetShell = flipped;
           break;
         }
+      } else {
+        logOffsetAttemptFailure('group.flip', -signed, flippedAttempt);
       }
+    } else {
+      logOffsetAttemptFailure('group', signed, candidateAttempt);
     }
   }
 
@@ -407,14 +495,24 @@ function buildOffsetShellsForGroup(
     for (const f of sortedFaces) {
       let part: TopoDS_Shape | null = null;
       for (const jt of joinTypes) {
-        const c = tryOffsetShape(oc, f, signed, closingTolerance, jt, scope);
+        const cAttempt = tryOffsetShape(oc, f, signed, closingTolerance, jt, scope);
+        const c = cAttempt.shape;
         if (c) {
           const ok = inward
             ? isOffsetOnInwardSideOfSolid(oc, solid, c, scope)
             : !isOffsetOnInwardSideOfSolid(oc, solid, c, scope);
-          part = ok ? c : tryOffsetShape(oc, f, -signed, closingTolerance, jt, scope) ?? c;
+          if (ok) {
+            part = c;
+          } else {
+            const flipAttempt = tryOffsetShape(oc, f, -signed, closingTolerance, jt, scope);
+            if (!flipAttempt.shape) {
+              logOffsetAttemptFailure('perFace.flip', -signed, flipAttempt);
+            }
+            part = flipAttempt.shape ?? c;
+          }
           break;
         }
+        logOffsetAttemptFailure('perFace', signed, cAttempt);
       }
       if (part) {
         for (const pf of collectFaces(oc, part, scope)) {
@@ -718,7 +816,7 @@ export function shellSingleSolidMultiThickness(
 
     if (openingFaces.length === 0) {
       // 封閉多厚度薄殼：先建 tMin 基礎內腔，再逐組用更厚面的內縮曲面分割保留深側內腔
-      const innerCavity = tryOffsetShape(
+      const innerCavityAttempt = tryOffsetShape(
         oc,
         solid,
         -tMin,
@@ -727,8 +825,17 @@ export function shellSingleSolidMultiThickness(
         scope,
         true
       );
+      const innerCavity = innerCavityAttempt.shape;
       if (!innerCavity || computeShapeVolume(oc, innerCavity, scope) <= 1e-6) {
-        throw new Error(`ThickSolid (Shell) closed inward offset failed for base thickness ${tMin} mm.`);
+        if (!innerCavity) {
+          logOffsetAttemptFailure('closed.innerCavity', -tMin, innerCavityAttempt);
+        }
+        const detail = innerCavityAttempt.error
+          ? ` (${innerCavityAttempt.error}, ${innerCavityAttempt.elapsedMs.toFixed(1)} ms)`
+          : ` (${innerCavityAttempt.elapsedMs.toFixed(1)} ms)`;
+        throw new Error(
+          `ThickSolid (Shell) closed inward offset failed for base thickness ${tMin} mm${detail}.`
+        );
       }
       let currentCavity: TopoDS_Shape = innerCavity;
 
