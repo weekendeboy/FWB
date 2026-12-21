@@ -26,6 +26,8 @@ import { makeSetbackFillet } from '../operations/makeSetbackFillet';
 import { makeThickSolid } from '../operations/makeThickSolid';
 import { makeDraft } from '../operations/makeDraft';
 import { makeRib, makeRibToolShape } from '../operations/makeRib';
+import { extractSolidsFromShape } from '../operations/booleanOps';
+import { buildSubShapeIndex, getSubShape } from '../operations/tesselate';
 import {
   cloneShape,
   combineShapesIntoCompound,
@@ -136,36 +138,152 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
           : undefined;
 
       const hasSetbackVertices = Boolean(resolvedSetbackVertices && resolvedSetbackVertices.length > 0);
-      const { workingSolid: filletBaseSolid } = prepareWorkingShapeWithSubShapes(
-        oc,
-        scope,
-        currentSolid,
-        [],
-        false
-      );
-      const resultSolid = hasSetbackVertices
-        ? makeSetbackFillet(oc, {
-            baseShape: filletBaseSolid,
-            mode: fil.mode,
-            radius: fil.radius,
-            targetEdges: resolvedEdges,
-            variableSpecs: resolvedVariableSpecs,
-            tangentPropagation: fil.tangentPropagation,
-            setbackVertices: resolvedSetbackVertices!,
-          }).shape
-        : makeFilletChamfer(
-            oc,
-            {
-              type: 'FILLET',
+      let resultSolid: typeof currentSolid | null = null;
+
+      // Isolate target solid(s) in multi-solid compounds so untouched solids bypass BRepFilletAPI_MakeFillet
+      if (!isVariable && !hasSetbackVertices && resolvedEdges.length > 0) {
+        const allSolids = extractSolidsFromShape(oc, currentSolid, scope);
+        if (allSolids.length > 1) {
+          const currentSubIdx = buildSubShapeIndex(oc, currentSolid, scope);
+          const resolvedEdgeShapes = resolvedEdges.map((er) =>
+            getSubShape(oc, currentSubIdx, 'EDGE', er.localIndex)
+          );
+          const targetSolids: typeof allSolids = [];
+          const untouchedSolids: typeof allSolids = [];
+          const matchedEdgeMask = new Array<boolean>(resolvedEdgeShapes.length).fill(false);
+
+          for (const solid of allSolids) {
+            let ownsAny = false;
+            const eExp = scope.track(
+              new oc.TopExp_Explorer_2(
+                solid,
+                oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+                oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+              )
+            );
+            while (eExp.More()) {
+              const curE = scope.track(eExp.Current());
+              for (let ei = 0; ei < resolvedEdgeShapes.length; ei++) {
+                const targetE = resolvedEdgeShapes[ei];
+                if (
+                  targetE &&
+                  (typeof targetE.IsSame === 'function' ? targetE.IsSame(curE) : targetE === curE)
+                ) {
+                  ownsAny = true;
+                  matchedEdgeMask[ei] = true;
+                }
+              }
+              eExp.Next();
+            }
+            if (ownsAny) {
+              targetSolids.push(solid);
+            } else {
+              untouchedSolids.push(solid);
+            }
+          }
+
+          if (
+            targetSolids.length >= 1 &&
+            untouchedSolids.length >= 1 &&
+            matchedEdgeMask.every(Boolean)
+          ) {
+            const targetBase =
+              targetSolids.length === 1
+                ? targetSolids[0]
+                : scope.track(combineShapesIntoCompound(oc, targetSolids, scope));
+            const targetSubIdx = buildSubShapeIndex(oc, targetBase, scope);
+            const remappedEdges: TopoSubShapeRef[] = [];
+            let allRemapped = true;
+
+            for (let ei = 0; ei < resolvedEdges.length; ei++) {
+              const targetE = resolvedEdgeShapes[ei];
+              let foundIdx = -1;
+              for (let ti = 0; ti < targetSubIdx.edges.length; ti++) {
+                const candE = getSubShape(oc, targetSubIdx, 'EDGE', ti);
+                if (
+                  candE &&
+                  targetE &&
+                  (typeof candE.IsSame === 'function' ? candE.IsSame(targetE) : candE === targetE)
+                ) {
+                  foundIdx = ti;
+                  break;
+                }
+              }
+              if (foundIdx < 0) {
+                allRemapped = false;
+                break;
+              }
+              remappedEdges.push({ ...resolvedEdges[ei], localIndex: foundIdx });
+            }
+
+            if (allRemapped) {
+              const { workingSolid: targetWorkSolid } = prepareWorkingShapeWithSubShapes(
+                oc,
+                scope,
+                targetBase,
+                [],
+                false
+              );
+              const filletedTarget = scope.track(
+                makeFilletChamfer(
+                  oc,
+                  {
+                    type: 'FILLET',
+                    baseShape: targetWorkSolid,
+                    mode: fil.mode,
+                    targetEdges: remappedEdges,
+                    radius: fil.radius,
+                    variableSpecs: resolvedVariableSpecs,
+                    tangentPropagation: fil.tangentPropagation,
+                  },
+                  scope
+                )
+              );
+              resultSolid = combineShapesIntoCompound(
+                oc,
+                [filletedTarget, ...untouchedSolids],
+                scope
+              );
+            }
+          }
+        }
+      }
+
+      if (!resultSolid) {
+        const { workingSolid: filletBaseSolid } = prepareWorkingShapeWithSubShapes(
+          oc,
+          scope,
+          currentSolid,
+          [],
+          false
+        );
+        resultSolid = hasSetbackVertices
+          ? makeSetbackFillet(oc, {
               baseShape: filletBaseSolid,
               mode: fil.mode,
-              targetEdges: resolvedEdges,
               radius: fil.radius,
+              targetEdges: resolvedEdges,
               variableSpecs: resolvedVariableSpecs,
               tangentPropagation: fil.tangentPropagation,
-            },
-            scope
-          );
+              setbackVertices: resolvedSetbackVertices!,
+            }).shape
+          : makeFilletChamfer(
+              oc,
+              {
+                type: 'FILLET',
+                baseShape: filletBaseSolid,
+                mode: fil.mode,
+                targetEdges: resolvedEdges,
+                radius: fil.radius,
+                variableSpecs: resolvedVariableSpecs,
+                tangentPropagation: fil.tangentPropagation,
+              },
+              scope
+            );
+        if (!hasSetbackVertices) {
+          scope.untrack(resultSolid);
+        }
+      }
 
       let repairedFeature: DAGRepairedFeatureUpdate | undefined;
       if (isVariable && resolvedVariableSpecs) {
@@ -190,9 +308,6 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
         };
       }
 
-      if (!hasSetbackVertices) {
-        scope.untrack(resultSolid);
-      }
       shapeRegistry.set(fil.id, resultSolid);
       return { newSolid: resultSolid, lastSolidId: fil.id, repairedFeature };
     }

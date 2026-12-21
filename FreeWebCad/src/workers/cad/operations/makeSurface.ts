@@ -521,6 +521,160 @@ export function makeSurfaceFill(
   if (typeof oc.BRepOffsetAPI_MakeFilling !== 'function') {
     throw new Error('makeSurfaceFill: 當前 OCCT WASM 未匯出 BRepOffsetAPI_MakeFilling');
   }
+  const MakeFillingCtor = oc.BRepOffsetAPI_MakeFilling;
+
+  const hasHigherOrderContinuity = boundaries.some(
+    (b) => b.continuity === 'G1' || b.continuity === 'G2'
+  );
+
+  const runFillingPass = (
+    tol2d: number,
+    tol3d: number,
+    maxDeg: number,
+    maxSegments: number
+  ): { shape: TopoDS_Shape; g0Err: number } | null => {
+    const passScope = new OCCTScope();
+    try {
+      const mkFill = passScope.track(
+        new MakeFillingCtor(
+          degree,
+          nbPtsOnCur,
+          nbIter,
+          false,
+          tol2d,
+          tol3d,
+          1e-2,
+          0.1,
+          maxDeg,
+          maxSegments
+        )
+      );
+
+      for (const b of boundaries) {
+        const orderEnum = resolveGeomAbsOrder(oc, b.continuity);
+        if ((b.continuity === 'G1' || b.continuity === 'G2') && b.supportFace && !b.supportFace.IsNull()) {
+          mkFill.Add_2(b.edge, b.supportFace, orderEnum, true);
+        } else {
+          mkFill.Add_1(b.edge, resolveGeomAbsOrder(oc, 'C0'), true);
+        }
+      }
+
+      for (const gEdge of guideEdges) {
+        if (gEdge && !gEdge.IsNull()) {
+          mkFill.Add_1(gEdge, resolveGeomAbsOrder(oc, 'C0'), false);
+        }
+      }
+
+      for (const pt of passingPoints) {
+        const gpPt = passScope.track(new oc.gp_Pnt_3(pt.x, pt.y, pt.z));
+        mkFill.Add_4(gpPt);
+      }
+
+      mkFill.Build();
+      if (!mkFill.IsDone()) {
+        return null;
+      }
+
+      const shape = mkFill.Shape();
+      if (!shape || shape.IsNull()) {
+        return null;
+      }
+
+      const mkFillAny = mkFill as unknown as { G0Error?: () => number };
+      let g0Err: number | null =
+        typeof mkFillAny.G0Error === 'function' ? mkFillAny.G0Error() : null;
+
+      // When G0Error() is not bound in Embind WASM, measure real geometric deviation
+      // against passingPoints and sampled boundary midpoints/quarters so looser
+      // compact fills never slip through and cause downstream fillet tolerance blow-up.
+      if (g0Err === null) {
+        let maxDev = 0;
+        if (typeof oc.BRep_Tool?.Tolerance_2 === 'function') {
+          const eExp = passScope.track(
+            new oc.TopExp_Explorer_2(
+              shape,
+              oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+              oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+            )
+          );
+          while (eExp.More()) {
+            const e = passScope.track(oc.TopoDS.Edge_1(passScope.track(eExp.Current())));
+            const et = oc.BRep_Tool.Tolerance_2(e);
+            if (Number.isFinite(et) && et > maxDev) maxDev = et;
+            eExp.Next();
+          }
+        }
+        const DistShapeCtor = oc.BRepExtrema_DistShapeShape_2;
+        const MakeVertexCtor = oc.BRepBuilderAPI_MakeVertex;
+        const extFlag = oc.Extrema_ExtFlag;
+        const extAlgo = oc.Extrema_ExtAlgo;
+        if (
+          typeof DistShapeCtor === 'function' &&
+          typeof MakeVertexCtor === 'function' &&
+          extFlag &&
+          extAlgo
+        ) {
+          const checkPt = (x: number, y: number, z: number): boolean => {
+            const dScope = new OCCTScope();
+            try {
+              const pnt = dScope.track(new oc.gp_Pnt_3(x, y, z));
+              const vtx = dScope.track(dScope.track(new MakeVertexCtor(pnt)).Vertex());
+              const dss = dScope.track(
+                new DistShapeCtor(
+                  vtx,
+                  shape,
+                  extFlag.Extrema_ExtFlag_MIN,
+                  extAlgo.Extrema_ExtAlgo_Grad
+                )
+              );
+              if (!dss.IsDone()) return false;
+              const d = dss.Value();
+              if (Number.isFinite(d) && d > maxDev) maxDev = d;
+              return true;
+            } finally {
+              dScope.dispose();
+            }
+          };
+          for (const pt of passingPoints) {
+            if (!checkPt(pt.x, pt.y, pt.z)) {
+              maxDev = Infinity;
+              break;
+            }
+          }
+          if (Number.isFinite(maxDev) && typeof oc.BRepAdaptor_Curve_2 === 'function') {
+            for (const b of boundaries) {
+              if (!b.edge || b.edge.IsNull()) continue;
+              const cScope = new OCCTScope();
+              try {
+                const ac = cScope.track(new oc.BRepAdaptor_Curve_2(b.edge));
+                const ef = ac.FirstParameter();
+                const el = ac.LastParameter();
+                if (Number.isFinite(ef) && Number.isFinite(el) && el - ef > 1e-9) {
+                  for (const frac of [0.25, 0.5, 0.75]) {
+                    const p = cScope.track(ac.Value(ef + (el - ef) * frac));
+                    if (!checkPt(p.X(), p.Y(), p.Z())) {
+                      maxDev = Infinity;
+                      break;
+                    }
+                  }
+                }
+              } finally {
+                cScope.dispose();
+              }
+              if (!Number.isFinite(maxDev)) break;
+            }
+          }
+        }
+        g0Err = maxDev;
+      }
+
+      return { shape, g0Err };
+    } catch {
+      return null;
+    } finally {
+      passScope.dispose();
+    }
+  };
 
   const internalScope = new OCCTScope();
   try {
@@ -530,51 +684,24 @@ export function makeSurfaceFill(
         return planarFace;
       }
     }
-    const mkFill = internalScope.track(
-      new oc.BRepOffsetAPI_MakeFilling(
-        degree,
-        nbPtsOnCur,
-        nbIter,
-        false,
-        1e-4,
-        1e-4,
-        1e-2,
-        0.1,
-        8,
-        9
-      )
-    );
 
-    for (const b of boundaries) {
-      const orderEnum = resolveGeomAbsOrder(oc, b.continuity);
-      if ((b.continuity === 'G1' || b.continuity === 'G2') && b.supportFace && !b.supportFace.IsNull()) {
-        mkFill.Add_2(b.edge, b.supportFace, orderEnum, true);
-      } else {
-        mkFill.Add_1(b.edge, resolveGeomAbsOrder(oc, 'C0'), true);
-      }
+    // Prefer compact deg-4/6-segment BSpline approximation first (matching SolidWorks face topology
+    // and avoiding downstream deg-8x8 37x37-pole explosion after ExtendFace/OffsetSurface).
+    // Only accept when real G0/edge deviation <= 0.005 mm; otherwise fall back to high-order (8, 9).
+    const compactMaxDeg = hasHigherOrderContinuity ? 5 : Math.max(4, Math.min(5, degree));
+    const compact = runFillingPass(1e-4, 1e-4, compactMaxDeg, 6);
+    if (compact && Number.isFinite(compact.g0Err) && compact.g0Err <= 0.005) {
+      return scope.track(compact.shape);
+    }
+    if (compact) {
+      internalScope.track(compact.shape);
     }
 
-    for (const gEdge of guideEdges) {
-      if (gEdge && !gEdge.IsNull()) {
-        mkFill.Add_1(gEdge, resolveGeomAbsOrder(oc, 'C0'), false);
-      }
-    }
-
-    for (const pt of passingPoints) {
-      const gpPt = internalScope.track(new oc.gp_Pnt_3(pt.x, pt.y, pt.z));
-      mkFill.Add_4(gpPt);
-    }
-
-    mkFill.Build();
-    if (!mkFill.IsDone()) {
+    const legacy = runFillingPass(1e-4, 1e-4, 8, 9);
+    if (!legacy) {
       throw new Error('邊界曲線未構成連續封閉空間環或 G1 鄰面曲率衝突，無法建立填充曲面');
     }
-
-    const shape = mkFill.Shape();
-    if (!shape || shape.IsNull()) {
-      throw new Error('邊界曲線未構成連續封閉空間環或 G1 鄰面曲率衝突，填充曲面結果為空');
-    }
-    return scope.track(shape);
+    return scope.track(legacy.shape);
   } finally {
     internalScope.dispose();
   }
@@ -657,6 +784,586 @@ export function makeSurfaceGeomFill(
     return scope.track(face);
   } finally {
     internalScope.dispose();
+  }
+}
+
+function computeFaceNormalAtMidUV(
+  oc: OpenCascadeInstance,
+  face: TopoDS_Face,
+  scope: OCCTScope
+): [number, number, number] | null {
+  try {
+    const ad = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
+    if (
+      typeof ad.FirstUParameter !== 'function' ||
+      typeof ad.LastUParameter !== 'function' ||
+      typeof ad.FirstVParameter !== 'function' ||
+      typeof ad.LastVParameter !== 'function'
+    ) {
+      return null;
+    }
+    const uMid = (ad.FirstUParameter() + ad.LastUParameter()) * 0.5;
+    const vMid = (ad.FirstVParameter() + ad.LastVParameter()) * 0.5;
+    if (typeof oc.BRepGProp_Face_2 === 'function') {
+      const pf = scope.track(new oc.BRepGProp_Face_2(face, false));
+      const pnt = scope.track(new oc.gp_Pnt_1());
+      const nor = scope.track(new oc.gp_Vec_1());
+      pf.Normal(uMid, vMid, pnt, nor);
+      const len = Math.hypot(nor.X(), nor.Y(), nor.Z());
+      if (Number.isFinite(len) && len > 1e-9) {
+        return [nor.X() / len, nor.Y() / len, nor.Z() / len];
+      }
+    }
+    if (typeof ad.D1 === 'function') {
+      const pnt = scope.track(new oc.gp_Pnt_1());
+      const d1u = scope.track(new oc.gp_Vec_1());
+      const d1v = scope.track(new oc.gp_Vec_1());
+      ad.D1(uMid, vMid, pnt, d1u, d1v);
+      const cx = d1u.Y() * d1v.Z() - d1u.Z() * d1v.Y();
+      const cy = d1u.Z() * d1v.X() - d1u.X() * d1v.Z();
+      const cz = d1u.X() * d1v.Y() - d1u.Y() * d1v.X();
+      const len = Math.hypot(cx, cy, cz);
+      if (Number.isFinite(len) && len > 1e-9) {
+        const orientRaw = face.Orientation_1?.() as unknown;
+        const orientVal =
+          typeof orientRaw === 'number'
+            ? orientRaw
+            : typeof orientRaw === 'object' && orientRaw !== null && 'value' in orientRaw
+              ? (orientRaw as { value: number }).value
+              : 0;
+        const revRaw = oc.TopAbs_Orientation?.TopAbs_REVERSED as unknown;
+        const revVal =
+          typeof revRaw === 'number'
+            ? revRaw
+            : typeof revRaw === 'object' && revRaw !== null && 'value' in revRaw
+              ? (revRaw as { value: number }).value
+              : 1;
+        const sign = orientVal === revVal ? -1 : 1;
+        return [(cx * sign) / len, (cy * sign) / len, (cz * sign) / len];
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function buildUniformClampedCubicKnots(nPoles: number): {
+  distinct: number[];
+  mults: number[];
+  full: number[];
+} {
+  const m = nPoles - 3;
+  const distinct: number[] = [];
+  const mults: number[] = [];
+  for (let k = 0; k <= m; k++) {
+    distinct.push(k / m);
+    mults.push(k === 0 || k === m ? 4 : 1);
+  }
+  const full: number[] = [];
+  for (let i = 0; i < distinct.length; i++) {
+    for (let r = 0; r < mults[i]; r++) {
+      full.push(distinct[i]);
+    }
+  }
+  return { distinct, mults, full };
+}
+
+function evalUniformCubicBasis(nPoles: number, fullKnots: number[], t: number): number[] {
+  const p = 3;
+  const N = new Array<number>(nPoles).fill(0);
+  if (t <= fullKnots[0]) {
+    N[0] = 1;
+    return N;
+  }
+  if (t >= fullKnots[nPoles]) {
+    N[nPoles - 1] = 1;
+    return N;
+  }
+  let span = p;
+  for (let i = p; i < nPoles; i++) {
+    if (t >= fullKnots[i] && t < fullKnots[i + 1]) {
+      span = i;
+      break;
+    }
+  }
+  const left = [0, 0, 0, 0];
+  const right = [0, 0, 0, 0];
+  const basis = [1, 0, 0, 0];
+  for (let j = 1; j <= p; j++) {
+    left[j] = t - fullKnots[span + 1 - j];
+    right[j] = fullKnots[span + j] - t;
+    let saved = 0;
+    for (let r = 0; r < j; r++) {
+      const denom = right[r + 1] + left[j - r];
+      const temp = denom > 1e-15 ? basis[r] / denom : 0;
+      basis[r] = saved + right[r + 1] * temp;
+      saved = left[j - r] * temp;
+    }
+    basis[j] = saved;
+  }
+  for (let j = 0; j <= p; j++) {
+    N[span - p + j] = basis[j];
+  }
+  return N;
+}
+
+function solveSmallLinearSystem(A: number[][], b: number[][]): number[][] | null {
+  const n = A.length;
+  const cols = b[0].length;
+  const M = A.map((row, i) => [...row, ...b[i]]);
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    let maxAbs = Math.abs(M[col][col]);
+    for (let r = col + 1; r < n; r++) {
+      const v = Math.abs(M[r][col]);
+      if (v > maxAbs) {
+        maxAbs = v;
+        pivot = r;
+      }
+    }
+    if (maxAbs < 1e-12) return null;
+    if (pivot !== col) {
+      const tmp = M[col];
+      M[col] = M[pivot];
+      M[pivot] = tmp;
+    }
+    const diag = M[col][col];
+    for (let j = col; j < n + cols; j++) M[col][j] /= diag;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = M[r][col];
+      for (let j = col; j < n + cols; j++) {
+        M[r][j] -= factor * M[col][j];
+      }
+    }
+  }
+  return M.map((row) => row.slice(n));
+}
+
+/**
+ * Pure-JS endpoint-pinned least-squares fit of 3D sample points onto a clamped
+ * uniform cubic B-spline curve with `nPoles` control points (>= 4).
+ */
+export function fitUniformCubicBSplinePoles(
+  pts: ReadonlyArray<readonly [number, number, number]>,
+  nPoles: number
+): Array<[number, number, number]> | null {
+  if (nPoles < 4 || pts.length < nPoles) return null;
+  const S = pts.length;
+  const { full } = buildUniformClampedCubicKnots(nPoles);
+  const interior = nPoles - 2;
+  const ATA: number[][] = Array.from({ length: interior }, () =>
+    new Array<number>(interior).fill(0)
+  );
+  const ATb: number[][] = Array.from({ length: interior }, () => [0, 0, 0]);
+  const p0 = pts[0];
+  const pLast = pts[S - 1];
+  for (let k = 0; k < S; k++) {
+    const t = k / (S - 1);
+    const N = evalUniformCubicBasis(nPoles, full, t);
+    const rx = pts[k][0] - N[0] * p0[0] - N[nPoles - 1] * pLast[0];
+    const ry = pts[k][1] - N[0] * p0[1] - N[nPoles - 1] * pLast[1];
+    const rz = pts[k][2] - N[0] * p0[2] - N[nPoles - 1] * pLast[2];
+    for (let i = 0; i < interior; i++) {
+      const ni = N[i + 1];
+      ATb[i][0] += ni * rx;
+      ATb[i][1] += ni * ry;
+      ATb[i][2] += ni * rz;
+      for (let j = 0; j < interior; j++) {
+        ATA[i][j] += ni * N[j + 1];
+      }
+    }
+  }
+  const sol = solveSmallLinearSystem(ATA, ATb);
+  if (!sol) return null;
+  const out: Array<[number, number, number]> = [[p0[0], p0[1], p0[2]]];
+  for (let i = 0; i < interior; i++) {
+    out.push([sol[i][0], sol[i][1], sol[i][2]]);
+  }
+  out.push([pLast[0], pLast[1], pLast[2]]);
+  return out;
+}
+
+export interface UniformCubicRefitOptions {
+  /** Candidate grid sizes to try in ascending order (default: [8, 12]) */
+  gridSizes?: number[];
+  /** Maximum allowed relative surface area error (default: 0.015 = 1.5%) */
+  maxAreaErrRatio?: number;
+  /** Maximum allowed edge/vertex sample deviation in mm (default: 0.015) */
+  maxEdgeDist?: number;
+}
+
+/**
+ * Refits a single untrimmed non-closed TopoDS_Face (e.g. Geom_OffsetSurface or
+ * high-pole BSplineSurface after ExtendFace) into a compact uniform-knot cubic
+ * (deg 3x3) BSpline face via shared clamped knot vectors and BRepOffsetAPI_ThruSections.
+ * Because all section rows share the exact same knot vector, ThruSections produces zero
+ * knot-union blow-up (e.g. 8x8 = 64 poles instead of 121x13 = 1,573 poles).
+ */
+export function tryRefitFaceToUniformCubicBSpline(
+  oc: OpenCascadeInstance,
+  origFace: TopoDS_Face,
+  scope: OCCTScope,
+  options?: UniformCubicRefitOptions
+): TopoDS_Face | null {
+  const ocAny = oc as unknown as {
+    BRepOffsetAPI_ThruSections?: new (
+      isSolid: boolean,
+      ruled: boolean,
+      pres3d: number
+    ) => {
+      AddWire: (w: TopoDS_Shape) => void;
+      SetMaxDegree?: (deg: number) => void;
+      Build: () => void;
+      IsDone: () => boolean;
+      Shape: () => TopoDS_Shape;
+      delete: () => void;
+    };
+    Geom_BSplineCurve_1?: new (
+      poles: unknown,
+      knots: unknown,
+      mults: unknown,
+      degree: number,
+      periodic: boolean
+    ) => unknown;
+    Handle_Geom_Curve_2?: new (c: unknown) => { delete: () => void };
+    BRepBuilderAPI_MakeEdge_24?: new (c: unknown) => {
+      IsDone: () => boolean;
+      Edge: () => TopoDS_Shape;
+      delete: () => void;
+    };
+    BRepBuilderAPI_MakeWire_2?: new (e: TopoDS_Shape) => {
+      IsDone: () => boolean;
+      Wire: () => TopoDS_Shape;
+      delete: () => void;
+    };
+    TColgp_Array1OfPnt_2?: new (lower: number, upper: number) => {
+      SetValue: (idx: number, p: unknown) => void;
+      delete: () => void;
+    };
+    TColStd_Array1OfReal_2?: new (lower: number, upper: number) => {
+      SetValue: (idx: number, val: number) => void;
+      delete: () => void;
+    };
+    TColStd_Array1OfInteger_2?: new (lower: number, upper: number) => {
+      SetValue: (idx: number, val: number) => void;
+      delete: () => void;
+    };
+  };
+
+  if (
+    typeof ocAny.BRepOffsetAPI_ThruSections !== 'function' ||
+    typeof ocAny.Geom_BSplineCurve_1 !== 'function' ||
+    typeof ocAny.Handle_Geom_Curve_2 !== 'function' ||
+    typeof ocAny.BRepBuilderAPI_MakeEdge_24 !== 'function' ||
+    typeof ocAny.BRepBuilderAPI_MakeWire_2 !== 'function' ||
+    typeof ocAny.TColgp_Array1OfPnt_2 !== 'function' ||
+    typeof ocAny.TColStd_Array1OfReal_2 !== 'function' ||
+    typeof ocAny.TColStd_Array1OfInteger_2 !== 'function' ||
+    typeof oc.BRepAdaptor_Surface_2 !== 'function' ||
+    typeof oc.TopExp_Explorer_2 !== 'function'
+  ) {
+    return null;
+  }
+
+  const gridSizes = options?.gridSizes ?? [8, 12];
+  const maxAreaErrRatio = options?.maxAreaErrRatio ?? 0.015;
+  const maxEdgeDist = options?.maxEdgeDist ?? 0.015;
+
+  const metaScope = new OCCTScope();
+  try {
+    // Require single wire (no inner holes)
+    const wireExp = metaScope.track(
+      new oc.TopExp_Explorer_2(
+        origFace,
+        oc.TopAbs_ShapeEnum.TopAbs_WIRE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    let wireCount = 0;
+    while (wireExp.More()) {
+      wireCount++;
+      if (wireCount > 1) return null;
+      wireExp.Next();
+    }
+    if (wireCount !== 1) return null;
+
+    const ad = metaScope.track(new oc.BRepAdaptor_Surface_2(origFace, true));
+    const adFull = metaScope.track(new oc.BRepAdaptor_Surface_2(origFace, false));
+    if (
+      typeof ad.FirstUParameter !== 'function' ||
+      typeof ad.LastUParameter !== 'function' ||
+      typeof ad.FirstVParameter !== 'function' ||
+      typeof ad.LastVParameter !== 'function' ||
+      typeof adFull.Value !== 'function'
+    ) {
+      return null;
+    }
+
+    const adFullClosed = adFull as unknown as {
+      IsUClosed?: () => boolean;
+      IsVClosed?: () => boolean;
+    };
+    if (adFullClosed.IsUClosed?.() || adFullClosed.IsVClosed?.()) {
+      return null;
+    }
+
+    const u1 = ad.FirstUParameter();
+    const u2 = ad.LastUParameter();
+    const v1 = ad.FirstVParameter();
+    const v2 = ad.LastVParameter();
+    if (
+      !Number.isFinite(u1) ||
+      !Number.isFinite(u2) ||
+      !Number.isFinite(v1) ||
+      !Number.isFinite(v2) ||
+      u2 - u1 <= 1e-9 ||
+      v2 - v1 <= 1e-9
+    ) {
+      return null;
+    }
+
+    let origArea = 0;
+    if (
+      typeof oc.BRepGProp?.SurfaceProperties_1 === 'function' &&
+      typeof oc.GProp_GProps_1 === 'function'
+    ) {
+      const origProps = metaScope.track(new oc.GProp_GProps_1());
+      oc.BRepGProp.SurfaceProperties_1(origFace, origProps, false, false);
+      origArea = Math.abs(origProps.Mass());
+      if (!Number.isFinite(origArea) || origArea <= 1e-6) return null;
+    }
+
+    const origNorm = computeFaceNormalAtMidUV(oc, origFace, metaScope);
+
+    // Pre-sample edge points once for parameterization-independent deviation guards
+    const edgeSamplePts: Array<[number, number, number]> = [];
+    if (typeof oc.BRepAdaptor_Curve_2 === 'function') {
+      const eExp = metaScope.track(
+        new oc.TopExp_Explorer_2(
+          origFace,
+          oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (eExp.More()) {
+        const e = metaScope.track(oc.TopoDS.Edge_1(metaScope.track(eExp.Current())));
+        const isDegen =
+          typeof oc.BRep_Tool?.Degenerated === 'function' ? oc.BRep_Tool.Degenerated(e) : false;
+        if (!isDegen) {
+          const ac = metaScope.track(new oc.BRepAdaptor_Curve_2(e));
+          const ef = ac.FirstParameter();
+          const el = ac.LastParameter();
+          if (Number.isFinite(ef) && Number.isFinite(el) && el - ef > 1e-9) {
+            for (const frac of [0.0, 0.25, 0.5, 0.75, 1.0]) {
+              const p = metaScope.track(ac.Value(ef + (el - ef) * frac));
+              edgeSamplePts.push([p.X(), p.Y(), p.Z()]);
+            }
+          }
+        }
+        eExp.Next();
+      }
+    }
+
+    for (const n of gridSizes) {
+      if (n < 4) continue;
+      const localScope = new OCCTScope();
+      try {
+        const { distinct, mults } = buildUniformClampedCubicKnots(n);
+        const knotsArr = localScope.track(new ocAny.TColStd_Array1OfReal_2(1, distinct.length));
+        const multsArr = localScope.track(new ocAny.TColStd_Array1OfInteger_2(1, mults.length));
+        for (let i = 0; i < distinct.length; i++) {
+          knotsArr.SetValue(i + 1, distinct[i]);
+          multsArr.SetValue(i + 1, mults[i]);
+        }
+
+        const nSamples = Math.max(17, n * 2 + 1);
+        const thru = localScope.track(new ocAny.BRepOffsetAPI_ThruSections(false, false, 1e-4));
+        thru.SetMaxDegree?.(3);
+
+        let rowOk = true;
+        for (let iv = 0; iv < n; iv++) {
+          const v = v1 + ((v2 - v1) * iv) / (n - 1);
+          const pts: Array<[number, number, number]> = [];
+          for (let iu = 0; iu < nSamples; iu++) {
+            const u = u1 + ((u2 - u1) * iu) / (nSamples - 1);
+            const p = localScope.track(adFull.Value(u, v));
+            pts.push([p.X(), p.Y(), p.Z()]);
+          }
+          const poles = fitUniformCubicBSplinePoles(pts, n);
+          if (!poles) {
+            rowOk = false;
+            break;
+          }
+          const polesArr = localScope.track(new ocAny.TColgp_Array1OfPnt_2(1, n));
+          for (let i = 0; i < n; i++) {
+            polesArr.SetValue(
+              i + 1,
+              localScope.track(new oc.gp_Pnt_3(poles[i][0], poles[i][1], poles[i][2]))
+            );
+          }
+          // CRITICAL: Handle_Geom_Curve_2 takes ownership of the raw Geom_BSplineCurve pointer;
+          // do NOT track rawCurve in OCCTScope to avoid double-free.
+          const rawCurve = new ocAny.Geom_BSplineCurve_1(polesArr, knotsArr, multsArr, 3, false);
+          const hCurve = localScope.track(new ocAny.Handle_Geom_Curve_2(rawCurve));
+          const me = localScope.track(new ocAny.BRepBuilderAPI_MakeEdge_24(hCurve));
+          if (!me.IsDone()) {
+            rowOk = false;
+            break;
+          }
+          const edge = localScope.track(me.Edge());
+          const mw = localScope.track(new ocAny.BRepBuilderAPI_MakeWire_2(edge));
+          if (!mw.IsDone()) {
+            rowOk = false;
+            break;
+          }
+          thru.AddWire(localScope.track(mw.Wire()));
+        }
+        if (!rowOk) continue;
+
+        thru.Build();
+        if (!thru.IsDone()) continue;
+        const loftShape = localScope.track(thru.Shape());
+        if (!loftShape || loftShape.IsNull()) continue;
+
+        const nfExp = localScope.track(
+          new oc.TopExp_Explorer_2(
+            loftShape,
+            oc.TopAbs_ShapeEnum.TopAbs_FACE,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        if (!nfExp.More()) continue;
+        const newFaceRaw = localScope.track(nfExp.Current());
+        let newFace = localScope.track(oc.TopoDS.Face_1(newFaceRaw));
+        if (!newFace || newFace.IsNull()) continue;
+
+        // Area guard: rejects trimmed faces whose UV bounds exceed the actual face area
+        if (origArea > 1e-6) {
+          const newProps = localScope.track(new oc.GProp_GProps_1());
+          oc.BRepGProp.SurfaceProperties_1(newFace, newProps, false, false);
+          const newArea = Math.abs(newProps.Mass());
+          if (
+            !Number.isFinite(newArea) ||
+            Math.abs(newArea - origArea) / origArea > maxAreaErrRatio
+          ) {
+            continue;
+          }
+        }
+
+        // Align face normal orientation with original face
+        const newNorm = computeFaceNormalAtMidUV(oc, newFace, localScope);
+        if (origNorm && newNorm) {
+          const dot =
+            origNorm[0] * newNorm[0] + origNorm[1] * newNorm[1] + origNorm[2] * newNorm[2];
+          if (dot < 0 && typeof newFace.Reversed === 'function') {
+            newFace = localScope.track(oc.TopoDS.Face_1(localScope.track(newFace.Reversed())));
+          }
+        }
+
+        // Parameterization-independent deviation guard at sampled original edge points
+        if (
+          edgeSamplePts.length > 0 &&
+          typeof oc.BRepExtrema_DistShapeShape_2 === 'function' &&
+          typeof oc.BRepBuilderAPI_MakeVertex === 'function' &&
+          oc.Extrema_ExtFlag &&
+          oc.Extrema_ExtAlgo
+        ) {
+          let withinTol = true;
+          for (const [ex, ey, ez] of edgeSamplePts) {
+            const dScope = new OCCTScope();
+            try {
+              const pt = dScope.track(new oc.gp_Pnt_3(ex, ey, ez));
+              const vtx = dScope.track(dScope.track(new oc.BRepBuilderAPI_MakeVertex(pt)).Vertex());
+              const dss = dScope.track(
+                new oc.BRepExtrema_DistShapeShape_2(
+                  vtx,
+                  newFace,
+                  oc.Extrema_ExtFlag.Extrema_ExtFlag_MIN,
+                  oc.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad
+                )
+              );
+              if (!dss.IsDone() || dss.Value() > maxEdgeDist) {
+                withinTol = false;
+                break;
+              }
+            } finally {
+              dScope.dispose();
+            }
+          }
+          if (!withinTol) continue;
+        }
+
+        if (typeof oc.BRepCheck_Analyzer === 'function') {
+          const chk = localScope.track(new oc.BRepCheck_Analyzer(newFace, true));
+          if (!chk.IsValid_1(newFace)) continue;
+        }
+
+        localScope.untrack(newFace);
+        return scope.track(newFace);
+      } catch {
+        continue;
+      } finally {
+        localScope.dispose();
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    metaScope.dispose();
+  }
+}
+
+/**
+ * Bakes a single untrimmed non-closed Geom_OffsetSurface face into an equivalent
+ * compact uniform-knot cubic (deg 3x3) Geom_BSplineSurface face so downstream Booleans,
+ * mass properties, and STEP export avoid expensive OffsetSurface evaluations.
+ */
+function tryBakeOffsetFaceToCubicBSpline(
+  oc: OpenCascadeInstance,
+  offsetShape: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Face | null {
+  const offEnumRaw = oc.GeomAbs_SurfaceType?.GeomAbs_OffsetSurface as unknown;
+  const offEnumVal =
+    typeof offEnumRaw === 'number'
+      ? offEnumRaw
+      : typeof offEnumRaw === 'object' && offEnumRaw !== null && 'value' in offEnumRaw
+        ? (offEnumRaw as { value: number }).value
+        : undefined;
+  if (offEnumVal === undefined || typeof oc.TopExp_Explorer_2 !== 'function') {
+    return null;
+  }
+
+  const localScope = new OCCTScope();
+  try {
+    const faceExp = localScope.track(
+      new oc.TopExp_Explorer_2(
+        offsetShape,
+        oc.TopAbs_ShapeEnum.TopAbs_FACE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    if (!faceExp.More()) return null;
+    const firstFaceRaw = localScope.track(faceExp.Current());
+    faceExp.Next();
+    if (faceExp.More()) return null; // Must be exactly 1 face
+
+    const offFace = localScope.track(oc.TopoDS.Face_1(firstFaceRaw));
+    const ad = localScope.track(new oc.BRepAdaptor_Surface_2(offFace, true));
+    if (ad.GetType().value !== offEnumVal) return null;
+
+    return tryRefitFaceToUniformCubicBSpline(oc, offFace, scope, {
+      gridSizes: [8, 12],
+      maxAreaErrRatio: 0.015,
+      maxEdgeDist: 0.015,
+    });
+  } catch {
+    return null;
+  } finally {
+    localScope.dispose();
   }
 }
 
@@ -804,6 +1511,11 @@ export function makeSurfaceOffset(
 
     if (!resultShape || resultShape.IsNull()) {
       throw new Error(`makeSurfaceOffset: 曲面法向偏移 (${effOffset} mm) 失敗，請檢查曲率半徑或偏移方向`);
+    }
+    const baked = tryBakeOffsetFaceToCubicBSpline(oc, resultShape, scope);
+    if (baked) {
+      internalScope.track(resultShape);
+      return baked;
     }
     return scope.track(resultShape);
   } finally {
