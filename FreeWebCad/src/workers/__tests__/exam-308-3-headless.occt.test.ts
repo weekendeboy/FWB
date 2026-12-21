@@ -517,7 +517,48 @@ function buildStage2Features(oc: OpenCascadeInstance): FeatureNode[] {
     tangentPropagation: false,
   };
 
-  // 6. 進料筒輪廓 (plane-top offset +50 -> Y=50): R46 + R18 + X=10 + R10 + R5
+  // 6. 方案 C2 混合抽殼（整體 shell-3mm 在 25° 拔模底座 + 2° 進料筒交界失敗，留作 Sprint 2 追蹤）：
+  //    先對含 R10 的 Stage 1 底座以 3 個開口面（Y=0 底面、Y=15 階梯底面、R70 25° 錐面）執行 3mm 薄殼，
+  //    再接續伸長外進料筒與兩段式等壁厚內腔除料（R2.0018 凹角於 Y≈107.32 自然收斂消失）。
+  engine.recomputeDocument(makeDoc('tmp-s2-base', [...s1Features, filletR10]), oc);
+  expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
+  const sBaseR10 = registry.get('fillet-r10')!;
+
+  const openingFaceRefs: ReturnType<typeof createTopoSubShapeRef>[] = [];
+  {
+    const scope = new OCCTScope();
+    try {
+      const faces = getFaceDetails(oc, sBaseR10, scope);
+      for (const f of faces) {
+        const isPlane = f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
+        const isCone = f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Cone?.value;
+        const isY0 = isPlane && Math.abs(f.centroid[1]) < 0.05;
+        const isY15 = isPlane && Math.abs(f.centroid[1] - 15) < 0.05;
+        const isR70Cone =
+          isCone && f.centroid[1] > 0.5 && f.centroid[1] < 14.5 && Math.abs((f.radius ?? 0) - 70) < 0.5;
+        if (isY0 || isY15 || isR70Cone) {
+          openingFaceRefs.push(
+            createTopoSubShapeRef(oc, sBaseR10, 'FACE', f.index, 'fillet-r10', `fillet-r10:Open${f.index}`, scope)
+          );
+        }
+      }
+    } finally {
+      scope.dispose();
+    }
+  }
+  expect(openingFaceRefs.length).toBe(3);
+
+  const shellBase3mm: ThickSolidFeature = {
+    id: 'shell-base-3mm',
+    name: '薄殼-底座3mm',
+    type: 'THICK_SOLID',
+    isVisible: true,
+    isSuppressed: false,
+    thickness: 3,
+    openingFaces: openingFaceRefs,
+  };
+
+  // 7. 進料筒外廓 (plane-top offset +50 -> Y=50): R46 + R18 + X=10 + R10 + R5
   const z10 = Math.sqrt(36 * 36 - 20 * 20); // 29.933259094
   const z5 = Math.sqrt(23 * 23 - 15 * 15); // 17.435595774
   const tx10 = (46 / 36) * 20;
@@ -535,14 +576,6 @@ function buildStage2Features(oc: OpenCascadeInstance): FeatureNode[] {
     makeLine('ch-l-bot', 10, -z5, 10, -z10),
     makeArc('ch-r10-bot', 20, -z10, 10, Math.PI, Math.atan2(-tz10 + z10, tx10 - 20)),
   ]);
-  // 修正 ch-r18 起終角方向：from -tz5 to +tz5 CCW passes +X, so ok! Wait: check ch-r5-top & ch-r5-bot!
-  // ch-r5-top: center (15, +z5), at (10, +z5) angle = PI; at (tx5, tz5) = (11.739, 13.645) angle = atan2(-3.79, -3.26) = -2.28 rad (+229.3°).
-  // From PI (180°) CCW to 229.3° stays in Q3 (towards inner origin)! Correct!
-  // ch-r5-bot: center (15, -z5), at (tx5, -tz5) = (11.739, -13.645) angle = +2.28 rad (+130.7°); at (10, -z5) angle = PI (180°).
-  // From 130.7° CCW to 180° stays in Q2 (towards inner origin)! Correct!
-  // Wait: check ch-r18 order! In loop order:
-  // ch-r46 (bot->top) -> ch-r10-top (outer->x=10) -> ch-l-top (z10->z5) -> ch-r5-top (x=10->r18_top) -> ch-r18 (need top->bot, i.e., reverse! Or just reverse loop? makeWireFace auto-chains!)
-
   const padChute: PadFeature = {
     id: 'pad-chute',
     name: '伸長-進料筒100',
@@ -556,45 +589,109 @@ function buildStage2Features(oc: OpenCascadeInstance): FeatureNode[] {
     draftAngle: 2,
   };
 
-  engine.recomputeDocument(makeDoc('tmp-s2-2', [...s1Features, filletR10, skChute, padChute]), oc);
-  expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
-  const sChute = registry.get('pad-chute')!;
+  // 7b. 兩段式進料筒等壁厚內腔除料（對齊 308-3-2.stp 2° 錐面方程式；內凹角 R2.0018 於 Y≈107.32 自然收斂）
+  const rad2 = (2 * Math.PI) / 180;
+  const cos2 = Math.cos(rad2);
+  const tan2 = Math.tan(rad2);
+  const d50 = 3 / cos2;
 
-  // 7. 尋找 4 個開口面執行 3mm 薄殼：Y=0 底面、Y=15 階梯底面、R70 25° 錐面、Y=150 進料筒頂面
-  const openingFaceRefs: ReturnType<typeof createTopoSubShapeRef>[] = [];
-  {
-    const scope = new OCCTScope();
-    try {
-      const faces = getFaceDetails(oc, sChute, scope);
-      for (const f of faces) {
-        const isPlane = f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
-        const isCone = f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Cone?.value;
-        const isY0 = isPlane && Math.abs(f.centroid[1]) < 0.05;
-        const isY15 = isPlane && Math.abs(f.centroid[1] - 15) < 0.05;
-        const isY150 = isPlane && Math.abs(f.centroid[1] - 150) < 0.05;
-        const isR70Cone =
-          isCone && f.centroid[1] > 0.5 && f.centroid[1] < 14.5 && Math.abs((f.radius ?? 0) - 70) < 0.5;
-        if (isY0 || isY15 || isY150 || isR70Cone) {
-          openingFaceRefs.push(
-            createTopoSubShapeRef(oc, sChute, 'FACE', f.index, 'pad-chute', `pad-chute:Open${f.index}`, scope)
-          );
-        }
-      }
-    } finally {
-      scope.dispose();
-    }
-  }
-  expect(openingFaceRefs.length).toBe(4);
+  // 下段 Y=46.5 -> 106.5（穿破 Y=47 底座內頂板；R5-d1≈2.120 拔模 60mm 後仍 > 0 不觸發塌陷保護）
+  const yCav1 = 46.5;
+  const d1 = d50 - (50 - yCav1) * tan2;
+  const r46_1 = 46 - d1;
+  const r10_1 = 10 - d1;
+  const r5_1 = 5 - d1;
+  const r18_1 = 18 + d1;
+  const xL_1 = 10 + d1;
+  const tx10_1 = 20 + (tx10 - 20) * (r10_1 / 10);
+  const tz10_1 = z10 + (tz10 - z10) * (r10_1 / 10);
+  const tx5_1 = 15 + (tx5 - 15) * (r5_1 / 5);
+  const tz5_1 = z5 + (tz5 - z5) * (r5_1 / 5);
 
-  const shell3mm: ThickSolidFeature = {
-    id: 'shell-3mm',
-    name: '薄殼-3mm',
-    type: 'THICK_SOLID',
+  const skChuteCav1 = makeSketch('sk-chute-cav-1', '草圖-進料筒內腔下段', yCav1, [
+    makeArc('c1-r46', 0, 0, r46_1, Math.atan2(-tz10_1, tx10_1), Math.atan2(tz10_1, tx10_1)),
+    makeArc('c1-r10-top', 20, z10, r10_1, Math.atan2(tz10_1 - z10, tx10_1 - 20), Math.PI),
+    makeLine('c1-l-top', xL_1, z10, xL_1, z5),
+    makeArc('c1-r5-top', 15, z5, r5_1, Math.PI, Math.atan2(tz5_1 - z5, tx5_1 - 15)),
+    makeArc('c1-r18', 0, 0, r18_1, Math.atan2(-tz5_1, tx5_1), Math.atan2(tz5_1, tx5_1)),
+    makeArc('c1-r5-bot', 15, -z5, r5_1, Math.atan2(-tz5_1 + z5, tx5_1 - 15), Math.PI),
+    makeLine('c1-l-bot', xL_1, -z5, xL_1, -z10),
+    makeArc('c1-r10-bot', 20, -z10, r10_1, Math.PI, Math.atan2(-tz10_1 + z10, tx10_1 - 20)),
+  ]);
+  const pocketChuteCav1: PocketFeature = {
+    id: 'pocket-chute-cav-1',
+    name: '除料-進料筒內腔下段',
+    type: 'POCKET',
     isVisible: true,
     isSuppressed: false,
-    thickness: 3,
-    openingFaces: openingFaceRefs,
+    sketchId: 'sk-chute-cav-1',
+    depth: 60,
+    isThroughAll: false,
+    isReversed: false,
+    draftAngle: 2,
   };
+
+  // 上段與銜接段 Y=107.32（d2≈5.000，R2.0018 恰好消失為 x=xL_2 與 R18+d2 之尖角交點）
+  const yCav2 = 107.32;
+  const d2 = d50 + (yCav2 - 50) * tan2;
+  const r46_2 = 46 - d2;
+  const r10_2 = 10 - d2;
+  const r18_2 = 18 + d2;
+  const xL_2 = 10 + d2;
+  const tx10_2 = 20 + (tx10 - 20) * (r10_2 / 10);
+  const tz10_2 = z10 + (tz10 - z10) * (r10_2 / 10);
+  const zInt2 = Math.sqrt(r18_2 * r18_2 - xL_2 * xL_2);
+
+  const skChuteCavMid = makeSketch('sk-chute-cav-mid', '草圖-進料筒內腔銜接段', yCav2, [
+    makeArc('cm-r46', 0, 0, r46_2, Math.atan2(-tz10_2, tx10_2), Math.atan2(tz10_2, tx10_2)),
+    makeArc('cm-r10-top', 20, z10, r10_2, Math.atan2(tz10_2 - z10, tx10_2 - 20), Math.PI),
+    makeLine('cm-l-top', xL_2, z10, xL_2, zInt2),
+    makeArc('cm-r18', 0, 0, r18_2, Math.atan2(-zInt2, xL_2), Math.atan2(zInt2, xL_2)),
+    makeLine('cm-l-bot', xL_2, -zInt2, xL_2, -z10),
+    makeArc('cm-r10-bot', 20, -z10, r10_2, Math.PI, Math.atan2(-tz10_2 + z10, tx10_2 - 20)),
+  ]);
+  const pocketChuteCavMid: PocketFeature = {
+    id: 'pocket-chute-cav-mid',
+    name: '除料-進料筒內腔銜接段',
+    type: 'POCKET',
+    isVisible: true,
+    isSuppressed: false,
+    sketchId: 'sk-chute-cav-mid',
+    depth: 1.0,
+    isThroughAll: false,
+    isReversed: true,
+    draftAngle: 0,
+  };
+
+  const skChuteCav2 = makeSketch('sk-chute-cav-2', '草圖-進料筒內腔上段', yCav2, [
+    makeArc('c2-r46', 0, 0, r46_2, Math.atan2(-tz10_2, tx10_2), Math.atan2(tz10_2, tx10_2)),
+    makeArc('c2-r10-top', 20, z10, r10_2, Math.atan2(tz10_2 - z10, tx10_2 - 20), Math.PI),
+    makeLine('c2-l-top', xL_2, z10, xL_2, zInt2),
+    makeArc('c2-r18', 0, 0, r18_2, Math.atan2(-zInt2, xL_2), Math.atan2(zInt2, xL_2)),
+    makeLine('c2-l-bot', xL_2, -zInt2, xL_2, -z10),
+    makeArc('c2-r10-bot', 20, -z10, r10_2, Math.PI, Math.atan2(-tz10_2 + z10, tx10_2 - 20)),
+  ]);
+  const pocketChuteCav2: PocketFeature = {
+    id: 'pocket-chute-cav-2',
+    name: '除料-進料筒內腔上段',
+    type: 'POCKET',
+    isVisible: true,
+    isSuppressed: false,
+    sketchId: 'sk-chute-cav-2',
+    depth: 45,
+    isThroughAll: false,
+    isReversed: false,
+    draftAngle: 2,
+  };
+
+  const chuteCavity2Seg: FeatureNode[] = [
+    skChuteCav1,
+    pocketChuteCav1,
+    skChuteCavMid,
+    pocketChuteCavMid,
+    skChuteCav2,
+    pocketChuteCav2,
+  ];
 
   // 8. R57 弧形凸肋 (Y=50 -> 55, R4 端圓, 1.5° 拔模)
   // 角度：從 +Z (v = -57, θ = -90°) 順時針? 在 308-3-2.stp:
@@ -647,7 +744,18 @@ function buildStage2Features(oc: OpenCascadeInstance): FeatureNode[] {
   };
 
   registry.clear();
-  return [...s1Features, filletR10, skChute, padChute, shell3mm, skRib, padRib, skSlotCut, pocketSlotCut];
+  return [
+    ...s1Features,
+    filletR10,
+    shellBase3mm,
+    skChute,
+    padChute,
+    ...chuteCavity2Seg,
+    skRib,
+    padRib,
+    skSlotCut,
+    pocketSlotCut,
+  ];
 }
 
 describe('試題 15200-1060308 (308-3) 階段一無頭 OCCT 幾何對齊驗證', () => {
