@@ -1068,6 +1068,329 @@ function assembleDirectHollowSolid(
   return hollow;
 }
 
+function convertOffsetFaceToBSpline(
+  oc: OpenCascadeInstance,
+  offFace: TopoDS_Face,
+  scope: OCCTScope
+): TopoDS_Face | null {
+  const ocAny = oc as unknown as {
+    BRepOffsetAPI_ThruSections?: new (
+      isSolid: boolean,
+      ruled: boolean,
+      pres3d: number
+    ) => {
+      AddWire: (w: TopoDS_Shape) => void;
+      Build: () => void;
+      IsDone: () => boolean;
+      Shape: () => TopoDS_Shape;
+      delete: () => void;
+    };
+    GeomAPI_PointsToBSpline_2?: new (
+      pts: unknown,
+      degMin: number,
+      degMax: number,
+      continuity: unknown,
+      tol3d: number
+    ) => {
+      IsDone: () => boolean;
+      Curve: () => { get: () => unknown; delete: () => void };
+      delete: () => void;
+    };
+    Handle_Geom_Curve_2?: new (c: unknown) => { delete: () => void };
+    BRepBuilderAPI_MakeEdge_24?: new (c: unknown) => {
+      IsDone: () => boolean;
+      Edge: () => TopoDS_Shape;
+      delete: () => void;
+    };
+    BRepBuilderAPI_MakeWire_2?: new (e: TopoDS_Shape) => {
+      IsDone: () => boolean;
+      Wire: () => TopoDS_Shape;
+      delete: () => void;
+    };
+    TColgp_Array1OfPnt_2?: new (lower: number, upper: number) => {
+      SetValue: (idx: number, p: unknown) => void;
+      delete: () => void;
+    };
+    GeomAbs_Shape?: { GeomAbs_C2?: unknown };
+  };
+  if (
+    typeof ocAny.BRepOffsetAPI_ThruSections !== 'function' ||
+    typeof ocAny.GeomAPI_PointsToBSpline_2 !== 'function' ||
+    typeof ocAny.Handle_Geom_Curve_2 !== 'function' ||
+    typeof ocAny.BRepBuilderAPI_MakeEdge_24 !== 'function' ||
+    typeof ocAny.BRepBuilderAPI_MakeWire_2 !== 'function' ||
+    typeof ocAny.TColgp_Array1OfPnt_2 !== 'function' ||
+    typeof oc.BRepAdaptor_Surface_2 !== 'function' ||
+    ocAny.GeomAbs_Shape?.GeomAbs_C2 === undefined
+  ) {
+    return null;
+  }
+
+  const localScope = new OCCTScope();
+  try {
+    const ad = localScope.track(new oc.BRepAdaptor_Surface_2(offFace, true));
+    const adFull = localScope.track(new oc.BRepAdaptor_Surface_2(offFace, false));
+    if (
+      typeof ad.FirstUParameter !== 'function' ||
+      typeof ad.LastUParameter !== 'function' ||
+      typeof ad.FirstVParameter !== 'function' ||
+      typeof ad.LastVParameter !== 'function' ||
+      typeof adFull.FirstUParameter !== 'function' ||
+      typeof adFull.LastUParameter !== 'function' ||
+      typeof adFull.FirstVParameter !== 'function' ||
+      typeof adFull.LastVParameter !== 'function' ||
+      typeof adFull.Value !== 'function'
+    ) {
+      return null;
+    }
+
+    const u1 = ad.FirstUParameter();
+    const u2 = ad.LastUParameter();
+    const v1 = ad.FirstVParameter();
+    const v2 = ad.LastVParameter();
+    const du = u2 - u1;
+    const dv = v2 - v1;
+    if (!Number.isFinite(du) || !Number.isFinite(dv) || du <= 1e-9 || dv <= 1e-9) {
+      return null;
+    }
+
+    const adFullClosed = adFull as unknown as {
+      IsUClosed?: () => boolean;
+      IsVClosed?: () => boolean;
+    };
+    if (adFullClosed.IsUClosed?.() || adFullClosed.IsVClosed?.()) {
+      return null;
+    }
+
+    const fu1 = adFull.FirstUParameter();
+    const fu2 = adFull.LastUParameter();
+    const fv1 = adFull.FirstVParameter();
+    const fv2 = adFull.LastVParameter();
+    const padFrac = 0.05;
+    const eu1 = Math.max(fu1, u1 - du * padFrac);
+    const eu2 = Math.min(fu2, u2 + du * padFrac);
+    const ev1 = Math.max(fv1, v1 - dv * padFrac);
+    const ev2 = Math.min(fv2, v2 + dv * padFrac);
+
+    const nU = 17;
+    const nV = 13;
+    const thru = localScope.track(new ocAny.BRepOffsetAPI_ThruSections(false, false, 1e-4));
+    const c2 = ocAny.GeomAbs_Shape.GeomAbs_C2;
+
+    for (let iv = 0; iv < nV; iv++) {
+      const v = ev1 + ((ev2 - ev1) * iv) / (nV - 1);
+      const arr = localScope.track(new ocAny.TColgp_Array1OfPnt_2(1, nU));
+      for (let iu = 0; iu < nU; iu++) {
+        const u = eu1 + ((eu2 - eu1) * iu) / (nU - 1);
+        const p = localScope.track(adFull.Value(u, v));
+        arr.SetValue(iu + 1, p);
+      }
+      const fit = localScope.track(new ocAny.GeomAPI_PointsToBSpline_2(arr, 3, 8, c2, 1e-4));
+      if (!fit.IsDone()) return null;
+      const curve = localScope.track(fit.Curve());
+      // Handle_Geom_Curve_2 adds an intrusive refcount; safe to dispose both handles in localScope.
+      const hCurve = localScope.track(new ocAny.Handle_Geom_Curve_2(curve.get()));
+      const me = localScope.track(new ocAny.BRepBuilderAPI_MakeEdge_24(hCurve));
+      if (!me.IsDone()) return null;
+      const edge = localScope.track(me.Edge());
+      const mw = localScope.track(new ocAny.BRepBuilderAPI_MakeWire_2(edge));
+      if (!mw.IsDone()) return null;
+      thru.AddWire(localScope.track(mw.Wire()));
+    }
+
+    thru.Build();
+    if (!thru.IsDone()) return null;
+    const loftShape = localScope.track(thru.Shape());
+    if (!loftShape || loftShape.IsNull()) return null;
+    const fExp = localScope.track(
+      new oc.TopExp_Explorer_2(
+        loftShape,
+        oc.TopAbs_ShapeEnum.TopAbs_FACE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    if (!fExp.More()) return null;
+    const bspFace = oc.TopoDS.Face_1(fExp.Current());
+    if (!bspFace || bspFace.IsNull()) return null;
+    return scope.track(bspFace);
+  } catch {
+    return null;
+  } finally {
+    localScope.dispose();
+  }
+}
+
+/**
+ * Workaround for OCCT 7.6.2 STEP round-trip bug on OFFSET_SURFACE wrapping a
+ * SURFACE_OF_REVOLUTION (which blows shared edge tolerances up to >10 mm and
+ * shifts surface area by tens of mm² on re-import). Converts only those
+ * revolution-offset faces to equivalent smooth cubic BSpline surfaces before
+ * passing the face set to BuildVolumeFromFaces.
+ * Returns null if no such face is present so callers use BuildOffsetCavityVolume directly.
+ */
+function buildRevolSafeOffsetFacesCompound(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  faceOffsetsCsv: string,
+  extendDistanceMm: number,
+  scope: OCCTScope
+): { compound: TopoDS_Shape; replacedRevolCount: number } | null {
+  const revolRaw = oc.GeomAbs_SurfaceType?.GeomAbs_SurfaceOfRevolution;
+  const offRaw = oc.GeomAbs_SurfaceType?.GeomAbs_OffsetSurface;
+  const planeRaw = oc.GeomAbs_SurfaceType?.GeomAbs_Plane;
+  const cylRaw = oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder;
+  const coneRaw = oc.GeomAbs_SurfaceType?.GeomAbs_Cone;
+  const extrRaw = oc.GeomAbs_SurfaceType?.GeomAbs_SurfaceOfExtrusion;
+  const getEnumVal = (raw: unknown): number | undefined =>
+    typeof raw === 'object' && raw !== null && 'value' in raw
+      ? (raw as { value: number }).value
+      : typeof raw === 'number'
+        ? raw
+        : undefined;
+  const revolVal = getEnumVal(revolRaw);
+  const offVal = getEnumVal(offRaw);
+  const planeVal = getEnumVal(planeRaw);
+  const cylVal = getEnumVal(cylRaw);
+  const coneVal = getEnumVal(coneRaw);
+  const extrVal = getEnumVal(extrRaw);
+  if (revolVal === undefined || offVal === undefined) return null;
+
+  const ocAny = oc as unknown as {
+    TopTools_IndexedMapOfShape_1?: new () => {
+      Extent: () => number;
+      FindKey: (idx: number) => TopoDS_Shape;
+      delete: () => void;
+    };
+    TopExp?: {
+      MapShapes_1?: (s: TopoDS_Shape, t: unknown, m: unknown) => void;
+      MapShapes?: (s: TopoDS_Shape, t: unknown, m: unknown) => void;
+    };
+  };
+  const BuilderCtor = oc.BRep_Builder ?? oc.BRep_Builder_1;
+  if (
+    typeof ocAny.TopTools_IndexedMapOfShape_1 !== 'function' ||
+    !ocAny.TopExp ||
+    typeof BuilderCtor !== 'function' ||
+    typeof oc.TopoDS_Compound !== 'function' ||
+    typeof oc.BRepOffsetAPI_MakeOffsetShape_1 !== 'function'
+  ) {
+    return null;
+  }
+
+  const mapFn = ocAny.TopExp.MapShapes_1 ?? ocAny.TopExp.MapShapes;
+  if (typeof mapFn !== 'function') return null;
+
+  const entries = faceOffsetsCsv
+    .split(',')
+    .map((p) => {
+      const [fiStr, offStr] = p.split(':');
+      return { faceIdx: Number(fiStr), signedOffset: Number(offStr) };
+    })
+    .filter((e) => Number.isInteger(e.faceIdx) && e.faceIdx >= 0 && Number.isFinite(e.signedOffset));
+  if (entries.length === 0) return null;
+
+  const faceMap = scope.track(new ocAny.TopTools_IndexedMapOfShape_1());
+  mapFn.call(ocAny.TopExp, solid, oc.TopAbs_ShapeEnum.TopAbs_FACE, faceMap);
+  const faceCount = faceMap.Extent();
+
+  // Fast pre-check: bail out immediately if solid has zero SurfaceOfRevolution faces.
+  let hasRevol = false;
+  for (const ent of entries) {
+    if (ent.faceIdx >= faceCount || Math.abs(ent.signedOffset) <= 1e-7) continue;
+    const f = scope.track(oc.TopoDS.Face_1(faceMap.FindKey(ent.faceIdx + 1)));
+    const ad = scope.track(new oc.BRepAdaptor_Surface_2(f, false));
+    if (ad.GetType().value === revolVal) {
+      hasRevol = true;
+      break;
+    }
+  }
+  if (!hasRevol) return null;
+
+  const builder = scope.track(new BuilderCtor());
+  const compound = scope.track(new oc.TopoDS_Compound());
+  if (typeof builder.MakeCompound !== 'function') return null;
+  builder.MakeCompound(compound);
+
+  let builtFaceCount = 0;
+  let replacedRevolCount = 0;
+
+  for (const ent of entries) {
+    if (ent.faceIdx >= faceCount) continue;
+    const srcFace = scope.track(oc.TopoDS.Face_1(faceMap.FindKey(ent.faceIdx + 1)));
+    const srcAd = scope.track(new oc.BRepAdaptor_Surface_2(srcFace, false));
+    const srcSt = srcAd.GetType().value;
+
+    let offFace: TopoDS_Face = srcFace;
+    let valid = false;
+    if (Math.abs(ent.signedOffset) > 1e-7) {
+      try {
+        const mk = scope.track(new oc.BRepOffsetAPI_MakeOffsetShape_1());
+        if (typeof mk.PerformBySimple !== 'function') return null;
+        mk.PerformBySimple(srcFace, ent.signedOffset);
+        if (mk.IsDone()) {
+          const shp = scope.track(mk.Shape());
+          if (shp && !shp.IsNull()) {
+            const fExp = scope.track(
+              new oc.TopExp_Explorer_2(
+                shp,
+                oc.TopAbs_ShapeEnum.TopAbs_FACE,
+                oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+              )
+            );
+            if (fExp.More()) {
+              offFace = scope.track(oc.TopoDS.Face_1(fExp.Current()));
+              valid = !offFace.IsNull();
+            }
+          }
+        }
+      } catch {
+        valid = false;
+      }
+    } else {
+      valid = true;
+    }
+    if (!valid) continue;
+
+    let finalFace: TopoDS_Face = offFace;
+    const offAd = scope.track(new oc.BRepAdaptor_Surface_2(offFace, false));
+    const offSt = offAd.GetType().value;
+    const offClosed = offAd as unknown as { IsUClosed?: () => boolean; IsVClosed?: () => boolean };
+
+    if (srcSt === revolVal && offSt === offVal) {
+      const converted = convertOffsetFaceToBSpline(oc, offFace, scope);
+      if (converted) {
+        finalFace = converted;
+        replacedRevolCount++;
+      }
+    } else if (
+      extendDistanceMm > 1e-6 &&
+      (offSt === planeVal || offSt === cylVal || offSt === coneVal || offSt === extrVal) &&
+      typeof oc.BRepLib?.ExtendFace === 'function' &&
+      typeof oc.TopoDS_Face === 'function'
+    ) {
+      try {
+        const extFace = scope.track(new oc.TopoDS_Face());
+        const uc = offClosed.IsUClosed?.() ?? false;
+        const vc = offClosed.IsVClosed?.() ?? false;
+        oc.BRepLib.ExtendFace(offFace, extendDistanceMm, !uc, !uc, !vc, !vc, extFace);
+        if (extFace && !extFace.IsNull()) {
+          finalFace = extFace;
+        }
+      } catch {
+        // Keep unextended offset face
+      }
+    }
+
+    builder.Add(compound, finalFace);
+    builtFaceCount++;
+  }
+
+  if (builtFaceCount === 0 || replacedRevolCount === 0) {
+    return null;
+  }
+  return { compound, replacedRevolCount };
+}
+
 function tryBuildCavityVolumeFallback(
   oc: OpenCascadeInstance,
   solid: TopoDS_Shape,
@@ -1119,14 +1442,52 @@ function tryBuildCavityVolumeFallback(
         delete: () => void;
       } | null = null;
       try {
-        cavRes = facade.BuildOffsetCavityVolume(
-          solidBuf as never,
-          faceOffsetsCsv,
-          cfg.extDist,
-          cfg.fuzzyVal,
-          cfg.deadlineMs,
-          optionsBitmask
-        );
+        let usedRevolSafe = false;
+        if (typeof facade.BuildVolumeFromFaces === 'function') {
+          const revolSafe = buildRevolSafeOffsetFacesCompound(
+            oc,
+            solid,
+            faceOffsetsCsv,
+            cfg.extDist,
+            scope
+          );
+          if (revolSafe) {
+            let facesBuf: { delete: () => void; ByteLength?: () => number } | null = null;
+            try {
+              facesBuf = facade.WriteBinShape(revolSafe.compound);
+              if (
+                facesBuf &&
+                (typeof facesBuf.ByteLength !== 'function' || facesBuf.ByteLength() > 0)
+              ) {
+                const bvfRes = facade.BuildVolumeFromFaces(
+                  facesBuf as never,
+                  solidBuf as never,
+                  cfg.fuzzyVal,
+                  cfg.deadlineMs,
+                  optionsBitmask
+                );
+                if (bvfRes.IsOk() && bvfRes.BinResult().ByteLength() > 0) {
+                  cavRes = bvfRes;
+                  usedRevolSafe = true;
+                } else {
+                  bvfRes.delete();
+                }
+              }
+            } finally {
+              facesBuf?.delete();
+            }
+          }
+        }
+        if (!cavRes) {
+          cavRes = facade.BuildOffsetCavityVolume(
+            solidBuf as never,
+            faceOffsetsCsv,
+            cfg.extDist,
+            cfg.fuzzyVal,
+            cfg.deadlineMs,
+            optionsBitmask
+          );
+        }
         const preRaw = cavRes.PreflightJson();
         const timingsRaw = cavRes.TimingsJson();
         const skippedOffsetCount = (preRaw.match(/skipped-analytic-closed-or-revol/g) ?? []).length;
@@ -1219,6 +1580,7 @@ function tryBuildCavityVolumeFallback(
                   extDist: cfg.extDist,
                   fuzzyVal: cfg.fuzzyVal,
                   optionsBitmask,
+                  usedRevolSafe,
                   skippedOffsetCount,
                   gate1Ms: Number(guard.gate1Ms.toFixed(1)),
                   gate2Ms: Number(guard.gate2Ms.toFixed(1)),
