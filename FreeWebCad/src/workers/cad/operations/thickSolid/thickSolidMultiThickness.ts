@@ -30,7 +30,10 @@ import {
   computeShapeVolume,
   canSolidAccommodateThickness,
   countUniqueSolids,
+  inspectInc1FreeEdgesBenign,
+  inspectSolidTopologyDiagnostics,
   isShapeValid,
+  validateClosedHollowDiagnostics,
 } from './thickSolidGeometryCheck';
 
 export interface MultiThicknessShellParams {
@@ -109,15 +112,166 @@ function sewFaceList(
   return sewed;
 }
 
-function tryOffsetShape(
+export interface OffsetShapeAttemptResult {
+  shape: TopoDS_Shape | null;
+  error: string | null;
+  elapsedMs: number;
+  skipped?: boolean;
+}
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+function formatOffsetError(err: unknown): string {
+  if (err instanceof Error && err.message) {
+    return `${err.name}: ${err.message}`;
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return err.trim();
+  }
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim()) {
+      return msg.trim();
+    }
+  }
+  try {
+    return String(err);
+  } catch {
+    return 'unknown OCCT offset error';
+  }
+}
+
+function logOffsetAttemptFailure(
+  stage: string,
+  signedOffset: number,
+  result: OffsetShapeAttemptResult
+): void {
+  console.warn('[thickSolidMultiThickness] tryOffsetShape failed', {
+    stage,
+    signedOffset,
+    elapsedMs: Number(result.elapsedMs.toFixed(2)),
+    skipped: result.skipped ?? false,
+    error: result.error,
+  });
+}
+
+function resolveJoinTypeCode(oc: OpenCascadeInstance, joinType: unknown): number {
+  const inter = oc.GeomAbs_JoinType?.GeomAbs_Intersection;
+  if (joinType === inter) return 1;
+  if (
+    joinType &&
+    inter &&
+    typeof joinType === 'object' &&
+    typeof inter === 'object' &&
+    'value' in joinType &&
+    'value' in inter &&
+    (joinType as { value: number }).value === (inter as { value: number }).value
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
+/**
+ * 執行單次 BRepOffsetAPI_MakeOffsetShape.PerformByJoin 並回傳完整診斷資訊（不靜默吞錯）。
+ * 優先走新版 C++ FwcKernelFacade.OffsetShapeWithDeadline（可軟逾時中斷並解碼 Standard_Failure 訊息）；
+ * 若舊版 WASM 不支援則優雅回退至既有 JS PerformByJoin 呼叫。
+ */
+export function tryOffsetShape(
   oc: OpenCascadeInstance,
   target: TopoDS_Shape,
   signedOffset: number,
   closingTolerance: number,
   joinType: unknown,
   scope: OCCTScope,
-  removeIntEdges = false
-): TopoDS_Shape | null {
+  removeIntEdges = false,
+  deadlineMs?: number
+): OffsetShapeAttemptResult {
+  if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && nowMs() >= deadlineMs) {
+    return {
+      shape: null,
+      error: 'budget-exhausted',
+      elapsedMs: 0,
+      skipped: true,
+    };
+  }
+  const t0 = nowMs();
+
+  // Primary C++ Sprint 2 path: cooperative soft-deadline + decoded Standard_Failure message
+  const facade = oc.FwcKernelFacade;
+  if (
+    facade &&
+    typeof facade.OffsetShapeWithDeadline === 'function' &&
+    typeof facade.WriteBinShape === 'function' &&
+    typeof facade.ReadBinShape === 'function'
+  ) {
+    const softDeadlineMs =
+      deadlineMs !== undefined && Number.isFinite(deadlineMs)
+        ? Math.max(100, deadlineMs - nowMs())
+        : 6000;
+    const joinTypeCode = resolveJoinTypeCode(oc, joinType);
+    let inBuf: { delete: () => void; ByteLength?: () => number } | null = null;
+    let res: {
+      IsOk: () => boolean;
+      TimedOut: () => boolean;
+      StatusCode: () => number;
+      BinResult: () => { ByteLength: () => number };
+      ErrorMessage: () => string;
+      delete: () => void;
+    } | null = null;
+    try {
+      inBuf = facade.WriteBinShape(target);
+      if (inBuf && (typeof inBuf.ByteLength !== 'function' || inBuf.ByteLength() > 0)) {
+        res = facade.OffsetShapeWithDeadline(
+          inBuf as never,
+          signedOffset,
+          closingTolerance,
+          0,
+          joinTypeCode,
+          softDeadlineMs
+        );
+        const elapsedMs = Math.max(0, nowMs() - t0);
+        if (res.IsOk() && res.StatusCode() === 0) {
+          const outBin = res.BinResult();
+          if (outBin && outBin.ByteLength() > 0) {
+            const outShape = scope.track(facade.ReadBinShape(outBin as never));
+            if (outShape && !outShape.IsNull() && collectFaces(oc, outShape, scope).length > 0) {
+              return { shape: outShape, error: null, elapsedMs };
+            }
+            return {
+              shape: null,
+              error: 'OffsetShapeWithDeadline returned null/empty shape',
+              elapsedMs,
+            };
+          }
+        }
+        const msg = res.ErrorMessage() || 'OffsetShapeWithDeadline failed';
+        return {
+          shape: null,
+          error: `OffsetShapeWithDeadline status=${res.StatusCode()} timedOut=${res.TimedOut()}: ${msg}`,
+          elapsedMs,
+        };
+      }
+    } catch {
+      // Fall through to legacy JS PerformByJoin path
+    } finally {
+      try {
+        res?.delete();
+      } catch {
+        // ignore
+      }
+      try {
+        inBuf?.delete();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   try {
     const mkOffset = scope.track(createMakeOffsetShape(oc));
     const prog = createProgressRange(oc, scope);
@@ -132,13 +286,24 @@ function tryOffsetShape(
       removeIntEdges,
       prog
     );
-    if (!mkOffset.IsDone()) return null;
+    const elapsedMs = Math.max(0, nowMs() - t0);
+    if (!mkOffset.IsDone()) {
+      return { shape: null, error: 'PerformByJoin IsDone() returned false', elapsedMs };
+    }
     const res = scope.track(mkOffset.Shape());
-    if (!res || res.IsNull()) return null;
-    if (collectFaces(oc, res, scope).length === 0) return null;
-    return res;
-  } catch {
-    return null;
+    if (!res || res.IsNull()) {
+      return { shape: null, error: 'PerformByJoin returned null shape', elapsedMs };
+    }
+    if (collectFaces(oc, res, scope).length === 0) {
+      return { shape: null, error: 'PerformByJoin produced 0 faces', elapsedMs };
+    }
+    return { shape: res, error: null, elapsedMs };
+  } catch (err: unknown) {
+    return {
+      shape: null,
+      error: formatOffsetError(err),
+      elapsedMs: Math.max(0, nowMs() - t0),
+    };
   }
 }
 
@@ -351,14 +516,24 @@ function buildOffsetShellsForGroup(
         const subShell = sewFaceList(oc, sub, 1e-4, scope);
         let subRes: TopoDS_Shape | null = null;
         for (const jt of joinTypes) {
-          const cand = tryOffsetShape(oc, subShell, signed, closingTolerance, jt, scope);
+          const candAttempt = tryOffsetShape(oc, subShell, signed, closingTolerance, jt, scope);
+          const cand = candAttempt.shape;
           if (cand) {
             const ok = inward
               ? isOffsetOnInwardSideOfSolid(oc, solid, cand, scope)
               : !isOffsetOnInwardSideOfSolid(oc, solid, cand, scope);
-            subRes = ok ? cand : tryOffsetShape(oc, subShell, -signed, closingTolerance, jt, scope) ?? cand;
+            if (ok) {
+              subRes = cand;
+            } else {
+              const flipAttempt = tryOffsetShape(oc, subShell, -signed, closingTolerance, jt, scope);
+              if (!flipAttempt.shape) {
+                logOffsetAttemptFailure('subGroup.flip', -signed, flipAttempt);
+              }
+              subRes = flipAttempt.shape ?? cand;
+            }
             break;
           }
+          logOffsetAttemptFailure('subGroup', signed, candAttempt);
         }
         if (subRes) {
           subPairs.push({ groupShell: subShell, offsetShell: subRes });
@@ -375,7 +550,8 @@ function buildOffsetShellsForGroup(
 
   let offsetShell: TopoDS_Shape | null = null;
   for (const jt of joinTypes) {
-    const candidate = tryOffsetShape(oc, groupShell, signed, closingTolerance, jt, scope);
+    const candidateAttempt = tryOffsetShape(oc, groupShell, signed, closingTolerance, jt, scope);
+    const candidate = candidateAttempt.shape;
     if (candidate) {
       const sideOk = inward
         ? isOffsetOnInwardSideOfSolid(oc, solid, candidate, scope)
@@ -384,7 +560,8 @@ function buildOffsetShellsForGroup(
         offsetShell = candidate;
         break;
       }
-      const flipped = tryOffsetShape(oc, groupShell, -signed, closingTolerance, jt, scope);
+      const flippedAttempt = tryOffsetShape(oc, groupShell, -signed, closingTolerance, jt, scope);
+      const flipped = flippedAttempt.shape;
       if (flipped) {
         const flippedOk = inward
           ? isOffsetOnInwardSideOfSolid(oc, solid, flipped, scope)
@@ -393,7 +570,11 @@ function buildOffsetShellsForGroup(
           offsetShell = flipped;
           break;
         }
+      } else {
+        logOffsetAttemptFailure('group.flip', -signed, flippedAttempt);
       }
+    } else {
+      logOffsetAttemptFailure('group', signed, candidateAttempt);
     }
   }
 
@@ -407,14 +588,24 @@ function buildOffsetShellsForGroup(
     for (const f of sortedFaces) {
       let part: TopoDS_Shape | null = null;
       for (const jt of joinTypes) {
-        const c = tryOffsetShape(oc, f, signed, closingTolerance, jt, scope);
+        const cAttempt = tryOffsetShape(oc, f, signed, closingTolerance, jt, scope);
+        const c = cAttempt.shape;
         if (c) {
           const ok = inward
             ? isOffsetOnInwardSideOfSolid(oc, solid, c, scope)
             : !isOffsetOnInwardSideOfSolid(oc, solid, c, scope);
-          part = ok ? c : tryOffsetShape(oc, f, -signed, closingTolerance, jt, scope) ?? c;
+          if (ok) {
+            part = c;
+          } else {
+            const flipAttempt = tryOffsetShape(oc, f, -signed, closingTolerance, jt, scope);
+            if (!flipAttempt.shape) {
+              logOffsetAttemptFailure('perFace.flip', -signed, flipAttempt);
+            }
+            part = flipAttempt.shape ?? c;
+          }
           break;
         }
+        logOffsetAttemptFailure('perFace', signed, cAttempt);
       }
       if (part) {
         for (const pf of collectFaces(oc, part, scope)) {
@@ -627,6 +818,875 @@ function fuseChunkList(
   return unified;
 }
 
+function buildFaceOffsetsCsvExact(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  absDefault: number,
+  groups: ResolvedThicknessGroup[],
+  scope: OCCTScope
+): string {
+  // Use TopExp.MapShapes so 0-based indices match C++ BuildOffsetCavityVolume 1:1
+  const ocAny = oc as unknown as {
+    TopTools_IndexedMapOfShape_1?: new () => {
+      Extent: () => number;
+      FindKey: (idx: number) => TopoDS_Shape;
+      delete: () => void;
+    };
+    TopExp?: {
+      MapShapes_1?: (s: TopoDS_Shape, t: unknown, m: unknown) => void;
+      MapShapes?: (s: TopoDS_Shape, t: unknown, m: unknown) => void;
+    };
+  };
+  const pairs: string[] = [];
+  if (typeof ocAny.TopTools_IndexedMapOfShape_1 === 'function' && ocAny.TopExp) {
+    const faceMap = scope.track(new ocAny.TopTools_IndexedMapOfShape_1());
+    const mapFn = ocAny.TopExp.MapShapes_1 ?? ocAny.TopExp.MapShapes;
+    if (typeof mapFn === 'function') {
+      mapFn.call(ocAny.TopExp, solid, oc.TopAbs_ShapeEnum.TopAbs_FACE, faceMap);
+      const ext = faceMap.Extent();
+      for (let i = 1; i <= ext; i++) {
+        const f = scope.track(faceMap.FindKey(i));
+        let thickness = absDefault;
+        for (const grp of groups) {
+          if (grp.faces.some((gf) => gf.IsSame?.(f))) {
+            thickness = grp.thickness;
+            break;
+          }
+        }
+        pairs.push(`${i - 1}:${-thickness}`);
+      }
+      return pairs.join(',');
+    }
+  }
+  const faces = collectFaces(oc, solid, scope);
+  for (let i = 0; i < faces.length; i++) {
+    const f = faces[i];
+    let thickness = absDefault;
+    for (const grp of groups) {
+      if (grp.faces.some((gf) => gf.IsSame?.(f))) {
+        thickness = grp.thickness;
+        break;
+      }
+    }
+    pairs.push(`${i}:${-thickness}`);
+  }
+  return pairs.join(',');
+}
+
+function getShapeOrientValue(shape: TopoDS_Shape): number {
+  const anyS = shape as unknown as {
+    Orientation_1?: () => { value: number } | number;
+    Orientation?: () => { value: number } | number;
+  };
+  const raw =
+    typeof anyS.Orientation_1 === 'function'
+      ? anyS.Orientation_1()
+      : typeof anyS.Orientation === 'function'
+        ? anyS.Orientation()
+        : -1;
+  if (typeof raw === 'number') return raw;
+  if (raw && typeof raw === 'object' && 'value' in raw) return raw.value;
+  return -1;
+}
+
+function getSingleShellFromSolid(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      solid,
+      oc.TopAbs_ShapeEnum.TopAbs_SHELL,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  const shells: TopoDS_Shape[] = [];
+  while (exp.More()) {
+    const sh = scope.track(oc.TopoDS.Shell_1(exp.Current()));
+    if (!shells.some((s) => s.IsSame?.(sh))) {
+      shells.push(sh);
+    }
+    exp.Next();
+  }
+  return shells.length === 1 ? shells[0] : null;
+}
+
+function checkInnerShellStrictlyInsideOuter(
+  oc: OpenCascadeInstance,
+  outerSolid: TopoDS_Shape,
+  outerShell: TopoDS_Shape,
+  innerShell: TopoDS_Shape,
+  scope: OCCTScope
+): { ok: boolean; reason: string; gate1Ms: number; gate2Ms: number } {
+  // Gate 1 (fast ~18 ms): BRepClass3d_SolidClassifier_2 on true on-face UV points
+  const t1 = nowMs();
+  if (typeof oc.BRepClass3d_SolidClassifier_2 !== 'function' || !oc.TopAbs_State) {
+    return { ok: false, reason: 'SolidClassifier unavailable', gate1Ms: 0, gate2Ms: 0 };
+  }
+  const cls = scope.track(new oc.BRepClass3d_SolidClassifier_2(outerSolid));
+  const inVal = oc.TopAbs_State.TopAbs_IN.value;
+  const innerFaces = collectFaces(oc, innerShell, scope);
+  if (innerFaces.length === 0) {
+    return { ok: false, reason: 'innerShell has 0 faces', gate1Ms: nowMs() - t1, gate2Ms: 0 };
+  }
+  for (let fi = 0; fi < innerFaces.length; fi++) {
+    const f = innerFaces[fi];
+    const adapt = scope.track(new oc.BRepAdaptor_Surface_2(f, true));
+    if (
+      typeof adapt.FirstUParameter !== 'function' ||
+      typeof adapt.LastUParameter !== 'function' ||
+      typeof adapt.FirstVParameter !== 'function' ||
+      typeof adapt.LastVParameter !== 'function' ||
+      typeof adapt.Value !== 'function'
+    ) {
+      return {
+        ok: false,
+        reason: `BRepAdaptor_Surface UV evaluator unavailable on inner face #${fi}`,
+        gate1Ms: Math.max(0, nowMs() - t1),
+        gate2Ms: 0,
+      };
+    }
+    const u1 = adapt.FirstUParameter();
+    const u2 = adapt.LastUParameter();
+    const v1 = adapt.FirstVParameter();
+    const v2 = adapt.LastVParameter();
+    const uvSamples: Array<[number, number]> = [
+      [(u1 + u2) * 0.5, (v1 + v2) * 0.5],
+      [u1 + 0.33 * (u2 - u1), v1 + 0.33 * (v2 - v1)],
+      [u1 + 0.67 * (u2 - u1), v1 + 0.67 * (v2 - v1)],
+    ];
+    let faceIn = false;
+    for (const [u, v] of uvSamples) {
+      const pt = scope.track(adapt.Value(u, v));
+      cls.Perform(pt, 1e-3);
+      if (cls.State().value === inVal) {
+        faceIn = true;
+        break;
+      }
+    }
+    if (!faceIn) {
+      return {
+        ok: false,
+        reason: `inner face #${fi} not strictly IN outer solid`,
+        gate1Ms: Math.max(0, nowMs() - t1),
+        gate2Ms: 0,
+      };
+    }
+  }
+  const gate1Ms = Math.max(0, nowMs() - t1);
+
+  // Gate 2 (exact zero-intersection check): FuzzyBoolean(COMMON=2) between outerShell & innerShell
+  const t2 = nowMs();
+  const facade = oc.FwcKernelFacade;
+  if (!facade || typeof facade.FuzzyBoolean !== 'function') {
+    return { ok: false, reason: 'FuzzyBoolean unavailable for Gate 2', gate1Ms, gate2Ms: 0 };
+  }
+  const commonRes = scope.track(
+    facade.FuzzyBoolean(2, outerShell, innerShell, 1e-4, true, true, false)
+  );
+  const gate2Ms = Math.max(0, nowMs() - t2);
+  if (!commonRes.IsOk()) {
+    return {
+      ok: false,
+      reason: `Shell COMMON failed: ${commonRes.ErrorMessage()}`,
+      gate1Ms,
+      gate2Ms,
+    };
+  }
+  const commonShape = scope.track(commonRes.Shape());
+  const cFaces = collectFaces(oc, commonShape, scope).length;
+  const eExp = scope.track(
+    new oc.TopExp_Explorer_2(
+      commonShape,
+      oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  let cEdges = 0;
+  while (eExp.More()) {
+    cEdges++;
+    eExp.Next();
+  }
+  if (cFaces !== 0 || cEdges !== 0) {
+    return {
+      ok: false,
+      reason: `Shell COMMON non-empty (faces=${cFaces}, edges=${cEdges})`,
+      gate1Ms,
+      gate2Ms,
+    };
+  }
+  return { ok: true, reason: 'ok', gate1Ms, gate2Ms };
+}
+
+function assembleDirectHollowSolid(
+  oc: OpenCascadeInstance,
+  outerShell: TopoDS_Shape,
+  innerShell: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  const revRaw = oc.TopAbs_Orientation?.TopAbs_REVERSED;
+  const revVal =
+    typeof revRaw === 'number'
+      ? revRaw
+      : revRaw && typeof revRaw === 'object' && 'value' in revRaw
+        ? revRaw.value
+        : 1;
+  const shellCast = oc.TopoDS.Shell_1;
+  if (
+    typeof shellCast !== 'function' ||
+    typeof outerShell.Reversed !== 'function' ||
+    typeof innerShell.Reversed !== 'function'
+  ) {
+    return null;
+  }
+  const outerFwd =
+    getShapeOrientValue(outerShell) === revVal
+      ? scope.track(shellCast.call(oc.TopoDS, outerShell.Reversed()))
+      : outerShell;
+  const innerFwd =
+    getShapeOrientValue(innerShell) === revVal
+      ? scope.track(shellCast.call(oc.TopoDS, innerShell.Reversed()))
+      : innerShell;
+  if (typeof innerFwd.Reversed !== 'function') {
+    return null;
+  }
+  const innerRev = scope.track(shellCast.call(oc.TopoDS, innerFwd.Reversed()));
+
+  const BuilderCtor = oc.BRep_Builder ?? oc.BRep_Builder_1;
+  if (typeof BuilderCtor !== 'function' || typeof oc.TopoDS_Solid !== 'function') {
+    return null;
+  }
+  const builder = scope.track(new BuilderCtor());
+  const hollow = scope.track(new oc.TopoDS_Solid());
+  if (typeof builder.MakeSolid !== 'function') {
+    return null;
+  }
+  builder.MakeSolid(hollow);
+  builder.Add(hollow, outerFwd);
+  builder.Add(hollow, innerRev);
+  return hollow;
+}
+
+function convertOffsetFaceToBSpline(
+  oc: OpenCascadeInstance,
+  offFace: TopoDS_Face,
+  scope: OCCTScope
+): TopoDS_Face | null {
+  const ocAny = oc as unknown as {
+    BRepOffsetAPI_ThruSections?: new (
+      isSolid: boolean,
+      ruled: boolean,
+      pres3d: number
+    ) => {
+      AddWire: (w: TopoDS_Shape) => void;
+      Build: () => void;
+      IsDone: () => boolean;
+      Shape: () => TopoDS_Shape;
+      delete: () => void;
+    };
+    GeomAPI_PointsToBSpline_2?: new (
+      pts: unknown,
+      degMin: number,
+      degMax: number,
+      continuity: unknown,
+      tol3d: number
+    ) => {
+      IsDone: () => boolean;
+      Curve: () => { get: () => unknown; delete: () => void };
+      delete: () => void;
+    };
+    Handle_Geom_Curve_2?: new (c: unknown) => { delete: () => void };
+    BRepBuilderAPI_MakeEdge_24?: new (c: unknown) => {
+      IsDone: () => boolean;
+      Edge: () => TopoDS_Shape;
+      delete: () => void;
+    };
+    BRepBuilderAPI_MakeWire_2?: new (e: TopoDS_Shape) => {
+      IsDone: () => boolean;
+      Wire: () => TopoDS_Shape;
+      delete: () => void;
+    };
+    TColgp_Array1OfPnt_2?: new (lower: number, upper: number) => {
+      SetValue: (idx: number, p: unknown) => void;
+      delete: () => void;
+    };
+    GeomAbs_Shape?: { GeomAbs_C2?: unknown };
+  };
+  if (
+    typeof ocAny.BRepOffsetAPI_ThruSections !== 'function' ||
+    typeof ocAny.GeomAPI_PointsToBSpline_2 !== 'function' ||
+    typeof ocAny.Handle_Geom_Curve_2 !== 'function' ||
+    typeof ocAny.BRepBuilderAPI_MakeEdge_24 !== 'function' ||
+    typeof ocAny.BRepBuilderAPI_MakeWire_2 !== 'function' ||
+    typeof ocAny.TColgp_Array1OfPnt_2 !== 'function' ||
+    typeof oc.BRepAdaptor_Surface_2 !== 'function' ||
+    ocAny.GeomAbs_Shape?.GeomAbs_C2 === undefined
+  ) {
+    return null;
+  }
+
+  const localScope = new OCCTScope();
+  try {
+    const ad = localScope.track(new oc.BRepAdaptor_Surface_2(offFace, true));
+    const adFull = localScope.track(new oc.BRepAdaptor_Surface_2(offFace, false));
+    if (
+      typeof ad.FirstUParameter !== 'function' ||
+      typeof ad.LastUParameter !== 'function' ||
+      typeof ad.FirstVParameter !== 'function' ||
+      typeof ad.LastVParameter !== 'function' ||
+      typeof adFull.FirstUParameter !== 'function' ||
+      typeof adFull.LastUParameter !== 'function' ||
+      typeof adFull.FirstVParameter !== 'function' ||
+      typeof adFull.LastVParameter !== 'function' ||
+      typeof adFull.Value !== 'function'
+    ) {
+      return null;
+    }
+
+    const u1 = ad.FirstUParameter();
+    const u2 = ad.LastUParameter();
+    const v1 = ad.FirstVParameter();
+    const v2 = ad.LastVParameter();
+    const du = u2 - u1;
+    const dv = v2 - v1;
+    if (!Number.isFinite(du) || !Number.isFinite(dv) || du <= 1e-9 || dv <= 1e-9) {
+      return null;
+    }
+
+    const adFullClosed = adFull as unknown as {
+      IsUClosed?: () => boolean;
+      IsVClosed?: () => boolean;
+    };
+    if (adFullClosed.IsUClosed?.() || adFullClosed.IsVClosed?.()) {
+      return null;
+    }
+
+    const fu1 = adFull.FirstUParameter();
+    const fu2 = adFull.LastUParameter();
+    const fv1 = adFull.FirstVParameter();
+    const fv2 = adFull.LastVParameter();
+    const padFrac = 0.05;
+    const eu1 = Math.max(fu1, u1 - du * padFrac);
+    const eu2 = Math.min(fu2, u2 + du * padFrac);
+    const ev1 = Math.max(fv1, v1 - dv * padFrac);
+    const ev2 = Math.min(fv2, v2 + dv * padFrac);
+
+    const nU = 17;
+    const nV = 13;
+    const thru = localScope.track(new ocAny.BRepOffsetAPI_ThruSections(false, false, 1e-4));
+    const c2 = ocAny.GeomAbs_Shape.GeomAbs_C2;
+
+    for (let iv = 0; iv < nV; iv++) {
+      const v = ev1 + ((ev2 - ev1) * iv) / (nV - 1);
+      const arr = localScope.track(new ocAny.TColgp_Array1OfPnt_2(1, nU));
+      for (let iu = 0; iu < nU; iu++) {
+        const u = eu1 + ((eu2 - eu1) * iu) / (nU - 1);
+        const p = localScope.track(adFull.Value(u, v));
+        arr.SetValue(iu + 1, p);
+      }
+      const fit = localScope.track(new ocAny.GeomAPI_PointsToBSpline_2(arr, 3, 8, c2, 1e-4));
+      if (!fit.IsDone()) return null;
+      const curve = localScope.track(fit.Curve());
+      // Handle_Geom_Curve_2 adds an intrusive refcount; safe to dispose both handles in localScope.
+      const hCurve = localScope.track(new ocAny.Handle_Geom_Curve_2(curve.get()));
+      const me = localScope.track(new ocAny.BRepBuilderAPI_MakeEdge_24(hCurve));
+      if (!me.IsDone()) return null;
+      const edge = localScope.track(me.Edge());
+      const mw = localScope.track(new ocAny.BRepBuilderAPI_MakeWire_2(edge));
+      if (!mw.IsDone()) return null;
+      thru.AddWire(localScope.track(mw.Wire()));
+    }
+
+    thru.Build();
+    if (!thru.IsDone()) return null;
+    const loftShape = localScope.track(thru.Shape());
+    if (!loftShape || loftShape.IsNull()) return null;
+    const fExp = localScope.track(
+      new oc.TopExp_Explorer_2(
+        loftShape,
+        oc.TopAbs_ShapeEnum.TopAbs_FACE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    if (!fExp.More()) return null;
+    const bspFace = oc.TopoDS.Face_1(fExp.Current());
+    if (!bspFace || bspFace.IsNull()) return null;
+    return scope.track(bspFace);
+  } catch {
+    return null;
+  } finally {
+    localScope.dispose();
+  }
+}
+
+/**
+ * Workaround for OCCT 7.6.2 STEP round-trip bug on OFFSET_SURFACE wrapping a
+ * SURFACE_OF_REVOLUTION (which blows shared edge tolerances up to >10 mm and
+ * shifts surface area by tens of mm² on re-import). Converts only those
+ * revolution-offset faces to equivalent smooth cubic BSpline surfaces before
+ * passing the face set to BuildVolumeFromFaces.
+ * Returns null if no such face is present so callers use BuildOffsetCavityVolume directly.
+ */
+function buildRevolSafeOffsetFacesCompound(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  faceOffsetsCsv: string,
+  extendDistanceMm: number,
+  scope: OCCTScope
+): { compound: TopoDS_Shape; replacedRevolCount: number } | null {
+  const revolRaw = oc.GeomAbs_SurfaceType?.GeomAbs_SurfaceOfRevolution;
+  const offRaw = oc.GeomAbs_SurfaceType?.GeomAbs_OffsetSurface;
+  const planeRaw = oc.GeomAbs_SurfaceType?.GeomAbs_Plane;
+  const cylRaw = oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder;
+  const coneRaw = oc.GeomAbs_SurfaceType?.GeomAbs_Cone;
+  const extrRaw = oc.GeomAbs_SurfaceType?.GeomAbs_SurfaceOfExtrusion;
+  const getEnumVal = (raw: unknown): number | undefined =>
+    typeof raw === 'object' && raw !== null && 'value' in raw
+      ? (raw as { value: number }).value
+      : typeof raw === 'number'
+        ? raw
+        : undefined;
+  const revolVal = getEnumVal(revolRaw);
+  const offVal = getEnumVal(offRaw);
+  const planeVal = getEnumVal(planeRaw);
+  const cylVal = getEnumVal(cylRaw);
+  const coneVal = getEnumVal(coneRaw);
+  const extrVal = getEnumVal(extrRaw);
+  if (revolVal === undefined || offVal === undefined) return null;
+
+  const ocAny = oc as unknown as {
+    TopTools_IndexedMapOfShape_1?: new () => {
+      Extent: () => number;
+      FindKey: (idx: number) => TopoDS_Shape;
+      delete: () => void;
+    };
+    TopExp?: {
+      MapShapes_1?: (s: TopoDS_Shape, t: unknown, m: unknown) => void;
+      MapShapes?: (s: TopoDS_Shape, t: unknown, m: unknown) => void;
+    };
+  };
+  const BuilderCtor = oc.BRep_Builder ?? oc.BRep_Builder_1;
+  if (
+    typeof ocAny.TopTools_IndexedMapOfShape_1 !== 'function' ||
+    !ocAny.TopExp ||
+    typeof BuilderCtor !== 'function' ||
+    typeof oc.TopoDS_Compound !== 'function' ||
+    typeof oc.BRepOffsetAPI_MakeOffsetShape_1 !== 'function'
+  ) {
+    return null;
+  }
+
+  const mapFn = ocAny.TopExp.MapShapes_1 ?? ocAny.TopExp.MapShapes;
+  if (typeof mapFn !== 'function') return null;
+
+  const entries = faceOffsetsCsv
+    .split(',')
+    .map((p) => {
+      const [fiStr, offStr] = p.split(':');
+      return { faceIdx: Number(fiStr), signedOffset: Number(offStr) };
+    })
+    .filter((e) => Number.isInteger(e.faceIdx) && e.faceIdx >= 0 && Number.isFinite(e.signedOffset));
+  if (entries.length === 0) return null;
+
+  const faceMap = scope.track(new ocAny.TopTools_IndexedMapOfShape_1());
+  mapFn.call(ocAny.TopExp, solid, oc.TopAbs_ShapeEnum.TopAbs_FACE, faceMap);
+  const faceCount = faceMap.Extent();
+
+  // Fast pre-check: bail out immediately if solid has zero SurfaceOfRevolution faces.
+  let hasRevol = false;
+  for (const ent of entries) {
+    if (ent.faceIdx >= faceCount || Math.abs(ent.signedOffset) <= 1e-7) continue;
+    const f = scope.track(oc.TopoDS.Face_1(faceMap.FindKey(ent.faceIdx + 1)));
+    const ad = scope.track(new oc.BRepAdaptor_Surface_2(f, false));
+    if (ad.GetType().value === revolVal) {
+      hasRevol = true;
+      break;
+    }
+  }
+  if (!hasRevol) return null;
+
+  const builder = scope.track(new BuilderCtor());
+  const compound = scope.track(new oc.TopoDS_Compound());
+  if (typeof builder.MakeCompound !== 'function') return null;
+  builder.MakeCompound(compound);
+
+  let builtFaceCount = 0;
+  let replacedRevolCount = 0;
+
+  for (const ent of entries) {
+    if (ent.faceIdx >= faceCount) continue;
+    const srcFace = scope.track(oc.TopoDS.Face_1(faceMap.FindKey(ent.faceIdx + 1)));
+    const srcAd = scope.track(new oc.BRepAdaptor_Surface_2(srcFace, false));
+    const srcSt = srcAd.GetType().value;
+
+    let offFace: TopoDS_Face = srcFace;
+    let valid = false;
+    if (Math.abs(ent.signedOffset) > 1e-7) {
+      try {
+        const mk = scope.track(new oc.BRepOffsetAPI_MakeOffsetShape_1());
+        if (typeof mk.PerformBySimple !== 'function') return null;
+        mk.PerformBySimple(srcFace, ent.signedOffset);
+        if (mk.IsDone()) {
+          const shp = scope.track(mk.Shape());
+          if (shp && !shp.IsNull()) {
+            const fExp = scope.track(
+              new oc.TopExp_Explorer_2(
+                shp,
+                oc.TopAbs_ShapeEnum.TopAbs_FACE,
+                oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+              )
+            );
+            if (fExp.More()) {
+              offFace = scope.track(oc.TopoDS.Face_1(fExp.Current()));
+              valid = !offFace.IsNull();
+            }
+          }
+        }
+      } catch {
+        valid = false;
+      }
+    } else {
+      valid = true;
+    }
+    if (!valid) continue;
+
+    let finalFace: TopoDS_Face = offFace;
+    const offAd = scope.track(new oc.BRepAdaptor_Surface_2(offFace, false));
+    const offSt = offAd.GetType().value;
+    const offClosed = offAd as unknown as { IsUClosed?: () => boolean; IsVClosed?: () => boolean };
+
+    if (srcSt === revolVal && offSt === offVal) {
+      const converted = convertOffsetFaceToBSpline(oc, offFace, scope);
+      if (converted) {
+        finalFace = converted;
+        replacedRevolCount++;
+      }
+    } else if (
+      extendDistanceMm > 1e-6 &&
+      (offSt === planeVal || offSt === cylVal || offSt === coneVal || offSt === extrVal) &&
+      typeof oc.BRepLib?.ExtendFace === 'function' &&
+      typeof oc.TopoDS_Face === 'function'
+    ) {
+      try {
+        const extFace = scope.track(new oc.TopoDS_Face());
+        const uc = offClosed.IsUClosed?.() ?? false;
+        const vc = offClosed.IsVClosed?.() ?? false;
+        oc.BRepLib.ExtendFace(offFace, extendDistanceMm, !uc, !uc, !vc, !vc, extFace);
+        if (extFace && !extFace.IsNull()) {
+          finalFace = extFace;
+        }
+      } catch {
+        // Keep unextended offset face
+      }
+    }
+
+    builder.Add(compound, finalFace);
+    builtFaceCount++;
+  }
+
+  if (builtFaceCount === 0 || replacedRevolCount === 0) {
+    return null;
+  }
+  return { compound, replacedRevolCount };
+}
+
+function tryBuildCavityVolumeFallback(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  absDefault: number,
+  groups: ResolvedThicknessGroup[],
+  origVol: number,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  const facade = oc.FwcKernelFacade;
+  if (
+    !facade ||
+    typeof facade.BuildOffsetCavityVolume !== 'function' ||
+    typeof facade.WriteBinShape !== 'function' ||
+    typeof facade.ReadBinShape !== 'function'
+  ) {
+    return null;
+  }
+
+  const faceOffsetsCsv = buildFaceOffsetsCsvExact(oc, solid, absDefault, groups, scope);
+  if (!faceOffsetsCsv) return null;
+
+  let solidBuf: { delete: () => void; ByteLength?: () => number } | null = null;
+  try {
+    solidBuf = facade.WriteBinShape(solid);
+    if (!solidBuf || (typeof solidBuf.ByteLength === 'function' && solidBuf.ByteLength() === 0)) {
+      return null;
+    }
+
+    // Attempt 1 (primary) + at most 1 deterministic escalation retry
+    const attempts = [
+      { extDist: 3.0, fuzzyVal: 1e-4, deadlineMs: 15000 },
+      { extDist: 5.0, fuzzyVal: 1e-3, deadlineMs: 15000 },
+    ];
+    // Disable bit 1 (strictInsideRefBBox): OCCT BRepBndLib::Add control-polygon inflation
+    // falsely rejects valid OffsetSurface/BSpline cavities (e.g. exam-301-2 ACTUAL_R15).
+    // Keep: ShapeFix (1) + requireSmallerThanRefVol (4) + orientForward (8) = 13.
+    const optionsBitmask = 13;
+
+    for (let idx = 0; idx < attempts.length; idx++) {
+      const cfg = attempts[idx];
+      let cavRes: {
+        IsOk: () => boolean;
+        TimedOut: () => boolean;
+        StatusCode: () => number;
+        BinResult: () => { ByteLength: () => number };
+        PreflightJson: () => string;
+        TimingsJson: () => string;
+        ErrorMessage: () => string;
+        delete: () => void;
+      } | null = null;
+      try {
+        let usedRevolSafe = false;
+        if (typeof facade.BuildVolumeFromFaces === 'function') {
+          const revolSafe = buildRevolSafeOffsetFacesCompound(
+            oc,
+            solid,
+            faceOffsetsCsv,
+            cfg.extDist,
+            scope
+          );
+          if (revolSafe) {
+            let facesBuf: { delete: () => void; ByteLength?: () => number } | null = null;
+            try {
+              facesBuf = facade.WriteBinShape(revolSafe.compound);
+              if (
+                facesBuf &&
+                (typeof facesBuf.ByteLength !== 'function' || facesBuf.ByteLength() > 0)
+              ) {
+                const bvfRes = facade.BuildVolumeFromFaces(
+                  facesBuf as never,
+                  solidBuf as never,
+                  cfg.fuzzyVal,
+                  cfg.deadlineMs,
+                  optionsBitmask
+                );
+                if (bvfRes.IsOk() && bvfRes.BinResult().ByteLength() > 0) {
+                  cavRes = bvfRes;
+                  usedRevolSafe = true;
+                } else {
+                  bvfRes.delete();
+                }
+              }
+            } finally {
+              facesBuf?.delete();
+            }
+          }
+        }
+        if (!cavRes) {
+          cavRes = facade.BuildOffsetCavityVolume(
+            solidBuf as never,
+            faceOffsetsCsv,
+            cfg.extDist,
+            cfg.fuzzyVal,
+            cfg.deadlineMs,
+            optionsBitmask
+          );
+        }
+        const preRaw = cavRes.PreflightJson();
+        const timingsRaw = cavRes.TimingsJson();
+        const skippedOffsetCount = (preRaw.match(/skipped-analytic-closed-or-revol/g) ?? []).length;
+
+        if (!cavRes.IsOk() || cavRes.BinResult().ByteLength() === 0) {
+          console.warn('[thickSolidMultiThickness] BuildOffsetCavityVolume failed', {
+            attempt: idx + 1,
+            extDist: cfg.extDist,
+            fuzzyVal: cfg.fuzzyVal,
+            optionsBitmask,
+            statusCode: cavRes.StatusCode(),
+            timedOut: cavRes.TimedOut(),
+            skippedOffsetCount,
+            error: cavRes.ErrorMessage(),
+            timings: timingsRaw,
+            preflight: preRaw,
+          });
+          if (cavRes.TimedOut()) return null;
+          continue;
+        }
+
+        const cavityShape = scope.track(facade.ReadBinShape(cavRes.BinResult() as never));
+        if (!cavityShape || cavityShape.IsNull()) continue;
+
+        const cavityDiag = inspectSolidTopologyDiagnostics(oc, cavityShape, 1e-3);
+        const cavityVol = computeShapeVolume(oc, cavityShape, scope);
+        const cavityEdgeAudit =
+          cavityDiag && cavityDiag.edgeIncidence.inc1Free > 0
+            ? inspectInc1FreeEdgesBenign(oc, cavityShape)
+            : null;
+        const cavityCheckOk =
+          cavityVol > 1e-4 &&
+          (origVol <= 1e-4 || cavityVol < origVol) &&
+          cavityDiag !== null &&
+          cavityDiag.isValid &&
+          cavityDiag.totalIssueCount === 0 &&
+          cavityDiag.solidCount === 1 &&
+          cavityDiag.shellCount === 1 &&
+          cavityDiag.islandCount === 1 &&
+          (cavityDiag.freeBounds?.closedLoopCount ?? 0) === 0 &&
+          (cavityDiag.freeBounds?.openLoopCount ?? 0) === 0 &&
+          (cavityDiag.edgeIncidence.inc1Free === 0 ||
+            (cavityEdgeAudit !== null && cavityEdgeAudit.realFreeCount === 0));
+        if (!cavityCheckOk) {
+          console.warn('[thickSolidMultiThickness] BuildOffsetCavityVolume cavity rejected', {
+            attempt: idx + 1,
+            cavityVol,
+            origVol,
+            cavityDiag,
+            cavityEdgeAudit,
+          });
+          continue;
+        }
+
+        // FORBIDDEN: Do NOT call HealShellOrSolid(mode=0) on dual-shell hollow solids;
+        // ShapeFix_Solid drops the inner cavity shell and leaves only the 12F outer shell.
+
+        // Primary assembly: FIX_4_DIRECT_HOLLOW guarded by double non-intersection check
+        const outerShell = getSingleShellFromSolid(oc, solid, scope);
+        const innerShell = getSingleShellFromSolid(oc, cavityShape, scope);
+        if (outerShell && innerShell) {
+          const guard = checkInnerShellStrictlyInsideOuter(
+            oc,
+            solid,
+            outerShell,
+            innerShell,
+            scope
+          );
+          if (guard.ok) {
+            const directHollow = assembleDirectHollowSolid(oc, outerShell, innerShell, scope);
+            if (directHollow && !directHollow.IsNull()) {
+              const shellVol = computeShapeVolume(oc, directHollow, scope);
+              const shellDiag = inspectSolidTopologyDiagnostics(oc, directHollow, 1e-3);
+              const shellEdgeAudit =
+                shellDiag && shellDiag.edgeIncidence.inc1Free > 0
+                  ? inspectInc1FreeEdgesBenign(oc, directHollow)
+                  : null;
+              const val = shellDiag
+                ? validateClosedHollowDiagnostics(shellDiag, shellEdgeAudit, {
+                    outerVol: origVol,
+                    cavityVol,
+                    shellVol,
+                    expectedShellCount: 2,
+                    volRelTol: 0.005,
+                  })
+                : { ok: false, reasons: ['InspectShapeDiagnostics unavailable'] };
+              if (val.ok) {
+                console.info('[thickSolidMultiThickness] BuildOffsetCavityVolume direct hollow succeeded', {
+                  attempt: idx + 1,
+                  extDist: cfg.extDist,
+                  fuzzyVal: cfg.fuzzyVal,
+                  optionsBitmask,
+                  usedRevolSafe,
+                  skippedOffsetCount,
+                  gate1Ms: Number(guard.gate1Ms.toFixed(1)),
+                  gate2Ms: Number(guard.gate2Ms.toFixed(1)),
+                  cavityVol: Number(cavityVol.toFixed(2)),
+                  shellVol: Number(shellVol.toFixed(2)),
+                  shellFaces: shellDiag?.faceCount,
+                  inc1Free: shellDiag?.edgeIncidence.inc1Free,
+                  benignFree: shellEdgeAudit?.benignCount ?? 0,
+                  timings: timingsRaw,
+                });
+                return directHollow;
+              }
+              console.warn('[thickSolidMultiThickness] Direct hollow assembly rejected', {
+                attempt: idx + 1,
+                reasons: val.reasons,
+                shellVol,
+                cavityVol,
+                origVol,
+              });
+            }
+          } else {
+            console.warn('[thickSolidMultiThickness] Direct hollow guard rejected', {
+              attempt: idx + 1,
+              reason: guard.reason,
+              gate1Ms: Number(guard.gate1Ms.toFixed(1)),
+              gate2Ms: Number(guard.gate2Ms.toFixed(1)),
+            });
+          }
+        }
+
+        // Fallback: FuzzyBoolean(CUT) strictly gated by validateClosedHollowDiagnostics
+        const tCut0 = nowMs();
+        const cutRes = scope.track(
+          facade.FuzzyBoolean(1, solid, cavityShape, cfg.fuzzyVal, true, true, true)
+        );
+        const cutMs = Math.max(0, nowMs() - tCut0);
+        if (!cutRes.IsOk()) {
+          console.warn('[thickSolidMultiThickness] Cavity FuzzyBoolean CUT failed', {
+            attempt: idx + 1,
+            fuzzyVal: cfg.fuzzyVal,
+            cutMs: Number(cutMs.toFixed(1)),
+            error: cutRes.ErrorMessage(),
+          });
+          continue;
+        }
+        const hollowShape = scope.track(cutRes.Shape());
+        const hollowVol = computeShapeVolume(oc, hollowShape, scope);
+        const hollowDiag = inspectSolidTopologyDiagnostics(oc, hollowShape, 1e-3);
+        const hollowEdgeAudit =
+          hollowDiag && hollowDiag.edgeIncidence.inc1Free > 0
+            ? inspectInc1FreeEdgesBenign(oc, hollowShape)
+            : null;
+        const cutVal = hollowDiag
+          ? validateClosedHollowDiagnostics(hollowDiag, hollowEdgeAudit, {
+              outerVol: origVol,
+              cavityVol,
+              shellVol: hollowVol,
+              expectedShellCount: 2,
+              volRelTol: 0.005,
+            })
+          : { ok: false, reasons: ['InspectShapeDiagnostics unavailable'] };
+        if (cutVal.ok) {
+          console.info('[thickSolidMultiThickness] BuildOffsetCavityVolume CUT fallback succeeded', {
+            attempt: idx + 1,
+            extDist: cfg.extDist,
+            fuzzyVal: cfg.fuzzyVal,
+            optionsBitmask,
+            skippedOffsetCount,
+            cavityVol: Number(cavityVol.toFixed(2)),
+            shellVol: Number(hollowVol.toFixed(2)),
+            shellFaces: hollowDiag?.faceCount,
+            cutMs: Number(cutMs.toFixed(1)),
+            timings: timingsRaw,
+          });
+          return hollowShape;
+        }
+        console.warn('[thickSolidMultiThickness] Cavity CUT result failed strict checks', {
+          attempt: idx + 1,
+          reasons: cutVal.reasons,
+          hollowVol,
+          origVol,
+          cutMs: Number(cutMs.toFixed(1)),
+        });
+      } finally {
+        try {
+          cavRes?.delete();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return null;
+  } catch (err: unknown) {
+    console.warn('[thickSolidMultiThickness] BuildOffsetCavityVolume fallback threw', {
+      error: formatOffsetError(err),
+    });
+    return null;
+  } finally {
+    try {
+      solidBuf?.delete();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 /**
  * 對單一 Solid 執行多厚度薄殼運算（支援封閉與開口、向內與向外）
  */
@@ -718,7 +1778,7 @@ export function shellSingleSolidMultiThickness(
 
     if (openingFaces.length === 0) {
       // 封閉多厚度薄殼：先建 tMin 基礎內腔，再逐組用更厚面的內縮曲面分割保留深側內腔
-      const innerCavity = tryOffsetShape(
+      const innerCavityAttempt = tryOffsetShape(
         oc,
         solid,
         -tMin,
@@ -727,8 +1787,29 @@ export function shellSingleSolidMultiThickness(
         scope,
         true
       );
+      const innerCavity = innerCavityAttempt.shape;
       if (!innerCavity || computeShapeVolume(oc, innerCavity, scope) <= 1e-6) {
-        throw new Error(`ThickSolid (Shell) closed inward offset failed for base thickness ${tMin} mm.`);
+        if (!innerCavity) {
+          logOffsetAttemptFailure('closed.innerCavity', -tMin, innerCavityAttempt);
+        }
+        const cavityFallback = tryBuildCavityVolumeFallback(
+          oc,
+          solid,
+          absDefault,
+          groups,
+          origVol,
+          scope
+        );
+        if (cavityFallback) {
+          scope.untrack(cavityFallback);
+          return cavityFallback;
+        }
+        const detail = innerCavityAttempt.error
+          ? ` (${innerCavityAttempt.error}, ${innerCavityAttempt.elapsedMs.toFixed(1)} ms)`
+          : ` (${innerCavityAttempt.elapsedMs.toFixed(1)} ms)`;
+        throw new Error(
+          `ThickSolid (Shell) closed inward offset failed for base thickness ${tMin} mm${detail}.`
+        );
       }
       let currentCavity: TopoDS_Shape = innerCavity;
 

@@ -1,11 +1,11 @@
 {
-  "totalSize": 17662198,
+  "totalSize": 17714081,
   "parts": [
     "opencascade.wasm.part0.bin",
     "opencascade.wasm.part1.bin"
   ],
-  "version": "occt-7.6.2-b42bbcc",
+  "version": "occt-7.6.2-2947da0",
   "occtVersion": "7.6.2",
-  "builtAt": "2026-12-17T09:37:28.450Z",
-  "sha256": "24d063f647972e8443170ae2b606d65c754911e1fbfcaea2273830057cefcf21"
+  "builtAt": "2026-12-21T04:05:24.612Z",
+  "sha256": "fb4b22260f36d773b99512cdab9ef413b6352c14d55ba631285fc8945830bb41"
 }
