@@ -30,7 +30,10 @@ import {
   computeShapeVolume,
   canSolidAccommodateThickness,
   countUniqueSolids,
+  inspectInc1FreeEdgesBenign,
+  inspectSolidTopologyDiagnostics,
   isShapeValid,
+  validateClosedHollowDiagnostics,
 } from './thickSolidGeometryCheck';
 
 export interface MultiThicknessShellParams {
@@ -156,9 +159,27 @@ function logOffsetAttemptFailure(
   });
 }
 
+function resolveJoinTypeCode(oc: OpenCascadeInstance, joinType: unknown): number {
+  const inter = oc.GeomAbs_JoinType?.GeomAbs_Intersection;
+  if (joinType === inter) return 1;
+  if (
+    joinType &&
+    inter &&
+    typeof joinType === 'object' &&
+    typeof inter === 'object' &&
+    'value' in joinType &&
+    'value' in inter &&
+    (joinType as { value: number }).value === (inter as { value: number }).value
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
 /**
  * 執行單次 BRepOffsetAPI_MakeOffsetShape.PerformByJoin 並回傳完整診斷資訊（不靜默吞錯）。
- * 注意：deadlineMs 僅在進入同步 C++ 呼叫前攔截；單次 PerformByJoin 內部中斷仍須仰賴 C++ FwcDeadlineProgress。
+ * 優先走新版 C++ FwcKernelFacade.OffsetShapeWithDeadline（可軟逾時中斷並解碼 Standard_Failure 訊息）；
+ * 若舊版 WASM 不支援則優雅回退至既有 JS PerformByJoin 呼叫。
  */
 export function tryOffsetShape(
   oc: OpenCascadeInstance,
@@ -179,6 +200,78 @@ export function tryOffsetShape(
     };
   }
   const t0 = nowMs();
+
+  // Primary C++ Sprint 2 path: cooperative soft-deadline + decoded Standard_Failure message
+  const facade = oc.FwcKernelFacade;
+  if (
+    facade &&
+    typeof facade.OffsetShapeWithDeadline === 'function' &&
+    typeof facade.WriteBinShape === 'function' &&
+    typeof facade.ReadBinShape === 'function'
+  ) {
+    const softDeadlineMs =
+      deadlineMs !== undefined && Number.isFinite(deadlineMs)
+        ? Math.max(100, deadlineMs - nowMs())
+        : 6000;
+    const joinTypeCode = resolveJoinTypeCode(oc, joinType);
+    let inBuf: { delete: () => void; ByteLength?: () => number } | null = null;
+    let res: {
+      IsOk: () => boolean;
+      TimedOut: () => boolean;
+      StatusCode: () => number;
+      BinResult: () => { ByteLength: () => number };
+      ErrorMessage: () => string;
+      delete: () => void;
+    } | null = null;
+    try {
+      inBuf = facade.WriteBinShape(target);
+      if (inBuf && (typeof inBuf.ByteLength !== 'function' || inBuf.ByteLength() > 0)) {
+        res = facade.OffsetShapeWithDeadline(
+          inBuf as never,
+          signedOffset,
+          closingTolerance,
+          0,
+          joinTypeCode,
+          softDeadlineMs
+        );
+        const elapsedMs = Math.max(0, nowMs() - t0);
+        if (res.IsOk() && res.StatusCode() === 0) {
+          const outBin = res.BinResult();
+          if (outBin && outBin.ByteLength() > 0) {
+            const outShape = scope.track(facade.ReadBinShape(outBin as never));
+            if (outShape && !outShape.IsNull() && collectFaces(oc, outShape, scope).length > 0) {
+              return { shape: outShape, error: null, elapsedMs };
+            }
+            return {
+              shape: null,
+              error: 'OffsetShapeWithDeadline returned null/empty shape',
+              elapsedMs,
+            };
+          }
+        }
+        const msg = res.ErrorMessage() || 'OffsetShapeWithDeadline failed';
+        return {
+          shape: null,
+          error: `OffsetShapeWithDeadline status=${res.StatusCode()} timedOut=${res.TimedOut()}: ${msg}`,
+          elapsedMs,
+        };
+      }
+    } catch {
+      // Fall through to legacy JS PerformByJoin path
+    } finally {
+      try {
+        res?.delete();
+      } catch {
+        // ignore
+      }
+      try {
+        inBuf?.delete();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   try {
     const mkOffset = scope.track(createMakeOffsetShape(oc));
     const prog = createProgressRange(oc, scope);
@@ -725,6 +818,513 @@ function fuseChunkList(
   return unified;
 }
 
+function buildFaceOffsetsCsvExact(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  absDefault: number,
+  groups: ResolvedThicknessGroup[],
+  scope: OCCTScope
+): string {
+  // Use TopExp.MapShapes so 0-based indices match C++ BuildOffsetCavityVolume 1:1
+  const ocAny = oc as unknown as {
+    TopTools_IndexedMapOfShape_1?: new () => {
+      Extent: () => number;
+      FindKey: (idx: number) => TopoDS_Shape;
+      delete: () => void;
+    };
+    TopExp?: {
+      MapShapes_1?: (s: TopoDS_Shape, t: unknown, m: unknown) => void;
+      MapShapes?: (s: TopoDS_Shape, t: unknown, m: unknown) => void;
+    };
+  };
+  const pairs: string[] = [];
+  if (typeof ocAny.TopTools_IndexedMapOfShape_1 === 'function' && ocAny.TopExp) {
+    const faceMap = scope.track(new ocAny.TopTools_IndexedMapOfShape_1());
+    const mapFn = ocAny.TopExp.MapShapes_1 ?? ocAny.TopExp.MapShapes;
+    if (typeof mapFn === 'function') {
+      mapFn.call(ocAny.TopExp, solid, oc.TopAbs_ShapeEnum.TopAbs_FACE, faceMap);
+      const ext = faceMap.Extent();
+      for (let i = 1; i <= ext; i++) {
+        const f = scope.track(faceMap.FindKey(i));
+        let thickness = absDefault;
+        for (const grp of groups) {
+          if (grp.faces.some((gf) => gf.IsSame?.(f))) {
+            thickness = grp.thickness;
+            break;
+          }
+        }
+        pairs.push(`${i - 1}:${-thickness}`);
+      }
+      return pairs.join(',');
+    }
+  }
+  const faces = collectFaces(oc, solid, scope);
+  for (let i = 0; i < faces.length; i++) {
+    const f = faces[i];
+    let thickness = absDefault;
+    for (const grp of groups) {
+      if (grp.faces.some((gf) => gf.IsSame?.(f))) {
+        thickness = grp.thickness;
+        break;
+      }
+    }
+    pairs.push(`${i}:${-thickness}`);
+  }
+  return pairs.join(',');
+}
+
+function getShapeOrientValue(shape: TopoDS_Shape): number {
+  const anyS = shape as unknown as {
+    Orientation_1?: () => { value: number } | number;
+    Orientation?: () => { value: number } | number;
+  };
+  const raw =
+    typeof anyS.Orientation_1 === 'function'
+      ? anyS.Orientation_1()
+      : typeof anyS.Orientation === 'function'
+        ? anyS.Orientation()
+        : -1;
+  if (typeof raw === 'number') return raw;
+  if (raw && typeof raw === 'object' && 'value' in raw) return raw.value;
+  return -1;
+}
+
+function getSingleShellFromSolid(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      solid,
+      oc.TopAbs_ShapeEnum.TopAbs_SHELL,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  const shells: TopoDS_Shape[] = [];
+  while (exp.More()) {
+    const sh = scope.track(oc.TopoDS.Shell_1(exp.Current()));
+    if (!shells.some((s) => s.IsSame?.(sh))) {
+      shells.push(sh);
+    }
+    exp.Next();
+  }
+  return shells.length === 1 ? shells[0] : null;
+}
+
+function checkInnerShellStrictlyInsideOuter(
+  oc: OpenCascadeInstance,
+  outerSolid: TopoDS_Shape,
+  outerShell: TopoDS_Shape,
+  innerShell: TopoDS_Shape,
+  scope: OCCTScope
+): { ok: boolean; reason: string; gate1Ms: number; gate2Ms: number } {
+  // Gate 1 (fast ~18 ms): BRepClass3d_SolidClassifier_2 on true on-face UV points
+  const t1 = nowMs();
+  if (typeof oc.BRepClass3d_SolidClassifier_2 !== 'function' || !oc.TopAbs_State) {
+    return { ok: false, reason: 'SolidClassifier unavailable', gate1Ms: 0, gate2Ms: 0 };
+  }
+  const cls = scope.track(new oc.BRepClass3d_SolidClassifier_2(outerSolid));
+  const inVal = oc.TopAbs_State.TopAbs_IN.value;
+  const innerFaces = collectFaces(oc, innerShell, scope);
+  if (innerFaces.length === 0) {
+    return { ok: false, reason: 'innerShell has 0 faces', gate1Ms: nowMs() - t1, gate2Ms: 0 };
+  }
+  for (let fi = 0; fi < innerFaces.length; fi++) {
+    const f = innerFaces[fi];
+    const adapt = scope.track(new oc.BRepAdaptor_Surface_2(f, true));
+    if (
+      typeof adapt.FirstUParameter !== 'function' ||
+      typeof adapt.LastUParameter !== 'function' ||
+      typeof adapt.FirstVParameter !== 'function' ||
+      typeof adapt.LastVParameter !== 'function' ||
+      typeof adapt.Value !== 'function'
+    ) {
+      return {
+        ok: false,
+        reason: `BRepAdaptor_Surface UV evaluator unavailable on inner face #${fi}`,
+        gate1Ms: Math.max(0, nowMs() - t1),
+        gate2Ms: 0,
+      };
+    }
+    const u1 = adapt.FirstUParameter();
+    const u2 = adapt.LastUParameter();
+    const v1 = adapt.FirstVParameter();
+    const v2 = adapt.LastVParameter();
+    const uvSamples: Array<[number, number]> = [
+      [(u1 + u2) * 0.5, (v1 + v2) * 0.5],
+      [u1 + 0.33 * (u2 - u1), v1 + 0.33 * (v2 - v1)],
+      [u1 + 0.67 * (u2 - u1), v1 + 0.67 * (v2 - v1)],
+    ];
+    let faceIn = false;
+    for (const [u, v] of uvSamples) {
+      const pt = scope.track(adapt.Value(u, v));
+      cls.Perform(pt, 1e-3);
+      if (cls.State().value === inVal) {
+        faceIn = true;
+        break;
+      }
+    }
+    if (!faceIn) {
+      return {
+        ok: false,
+        reason: `inner face #${fi} not strictly IN outer solid`,
+        gate1Ms: Math.max(0, nowMs() - t1),
+        gate2Ms: 0,
+      };
+    }
+  }
+  const gate1Ms = Math.max(0, nowMs() - t1);
+
+  // Gate 2 (exact zero-intersection check): FuzzyBoolean(COMMON=2) between outerShell & innerShell
+  const t2 = nowMs();
+  const facade = oc.FwcKernelFacade;
+  if (!facade || typeof facade.FuzzyBoolean !== 'function') {
+    return { ok: false, reason: 'FuzzyBoolean unavailable for Gate 2', gate1Ms, gate2Ms: 0 };
+  }
+  const commonRes = scope.track(
+    facade.FuzzyBoolean(2, outerShell, innerShell, 1e-4, true, true, false)
+  );
+  const gate2Ms = Math.max(0, nowMs() - t2);
+  if (!commonRes.IsOk()) {
+    return {
+      ok: false,
+      reason: `Shell COMMON failed: ${commonRes.ErrorMessage()}`,
+      gate1Ms,
+      gate2Ms,
+    };
+  }
+  const commonShape = scope.track(commonRes.Shape());
+  const cFaces = collectFaces(oc, commonShape, scope).length;
+  const eExp = scope.track(
+    new oc.TopExp_Explorer_2(
+      commonShape,
+      oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  let cEdges = 0;
+  while (eExp.More()) {
+    cEdges++;
+    eExp.Next();
+  }
+  if (cFaces !== 0 || cEdges !== 0) {
+    return {
+      ok: false,
+      reason: `Shell COMMON non-empty (faces=${cFaces}, edges=${cEdges})`,
+      gate1Ms,
+      gate2Ms,
+    };
+  }
+  return { ok: true, reason: 'ok', gate1Ms, gate2Ms };
+}
+
+function assembleDirectHollowSolid(
+  oc: OpenCascadeInstance,
+  outerShell: TopoDS_Shape,
+  innerShell: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  const revRaw = oc.TopAbs_Orientation?.TopAbs_REVERSED;
+  const revVal =
+    typeof revRaw === 'number'
+      ? revRaw
+      : revRaw && typeof revRaw === 'object' && 'value' in revRaw
+        ? revRaw.value
+        : 1;
+  const shellCast = oc.TopoDS.Shell_1;
+  if (
+    typeof shellCast !== 'function' ||
+    typeof outerShell.Reversed !== 'function' ||
+    typeof innerShell.Reversed !== 'function'
+  ) {
+    return null;
+  }
+  const outerFwd =
+    getShapeOrientValue(outerShell) === revVal
+      ? scope.track(shellCast.call(oc.TopoDS, outerShell.Reversed()))
+      : outerShell;
+  const innerFwd =
+    getShapeOrientValue(innerShell) === revVal
+      ? scope.track(shellCast.call(oc.TopoDS, innerShell.Reversed()))
+      : innerShell;
+  if (typeof innerFwd.Reversed !== 'function') {
+    return null;
+  }
+  const innerRev = scope.track(shellCast.call(oc.TopoDS, innerFwd.Reversed()));
+
+  const BuilderCtor = oc.BRep_Builder ?? oc.BRep_Builder_1;
+  if (typeof BuilderCtor !== 'function' || typeof oc.TopoDS_Solid !== 'function') {
+    return null;
+  }
+  const builder = scope.track(new BuilderCtor());
+  const hollow = scope.track(new oc.TopoDS_Solid());
+  if (typeof builder.MakeSolid !== 'function') {
+    return null;
+  }
+  builder.MakeSolid(hollow);
+  builder.Add(hollow, outerFwd);
+  builder.Add(hollow, innerRev);
+  return hollow;
+}
+
+function tryBuildCavityVolumeFallback(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  absDefault: number,
+  groups: ResolvedThicknessGroup[],
+  origVol: number,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  const facade = oc.FwcKernelFacade;
+  if (
+    !facade ||
+    typeof facade.BuildOffsetCavityVolume !== 'function' ||
+    typeof facade.WriteBinShape !== 'function' ||
+    typeof facade.ReadBinShape !== 'function'
+  ) {
+    return null;
+  }
+
+  const faceOffsetsCsv = buildFaceOffsetsCsvExact(oc, solid, absDefault, groups, scope);
+  if (!faceOffsetsCsv) return null;
+
+  let solidBuf: { delete: () => void; ByteLength?: () => number } | null = null;
+  try {
+    solidBuf = facade.WriteBinShape(solid);
+    if (!solidBuf || (typeof solidBuf.ByteLength === 'function' && solidBuf.ByteLength() === 0)) {
+      return null;
+    }
+
+    // Attempt 1 (primary) + at most 1 deterministic escalation retry
+    const attempts = [
+      { extDist: 3.0, fuzzyVal: 1e-4, deadlineMs: 15000 },
+      { extDist: 5.0, fuzzyVal: 1e-3, deadlineMs: 15000 },
+    ];
+    // Disable bit 1 (strictInsideRefBBox): OCCT BRepBndLib::Add control-polygon inflation
+    // falsely rejects valid OffsetSurface/BSpline cavities (e.g. exam-301-2 ACTUAL_R15).
+    // Keep: ShapeFix (1) + requireSmallerThanRefVol (4) + orientForward (8) = 13.
+    const optionsBitmask = 13;
+
+    for (let idx = 0; idx < attempts.length; idx++) {
+      const cfg = attempts[idx];
+      let cavRes: {
+        IsOk: () => boolean;
+        TimedOut: () => boolean;
+        StatusCode: () => number;
+        BinResult: () => { ByteLength: () => number };
+        PreflightJson: () => string;
+        TimingsJson: () => string;
+        ErrorMessage: () => string;
+        delete: () => void;
+      } | null = null;
+      try {
+        cavRes = facade.BuildOffsetCavityVolume(
+          solidBuf as never,
+          faceOffsetsCsv,
+          cfg.extDist,
+          cfg.fuzzyVal,
+          cfg.deadlineMs,
+          optionsBitmask
+        );
+        const preRaw = cavRes.PreflightJson();
+        const timingsRaw = cavRes.TimingsJson();
+        const skippedOffsetCount = (preRaw.match(/skipped-analytic-closed-or-revol/g) ?? []).length;
+
+        if (!cavRes.IsOk() || cavRes.BinResult().ByteLength() === 0) {
+          console.warn('[thickSolidMultiThickness] BuildOffsetCavityVolume failed', {
+            attempt: idx + 1,
+            extDist: cfg.extDist,
+            fuzzyVal: cfg.fuzzyVal,
+            optionsBitmask,
+            statusCode: cavRes.StatusCode(),
+            timedOut: cavRes.TimedOut(),
+            skippedOffsetCount,
+            error: cavRes.ErrorMessage(),
+            timings: timingsRaw,
+            preflight: preRaw,
+          });
+          if (cavRes.TimedOut()) return null;
+          continue;
+        }
+
+        const cavityShape = scope.track(facade.ReadBinShape(cavRes.BinResult() as never));
+        if (!cavityShape || cavityShape.IsNull()) continue;
+
+        const cavityDiag = inspectSolidTopologyDiagnostics(oc, cavityShape, 1e-3);
+        const cavityVol = computeShapeVolume(oc, cavityShape, scope);
+        const cavityEdgeAudit =
+          cavityDiag && cavityDiag.edgeIncidence.inc1Free > 0
+            ? inspectInc1FreeEdgesBenign(oc, cavityShape)
+            : null;
+        const cavityCheckOk =
+          cavityVol > 1e-4 &&
+          (origVol <= 1e-4 || cavityVol < origVol) &&
+          cavityDiag !== null &&
+          cavityDiag.isValid &&
+          cavityDiag.totalIssueCount === 0 &&
+          cavityDiag.solidCount === 1 &&
+          cavityDiag.shellCount === 1 &&
+          cavityDiag.islandCount === 1 &&
+          (cavityDiag.freeBounds?.closedLoopCount ?? 0) === 0 &&
+          (cavityDiag.freeBounds?.openLoopCount ?? 0) === 0 &&
+          (cavityDiag.edgeIncidence.inc1Free === 0 ||
+            (cavityEdgeAudit !== null && cavityEdgeAudit.realFreeCount === 0));
+        if (!cavityCheckOk) {
+          console.warn('[thickSolidMultiThickness] BuildOffsetCavityVolume cavity rejected', {
+            attempt: idx + 1,
+            cavityVol,
+            origVol,
+            cavityDiag,
+            cavityEdgeAudit,
+          });
+          continue;
+        }
+
+        // FORBIDDEN: Do NOT call HealShellOrSolid(mode=0) on dual-shell hollow solids;
+        // ShapeFix_Solid drops the inner cavity shell and leaves only the 12F outer shell.
+
+        // Primary assembly: FIX_4_DIRECT_HOLLOW guarded by double non-intersection check
+        const outerShell = getSingleShellFromSolid(oc, solid, scope);
+        const innerShell = getSingleShellFromSolid(oc, cavityShape, scope);
+        if (outerShell && innerShell) {
+          const guard = checkInnerShellStrictlyInsideOuter(
+            oc,
+            solid,
+            outerShell,
+            innerShell,
+            scope
+          );
+          if (guard.ok) {
+            const directHollow = assembleDirectHollowSolid(oc, outerShell, innerShell, scope);
+            if (directHollow && !directHollow.IsNull()) {
+              const shellVol = computeShapeVolume(oc, directHollow, scope);
+              const shellDiag = inspectSolidTopologyDiagnostics(oc, directHollow, 1e-3);
+              const shellEdgeAudit =
+                shellDiag && shellDiag.edgeIncidence.inc1Free > 0
+                  ? inspectInc1FreeEdgesBenign(oc, directHollow)
+                  : null;
+              const val = shellDiag
+                ? validateClosedHollowDiagnostics(shellDiag, shellEdgeAudit, {
+                    outerVol: origVol,
+                    cavityVol,
+                    shellVol,
+                    expectedShellCount: 2,
+                    volRelTol: 0.005,
+                  })
+                : { ok: false, reasons: ['InspectShapeDiagnostics unavailable'] };
+              if (val.ok) {
+                console.info('[thickSolidMultiThickness] BuildOffsetCavityVolume direct hollow succeeded', {
+                  attempt: idx + 1,
+                  extDist: cfg.extDist,
+                  fuzzyVal: cfg.fuzzyVal,
+                  optionsBitmask,
+                  skippedOffsetCount,
+                  gate1Ms: Number(guard.gate1Ms.toFixed(1)),
+                  gate2Ms: Number(guard.gate2Ms.toFixed(1)),
+                  cavityVol: Number(cavityVol.toFixed(2)),
+                  shellVol: Number(shellVol.toFixed(2)),
+                  shellFaces: shellDiag?.faceCount,
+                  inc1Free: shellDiag?.edgeIncidence.inc1Free,
+                  benignFree: shellEdgeAudit?.benignCount ?? 0,
+                  timings: timingsRaw,
+                });
+                return directHollow;
+              }
+              console.warn('[thickSolidMultiThickness] Direct hollow assembly rejected', {
+                attempt: idx + 1,
+                reasons: val.reasons,
+                shellVol,
+                cavityVol,
+                origVol,
+              });
+            }
+          } else {
+            console.warn('[thickSolidMultiThickness] Direct hollow guard rejected', {
+              attempt: idx + 1,
+              reason: guard.reason,
+              gate1Ms: Number(guard.gate1Ms.toFixed(1)),
+              gate2Ms: Number(guard.gate2Ms.toFixed(1)),
+            });
+          }
+        }
+
+        // Fallback: FuzzyBoolean(CUT) strictly gated by validateClosedHollowDiagnostics
+        const tCut0 = nowMs();
+        const cutRes = scope.track(
+          facade.FuzzyBoolean(1, solid, cavityShape, cfg.fuzzyVal, true, true, true)
+        );
+        const cutMs = Math.max(0, nowMs() - tCut0);
+        if (!cutRes.IsOk()) {
+          console.warn('[thickSolidMultiThickness] Cavity FuzzyBoolean CUT failed', {
+            attempt: idx + 1,
+            fuzzyVal: cfg.fuzzyVal,
+            cutMs: Number(cutMs.toFixed(1)),
+            error: cutRes.ErrorMessage(),
+          });
+          continue;
+        }
+        const hollowShape = scope.track(cutRes.Shape());
+        const hollowVol = computeShapeVolume(oc, hollowShape, scope);
+        const hollowDiag = inspectSolidTopologyDiagnostics(oc, hollowShape, 1e-3);
+        const hollowEdgeAudit =
+          hollowDiag && hollowDiag.edgeIncidence.inc1Free > 0
+            ? inspectInc1FreeEdgesBenign(oc, hollowShape)
+            : null;
+        const cutVal = hollowDiag
+          ? validateClosedHollowDiagnostics(hollowDiag, hollowEdgeAudit, {
+              outerVol: origVol,
+              cavityVol,
+              shellVol: hollowVol,
+              expectedShellCount: 2,
+              volRelTol: 0.005,
+            })
+          : { ok: false, reasons: ['InspectShapeDiagnostics unavailable'] };
+        if (cutVal.ok) {
+          console.info('[thickSolidMultiThickness] BuildOffsetCavityVolume CUT fallback succeeded', {
+            attempt: idx + 1,
+            extDist: cfg.extDist,
+            fuzzyVal: cfg.fuzzyVal,
+            optionsBitmask,
+            skippedOffsetCount,
+            cavityVol: Number(cavityVol.toFixed(2)),
+            shellVol: Number(hollowVol.toFixed(2)),
+            shellFaces: hollowDiag?.faceCount,
+            cutMs: Number(cutMs.toFixed(1)),
+            timings: timingsRaw,
+          });
+          return hollowShape;
+        }
+        console.warn('[thickSolidMultiThickness] Cavity CUT result failed strict checks', {
+          attempt: idx + 1,
+          reasons: cutVal.reasons,
+          hollowVol,
+          origVol,
+          cutMs: Number(cutMs.toFixed(1)),
+        });
+      } finally {
+        try {
+          cavRes?.delete();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return null;
+  } catch (err: unknown) {
+    console.warn('[thickSolidMultiThickness] BuildOffsetCavityVolume fallback threw', {
+      error: formatOffsetError(err),
+    });
+    return null;
+  } finally {
+    try {
+      solidBuf?.delete();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 /**
  * 對單一 Solid 執行多厚度薄殼運算（支援封閉與開口、向內與向外）
  */
@@ -829,6 +1429,18 @@ export function shellSingleSolidMultiThickness(
       if (!innerCavity || computeShapeVolume(oc, innerCavity, scope) <= 1e-6) {
         if (!innerCavity) {
           logOffsetAttemptFailure('closed.innerCavity', -tMin, innerCavityAttempt);
+        }
+        const cavityFallback = tryBuildCavityVolumeFallback(
+          oc,
+          solid,
+          absDefault,
+          groups,
+          origVol,
+          scope
+        );
+        if (cavityFallback) {
+          scope.untrack(cavityFallback);
+          return cavityFallback;
         }
         const detail = innerCavityAttempt.error
           ? ` (${innerCavityAttempt.error}, ${innerCavityAttempt.elapsedMs.toFixed(1)} ms)`

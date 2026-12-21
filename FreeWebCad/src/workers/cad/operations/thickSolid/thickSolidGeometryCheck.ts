@@ -622,3 +622,313 @@ export function tryMakeThickSolidWithSanityCheck(
 
   return null;
 }
+
+export interface ShapeTopologyDiagnostics {
+  solidCount: number;
+  shellCount: number;
+  faceCount: number;
+  edgeCount: number;
+  vertexCount: number;
+  isValid: boolean;
+  solids: Array<{ idx: number; orientation: string; volume: number }>;
+  checkIssues: Array<{ kind: string; idx: number; status: string }>;
+  totalIssueCount: number;
+  edgeIncidence: {
+    inc0: number;
+    inc1Free: number;
+    inc2Manifold: number;
+    incGe3NonManifold: number;
+  };
+  islandCount: number;
+  islands: Array<{ faceCount: number; hasFreeEdge: boolean }>;
+  freeBounds?: {
+    tol: number;
+    closedLoopCount: number;
+    openLoopCount: number;
+    closedLoops?: Array<{ edgeCount: number; min?: number[]; max?: number[] }>;
+    error?: string;
+  };
+}
+
+/**
+ * 透過 C++ FwcKernelFacade.InspectShapeDiagnostics 取得拓撲有效性、自由邊與孤島數診斷。
+ * 舊版 WASM 若無此方法或序列化失敗，安全回傳 null。
+ */
+export function inspectSolidTopologyDiagnostics(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  freeBoundTol = 1e-3
+): ShapeTopologyDiagnostics | null {
+  const facade = oc.FwcKernelFacade;
+  if (
+    !facade ||
+    typeof facade.WriteBinShape !== 'function' ||
+    typeof facade.InspectShapeDiagnostics !== 'function'
+  ) {
+    return null;
+  }
+  let buf: { delete: () => void; ByteLength?: () => number } | null = null;
+  let diagRes: {
+    IsOk: () => boolean;
+    DiagnosticsJson: () => string;
+    delete: () => void;
+  } | null = null;
+  try {
+    buf = facade.WriteBinShape(shape);
+    if (!buf || (typeof buf.ByteLength === 'function' && buf.ByteLength() === 0)) {
+      return null;
+    }
+    diagRes = facade.InspectShapeDiagnostics(buf as never, freeBoundTol);
+    if (!diagRes || !diagRes.IsOk()) {
+      return null;
+    }
+    const raw = diagRes.DiagnosticsJson();
+    return JSON.parse(raw) as ShapeTopologyDiagnostics;
+  } catch {
+    return null;
+  } finally {
+    try {
+      diagRes?.delete();
+    } catch {
+      // ignore
+    }
+    try {
+      buf?.delete();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export interface Inc1FreeEdgeDetail {
+  faceIdx: number;
+  orient: number;
+  degenerated: boolean;
+  maxWireOcc: number;
+  len?: number;
+}
+
+export interface Inc1FreeEdgeAudit {
+  totalInc1: number;
+  benignCount: number;
+  realFreeCount: number;
+  realFreeDetails: Inc1FreeEdgeDetail[];
+}
+
+function getTopoOrientValue(edge: TopoDS_Shape): number {
+  try {
+    const anyE = edge as unknown as {
+      Orientation_1?: () => { value: number } | number;
+      Orientation?: () => { value: number } | number;
+    };
+    const raw =
+      typeof anyE.Orientation_1 === 'function'
+        ? anyE.Orientation_1()
+        : typeof anyE.Orientation === 'function'
+          ? anyE.Orientation()
+          : -1;
+    if (typeof raw === 'number') return raw;
+    if (raw && typeof raw === 'object' && 'value' in raw) return raw.value;
+    return -1;
+  } catch {
+    return -1;
+  }
+}
+
+/**
+ * 逐邊稽核所有僅被 1 個不同 Face 參照之 edge（inc1Free），確認是否全數屬良性退化極點邊、
+ * TopAbs_INTERNAL 面內印痕邊，或同一 wire 內出現 >= 2 次的 seam 接縫邊。
+ * 任何真實自由邊均會計入 realFreeCount。
+ */
+export function inspectInc1FreeEdgesBenign(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape
+): Inc1FreeEdgeAudit {
+  const scope = new OCCTScope();
+  try {
+    const internalRaw = oc.TopAbs_Orientation?.TopAbs_INTERNAL;
+    const internalVal =
+      typeof internalRaw === 'number'
+        ? internalRaw
+        : internalRaw && typeof internalRaw === 'object' && 'value' in internalRaw
+          ? internalRaw.value
+          : 2;
+
+    const faceEnum = oc.TopAbs_ShapeEnum.TopAbs_FACE;
+    const wireEnum = oc.TopAbs_ShapeEnum.TopAbs_WIRE;
+    const edgeEnum = oc.TopAbs_ShapeEnum.TopAbs_EDGE;
+    const shapeEnum = oc.TopAbs_ShapeEnum.TopAbs_SHAPE;
+
+    interface EdgeBucketItem {
+      edge: TopoDS_Shape;
+      faceIndices: Set<number>;
+      maxWireOcc: number;
+      firstFaceIdx: number;
+    }
+
+    const buckets = new Map<number, EdgeBucketItem[]>();
+    const allItems: EdgeBucketItem[] = [];
+
+    const fExp = scope.track(new oc.TopExp_Explorer_2(shape, faceEnum, shapeEnum));
+    const uniqueFaces: TopoDS_Shape[] = [];
+    while (fExp.More()) {
+      const f = scope.track(fExp.Current());
+      if (!uniqueFaces.some((uf) => uf.IsSame?.(f))) {
+        const faceIdx = uniqueFaces.length;
+        uniqueFaces.push(f);
+        const wExp = scope.track(new oc.TopExp_Explorer_2(f, wireEnum, shapeEnum));
+        while (wExp.More()) {
+          const w = scope.track(wExp.Current());
+          const wireEdgeOcc: Array<{ item: EdgeBucketItem; occ: number }> = [];
+          const eExp = scope.track(new oc.TopExp_Explorer_2(w, edgeEnum, shapeEnum));
+          while (eExp.More()) {
+            const e = scope.track(eExp.Current());
+            const hash =
+              typeof (e as unknown as { HashCode?: (m: number) => number }).HashCode === 'function'
+                ? (e as unknown as { HashCode: (m: number) => number }).HashCode(2147483647)
+                : 0;
+            let list = buckets.get(hash);
+            if (!list) {
+              list = [];
+              buckets.set(hash, list);
+            }
+            let item = list.find((it) => it.edge.IsSame?.(e));
+            if (!item) {
+              item = {
+                edge: e,
+                faceIndices: new Set<number>([faceIdx]),
+                maxWireOcc: 1,
+                firstFaceIdx: faceIdx,
+              };
+              list.push(item);
+              allItems.push(item);
+            } else {
+              item.faceIndices.add(faceIdx);
+            }
+            const we = wireEdgeOcc.find((x) => x.item === item);
+            if (we) {
+              we.occ += 1;
+            } else {
+              wireEdgeOcc.push({ item, occ: 1 });
+            }
+            eExp.Next();
+          }
+          for (const we of wireEdgeOcc) {
+            if (we.occ > we.item.maxWireOcc) {
+              we.item.maxWireOcc = we.occ;
+            }
+          }
+          wExp.Next();
+        }
+      }
+      fExp.Next();
+    }
+
+    let totalInc1 = 0;
+    let benignCount = 0;
+    let realFreeCount = 0;
+    const realFreeDetails: Inc1FreeEdgeDetail[] = [];
+
+    for (const item of allItems) {
+      if (item.faceIndices.size !== 1) continue;
+      totalInc1 += 1;
+      const topoEdge = scope.track(oc.TopoDS.Edge_1(item.edge));
+      const orient = getTopoOrientValue(item.edge);
+      const degenerated =
+        typeof oc.BRep_Tool?.Degenerated === 'function'
+          ? Boolean(oc.BRep_Tool.Degenerated(topoEdge))
+          : false;
+      const isInternal = orient === internalVal;
+      const isSeam = item.maxWireOcc >= 2;
+      if (degenerated || isInternal || isSeam) {
+        benignCount += 1;
+      } else {
+        realFreeCount += 1;
+        if (realFreeDetails.length < 20) {
+          let len: number | undefined;
+          try {
+            if (typeof oc.BRepGProp?.LinearProperties === 'function') {
+              const lgp = scope.track(new oc.GProp_GProps_1());
+              oc.BRepGProp.LinearProperties(topoEdge, lgp, false, false);
+              len = Number(lgp.Mass().toFixed(4));
+            }
+          } catch {
+            len = undefined;
+          }
+          realFreeDetails.push({
+            faceIdx: item.firstFaceIdx,
+            orient,
+            degenerated,
+            maxWireOcc: item.maxWireOcc,
+            len,
+          });
+        }
+      }
+    }
+
+    return { totalInc1, benignCount, realFreeCount, realFreeDetails };
+  } finally {
+    scope.dispose();
+  }
+}
+
+export interface ClosedHollowValidationOptions {
+  outerVol: number;
+  cavityVol: number;
+  shellVol: number;
+  expectedShellCount?: number;
+  volRelTol?: number;
+}
+
+export interface ClosedHollowValidationResult {
+  ok: boolean;
+  reasons: string[];
+}
+
+/**
+ * 純函式：嚴格驗證閉合空心實體之拓撲診斷、良性 inc1Free 稽核與體積一致性。
+ */
+export function validateClosedHollowDiagnostics(
+  diag: ShapeTopologyDiagnostics,
+  edgeAudit: Inc1FreeEdgeAudit | null,
+  opts: ClosedHollowValidationOptions
+): ClosedHollowValidationResult {
+  const reasons: string[] = [];
+  const volRelTol = opts.volRelTol ?? 0.005;
+
+  if (!diag.isValid) reasons.push('isValid=false');
+  if (diag.totalIssueCount !== 0) reasons.push(`totalIssueCount=${diag.totalIssueCount}`);
+  if (diag.solidCount !== 1) reasons.push(`solidCount=${diag.solidCount}`);
+  if (diag.shellCount < 1) {
+    reasons.push(`shellCount=${diag.shellCount}`);
+  } else if (opts.expectedShellCount !== undefined && diag.shellCount !== opts.expectedShellCount) {
+    reasons.push(`shellCount=${diag.shellCount} (expected ${opts.expectedShellCount})`);
+  }
+  if (diag.islandCount !== diag.shellCount) {
+    reasons.push(`islandCount=${diag.islandCount} !== shellCount=${diag.shellCount}`);
+  }
+  const closedLoops = diag.freeBounds?.closedLoopCount ?? 0;
+  const openLoops = diag.freeBounds?.openLoopCount ?? 0;
+  if (closedLoops !== 0) reasons.push(`closedLoopCount=${closedLoops}`);
+  if (openLoops !== 0) reasons.push(`openLoopCount=${openLoops}`);
+
+  if (diag.edgeIncidence.inc1Free > 0) {
+    if (!edgeAudit) {
+      reasons.push(`inc1Free=${diag.edgeIncidence.inc1Free} without edgeAudit`);
+    } else if (edgeAudit.realFreeCount > 0) {
+      reasons.push(`realFreeCount=${edgeAudit.realFreeCount}`);
+    }
+  }
+
+  if (opts.shellVol <= 1e-6 || (opts.outerVol > 1e-6 && opts.shellVol >= opts.outerVol)) {
+    reasons.push(`shellVol=${opts.shellVol.toFixed(2)} out of (0, ${opts.outerVol.toFixed(2)})`);
+  } else {
+    const expectedVol = opts.outerVol - opts.cavityVol;
+    const relErr = Math.abs(opts.shellVol - expectedVol) / Math.max(opts.outerVol, 1);
+    if (relErr > volRelTol) {
+      reasons.push(`volumeDrift=${(relErr * 100).toFixed(3)}% > ${(volRelTol * 100).toFixed(3)}%`);
+    }
+  }
+
+  return { ok: reasons.length === 0, reasons };
+}
