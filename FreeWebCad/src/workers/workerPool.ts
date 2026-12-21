@@ -49,6 +49,11 @@ interface CADWorkerPair {
   remote: Comlink.Remote<CADWorkerAPI>;
 }
 
+export function resolveOccBasePath(rawBase: string = import.meta.env?.BASE_URL ?? '/'): string {
+  const normalizedBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  return `${normalizedBase}occ`;
+}
+
 export class WorkerPool {
   private cadWorkerInstance: Worker | null = null;
   private cadWorkerRemote: Comlink.Remote<CADWorkerAPI> | null = null;
@@ -246,14 +251,21 @@ export class WorkerPool {
       return null;
     }
     try {
-      const manifestResp = await fetch('/occ/manifest.json');
-      if (!manifestResp.ok) return null;
+      const occBasePath = resolveOccBasePath();
+      const manifestUrl = `${occBasePath}/manifest.json`;
+      const manifestResp = await fetch(manifestUrl);
+      if (!manifestResp.ok) {
+        console.warn(
+          `[WorkerPool] Failed to fetch OCC manifest from "${manifestUrl}": ${manifestResp.status}`
+        );
+        return null;
+      }
       const manifest = (await manifestResp.json()) as { totalSize?: number; parts?: string[] };
       if (!manifest.parts || manifest.parts.length === 0) return null;
 
       const chunks = await Promise.all(
         manifest.parts.map(async (partName) => {
-          const url = `/occ/${partName}`;
+          const url = `${occBasePath}/${partName}`;
           const resp = await fetch(url);
           if (!resp.ok) {
             throw new Error(`Failed to fetch ${url}: ${resp.status}`);

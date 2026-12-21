@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
-import { WorkerPool } from '../workerPool';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { WorkerPool, resolveOccBasePath } from '../workerPool';
 
 describe('WorkerPool Web Worker Lifecycle & Management', () => {
   it('manages CAD Worker lifecycle and error listeners', () => {
@@ -90,5 +90,81 @@ describe('WorkerPool Web Worker Lifecycle & Management', () => {
     pool.terminateAll();
     expect(mockCAD.terminate).toHaveBeenCalledTimes(1);
     expect(mockSketch.terminate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('WorkerPool OCC BASE_URL resolution & manifest loading', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { baseUrl: '/', expectedBase: '/occ' },
+    { baseUrl: '/FWB/', expectedBase: '/FWB/occ' },
+    { baseUrl: '/FWB', expectedBase: '/FWB/occ' },
+  ])(
+    'fetches manifest.json and part chunks under $expectedBase for BASE_URL="$baseUrl"',
+    async ({ baseUrl, expectedBase }) => {
+      vi.stubEnv('BASE_URL', baseUrl);
+      expect(resolveOccBasePath()).toBe(expectedBase);
+
+      const partBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d]);
+      const mockFetch = vi.fn(async (url: string) => {
+        if (url === `${expectedBase}/manifest.json`) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              totalSize: partBytes.byteLength,
+              parts: ['opencascade.wasm.part0.bin'],
+            }),
+          };
+        }
+        if (url === `${expectedBase}/opencascade.wasm.part0.bin`) {
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => partBytes.slice().buffer,
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      });
+      vi.stubGlobal('fetch', mockFetch);
+      const fakeModule = {} as WebAssembly.Module;
+      const compileSpy = vi.spyOn(WebAssembly, 'compile').mockResolvedValue(fakeModule);
+
+      const pool = new WorkerPool();
+      const loaded = await (
+        pool as unknown as {
+          loadAndCompileBrowserWasmModule: () => Promise<WebAssembly.Module | null>;
+        }
+      ).loadAndCompileBrowserWasmModule();
+
+      expect(loaded).toBe(fakeModule);
+      expect(mockFetch).toHaveBeenCalledWith(`${expectedBase}/manifest.json`);
+      expect(mockFetch).toHaveBeenCalledWith(`${expectedBase}/opencascade.wasm.part0.bin`);
+      expect(compileSpy).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('logs a warning with URL and status instead of silently returning null on manifest 404', async () => {
+    vi.stubEnv('BASE_URL', '/FWB/');
+    const mockFetch = vi.fn(async () => ({ ok: false, status: 404 }));
+    vi.stubGlobal('fetch', mockFetch);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const pool = new WorkerPool();
+    const loaded = await (
+      pool as unknown as {
+        loadAndCompileBrowserWasmModule: () => Promise<WebAssembly.Module | null>;
+      }
+    ).loadAndCompileBrowserWasmModule();
+
+    expect(loaded).toBeNull();
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[WorkerPool] Failed to fetch OCC manifest from "/FWB/occ/manifest.json": 404'
+    );
   });
 });
