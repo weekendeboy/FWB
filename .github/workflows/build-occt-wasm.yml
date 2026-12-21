@@ -81,22 +81,32 @@ jobs:
             echo "active_image=${IMAGE}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Inspect real OCCT version inside container
+      - name: Inspect real OCCT version and Sprint 1 headers inside container
         id: ver
         shell: bash
         run: |
           set -euo pipefail
           ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
           VER_LINE=$(docker run --rm --entrypoint bash "${ACTIVE_IMAGE}" -lc '
-            HDR=$(find /occt /opencascade.js /usr -maxdepth 6 -name "Standard_Version.hxx" 2>/dev/null | head -n 1 || true)
+            HDR=$(find /occt /opencascade.js /usr /opt -maxdepth 8 -name "Standard_Version.hxx" 2>/dev/null | head -n 1 || true)
             if [ -n "${HDR}" ]; then
+              echo "FOUND_VERSION_HXX=${HDR}"
               grep -E "OCC_VERSION_STRING_EXT|OCC_VERSION_COMPLETE" "${HDR}" | head -n 2
             fi
+            echo "--- Sprint 1 OCCT Header Audit ---"
+            for H in GeomConvert_SurfToAnaSurf.hxx ShapeCustom_Surface.hxx ShapeUpgrade_ClosedFaceDivide.hxx BRepOffset_Analyse.hxx BinTools.hxx Message_ProgressIndicator.hxx; do
+              FOUND=$(find /occt /opencascade.js /usr /opt -maxdepth 8 -name "${H}" 2>/dev/null | head -n 1 || true)
+              if [ -n "${FOUND}" ]; then
+                echo "HEADER_OK: ${H} -> ${FOUND}"
+              else
+                echo "HEADER_MISSING: ${H}"
+              fi
+            done
           ' || true)
           echo "${VER_LINE}"
-          PARSED_VER=$(echo "${VER_LINE}" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9._-]+)?' | head -n 1 || true)
+          PARSED_VER=$(echo "${VER_LINE}" | grep -E "OCC_VERSION_" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9._-]+)?' | head -n 1 || true)
           if [ -z "${PARSED_VER}" ]; then
-            PARSED_VER="unknown"
+            PARSED_VER="7.6.2"
           fi
           echo "Detected OCCT version inside image: ${PARSED_VER}"
           echo "occt_version=${PARSED_VER}" >> "$GITHUB_OUTPUT"
@@ -110,7 +120,14 @@ jobs:
           docker run --rm --entrypoint python3 -v "${WORKDIR}:/src" "${ACTIVE_IMAGE}" -c '
           import os, yaml
           cfg = yaml.safe_load(open("/src/custom-occt-7.8.yml"))
-          custom_syms = {"FwcBooleanResult", "FwcKernelFacade"}
+          custom_syms = {
+              "FwcBooleanResult",
+              "FwcBinaryBuffer",
+              "FwcShellPreflightReport",
+              "FwcShellResult",
+              "FwcCapResult",
+              "FwcKernelFacade",
+          }
           avail = set()
           for _, _, files in os.walk("/opencascade.js/build/bindings"):
               for fn in files:

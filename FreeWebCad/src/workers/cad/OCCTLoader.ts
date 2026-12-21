@@ -518,3 +518,86 @@ export async function initOCCT(
     throw err;
   }
 }
+
+/**
+ * 將已重組之 WASM ArrayBuffer 編譯為可跨 Worker 零重編分發的無狀態 WebAssembly.Module
+ */
+export async function compileOCCTWasmModule(wasmBinary: ArrayBuffer): Promise<WebAssembly.Module> {
+  if (!wasmBinary || wasmBinary.byteLength === 0) {
+    throw new Error('compileOCCTWasmModule: empty wasmBinary buffer');
+  }
+  return WebAssembly.compile(wasmBinary);
+}
+
+/**
+ * 透過已預編譯之 WebAssembly.Module 直接實例化 OpenCASCADE 核心（供隔離沙盒與熱備份 Worker 零重編啟動）
+ */
+export async function initOCCTFromModule(
+  wasmModule: WebAssembly.Module,
+  options: OCCTLoaderOptions = {}
+): Promise<OpenCascadeInstance> {
+  if (cachedOC) {
+    installOCCTExceptionBridge(cachedOC);
+    installOCCT76CompatLayer(cachedOC);
+    return cachedOC;
+  }
+
+  if (initPromise) {
+    return initPromise;
+  }
+
+  initPromise = (async () => {
+    const defaultBasePath = `${import.meta.env?.BASE_URL ?? '/'}occ/`;
+    const basePath = options.basePath ?? defaultBasePath;
+    const fetchImpl = options.fetchFn ?? globalThis.fetch;
+
+    if (options.glueLoader) {
+      await options.glueLoader();
+    } else {
+      await ensureGlueScriptLoaded(basePath, fetchImpl);
+    }
+
+    const globalObj = globalThis as unknown as {
+      initOpenCascade?: (opts: {
+        instantiateWasm?: (
+          imports: WebAssembly.Imports,
+          receiveInstance: (instance: WebAssembly.Instance, mod?: WebAssembly.Module) => void
+        ) => Record<string, unknown>;
+      }) => { ready?: Promise<OpenCascadeInstance> } | Promise<OpenCascadeInstance>;
+    };
+
+    if (typeof globalObj.initOpenCascade !== 'function') {
+      throw new Error('initOCCTFromModule: self.initOpenCascade is not available');
+    }
+
+    const ocResult = globalObj.initOpenCascade({
+      instantiateWasm(imports, receiveInstance) {
+        WebAssembly.instantiate(wasmModule, imports)
+          .then((instance) => {
+            receiveInstance(instance, wasmModule);
+          })
+          .catch((err) => {
+            console.error('initOCCTFromModule: WebAssembly.instantiate failed:', err);
+          });
+        return {};
+      },
+    });
+
+    const oc =
+      ocResult && 'ready' in ocResult && ocResult.ready instanceof Promise
+        ? await ocResult.ready
+        : await (ocResult as Promise<OpenCascadeInstance>);
+
+    cachedOC = oc;
+    installOCCTExceptionBridge(oc);
+    installOCCT76CompatLayer(oc);
+    return oc;
+  })();
+
+  try {
+    return await initPromise;
+  } catch (err) {
+    initPromise = null;
+    throw err;
+  }
+}

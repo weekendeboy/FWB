@@ -52,6 +52,10 @@ import {
 } from './thickSolid/thickSolidDefeatureAndCavity';
 import { shellSingleSolidMultiThickness } from './thickSolid/thickSolidMultiThickness';
 import { type FaceTopologyInfo, matchFacesOnShape } from './thickSolid/thickSolidGeometryCheck';
+import {
+  runShellPreflightCheck,
+  normalizeSolidForShell,
+} from './thickSolid/shellPreflightAndNormalize';
 
 export { type MakeThickSolidParams };
 
@@ -288,15 +292,91 @@ function shellSingleSolidOpen(
   solid: TopoDS_Shape,
   solidOpeningFaces: TopoDS_Face[],
   effectiveOffset: number,
-  closingTolerance: number
+  closingTolerance: number,
+  options?: {
+    deadlineMs?: number;
+    optionsBitmask?: number;
+    openingFaceIndices?: number[];
+  }
 ): TopoDS_Shape {
   const internalScope = new OCCTScope();
   try {
+    const startMs = performance.now();
+    const budgetMs = options?.deadlineMs && options.deadlineMs > 0 ? options.deadlineMs : 0;
+    const optionsBitmask = options?.optionsBitmask ?? 0;
+    const isOverBudget = (): boolean => budgetMs > 0 && performance.now() - startMs >= budgetMs;
+
+    // 0. 若新版自編 WASM 已載入 FwcKernelFacade.ShellSolidV2Shape，優先走單一 C++ 預檢＋軟逾時管線
+    if (
+      options?.openingFaceIndices &&
+      oc.FwcKernelFacade &&
+      typeof oc.FwcKernelFacade.ShellSolidV2Shape === 'function'
+    ) {
+      const v2Res = internalScope.track(
+        oc.FwcKernelFacade.ShellSolidV2Shape(
+          solid,
+          options.openingFaceIndices.join(','),
+          effectiveOffset,
+          closingTolerance,
+          budgetMs > 0 ? budgetMs : 2800,
+          optionsBitmask
+        )
+      );
+      if (v2Res.IsOk()) {
+        const v2Shape = internalScope.track(v2Res.Shape());
+        if (v2Shape && !v2Shape.IsNull()) {
+          internalScope.untrack(v2Shape);
+          return v2Shape;
+        }
+      }
+      if (v2Res.TimedOut() || v2Res.StatusCode() === -1) {
+        throw new Error(
+          v2Res.ErrorMessage() ||
+            `ThickSolid (Shell) aborted by ShellSolidV2 guard (status=${v2Res.StatusCode()})`
+        );
+      }
+      console.warn('[makeThickSolid] ShellSolidV2Shape fallback to JS pipeline', {
+        statusCode: v2Res.StatusCode(),
+        riskFlags: v2Res.RiskFlags(),
+        totalMs: v2Res.TotalMs(),
+        errorMessage: v2Res.ErrorMessage(),
+      });
+    }
+
+    // 0.5 正規化控制與 O(V+E+F) 快速預檢
+    let workSolid = solid;
+    let workOpeningFaces = solidOpeningFaces;
+    if (optionsBitmask !== 0) {
+      const normalized = normalizeSolidForShell(oc, solid, optionsBitmask, internalScope);
+      if (normalized !== solid) {
+        workSolid = normalized;
+        workOpeningFaces = matchFacesOnShape(oc, workSolid, solidOpeningFaces, internalScope);
+      }
+    }
+
+    const preflight = runShellPreflightCheck(
+      oc,
+      workSolid,
+      workOpeningFaces,
+      effectiveOffset,
+      options?.openingFaceIndices,
+      internalScope
+    );
+
+    // 0.8 高風險前置快速失敗守衛（當啟用 Sprint 1 截止預算時）：
+    // 若偵測到「非共面多開口共享折線 ＋ 非解析曲面 (SurfaceOfRevolution / BSpline)」（如案例 1 果菜機杯身），
+    // 直接在進入 OCCT 7.6.2 單次 6~20 秒無輪詢 MakeThickSolidByJoin 深層求交前攔截回報，嚴守 3s 上限。
+    if (budgetMs > 0 && preflight.hasNonCoplanarCreaseOpening && preflight.nonAnalyticFaceCount > 0) {
+      throw new Error(
+        `ThickSolid (Shell) preflight guard: non-coplanar crease opening on non-analytic surface (riskFlags=${preflight.riskFlags}) blocked deep intersection hang in ${Math.round(performance.now() - startMs)} ms.`
+      );
+    }
+
     // 1. 快速路徑：優先僅以 GeomAbs_Arc 執行直接抽殼（避免對含薄凸緣實體預先耗費數秒跑 GeomAbs_Intersection）
     const fastArc = tryMakeThickSolidWithSanityCheck(
       oc,
-      solid,
-      solidOpeningFaces,
+      workSolid,
+      workOpeningFaces,
       effectiveOffset,
       closingTolerance,
       internalScope,
@@ -306,22 +386,35 @@ function shellSingleSolidOpen(
       return fastArc;
     }
 
-    const origVol = computeShapeVolume(oc, solid, internalScope);
-    const origFaces = collectFacesWithTopology(oc, solid, internalScope);
+    // 1.5 快速路徑失敗後之高風險守衛（即使未設 deadlineMs 亦不進入 20 秒級 Defeature/Intersection 瀑布）
+    if (preflight.hasNonCoplanarCreaseOpening && preflight.nonAnalyticFaceCount > 0) {
+      throw new Error(
+        `ThickSolid (Shell) preflight guard: non-coplanar crease opening on non-analytic surface (riskFlags=${preflight.riskFlags}) blocked deep intersection cascade after ${Math.round(performance.now() - startMs)} ms.`
+      );
+    }
+
+    if (isOverBudget()) {
+      throw new Error(
+        `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded after fast Arc attempt.`
+      );
+    }
+
+    const origVol = computeShapeVolume(oc, workSolid, internalScope);
+    const origFaces = collectFacesWithTopology(oc, workSolid, internalScope);
     let totalKeptArea = 0;
     for (const item of origFaces) {
-      if (!solidOpeningFaces.some((of) => of.IsSame?.(item.face))) {
+      if (!workOpeningFaces.some((of) => of.IsSame?.(item.face))) {
         totalKeptArea += item.area;
       }
     }
 
     // 2. 向內抽殼失敗或觸發防線一時，優先偵測並抽離薄凸緣（對簡化後 coreSolid 運算速度快且更穩定）
     if (effectiveOffset < 0) {
-      const unified = unifySameDomain(oc, solid, internalScope, true, true, false);
-      if (unified !== solid) {
+      const unified = unifySameDomain(oc, workSolid, internalScope, true, true, false);
+      if (unified !== workSolid) {
         internalScope.track(unified);
       }
-      const unifiedOpen = matchFacesOnShape(oc, unified, solidOpeningFaces, internalScope);
+      const unifiedOpen = matchFacesOnShape(oc, unified, workOpeningFaces, internalScope);
 
       const pruneRes = pruneThinExternalFlanges(
         oc,
@@ -382,12 +475,12 @@ function shellSingleSolidOpen(
                 passesThickSolidSanityChecks(
                   oc,
                   fused,
-                  solidOpeningFaces,
+                  workOpeningFaces,
                   effectiveOffset,
                   origVol,
                   totalKeptArea,
                   internalScope,
-                  solid
+                  workSolid
                 )
               ) {
                 internalScope.untrack(fused);
@@ -414,11 +507,16 @@ function shellSingleSolidOpen(
       }
 
       // 3. 未觸發薄凸緣抽離或上述路徑未收斂時，補跑 GeomAbs_Intersection 與無凸緣容錯管線
+      if (isOverBudget()) {
+        throw new Error(
+          `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded before Intersection fallback.`
+        );
+      }
       if (oc.GeomAbs_JoinType.GeomAbs_Intersection) {
         const fastInter = tryMakeThickSolidWithSanityCheck(
           oc,
-          solid,
-          solidOpeningFaces,
+          workSolid,
+          workOpeningFaces,
           effectiveOffset,
           closingTolerance,
           internalScope,
@@ -429,9 +527,15 @@ function shellSingleSolidOpen(
         }
       }
 
+      if (isOverBudget()) {
+        throw new Error(
+          `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded before Pocket/Defeature fallback.`
+        );
+      }
+
       const unifiedFacesCount = collectFacesWithTopology(oc, unified, internalScope).length;
       const fallbackJoinTypes =
-        unified === solid || unifiedFacesCount === origFaces.length
+        unified === workSolid || unifiedFacesCount === origFaces.length
           ? []
           : oc.GeomAbs_JoinType.GeomAbs_Intersection
             ? [oc.GeomAbs_JoinType.GeomAbs_Arc, oc.GeomAbs_JoinType.GeomAbs_Intersection]
@@ -464,12 +568,12 @@ function shellSingleSolidOpen(
           passesThickSolidSanityChecks(
             oc,
             out,
-            solidOpeningFaces,
+            workOpeningFaces,
             effectiveOffset,
             origVol,
             totalKeptArea,
             internalScope,
-            solid
+            workSolid
           )
         ) {
           internalScope.untrack(out);
@@ -479,8 +583,8 @@ function shellSingleSolidOpen(
     } else if (oc.GeomAbs_JoinType.GeomAbs_Intersection) {
       const fastInter = tryMakeThickSolidWithSanityCheck(
         oc,
-        solid,
-        solidOpeningFaces,
+        workSolid,
+        workOpeningFaces,
         effectiveOffset,
         closingTolerance,
         internalScope,
@@ -514,6 +618,8 @@ export function makeThickSolid(
     isOutward = false,
     closingTolerance = 1e-3,
     faceThicknessOverrides,
+    deadlineMs,
+    optionsBitmask,
   } = params;
   const activeOverrides = (faceThicknessOverrides ?? []).filter(
     (ov) => ov.faces && ov.faces.length > 0
@@ -536,6 +642,7 @@ export function makeThickSolid(
 
   // 2. 解析去重後之開口面 (TopoDS_Face) — 嚴格懸掛守衛
   const resolvedOpeningFaces: TopoDS_Face[] = [];
+  const resolvedOpeningIndices: number[] = [];
   if (openingFaces && openingFaces.length > 0) {
     const handledFaceShapes: TopoDS_Shape[] = [];
     for (const ref of openingFaces) {
@@ -549,6 +656,7 @@ export function makeThickSolid(
           const face: TopoDS_Face = scope.track(oc.TopoDS.Face_1(faceShape));
           if (!face.IsNull()) {
             resolvedOpeningFaces.push(face);
+            resolvedOpeningIndices.push(resolved.resolvedIndex);
           }
         }
       }
@@ -607,7 +715,12 @@ export function makeThickSolid(
         targetSolid,
         resolvedOpeningFaces,
         effectiveOffset,
-        closingTolerance
+        closingTolerance,
+        {
+          deadlineMs,
+          optionsBitmask,
+          openingFaceIndices: resolvedOpeningIndices,
+        }
       );
     }
 

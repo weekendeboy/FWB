@@ -671,6 +671,47 @@ export interface FwcBooleanResult extends Deletable {
   ErrorMessage(): string;
 }
 
+export interface FwcBinaryBuffer extends Deletable {
+  Resize(byteLength: number): void;
+  ByteLength(): number;
+  DataPtr(): number;
+  IsEmpty(): boolean;
+}
+
+export interface FwcShellPreflightReport extends Deletable {
+  CanProceed(): boolean;
+  SolidCount(): number;
+  ShellCount(): number;
+  FaceCount(): number;
+  EdgeCount(): number;
+  RiskFlags(): number;
+  PreflightMs(): number;
+  ConflictFaceIndicesCsv(): string;
+  SummaryJson(): string;
+  ErrorMessage(): string;
+}
+
+export interface FwcShellResult extends Deletable {
+  IsOk(): boolean;
+  TimedOut(): boolean;
+  StatusCode(): number;
+  RiskFlags(): number;
+  TotalMs(): number;
+  Shape(): TopoDS_Shape;
+  BinResult(): FwcBinaryBuffer;
+  PreflightJson(): string;
+  TimingsJson(): string;
+  ErrorMessage(): string;
+}
+
+export interface FwcCapResult extends Deletable {
+  IsOk(): boolean;
+  TierUsed(): number;
+  ElapsedMs(): number;
+  CapFaces(): TopTools_ListOfShape;
+  ErrorMessage(): string;
+}
+
 export interface FwcKernelFacade_Static {
   OcctVersion(): string;
   FuzzyBoolean(
@@ -688,7 +729,45 @@ export interface FwcKernelFacade_Static {
   ExtractIndexedSubShapes(shape: TopoDS_Shape, shapeType: number): TopTools_ListOfShape;
   WriteBRepToString(src: TopoDS_Shape): string;
   ReadBRepFromString(data: string): TopoDS_Shape;
+  WriteBinShape?(src: TopoDS_Shape): FwcBinaryBuffer;
+  ReadBinShape?(buf: FwcBinaryBuffer): TopoDS_Shape;
   ComputeFaceNormals(face: TopoDS_Face, outNormals: TColgp_Array1OfDir): boolean;
+  PreflightShellSolid?(
+    solid: TopoDS_Shape,
+    openingFaceIndicesCsv: string,
+    signedOffset: number,
+    closingTol: number,
+    deadlineMs: number
+  ): FwcShellPreflightReport;
+  NormalizeSolidForShell?(
+    src: TopoDS_Shape,
+    signedOffset: number,
+    doAnalyticNorm: boolean,
+    doDivideClosedFaces: boolean,
+    analyticTol: number
+  ): TopoDS_Shape;
+  ShellSolidV2?(
+    inputBin: FwcBinaryBuffer,
+    openingFaceIndicesCsv: string,
+    signedOffset: number,
+    closingTol: number,
+    deadlineMs: number,
+    optionsBitmask: number
+  ): FwcShellResult;
+  ShellSolidV2Shape?(
+    inputSolid: TopoDS_Shape,
+    openingFaceIndicesCsv: string,
+    signedOffset: number,
+    closingTol: number,
+    deadlineMs: number,
+    optionsBitmask: number
+  ): FwcShellResult;
+  BuildNonPlanarCapFaces?(
+    wire: TopoDS_Wire,
+    extDist: number,
+    tol: number,
+    allowExtendedSkirt: boolean
+  ): FwcCapResult;
 }
 
 export interface BRepBuilderAPI_Sewing extends Deletable {
@@ -1115,6 +1194,8 @@ export interface OpenCascadeInstance {
   Handle_Message_ProgressIndicator_1?: new () => Handle_Message_ProgressIndicator;
   Message_ProgressRange_1?: new () => Message_ProgressRange;
   FwcKernelFacade?: FwcKernelFacade_Static;
+  FwcBinaryBuffer?: new () => FwcBinaryBuffer;
+  FwcBinaryBuffer_1?: new () => FwcBinaryBuffer;
   BRepBuilderAPI_MakeSolid_1?: new () => BRepBuilderAPI_MakeSolid;
   BRepBuilderAPI_MakeSolid_3?: new (S: TopoDS_Shell) => BRepBuilderAPI_MakeSolid;
   BRepAlgoAPI_BuilderAlgo_1?: new () => BRepAlgoAPI_BuilderAlgo;

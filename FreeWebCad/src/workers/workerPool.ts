@@ -11,11 +11,21 @@ import * as Comlink from 'comlink';
 import {
   CADWorkerAPI,
   SketchWorkerAPI,
+  ShellSandboxWorkerAPI,
+  ShellSandboxInputPayload,
+  ShellTransferFormat,
+  SHELL_V2_OPTIONS,
   TransferableMeshPayload,
   WorkerMemoryTelemetry,
 } from '../types/worker-rpc';
 import type { DocumentTree } from '../types/document';
-import type { FeatureNode } from '../types/features';
+import type { FeatureNode, ThickSolidFeature } from '../types/features';
+import {
+  ShellSandboxPool,
+  SHELL_DEFAULT_SOFT_DEADLINE_MS,
+  SHELL_DEGRADED_HARD_TIMEOUT_MS,
+  SHELL_NORMAL_HARD_TIMEOUT_MS,
+} from './shellSandboxPool';
 
 export type WorkerErrorListener = (event: ErrorEvent) => void;
 
@@ -24,9 +34,14 @@ export const DEFAULT_CAD_MEMORY_HIGH_WATERMARK_BYTES = 512 * 1024 * 1024;
 export interface WorkerFactoryOptions {
   createCADWorker?: () => Worker;
   createSketchWorker?: () => Worker;
+  createShellSandboxWorker?: () => Worker;
   memoryHighWatermarkBytes?: number;
   wrapWorker?: (worker: Worker) => Comlink.Remote<CADWorkerAPI>;
   wrapSketchWorker?: (worker: Worker) => Comlink.Remote<SketchWorkerAPI>;
+  wrapShellSandboxWorker?: (worker: Worker) => Comlink.Remote<ShellSandboxWorkerAPI>;
+  shellSandboxEnabled?: boolean;
+  shellNormalTimeoutMs?: number;
+  shellDegradedTimeoutMs?: number;
 }
 
 interface CADWorkerPair {
@@ -64,10 +79,22 @@ export class WorkerPool {
   private latestPreviewSeq = 0;
   private previewChain: Promise<void> = Promise.resolve();
 
+  private shellSandboxPool: ShellSandboxPool | null = null;
+  private cachedWasmModule: WebAssembly.Module | null = null;
+  private shellSandboxPrewarmPromise: Promise<boolean> | null = null;
+  private shellSandboxEnabled: boolean;
+  private shellNormalTimeoutMs: number;
+  private shellDegradedTimeoutMs: number;
+
   constructor(options: WorkerFactoryOptions = {}) {
     this.customFactory = options;
     this.highWatermarkBytes =
       options.memoryHighWatermarkBytes ?? DEFAULT_CAD_MEMORY_HIGH_WATERMARK_BYTES;
+    this.shellNormalTimeoutMs = options.shellNormalTimeoutMs ?? SHELL_NORMAL_HARD_TIMEOUT_MS;
+    this.shellDegradedTimeoutMs = options.shellDegradedTimeoutMs ?? SHELL_DEGRADED_HARD_TIMEOUT_MS;
+    this.shellSandboxEnabled =
+      options.shellSandboxEnabled ??
+      (Boolean(options.createShellSandboxWorker) || typeof Worker !== 'undefined');
   }
 
   private createCADWorkerPair(): CADWorkerPair {
@@ -199,7 +226,211 @@ export class WorkerPool {
       worker.initKernel(wasmBinary, proxyCallback)
     );
     this.cadReady = ok;
+    if (ok && this.shellSandboxEnabled) {
+      // 非阻塞背景預熱雙槽抽殼沙盒（優先使用 WebAssembly.Module 快取，零二次網路下載）
+      void this.prewarmShellSandbox(wasmBinary ? { wasmBinary } : undefined).catch(() => {});
+    }
     return ok;
+  }
+
+  /**
+   * 取得隔離抽殼雙槽沙盒池實例（供測試或診斷檢查狀態）
+   */
+  public getShellSandboxPool(): ShellSandboxPool | null {
+    return this.shellSandboxPool;
+  }
+
+  private async loadAndCompileBrowserWasmModule(): Promise<WebAssembly.Module | null> {
+    if (this.cachedWasmModule) return this.cachedWasmModule;
+    if (typeof fetch !== 'function' || typeof WebAssembly?.compile !== 'function') {
+      return null;
+    }
+    try {
+      const manifestResp = await fetch('/occ/manifest.json');
+      if (!manifestResp.ok) return null;
+      const manifest = (await manifestResp.json()) as { totalSize?: number; parts?: string[] };
+      if (!manifest.parts || manifest.parts.length === 0) return null;
+
+      const chunks = await Promise.all(
+        manifest.parts.map(async (partName) => {
+          const url = `/occ/${partName}`;
+          const resp = await fetch(url);
+          if (!resp.ok) {
+            throw new Error(`Failed to fetch ${url}: ${resp.status}`);
+          }
+          return new Uint8Array(await resp.arrayBuffer());
+        })
+      );
+
+      let totalSize = manifest.totalSize ?? 0;
+      if (totalSize <= 0) {
+        totalSize = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+      }
+      const combined = new Uint8Array(totalSize);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      this.cachedWasmModule = await WebAssembly.compile(combined.buffer);
+      return this.cachedWasmModule;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 預熱雙槽隔離抽殼沙盒（快取單一 WebAssembly.Module 並啟動活躍 + 熱備份槽）
+   */
+  public async prewarmShellSandbox(source?: {
+    wasmModule?: WebAssembly.Module;
+    wasmBinary?: ArrayBuffer;
+  }): Promise<boolean> {
+    if (!this.shellSandboxEnabled) return false;
+    if (this.shellSandboxPool?.isConfigured()) {
+      return true;
+    }
+    if (this.shellSandboxPrewarmPromise) {
+      return this.shellSandboxPrewarmPromise;
+    }
+
+    const runPrewarm = async (): Promise<boolean> => {
+      let wasmModule = source?.wasmModule ?? this.cachedWasmModule;
+      const wasmBinary = source?.wasmBinary ?? this.lastWasmBinary;
+
+      if (!wasmModule && wasmBinary && typeof WebAssembly?.compile === 'function') {
+        try {
+          wasmModule = await WebAssembly.compile(wasmBinary.slice(0));
+          this.cachedWasmModule = wasmModule;
+        } catch {
+          wasmModule = null;
+        }
+      }
+
+      if (!wasmModule && !wasmBinary && !this.customFactory.createShellSandboxWorker) {
+        wasmModule = await this.loadAndCompileBrowserWasmModule();
+      }
+
+      if (!wasmModule && !wasmBinary && !this.customFactory.createShellSandboxWorker) {
+        return false;
+      }
+
+      if (!this.shellSandboxPool) {
+        this.shellSandboxPool = new ShellSandboxPool({
+          createSandboxWorker: this.customFactory.createShellSandboxWorker,
+          wrapSandboxWorker: this.customFactory.wrapShellSandboxWorker,
+          normalTimeoutMs: this.shellNormalTimeoutMs,
+          degradedTimeoutMs: this.shellDegradedTimeoutMs,
+        });
+      }
+
+      return this.shellSandboxPool.configureAndPrewarm({
+        ...(wasmModule ? { wasmModule } : {}),
+        ...(wasmBinary ? { wasmBinary } : {}),
+      });
+    };
+
+    this.shellSandboxPrewarmPromise = runPrewarm().finally(() => {
+      this.shellSandboxPrewarmPromise = null;
+    });
+    return this.shellSandboxPrewarmPromise;
+  }
+
+  private isEligibleForShellSandbox(feat: FeatureNode): feat is ThickSolidFeature {
+    if (feat.type !== 'THICK_SOLID' || feat.isSuppressed) return false;
+    const ts = feat as ThickSolidFeature;
+    if (ts.faceThicknessOverrides && ts.faceThicknessOverrides.length > 0) {
+      return false;
+    }
+    return true;
+  }
+
+  private async invokePrepareShellInput(
+    worker: Comlink.Remote<CADWorkerAPI>,
+    doc: DocumentTree,
+    feat: FeatureNode
+  ): Promise<ShellSandboxInputPayload | null> {
+    const fn = worker.prepareShellSandboxInput as
+      | ((d: DocumentTree, f: FeatureNode) => Promise<ShellSandboxInputPayload | null>)
+      | undefined;
+    if (typeof fn !== 'function') return null;
+    return fn(doc, feat);
+  }
+
+  private async invokeInjectShellResult(
+    worker: Comlink.Remote<CADWorkerAPI>,
+    featureId: string,
+    fingerprint: string,
+    shapeBuffer: ArrayBuffer | null,
+    format: ShellTransferFormat,
+    errorMessage?: string
+  ): Promise<void> {
+    const fn = worker.injectPrecomputedShellResult as
+      | ((
+          fid: string,
+          fp: string,
+          buf: ArrayBuffer | null,
+          fmt: ShellTransferFormat,
+          err?: string
+        ) => Promise<void>)
+      | undefined;
+    if (typeof fn !== 'function') return;
+    await fn(featureId, fingerprint, shapeBuffer, format, errorMessage);
+  }
+
+  private async precomputeShellFeaturesInSandbox(doc: DocumentTree): Promise<void> {
+    if (!this.shellSandboxEnabled || !this.shellSandboxPool?.isConfigured()) {
+      return;
+    }
+    const worker = this.getCADWorker();
+    if (
+      typeof worker.prepareShellSandboxInput !== 'function' ||
+      typeof worker.injectPrecomputedShellResult !== 'function'
+    ) {
+      return;
+    }
+
+    const activeBodyId = doc.activeBodyId ?? doc.bodies[0]?.id;
+    for (const body of doc.bodies) {
+      const isBodyActive = body.id === activeBodyId;
+      const rIdx = isBodyActive ? (doc.rollbackIndex ?? -1) : -1;
+      const effective = rIdx >= 0 ? body.features.slice(0, rIdx + 1) : body.features;
+
+      for (const feat of effective) {
+        if (!this.isEligibleForShellSandbox(feat)) continue;
+
+        const input = await this.runCADTask((w) => this.invokePrepareShellInput(w, doc, feat));
+        if (!input || input.hasFaceOverrides) continue;
+
+        const resp = await this.shellSandboxPool.executeShell(
+          {
+            featureId: input.featureId,
+            shapeBuffer: input.shapeBuffer,
+            format: input.format,
+            openingFaceIndices: input.openingFaceIndices,
+            signedOffset: input.signedOffset,
+            closingTolerance: input.closingTolerance,
+            softDeadlineMs: 2800,
+            optionsBitmask:
+              SHELL_V2_OPTIONS.NORMALIZE_ANALYTIC | SHELL_V2_OPTIONS.PACK_BIN_RESULT,
+            wantPreviewMesh: false,
+          },
+          { hardTimeoutMs: this.shellDegradedTimeoutMs, degradedMode: true }
+        );
+
+        await this.runCADTask((w) => {
+          const outBuf = resp.ok && resp.shapeBuffer ? resp.shapeBuffer : null;
+          return this.invokeInjectShellResult(
+            w,
+            input.featureId,
+            input.fingerprint,
+            outBuf ? Comlink.transfer(outBuf, [outBuf]) : null,
+            resp.format,
+            resp.ok ? undefined : resp.errorMessage
+          );
+        });
+      }
+    }
   }
 
   /**
@@ -254,6 +485,7 @@ export class WorkerPool {
   public async recomputeDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]> {
     this.cancelPendingPreviews();
     this.lastKnownDocument = doc;
+    await this.precomputeShellFeaturesInSandbox(doc);
     const result = await this.runCADTask((worker) => worker.recomputeDocument(doc));
     await this.checkMemoryAndRecycle();
     return result;
@@ -277,6 +509,48 @@ export class WorkerPool {
       if (mySeq !== this.latestPreviewSeq) {
         return null;
       }
+
+      // Sprint 1: 若為一般抽殼預覽且雙槽沙盒已就緒，優先走 3s 硬上限隔離沙盒避免拖垮主 Worker
+      if (
+        this.isEligibleForShellSandbox(activeFeature) &&
+        this.shellSandboxPool?.isConfigured()
+      ) {
+        const worker = this.getCADWorker();
+        if (typeof worker.prepareShellSandboxInput === 'function') {
+          const input = await this.runCADTask((w) =>
+            this.invokePrepareShellInput(w, doc, activeFeature)
+          );
+          if (mySeq !== this.latestPreviewSeq) {
+            return null;
+          }
+          if (input && !input.hasFaceOverrides) {
+            const resp = await this.shellSandboxPool.executeShell(
+              {
+                featureId: input.featureId,
+                shapeBuffer: input.shapeBuffer,
+                format: input.format,
+                openingFaceIndices: input.openingFaceIndices,
+                signedOffset: input.signedOffset,
+                closingTolerance: input.closingTolerance,
+                softDeadlineMs: SHELL_DEFAULT_SOFT_DEADLINE_MS,
+                optionsBitmask: SHELL_V2_OPTIONS.NORMALIZE_ANALYTIC,
+                wantPreviewMesh: true,
+              },
+              { hardTimeoutMs: this.shellNormalTimeoutMs, degradedMode: false }
+            );
+            if (mySeq !== this.latestPreviewSeq) {
+              return null;
+            }
+            if (!resp.ok) {
+              throw new Error(
+                resp.errorMessage ?? '薄殼壁厚過大、逾時或造成幾何內部自相交潰縮'
+              );
+            }
+            return resp.previewMesh ?? null;
+          }
+        }
+      }
+
       const result = await this.runCADTask((worker) =>
         worker.generateFeaturePreview(doc, activeFeature, mySeq)
       );
@@ -446,6 +720,11 @@ export class WorkerPool {
     this.cadWorkerRemote = null;
     this.cadReady = false;
     this.terminateStandbyCADWorker();
+    if (this.shellSandboxPool) {
+      this.shellSandboxPool.dispose();
+      this.shellSandboxPool = null;
+    }
+    this.shellSandboxPrewarmPromise = null;
     this.recyclePromise = null;
   }
 
