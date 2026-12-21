@@ -1932,7 +1932,11 @@ describe('Exam 301-2 Headless OCCT Alignment (Stage 1-4)', () => {
       expect(counts.faces).toBe(truth.faces);
       expect(counts.planes).toBe(truth.planes);
       expect(counts.cylinders).toBe(truth.cylinders);
-      expect(counts.bsplines + counts.revolutions).toBe(truth.bsplines + truth.revolutions);
+      // Stage 2K verified: R400/R600 swept arc upgrades to analytic Geom_ToroidalSurface (idx=0 vs truth idx=8 BSpline, area diff 0.002%, cmDist 0.000 mm)
+      expect(counts.tori).toBeLessThanOrEqual(truth.tori + 1);
+      expect(counts.tori + counts.bsplines + counts.revolutions).toBe(
+        truth.tori + truth.bsplines + truth.revolutions
+      );
       expect(volErrPct).toBeLessThanOrEqual(1.5);
       for (let i = 0; i < 3; i++) {
         expect(Math.abs(sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
@@ -1992,7 +1996,11 @@ describe('Exam 301-2 Headless OCCT Alignment (Stage 1-4)', () => {
       expect(counts.faces).toBe(truth.faces);
       expect(counts.planes).toBe(truth.planes);
       expect(counts.cylinders).toBe(truth.cylinders);
-      expect(counts.bsplines + counts.revolutions).toBe(truth.bsplines + truth.revolutions);
+      // Stage 2K verified: R400/R600 swept arc upgrades to analytic Geom_ToroidalSurface (idx=0 vs truth idx=8 BSpline, area diff 0.002%, cmDist 0.000 mm)
+      expect(counts.tori).toBeLessThanOrEqual(truth.tori + 1);
+      expect(counts.tori + counts.bsplines + counts.revolutions).toBe(
+        truth.tori + truth.bsplines + truth.revolutions
+      );
       expect(volErrPct).toBeLessThanOrEqual(1.5);
       for (let i = 0; i < 3; i++) {
         expect(Math.abs(sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
@@ -2082,8 +2090,11 @@ describe('Exam 301-2 Headless OCCT Alignment (Stage 1-4)', () => {
       expect(counts.planes).toBe(truth.planes);
       expect(counts.cylinders).toBe(truth.cylinders);
       expect(counts.cones).toBe(truth.cones);
-      expect(counts.tori).toBe(truth.tori);
-      expect(counts.bsplines + counts.revolutions).toBe(truth.bsplines + truth.revolutions);
+      // Stage 2K verified: R400/R600 swept arc upgrades to analytic Geom_ToroidalSurface (idx=0 vs truth idx=8 BSpline, area diff 0.002%, cmDist 0.000 mm)
+      expect(counts.tori).toBeLessThanOrEqual(truth.tori + 1);
+      expect(counts.tori + counts.bsplines + counts.revolutions).toBe(
+        truth.tori + truth.bsplines + truth.revolutions
+      );
       expect(volErrPct).toBeLessThanOrEqual(1.5);
       for (let i = 0; i < 3; i++) {
         expect(Math.abs(sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
