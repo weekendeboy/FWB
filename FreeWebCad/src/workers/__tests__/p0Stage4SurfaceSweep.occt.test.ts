@@ -999,4 +999,80 @@ describe('P0 Stage 4: 掃出曲面（SURFACE_SWEEP）核心數學考卷', () => 
     const heapFinal = getHeapLen();
     expect(heapFinal - heapAfterWarmup).toBe(0);
   }, 120000);
+
+  it('Q7: 開放脊線反序時截面位於 frames[last] 不觸發錯位平移，遠離兩端時仍正常 autoAlignProfile', () => {
+    const scope = new OCCTScope();
+    try {
+      // 反序開放脊線：frames[0] = (25, 30, 0)，frames[last] = (25, 0, 0)
+      const reversedSpine = makeWireFromEdges(
+        oc,
+        [makeLineEdge(oc, [25, 30, 0], [25, 0, 0], scope)],
+        scope
+      );
+      const profAtLast = makeWireFromEdges(
+        oc,
+        [makeLineEdge(oc, [25, 0, -10], [25, 0, 10], scope)],
+        scope
+      );
+
+      // 1. planeOrigin 為 [0,0,0]，但截面實體位於 frames[last]=[25,0,0] 且法向平行
+      const resEnd = makeSurfaceSweep(oc, {
+        profiles: [
+          {
+            wire: profAtLast,
+            isClosed: false,
+            planeOrigin: { x: 0, y: 0, z: 0 },
+            planeXDir: { x: 1, y: 0, z: 0 },
+            planeYDir: { x: 0, y: 0, z: -1 },
+            planeNormal: { x: 0, y: 1, z: 0 },
+          },
+        ],
+        spineWire: reversedSpine,
+        orientationMode: 'STANDARD',
+        autoAlignProfile: true,
+        enableCurvatureCheck: true,
+      });
+      scope.track(resEnd.shape);
+      expect(resEnd.shape.IsNull()).toBe(false);
+      const boxEnd = scope.track(new oc.Bnd_Box_1());
+      oc.BRepBndLib.Add(resEnd.shape, boxEnd, false);
+      expect(boxEnd.CornerMin().X()).toBeCloseTo(25, 3);
+      expect(boxEnd.CornerMax().X()).toBeCloseTo(25, 3);
+      expect(boxEnd.CornerMin().Y()).toBeCloseTo(0, 3);
+      expect(boxEnd.CornerMax().Y()).toBeCloseTo(30, 3);
+
+      // 2. 截面遠離兩端 ([100,100,-10..10])，autoAlignProfile 仍須正常對齊到 frames[0]=[25,30,0]
+      const profFar = makeWireFromEdges(
+        oc,
+        [makeLineEdge(oc, [100, 100, -10], [100, 100, 10], scope)],
+        scope
+      );
+      const resFar = makeSurfaceSweep(oc, {
+        profiles: [
+          {
+            wire: profFar,
+            isClosed: false,
+            planeOrigin: { x: 100, y: 100, z: 0 },
+            planeXDir: { x: 1, y: 0, z: 0 },
+            planeYDir: { x: 0, y: 0, z: -1 },
+            planeNormal: { x: 0, y: 1, z: 0 },
+          },
+        ],
+        spineWire: reversedSpine,
+        orientationMode: 'STANDARD',
+        autoAlignProfile: true,
+        enableCurvatureCheck: true,
+      });
+      scope.track(resFar.shape);
+      expect(resFar.shape.IsNull()).toBe(false);
+      const boxFar = scope.track(new oc.Bnd_Box_1());
+      oc.BRepBndLib.Add(resFar.shape, boxFar, false);
+      expect(boxFar.CornerMin().X()).toBeCloseTo(25, 3);
+      expect(boxFar.CornerMax().X()).toBeCloseTo(25, 3);
+      expect(boxFar.CornerMin().Y()).toBeCloseTo(0, 3);
+      expect(boxFar.CornerMax().Y()).toBeCloseTo(30, 3);
+    } finally {
+      scope.dispose();
+    }
+  });
 });
