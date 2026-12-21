@@ -237,16 +237,34 @@ export function makeSurfaceSweep(
         curvature: 0,
       };
 
-      const nearOrigin = minDToStart <= Math.max(1e-2, 0.05 * profLen);
+      const nearTol = Math.max(1e-2, 0.05 * profLen);
+      const nearOrigin = minDToStart <= nearTol;
       const parallelNormal = Math.abs(dotVec(srcNormalZ, frames[0].tangent)) > 0.99;
       const alreadyAtStart = nearOrigin && parallelNormal;
 
-      if (!autoAlignProfile || alreadyAtStart) {
+      // 開放脊線可能由 buildSketchPathWire / orderEdgesIntoSingleSpine 反序串接：
+      // 若截面已貼齊另一端 frames[last] 且法向平行，同樣視為已在脊線上，
+      // 略過 planeOrigin -> frames[0] 平移以免產生錯位偏移。
+      let alreadyAtEnd = false;
+      let endFrame: SweepFrame | null = null;
+      if (!alreadyAtStart && !spineAnalysis.isClosedG1 && frames.length >= 2) {
+        endFrame = frames[frames.length - 1];
+        let minDToEnd = Infinity;
+        for (const pt of rawPts) {
+          const d = vecDist(pt, endFrame.origin);
+          if (d < minDToEnd) minDToEnd = d;
+        }
+        const nearEnd = minDToEnd <= nearTol;
+        const parallelEnd = Math.abs(dotVec(srcNormalZ, endFrame.tangent)) > 0.99;
+        alreadyAtEnd = nearEnd && parallelEnd;
+      }
+
+      if (!autoAlignProfile || alreadyAtStart || alreadyAtEnd) {
         return {
           alignedWire: p0.wire,
           alreadyAtStart: true,
           basePts: rawPts,
-          baseFrame: frames[0],
+          baseFrame: !alreadyAtStart && alreadyAtEnd && endFrame ? endFrame : frames[0],
         };
       }
 
