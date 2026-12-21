@@ -161,3 +161,95 @@ description: >-
      before `fuseShapes`, and guard micro tangent slivers
      (`< Math.min(0.02, totalKeptMass * 5e-4)`) against `collapsed union`
      without skipping significant solids.
+
+## 10. Bounded `ShellSolidV2Shape` Probing, `BRepOffset` Failure Modes & Embind Gaps
+
+- **Always probe offsets with a soft deadline**: Prefer
+  `oc.FwcKernelFacade.ShellSolidV2Shape(inputSolid, openingFaceIndicesCsv, signedOffset, closingTol, deadlineMs, optionsBitmask)`
+  (where `optionsBitmask` bits are `1=optNorm`, `2=optDivide/DIVIDE_CLOSED_FACES`,
+  `4=optPackBin`, `8=optPreflightOnly`; e.g., `deadlineMs = 2800–10000`, `optionsBitmask = 0`)
+  over unbounded `BRepOffsetAPI_MakeOffsetShape.PerformByJoin(..., GeomAbs_Intersection)`,
+  which can hang `> 120s` in WASM (and emits bbox runaway `±1e7` on open shells).
+- **Silent exception swallowing in `thickSolidMultiThickness.ts`**:
+  `tryOffsetShape` has no soft deadline and wraps `PerformByJoin` in
+  `catch { return null; }`, which explains why `301-2` Stage 2 exits in
+  `~13.7 s` with `closed inward offset failed for base thickness 3 mm.`.
+- **Known WASM traps in `occt-7.6.2-b42bbcc` (`prebuilt-image`)**:
+  - `ShapeUpgrade_ClosedFaceDivide::Perform()` (`SHELL_V2_OPTIONS.DIVIDE_CLOSED_FACES`,
+    bit `2`) traps with `getWasmTableEntry(0)` even on a clean cylinder;
+    production callers keep it disabled and `shellPreflightAndNormalize.ts`
+    throws explicitly if set.
+  - Opening a `BSpline` side-fill face (`OPEN_F4/F5` in `301-2`) in
+    `ShellSolidV2Shape` throws `NCollection_DataMap::Find` (`code: -6`).
+  - Opening a `GeomAbs_SurfaceOfRevolution` face (`OPEN_F6` in `301-2`) in
+    `ShellSolidV2Shape` can trap with
+    `RuntimeError: null function or function signature mismatch`.
+  - `ShellSolidV2Shape` intentionally returns an empty `TopoDS_Shape()` on
+    `statusCode: -5` (`!valid`).
+- **Missing Embind bindings (`occt-7.6.2-b42bbcc` baseline)**:
+  `BOPAlgo_MakerVolume`, `ShapeFix_Solid`, `ShapeFix_Shell`,
+  `ShapeAnalysis_FreeBounds`, `TopTools_IndexedDataMapOfShapeListOfShape_1`,
+  `BRepCheck_Analyzer::Result`. Use `IsValid_2()` (0-arg) or
+  `IsValid_1(subShape)` (1-arg), and prefer `FwcBinaryBuffer_1` over
+  `FwcBinaryBuffer`.
+- **Silent detached islands in `MakeOffsetShape(Arc)`**: A pure offset can
+  report `BRepCheck.IsValid_2() === true` while leaving a drafted face
+  disconnected as an extra closed boundary loop (e.g., `308-3` `Face #22` 25°
+  cone detached as `LOOP#2`: 3 loops vs 2 outer loops). Always count free-edge
+  loops via edge-to-face incidence when evaluating pure-offset cavities.
+- **Closed multi-thickness failure vs single-face `PerformBySimple`**: On
+  mixed `BSpline` + `Torus` + `SurfaceOfRevolution` closed solids (e.g.,
+  `301-2` `shell-3-5`), `ShellSolidV2Shape` fails with `code: -6`
+  (`BRepAlgo_Image::FirstImageFrom`) even at `-1 mm`, whereas offsetting the
+  10 cavity faces individually via `PerformBySimple` succeeds in `~53.2 ms`
+  (`10/10 valid`). Note that those 10 offset faces are **untrimmed/unsewn**
+  (input starting point for a Sprint 2 mutual-trim cavity solver). For
+  drafted base + chute parts (e.g., `308-3`), prefer the hybrid C2 flow:
+  shell base first, fuse chute, then cut a 2-segment inner cavity split at
+  the concave-fillet pinch-out height (`Y ≈ 107.32` for `R2.0018`).
+
+## 11. `orientAllSolids` In-Place Contract, `sewSurfaces` & Lightweight `ReSew` Heal
+
+- **Never change `orientAllSolids(oc, shape, scope): void` return contract**:
+  It has 19 in-place call sites across `stepReader.ts` (6), `makeLoft.ts` (1),
+  `makePrism.ts` (1), `makeSurfaceOps.ts` (5), `shellAssembly.ts` (2),
+  `analyticDraftPrism.ts` (3), and `filletShapeHealer.ts` (1). Dropping a
+  returned shape silently regresses `thickenSurface` (`surfaceOpsAndHybrid`)
+  with negative volume.
+- **Why `sew-solid` produced `orient: 1 (REVERSED)`**:
+  When `mass < 0`, `orientAllSolids` directly calls `shape.Reverse()`, which
+  flips only the outer `TopoDS_Solid` wrapper (`orient: 1`) without flipping
+  the underlying `TopoDS_Shell` (by contrast, `MakeSolid_3` +
+  `BRepLib.OrientClosedSolid` alone produced `orient: 0` in the `301-2`
+  probe). Downstream `BRepFilletAPI_MakeFillet` strips `orient: 1` back to
+  `0`, exposing a negative signed volume. In `sewSurfaces`
+  (`makeSurfaceOps.ts`), run `normalizeClosedSolidForward` (collect all
+  shells, rebuild via `BRepBuilderAPI_MakeSolid_3` + `Add` for multi-shell +
+  `OrientClosedSolid`, fall back to `shells[i].Reversed()`) on the **returned**
+  shape.
+- **`tryLightweightReSewHeal` (`filletShapeHealer.ts`)**: Before running
+  `ShapeFix_Shape_2`, `healFilletedSolidIfInvalid` tries
+  `Sewing(1e-3 -> 1e-2)` + `MakeSolid_3` + `OrientClosedSolid`, gated strictly
+  on `solids === 1`, `faces === origFaces`, positive volume with drift
+  `<= 0.1%`, and `BRepCheck_Analyzer.IsValid_1(shape) === true`. In
+  `exam-301-2` on the rebuilt `orient: 0` `SEW_SOLID_ACTUAL`, the `ReSew`
+  candidate (`368,333.64`) was rejected (`BRepCheck === false`) and
+  `ShapeFix_Shape_2` produced the valid solid (`368,350.21`) — so `ReSew` is a
+  zero-drift first attempt and `ShapeFix_Shape_2` must remain as fallback.
+
+## 12. Open-Spine `alreadyAtStart` & PowerShell 5.1 Recursive Search Tip
+
+- **`makeSurfaceSweep` reversed open spines**: `buildSketchPathWire` /
+  `orderEdgesIntoSingleSpine` may order an open spine from the opposite end,
+  placing a profile physically at `frames[last]`. Checking only `frames[0]`
+  triggers `autoAlignProfile` (`planeOrigin -> frames[0]`), shifting the
+  profile perpendicular to the spine and tripping `checkSweepCurvatureSafety`
+  (`Jacobian <= 0.05`). For open spines (`!isClosedG1`), check both
+  `frames[0]` and `frames[last]` requiring both distance tolerance
+  (`nearTol = Math.max(1e-2, 0.05 * profLen)`) and normal parallelism
+  (`Math.abs(dotVec(srcNormalZ, endFrame.tangent)) > 0.99`), and pass
+  `endFrame` as `baseFrame` when matched at the end. **Never** relax
+  `Jacobian <= 0.05`.
+- **PowerShell 5.1 recursive search**: `Select-String -Path "src\**\*.ts"` only
+  searches one subdirectory deep in PS 5.1. Always use
+  `Get-ChildItem -Path "src\..." -Recurse -Filter "*.ts" | Select-String -Pattern ...`.
