@@ -877,7 +877,7 @@ inline std::string BRepCheckStatusName(BRepCheck_Status st) {
     case BRepCheck_NoSurface: return "NoSurface";
     case BRepCheck_InvalidWire: return "InvalidWire";
     case BRepCheck_RedundantWire: return "RedundantWire";
-    case BRepCheck_Intersectingwires: return "IntersectingWires";
+    case BRepCheck_IntersectingWires: return "IntersectingWires";
     case BRepCheck_InvalidImbricationOfWires: return "InvalidImbricationOfWires";
     case BRepCheck_EmptyShell: return "EmptyShell";
     case BRepCheck_RedundantFace: return "RedundantFace";

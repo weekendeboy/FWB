@@ -131,6 +131,10 @@ jobs:
             probe_sig "BRepLib.hxx" "ExtendFace"
           ' || true)
           echo "${VER_LINE}"
+          if echo "${VER_LINE}" | grep -q "S2_HEADER_MISSING:"; then
+            echo "::error::One or more required Sprint 2 OCCT headers are missing inside builder container."
+            exit 1
+          fi
           PARSED_VER=$(echo "${VER_LINE}" | grep -E "OCC_VERSION_" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9._-]+)?' | head -n 1 || true)
           if [ -z "${PARSED_VER}" ]; then
             PARSED_VER="7.6.2"
