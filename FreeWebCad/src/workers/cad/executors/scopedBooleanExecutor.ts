@@ -56,17 +56,68 @@ export function computeSolidMassAndCentroid(
 }
 
 
+const SOLID_MASS_HASH_BOUND = 1_048_573;
+
+export interface SolidMassInfo {
+  mass: number;
+  centroid: Vector3D;
+}
+
+/**
+ * Per-operation memoization cache for solid volume & centroid lookups.
+ * Caller owns the OCCTScope lifetime covering all cached TopoDS_Shape references.
+ */
+export class SolidMassCache {
+  private buckets = new Map<number, Array<{ shape: TopoDS_Shape; info: SolidMassInfo | null }>>();
+
+  public getOrCompute(
+    oc: OpenCascadeInstance,
+    shape: TopoDS_Shape,
+    scope: OCCTScope
+  ): SolidMassInfo | null {
+    const hash =
+      typeof shape.HashCode === 'function' ? shape.HashCode(SOLID_MASS_HASH_BOUND) : 0;
+    let bucket = this.buckets.get(hash);
+    if (bucket) {
+      for (const entry of bucket) {
+        const match =
+          entry.shape === shape ||
+          (typeof entry.shape.IsEqual === 'function'
+            ? entry.shape.IsEqual(shape)
+            : typeof entry.shape.IsSame === 'function'
+              ? entry.shape.IsSame(shape)
+              : false);
+        if (match) {
+          return entry.info;
+        }
+      }
+    }
+    const info = computeSolidMassAndCentroid(oc, shape, scope);
+    if (!bucket) {
+      bucket = [];
+      this.buckets.set(hash, bucket);
+    }
+    bucket.push({ shape, info });
+    return info;
+  }
+}
+
 export function areSolidsMatching(
   oc: OpenCascadeInstance,
   a: TopoDS_Shape,
   b: TopoDS_Shape,
-  scope: OCCTScope
+  scope: OCCTScope,
+  massCache?: SolidMassCache
 ): boolean {
   if (a === b) return true;
   if (typeof a.IsSame === 'function' && a.IsSame(b)) return true;
 
-  const infoA = computeSolidMassAndCentroid(oc, a, scope);
-  const infoB = computeSolidMassAndCentroid(oc, b, scope);
+  const infoA = massCache
+    ? massCache.getOrCompute(oc, a, scope)
+    : computeSolidMassAndCentroid(oc, a, scope);
+  const infoB = massCache
+    ? massCache.getOrCompute(oc, b, scope)
+    : computeSolidMassAndCentroid(oc, b, scope);
   if (!infoA || !infoB) return false;
 
   const maxMass = Math.max(1e-6, Math.abs(infoA.mass), Math.abs(infoB.mass));
@@ -89,7 +140,8 @@ export function resolveFeatureStandaloneSolids(
   allFeatures: FeatureNode[],
   getShape: (id: string) => TopoDS_Shape | undefined,
   getFeatureTool: (id: string) => FeatureToolItem | undefined,
-  scope: OCCTScope
+  scope: OCCTScope,
+  massCache?: SolidMassCache
 ): TopoDS_Shape[] {
   const tool = getFeatureTool(featureId);
   if (tool && tool.op === 'FUSE' && tool.shape && !tool.shape.IsNull()) {
@@ -119,7 +171,7 @@ export function resolveFeatureStandaloneSolids(
         if (prevShape && !prevShape.IsNull()) {
           const prevSolids = extractSolidsFromShape(oc, prevShape, scope);
           const addedSolids = regSolids.filter(
-            (s) => !prevSolids.some((ps) => areSolidsMatching(oc, s, ps, scope))
+            (s) => !prevSolids.some((ps) => areSolidsMatching(oc, s, ps, scope, massCache))
           );
           if (addedSolids.length > 0) {
             return addedSolids;
@@ -151,6 +203,7 @@ export function executeMultiBodyBooleanFeature(
     throw new Error(`BOOLEAN ${bf.id}: 至少需要指定一個工具實體 (toolBodyFeatureIds)`);
   }
 
+  const massCache = new SolidMassCache();
   const toolSolids: TopoDS_Shape[] = [];
   for (const toolId of bf.toolBodyFeatureIds) {
     if (bf.targetBodyFeatureId && toolId === bf.targetBodyFeatureId) {
@@ -162,13 +215,14 @@ export function executeMultiBodyBooleanFeature(
       allFeatures,
       getShape,
       getFeatureTool,
-      scope
+      scope,
+      massCache
     );
     if (resolved.length === 0) {
       throw new Error(`BOOLEAN ${bf.id}: 找不到工具實體特徵 (${toolId}) 之有效 3D 幾何`);
     }
     for (const s of resolved) {
-      if (!toolSolids.some((existing) => areSolidsMatching(oc, existing, s, scope))) {
+      if (!toolSolids.some((existing) => areSolidsMatching(oc, existing, s, scope, massCache))) {
         toolSolids.push(s);
       }
     }
@@ -187,7 +241,8 @@ export function executeMultiBodyBooleanFeature(
       allFeatures,
       getShape,
       getFeatureTool,
-      scope
+      scope,
+      massCache
     );
     if (explicitTargets.length === 0) {
       throw new Error(
@@ -196,13 +251,13 @@ export function executeMultiBodyBooleanFeature(
     }
     // 優先從 currentSolids 對應最新實體，若無則使用該特徵獨立實體
     const matchedInCurrent = currentSolids.filter((cs) =>
-      explicitTargets.some((et) => areSolidsMatching(oc, cs, et, scope))
+      explicitTargets.some((et) => areSolidsMatching(oc, cs, et, scope, massCache))
     );
     targetSolids = matchedInCurrent.length > 0 ? matchedInCurrent : explicitTargets;
   } else {
     // 預設追蹤當前累積實體或複合體內首個非工具之 Solid
     const nonToolCurrent = currentSolids.filter(
-      (cs) => !toolSolids.some((ts) => areSolidsMatching(oc, cs, ts, scope))
+      (cs) => !toolSolids.some((ts) => areSolidsMatching(oc, cs, ts, scope, massCache))
     );
     if (nonToolCurrent.length > 0) {
       targetSolids = [nonToolCurrent[0]];
@@ -216,8 +271,8 @@ export function executeMultiBodyBooleanFeature(
   // 記錄 currentSolids 中既非 target 亦非 tool 的未參與獨立實體，於布林完成後保留
   const uninvolvedSolids = currentSolids.filter(
     (cs) =>
-      !targetSolids.some((t) => areSolidsMatching(oc, cs, t, scope)) &&
-      !toolSolids.some((ts) => areSolidsMatching(oc, cs, ts, scope))
+      !targetSolids.some((t) => areSolidsMatching(oc, cs, t, scope, massCache)) &&
+      !toolSolids.some((ts) => areSolidsMatching(oc, cs, ts, scope, massCache))
   );
 
   const targetBaseShape =
