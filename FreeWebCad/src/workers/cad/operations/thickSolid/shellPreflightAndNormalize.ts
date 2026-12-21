@@ -282,6 +282,15 @@ export function normalizeSolidForShell(
     return solid;
   }
 
+  // 防護：occt-7.6.2-b42bbcc WASM 內 ShapeUpgrade_ClosedFaceDivide::Perform() 會踩到
+  // 空函式指標槽位並觸發 TypeError: getWasmTableEntry(0) is not a function。
+  // 在 C++ 改寫為解析曲面半圓切分或修正連結符號並重編 WASM 前，明確攔截避免拋出難以診斷的 WASM Trap。
+  if (wantDivideClosed) {
+    throw new Error(
+      'normalizeSolidForShell: DIVIDE_CLOSED_FACES is disabled on occt-7.6.2-b42bbcc WASM because ShapeUpgrade_ClosedFaceDivide::Perform() triggers getWasmTableEntry(0) null function pointer trap.'
+    );
+  }
+
   if (
     oc.FwcKernelFacade &&
     typeof oc.FwcKernelFacade.NormalizeSolidForShell === 'function'

@@ -335,6 +335,12 @@ function shellSingleSolidOpen(
             `ThickSolid (Shell) aborted by ShellSolidV2 guard (status=${v2Res.StatusCode()})`
         );
       }
+      console.warn('[makeThickSolid] ShellSolidV2Shape fallback to JS pipeline', {
+        statusCode: v2Res.StatusCode(),
+        riskFlags: v2Res.RiskFlags(),
+        totalMs: v2Res.TotalMs(),
+        errorMessage: v2Res.ErrorMessage(),
+      });
     }
 
     // 0.5 正規化控制與 O(V+E+F) 快速預檢
@@ -469,12 +475,12 @@ function shellSingleSolidOpen(
                 passesThickSolidSanityChecks(
                   oc,
                   fused,
-                  solidOpeningFaces,
+                  workOpeningFaces,
                   effectiveOffset,
                   origVol,
                   totalKeptArea,
                   internalScope,
-                  solid
+                  workSolid
                 )
               ) {
                 internalScope.untrack(fused);
@@ -529,7 +535,7 @@ function shellSingleSolidOpen(
 
       const unifiedFacesCount = collectFacesWithTopology(oc, unified, internalScope).length;
       const fallbackJoinTypes =
-        unified === solid || unifiedFacesCount === origFaces.length
+        unified === workSolid || unifiedFacesCount === origFaces.length
           ? []
           : oc.GeomAbs_JoinType.GeomAbs_Intersection
             ? [oc.GeomAbs_JoinType.GeomAbs_Arc, oc.GeomAbs_JoinType.GeomAbs_Intersection]
@@ -562,12 +568,12 @@ function shellSingleSolidOpen(
           passesThickSolidSanityChecks(
             oc,
             out,
-            solidOpeningFaces,
+            workOpeningFaces,
             effectiveOffset,
             origVol,
             totalKeptArea,
             internalScope,
-            solid
+            workSolid
           )
         ) {
           internalScope.untrack(out);
@@ -577,8 +583,8 @@ function shellSingleSolidOpen(
     } else if (oc.GeomAbs_JoinType.GeomAbs_Intersection) {
       const fastInter = tryMakeThickSolidWithSanityCheck(
         oc,
-        solid,
-        solidOpeningFaces,
+        workSolid,
+        workOpeningFaces,
         effectiveOffset,
         closingTolerance,
         internalScope,
