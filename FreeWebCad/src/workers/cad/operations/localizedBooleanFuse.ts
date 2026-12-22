@@ -44,6 +44,7 @@ import {
   getFaceTriangulation,
 } from '../occtCompat';
 import { createConfiguredBooleanOp } from './booleanOps/booleanTypesAndConfig';
+import { validateGeometry, type GeometryValidationReport } from './geometryValidation';
 
 type AABB = [number, number, number, number, number, number];
 
@@ -950,25 +951,34 @@ export function tryLocalizedBooleanFuse(
     const mkSolid = scope.track(new oc.BRepBuilderAPI_MakeSolid_3(shells[0]));
     if (!mkSolid.IsDone()) return null;
 
-    const outSolid: TopoDS_Solid = mkSolid.Solid();
+    const outSolid: TopoDS_Solid = scope.track(mkSolid.Solid());
     if (!outSolid || outSolid.IsNull()) return null;
     oc.BRepLib.OrientClosedSolid(outSolid);
 
-    // 8. 嚴格拓撲與體積守衛：確認 BRepCheck_Analyzer 合法且體積合理
-    const outCheck = scope.track(new oc.BRepCheck_Analyzer(outSolid, true));
-    const outIsValid = outCheck.IsValid_1(outSolid);
-    if (!outIsValid) {
-      scope.track(outSolid);
+    // 8. 嚴格拓撲與體積守衛：以獨立 OCCTScope 呼叫 1.1 共用驗證契約 validateGeometry，
+    //    確認零開邊、零同向翻面邊、零非流形邊、零捏合頂點、零跨實體接觸且 BRepCheck 與體積有效
+    const checkScope = new OCCTScope();
+    let outReport: GeometryValidationReport;
+    try {
+      outReport = validateGeometry(oc, outSolid, checkScope, {
+        expectedKind: 'SOLID',
+        operation: 'FUSE',
+        forbidCrossSolidContact: true,
+        allowMultipleShellsPerSolid: true,
+      });
+    } finally {
+      checkScope.dispose();
+    }
+    if (!outReport.valid) {
       return null;
     }
 
-    const outSignedVol = measureSignedVolume(oc, outSolid, scope);
+    const outSignedVol = outReport.totalVolume;
     if (
       outSignedVol <= 0 ||
       outSignedVol < baseVol * 0.98 ||
       outSignedVol > baseVol + toolVol * 1.05 + 1.0
     ) {
-      scope.track(outSolid);
       return null;
     }
 
@@ -979,11 +989,26 @@ export function tryLocalizedBooleanFuse(
       for (const ds of disjointBaseSolids) {
         builder.Add(outComp, ds);
       }
-      scope.track(outSolid);
+      const compCheckScope = new OCCTScope();
+      let compReport: GeometryValidationReport;
+      try {
+        compReport = validateGeometry(oc, outComp, compCheckScope, {
+          expectedKind: 'MULTI_SOLID',
+          operation: 'FUSE',
+          forbidCrossSolidContact: true,
+          allowMultipleShellsPerSolid: true,
+        });
+      } finally {
+        compCheckScope.dispose();
+      }
+      if (!compReport.valid) {
+        return null;
+      }
       scope.untrack(outComp);
       return outComp;
     }
 
+    scope.untrack(outSolid);
     return outSolid;
   } catch {
     return null;

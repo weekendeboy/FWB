@@ -33,7 +33,11 @@ import {
 import { computeSafeBooleanFuzzyCeiling } from '../cad/operations/booleanOps/booleanTypesAndConfig';
 import { validateGeometry } from '../cad/operations/geometryValidation';
 import { makeHole } from '../cad/operations/makeHole';
-import { combineShapesIntoCompound } from '../cad/operations/makeTransform';
+import {
+  combineShapesIntoCompound,
+  makeLinearPattern,
+} from '../cad/operations/makeTransform';
+import { tryLocalizedBooleanFuse } from '../cad/operations/localizedBooleanFuse';
 import { computeHoleCutVolume } from '../../utils/holeStandards';
 import {
   SolidIdentityRegistry,
@@ -2205,6 +2209,428 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
         expect(planes).toBeGreaterThanOrEqual(6);
         expect(Math.abs(actualCutVol - analyticalCutVol)).toBeLessThan(0.5);
         expect(Math.abs(actualCutVol - helperCutVol)).toBeLessThan(0.5);
+      } finally {
+        scope.dispose();
+      }
+    });
+  });
+
+  // =========================================================================
+  // S1-4b: 局部融合與陣列變換布林驗證契約
+  // =========================================================================
+  describe('S1-4b: 局部融合與陣列變換布林驗證契約 (Localized Fuse & Pattern Transform Guards)', () => {
+    it('S1-4b(a): makeLinearPattern 在 120×50×20 方塊上以單一 Ø8 圓柱工具陣列切出 2×3 共 6 孔，拓撲合法、6 柱面貫通且體積誤差 < 0.01%', () => {
+      const scope = new OCCTScope();
+      try {
+        const plate = makeBox(oc, 0, 0, 0, 120, 50, 20, scope);
+        const seedHole = makeCylinderZ(oc, 20, 15, -2, 4, 24, scope);
+        const seededPlate = scope.track(cutShapes(oc, plate, seedHole, scope));
+
+        const patterned = scope.track(
+          makeLinearPattern(
+            oc,
+            {
+              type: 'LINEAR_PATTERN',
+              baseShape: seededPlate,
+              toolBodies: [{ op: 'CUT', shape: seedHole }],
+              direction: { x: 1, y: 0, z: 0 },
+              count: 3,
+              spacing: 40,
+              direction2: { x: 0, y: 1, z: 0 },
+              count2: 2,
+              spacing2: 20,
+              mergeSolids: true,
+            },
+            scope
+          )
+        );
+
+        const validation = validateGeometry(oc, patterned, scope, {
+          expectedKind: 'SOLID',
+          operation: 'CUT',
+        });
+        const metric = inspectShape(oc, patterned, scope, true);
+        const expectedVol = 120 * 50 * 20 - 6 * Math.PI * 16 * 20;
+        const relErr = Math.abs(validation.totalVolume - expectedVol) / expectedVol;
+
+        // 以完整 6 孔工具對原板進行獨立覆蓋驗證
+        const allSixCenters: ReadonlyArray<readonly [number, number]> = [
+          [20, 15],
+          [60, 15],
+          [100, 15],
+          [20, 35],
+          [60, 35],
+          [100, 35],
+        ];
+        const allSixTools = allSixCenters.map(([cx, cy]) =>
+          makeCylinderZ(oc, cx, cy, -2, 4, 24, scope)
+        );
+        const coverage = verifyBatchCutCoverage(oc, plate, allSixTools, patterned, scope);
+
+        logMetric('S1-4b(a)-linear-pattern-6-holes-cut', {
+          valid: validation.valid,
+          reasons: validation.reasons,
+          solidCount: validation.solidCount,
+          faceCount: validation.faceCount,
+          cylindricalFaces: metric.cylindricalFaces,
+          openEdges: validation.edgeSummary.openEdges,
+          sameOrientationEdges: validation.edgeSummary.sameOrientationEdges,
+          nonManifoldEdges: validation.edgeSummary.nonManifoldEdges,
+          pinchVertices: validation.vertexSummary.pinchVertices,
+          volume: validation.totalVolume,
+          expectedVol,
+          relErrPct: relErr * 100,
+          coverageOk: coverage.ok,
+          missingToolIndices: coverage.missingToolIndices,
+        });
+
+        expect(validation.valid).toBe(true);
+        expect(validation.solidCount).toBe(1);
+        expect(validation.edgeSummary.openEdges).toBe(0);
+        expect(validation.edgeSummary.sameOrientationEdges).toBe(0);
+        expect(validation.edgeSummary.nonManifoldEdges).toBe(0);
+        expect(validation.vertexSummary.pinchVertices).toBe(0);
+        expect(metric.cylindricalFaces).toBe(6);
+        expect(coverage.ok).toBe(true);
+        expect(coverage.missingToolIndices).toEqual([]);
+        expect(relErr).toBeLessThan(1e-4);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-4b(b): makeLinearPattern CUT 複合批次靜默漏切 1 孔時，自動偵測並退回逐實例相減切滿 6 孔', () => {
+      const scope = new OCCTScope();
+      try {
+        const plate = makeBox(oc, 0, 0, 0, 120, 50, 20, scope);
+        const seedHole = makeCylinderZ(oc, 20, 15, -2, 4, 24, scope);
+        const seededPlate = scope.track(cutShapes(oc, plate, seedHole, scope));
+
+        let interceptedCompoundCutCount = 0;
+        const listItemsMap = new WeakMap<object, TopoDS_Shape[]>();
+
+        // 模擬 OCCT 複合工具批次 CUT 無警告漏切第 5 個陣列實例，驗證 applyPatternTransforms
+        // 透過 verifyBatchCutCoverage 檢出並自動退回逐實例相減切滿全部 6 孔。
+        const faultyCompoundCutOc: OpenCascadeInstance = new Proxy(oc, {
+          get(target, prop, receiver) {
+            const value: unknown = Reflect.get(target, prop, receiver);
+            if (prop === 'TopTools_ListOfShape_1' && typeof value === 'function') {
+              const ListCtor = value as new () => {
+                Append_1: (shape: TopoDS_Shape) => unknown;
+              };
+              return new Proxy(ListCtor, {
+                construct(ctorTarget, argArray: unknown[], newTarget) {
+                  const listInst = Reflect.construct(ctorTarget, argArray, newTarget) as {
+                    Append_1: (shape: TopoDS_Shape) => unknown;
+                  };
+                  const items: TopoDS_Shape[] = [];
+                  listItemsMap.set(listInst, items);
+                  const origAppend = listInst.Append_1;
+                  if (typeof origAppend === 'function') {
+                    listInst.Append_1 = (s: TopoDS_Shape) => {
+                      items.push(s);
+                      return origAppend.call(listInst, s);
+                    };
+                  }
+                  return listInst;
+                },
+              });
+            }
+            if (prop === 'BRepAlgoAPI_Cut_1' && typeof value === 'function') {
+              const CutCtor = value as new () => {
+                SetTools?: (list: unknown) => void;
+              };
+              return new Proxy(CutCtor, {
+                construct(ctorTarget, argArray: unknown[], newTarget) {
+                  const inst = Reflect.construct(ctorTarget, argArray, newTarget) as {
+                    SetTools?: (list: unknown) => void;
+                  };
+                  const origSetTools = inst.SetTools;
+                  if (typeof origSetTools === 'function') {
+                    inst.SetTools = (list: unknown) => {
+                      const items =
+                        list && typeof list === 'object' ? listItemsMap.get(list) : undefined;
+                      if (items && items.length === 1) {
+                        const subSolids = extractSolidsFromShape(oc, items[0], scope);
+                        if (subSolids.length === 5) {
+                          interceptedCompoundCutCount++;
+                          const truncatedComp = scope.track(
+                            combineShapesIntoCompound(oc, subSolids.slice(0, 4), scope)
+                          );
+                          const truncatedList = scope.track(new oc.TopTools_ListOfShape_1());
+                          truncatedList.Append_1(truncatedComp);
+                          origSetTools.call(inst, truncatedList);
+                          return;
+                        }
+                      }
+                      origSetTools.call(inst, list);
+                    };
+                  }
+                  return inst;
+                },
+              });
+            }
+            return value;
+          },
+        });
+
+        const recovered = scope.track(
+          makeLinearPattern(
+            faultyCompoundCutOc,
+            {
+              type: 'LINEAR_PATTERN',
+              baseShape: seededPlate,
+              toolBodies: [{ op: 'CUT', shape: seedHole }],
+              direction: { x: 1, y: 0, z: 0 },
+              count: 3,
+              spacing: 40,
+              direction2: { x: 0, y: 1, z: 0 },
+              count2: 2,
+              spacing2: 20,
+              mergeSolids: true,
+            },
+            scope
+          )
+        );
+
+        const validation = validateGeometry(oc, recovered, scope, {
+          expectedKind: 'SOLID',
+          operation: 'CUT',
+        });
+        const metric = inspectShape(oc, recovered, scope, true);
+        const expectedVol = 120 * 50 * 20 - 6 * Math.PI * 16 * 20;
+        const relErr = Math.abs(validation.totalVolume - expectedVol) / expectedVol;
+
+        logMetric('S1-4b(b)-linear-pattern-missed-hole-fallback', {
+          interceptedCompoundCutCount,
+          valid: validation.valid,
+          reasons: validation.reasons,
+          cylindricalFaces: metric.cylindricalFaces,
+          volume: validation.totalVolume,
+          expectedVol,
+          relErrPct: relErr * 100,
+        });
+
+        expect(interceptedCompoundCutCount).toBeGreaterThanOrEqual(1);
+        expect(validation.valid).toBe(true);
+        expect(validation.solidCount).toBe(1);
+        expect(metric.cylindricalFaces).toBe(6);
+        expect(relErr).toBeLessThan(1e-4);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-4b(c): makeLinearPattern FUSE 陣列實例與主體呈共邊零厚度接觸時，單體逐件與批次路徑皆明確攔截拒絕', () => {
+      const scope = new OCCTScope();
+      try {
+        const baseBox = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+
+        // 1) count=2 對角位移 (+10, +10, 0)：兩方塊共享 x=10, y=10 鉛直邊（零厚度非流形接觸）
+        let rejectedSmall = false;
+        let smallErr = '';
+        try {
+          const out = scope.track(
+            makeLinearPattern(
+              oc,
+              {
+                type: 'LINEAR_PATTERN',
+                baseShape: baseBox,
+                direction: { x: 1, y: 1, z: 0 },
+                count: 2,
+                spacing: Math.SQRT2 * 10,
+                mergeSolids: true,
+              },
+              scope
+            )
+          );
+          void out;
+        } catch (err) {
+          rejectedSmall = true;
+          smallErr = err instanceof Error ? err.message : String(err);
+        }
+
+        // 2) count=8 觸發 >6 複合批次聯集分支，亦須在退回逐件後精確攔截不得靜默吞錯
+        let rejectedBatch = false;
+        let batchErr = '';
+        try {
+          const out = scope.track(
+            makeLinearPattern(
+              oc,
+              {
+                type: 'LINEAR_PATTERN',
+                baseShape: baseBox,
+                direction: { x: 1, y: 1, z: 0 },
+                count: 8,
+                spacing: Math.SQRT2 * 10,
+                mergeSolids: true,
+              },
+              scope
+            )
+          );
+          void out;
+        } catch (err) {
+          rejectedBatch = true;
+          batchErr = err instanceof Error ? err.message : String(err);
+        }
+
+        logMetric('S1-4b(c)-linear-pattern-fuse-edge-contact-rejection', {
+          rejectedSmall,
+          smallErr,
+          rejectedBatch,
+          batchErr,
+        });
+
+        expect(rejectedSmall).toBe(true);
+        expect(smallErr).toContain('INVALID');
+        expect(rejectedBatch).toBe(true);
+        expect(batchErr).toContain('INVALID');
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-4b(d): tryLocalizedBooleanFuse 1.1 驗證契約 — 合法高面數穿透工具命中快速路徑，殘缺開邊縫合候選必安全釋放並回退 null', () => {
+      const scope = new OCCTScope();
+      try {
+        // 建立 >= 18 面的多面階梯基底實體（滿足 MIN_BASE_FACES >= 15）
+        const mainBox = makeBox(oc, -30, 0, -20, 60, 10, 40, scope);
+        const lugL = makeBox(oc, -30, 10, -20, 8, 6, 40, scope);
+        const lugR = makeBox(oc, 22, 10, -20, 8, 6, 40, scope);
+        const foot1 = makeBox(oc, -26, -4, -16, 10, 4, 10, scope);
+        const foot2 = makeBox(oc, 16, -4, 6, 10, 4, 10, scope);
+        const b1 = scope.track(fuseShapes(oc, mainBox, lugL, scope));
+        const b2 = scope.track(fuseShapes(oc, b1, lugR, scope));
+        const b3 = scope.track(fuseShapes(oc, b2, foot1, scope));
+        const baseSolid = scope.track(fuseShapes(oc, b3, foot2, scope));
+
+        // 建立 6 個互不重疊穿透方塊 (6*6 = 36 面 >= MIN_TOOL_FACES = 30)，底面埋入 Y=9.2 穿過 Y=10 頂面
+        const toolBlocks = [-15, -9, -3, 3, 9, 15].map((x0) =>
+          makeBox(oc, x0, 9.2, -2, 4, 2.2, 4, scope)
+        );
+        const toolCompound = scope.track(combineShapesIntoCompound(oc, toolBlocks, scope));
+
+        // 1) 合法件：快速命中 tryLocalizedBooleanFuse 且完全通過 1.1 validateGeometry 契約
+        const localized = tryLocalizedBooleanFuse(oc, baseSolid, toolCompound);
+        expect(localized).not.toBeNull();
+        scope.track(localized!);
+
+        const locValidation = validateGeometry(oc, localized!, scope, {
+          expectedKind: 'SOLID',
+          operation: 'FUSE',
+          forbidCrossSolidContact: true,
+          allowMultipleShellsPerSolid: true,
+        });
+        const refFuse = scope.track(new oc.BRepAlgoAPI_Fuse_3(baseSolid, toolCompound));
+        refFuse.Build();
+        expect(refFuse.IsDone()).toBe(true);
+        const refShape = scope.track(refFuse.Shape());
+        const refMetric = inspectShape(oc, refShape, scope);
+
+        // 2) 構造 5 面缺失頂面之開殼 Solid（含 4 條開邊），驗證 validateGeometry 檢出 OPEN_EDGE
+        //    且當縫合候選產出殘缺 Solid 時，tryLocalizedBooleanFuse 必須釋放候選並安全回傳 null。
+        expect(typeof oc.BRepBuilderAPI_Sewing).toBe('function');
+        expect(typeof oc.BRepBuilderAPI_MakeSolid_3).toBe('function');
+        const openSrcBox = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const sewOpen = scope.track(new oc.BRepBuilderAPI_Sewing!(1e-4, true, true, true, false));
+        let faceIdx = 0;
+        const fExp = scope.track(
+          new oc.TopExp_Explorer_2(
+            openSrcBox,
+            oc.TopAbs_ShapeEnum.TopAbs_FACE,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        while (fExp.More()) {
+          const curFace = scope.track(fExp.Current());
+          if (faceIdx > 0) {
+            sewOpen.Add(curFace);
+          }
+          faceIdx++;
+          fExp.Next();
+        }
+        const progOpen = scope.track(new oc.Message_ProgressRange_1!());
+        sewOpen.Perform(progOpen);
+        const openSewed = scope.track(sewOpen.SewedShape());
+        const shExp = scope.track(
+          new oc.TopExp_Explorer_2(
+            openSewed,
+            oc.TopAbs_ShapeEnum.TopAbs_SHELL,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        expect(shExp.More()).toBe(true);
+        const openShell = scope.track(oc.TopoDS.Shell_1(scope.track(shExp.Current())));
+        const mkBrokenSolid = scope.track(new oc.BRepBuilderAPI_MakeSolid_3!(openShell));
+        const brokenSolidTemplate = scope.track(mkBrokenSolid.Solid());
+
+        const brokenCheck = validateGeometry(oc, brokenSolidTemplate, scope, {
+          expectedKind: 'SOLID',
+          operation: 'FUSE',
+          forbidCrossSolidContact: true,
+          allowMultipleShellsPerSolid: true,
+        });
+
+        let injectedBrokenSolid = false;
+        const faultyMakeSolidOc: OpenCascadeInstance = new Proxy(oc, {
+          get(target, prop, receiver) {
+            const value: unknown = Reflect.get(target, prop, receiver);
+            if (prop === 'BRepBuilderAPI_MakeSolid_3' && typeof value === 'function') {
+              const MakeSolidCtor = value as new (...args: unknown[]) => {
+                Solid: () => TopoDS_Shape;
+              };
+              return new Proxy(MakeSolidCtor, {
+                construct(ctorTarget, argArray: unknown[], newTarget) {
+                  const inst = Reflect.construct(ctorTarget, argArray, newTarget) as {
+                    Solid: () => TopoDS_Shape;
+                  };
+                  inst.Solid = () => {
+                    injectedBrokenSolid = true;
+                    const copier = scope.track(
+                      new oc.BRepBuilderAPI_Copy_2!(brokenSolidTemplate, true, false)
+                    );
+                    const copied = scope.track(copier.Shape());
+                    return oc.TopoDS.Solid_1(copied);
+                  };
+                  return inst;
+                },
+              });
+            }
+            return value;
+          },
+        });
+
+        const rejectedLocalized = tryLocalizedBooleanFuse(
+          faultyMakeSolidOc,
+          baseSolid,
+          toolCompound
+        );
+
+        logMetric('S1-4b(d)-localized-fuse-validation-contract', {
+          locValid: locValidation.valid,
+          locReasons: locValidation.reasons,
+          locVol: locValidation.totalVolume,
+          refVol: refMetric.volume,
+          volDiffMm3: Math.abs(locValidation.totalVolume - refMetric.volume),
+          brokenCheckValid: brokenCheck.valid,
+          brokenCheckReasons: brokenCheck.reasons,
+          brokenOpenEdges: brokenCheck.edgeSummary.openEdges,
+          injectedBrokenSolid,
+          rejectedReturnedNull: rejectedLocalized === null,
+        });
+
+        expect(locValidation.valid).toBe(true);
+        expect(locValidation.solidCount).toBe(1);
+        expect(locValidation.edgeSummary.openEdges).toBe(0);
+        expect(locValidation.edgeSummary.sameOrientationEdges).toBe(0);
+        expect(locValidation.edgeSummary.nonManifoldEdges).toBe(0);
+        expect(locValidation.vertexSummary.pinchVertices).toBe(0);
+        expect(Math.abs(locValidation.totalVolume - refMetric.volume)).toBeLessThan(1e-2);
+
+        expect(brokenCheck.valid).toBe(false);
+        expect(brokenCheck.reasons).toContain('OPEN_EDGE');
+        expect(injectedBrokenSolid).toBe(true);
+        expect(rejectedLocalized).toBeNull();
       } finally {
         scope.dispose();
       }
