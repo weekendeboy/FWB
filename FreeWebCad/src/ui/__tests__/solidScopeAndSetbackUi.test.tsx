@@ -538,7 +538,20 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
     expect(treeHtml).toContain('4500 mm³');
 
     const stepBuf = new Uint8Array([83, 84, 69, 80]).buffer;
-    const stlBuf = new Uint8Array(84 + 50).buffer;
+    // 構造含 1 個有效正體積三角形的 Binary STL（84 + 50 bytes），符合 S1-SL3 匯出驗證
+    const stlBuf = new ArrayBuffer(84 + 50);
+    const stlView = new DataView(stlBuf);
+    stlView.setUint32(80, 1, true);
+    stlView.setFloat32(84 + 8, 1, true); // normal (0, 0, 1)
+    stlView.setFloat32(84 + 12, 0, true);
+    stlView.setFloat32(84 + 16, 0, true);
+    stlView.setFloat32(84 + 20, 1, true); // v1 = (0, 0, 1)
+    stlView.setFloat32(84 + 24, 1, true);
+    stlView.setFloat32(84 + 28, 0, true);
+    stlView.setFloat32(84 + 32, 1, true); // v2 = (1, 0, 1)
+    stlView.setFloat32(84 + 36, 0, true);
+    stlView.setFloat32(84 + 40, 1, true);
+    stlView.setFloat32(84 + 44, 1, true); // v3 = (0, 1, 1) -> signedVolume = 1/6 > 0
     const exportStepMock = vi.fn().mockResolvedValue(stepBuf);
     const exportStlMock = vi.fn().mockResolvedValue(stlBuf);
     vi.spyOn(workerPool, 'getCADWorker').mockReturnValue({
