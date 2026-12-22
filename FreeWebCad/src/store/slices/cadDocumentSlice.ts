@@ -3,10 +3,12 @@ import {
   type CadState,
   type CadActions,
   createDefaultDocument,
+  formatFeatureRecoveryHint,
   notifyGlobalVariablesChanged,
   syncParametricDependentsAfterVariableChange,
 } from './cadStoreHelpers';
 import { isSolidFeature } from '../../types/features';
+import type { DAGFeatureStatus } from '../../types/worker-rpc';
 import {
   evaluateVariableTable,
   RESERVED_IDENTIFIERS,
@@ -17,6 +19,7 @@ import { useHistoryStore } from '../useHistoryStore';
 import { workerPool } from '../../workers/workerPool';
 
 let activeRecomputeCount = 0;
+let latestRecomputeSeq = 0;
 
 export type CadDocumentSlice = CadState & Pick<
   CadActions,
@@ -36,6 +39,11 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
     meshPayloads: [],
     previewMeshPayload: null,
     featureErrors: {},
+    featureStatuses: {},
+    pausedFeatureIds: {},
+    featureRecoveryHints: {},
+    recomputeVersion: 0,
+    isGeometryStale: false,
     solidCatalog: {},
     highlightedSolidKey: null,
     isPickingScopeSolid: false,
@@ -58,11 +66,17 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
         useUIStore.getState().setStatusMessage(msg);
       }),
     setDocument: (doc) => {
+      latestRecomputeSeq++;
       set((state) => {
         state.document = doc;
         state.meshPayloads = [];
         state.previewMeshPayload = null;
         state.featureErrors = {};
+        state.featureStatuses = {};
+        state.pausedFeatureIds = {};
+        state.featureRecoveryHints = {};
+        state.recomputeVersion = 0;
+        state.isGeometryStale = false;
         state.solidCatalog = {};
         state.highlightedSolidKey = null;
         state.isPickingScopeSolid = false;
@@ -103,12 +117,18 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
       }),
 
     createNewDocument: (name = 'Part1') => {
+      latestRecomputeSeq++;
       const doc = createDefaultDocument(name);
       set((state) => {
         state.document = doc;
         state.meshPayloads = [];
         state.previewMeshPayload = null;
         state.featureErrors = {};
+        state.featureStatuses = {};
+        state.pausedFeatureIds = {};
+        state.featureRecoveryHints = {};
+        state.recomputeVersion = 0;
+        state.isGeometryStale = false;
         state.solidCatalog = {};
         state.highlightedSolidKey = null;
         state.isPickingScopeSolid = false;
@@ -141,6 +161,7 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
     recomputeDocument: async () => {
       const doc = get().document;
       if (!doc) return;
+      const requestSeq = ++latestRecomputeSeq;
       activeRecomputeCount++;
       set((state) => {
         state.isRecomputing = true;
@@ -154,20 +175,31 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
           throw workerErr;
         }
         const payloads = await cadWorker.recomputeDocument(doc);
-        if (get().document !== doc) return;
+        if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
 
         const meta =
           typeof cadWorker.getLastRecomputeMetadata === 'function'
             ? await cadWorker.getLastRecomputeMetadata()
             : null;
-        if (get().document !== doc) return;
+        if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
 
         const nextFeatureErrors: Record<string, string> = meta?.featureErrors ?? {};
         const hasFeatureErrors = Object.keys(nextFeatureErrors).length > 0;
+        const nextFeatureStatuses: Record<string, DAGFeatureStatus> = meta?.featureStatuses
+          ? { ...meta.featureStatuses }
+          : {};
+        const nextPausedFeatureIds: Record<string, string> = meta?.pausedFeatureIds
+          ? { ...meta.pausedFeatureIds }
+          : {};
+        const nextFeatureRecoveryHints: Record<string, string> = {};
+        for (const [featId, errMsg] of Object.entries(nextFeatureErrors)) {
+          nextFeatureRecoveryHints[featId] = formatFeatureRecoveryHint(errMsg);
+        }
+        const nextIsGeometryStale =
+          meta !== null ? Boolean(meta.isGeometryStale || hasFeatureErrors) : false;
 
-        if (payloads.length > 0) {
-          get().setMeshPayloads(payloads);
-        } else {
+        let nextPayloads = payloads;
+        if (payloads.length === 0) {
           // 若 Worker 回傳空網格，檢查是否具備對應未抑制實體特徵之預載快取 (例如 .wcad 網格快取)
           const activeSolidIds = new Set<string>();
           const activeBody = doc.bodies.find((b) => b.id === doc.activeBodyId) ?? doc.bodies[0];
@@ -188,15 +220,25 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
             activeSolidIds.size > 0 &&
             currentPayloads.some((p) => activeSolidIds.has(p.featureId));
 
-          if (!hasValidPreloadedCache || (meta !== null && hasFeatureErrors)) {
-            get().setMeshPayloads([]);
-          }
+          nextPayloads =
+            !hasValidPreloadedCache || (meta !== null && hasFeatureErrors)
+              ? []
+              : currentPayloads;
         }
 
         if (meta) {
           set((state) => {
             if (!state.document) return;
+            state.meshPayloads = nextPayloads;
+            state.recomputeVersion =
+              typeof meta.recomputeVersion === 'number'
+                ? meta.recomputeVersion
+                : state.recomputeVersion + 1;
             state.featureErrors = { ...nextFeatureErrors };
+            state.featureStatuses = nextFeatureStatuses;
+            state.pausedFeatureIds = nextPausedFeatureIds;
+            state.featureRecoveryHints = nextFeatureRecoveryHints;
+            state.isGeometryStale = nextIsGeometryStale;
             if (meta.solidCatalog) {
               state.solidCatalog = meta.solidCatalog;
               const targetBodyId =
@@ -236,7 +278,9 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
           });
 
           if (!meta.solidCatalog) {
+            if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
             await get().refreshSolidCatalog();
+            if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
           }
 
           if (hasFeatureErrors) {
@@ -252,13 +296,25 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
                 }
               }
               const errCount = Object.keys(nextFeatureErrors).length;
+              const pausedCount = Object.keys(nextPausedFeatureIds).length;
               const prefix = errCount > 1 ? `共有 ${errCount} 個特徵重算失敗 — ` : '';
-              get().setStatusMessage?.(`${prefix}特徵「${failedName}」失敗: ${failedMsg}`);
+              const pausedSuffix =
+                pausedCount > 0 ? `；已暫停 ${pausedCount} 個相依特徵` : '';
+              const hint = nextFeatureRecoveryHints[failedId];
+              const hintSuffix = hint ? `（建議：${hint}）` : '';
+              get().setStatusMessage?.(
+                `${prefix}特徵「${failedName}」失敗: ${failedMsg}${pausedSuffix}${hintSuffix}`
+              );
             }
           }
         } else {
           set((state) => {
+            state.meshPayloads = nextPayloads;
             state.featureErrors = {};
+            state.featureStatuses = {};
+            state.pausedFeatureIds = {};
+            state.featureRecoveryHints = {};
+            state.isGeometryStale = false;
             state.solidCatalog = {};
             state.highlightedSolidKey = null;
           });

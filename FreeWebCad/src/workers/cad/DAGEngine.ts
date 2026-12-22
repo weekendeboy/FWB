@@ -129,6 +129,33 @@ const SELF_MANAGED_SCOPE_FEATURES = new Set<string>([
   'MIRRORED',
 ]);
 
+function hasSuppressedExplicitRef(
+  feat: FeatureNode,
+  featureById: Map<string, FeatureNode>
+): boolean {
+  const isSuppressedId = (id?: string): boolean =>
+    Boolean(id && featureById.get(id)?.isSuppressed);
+  const hasSuppressedRefList = (refs?: ReadonlyArray<{ sourceFeatureId?: string }>): boolean =>
+    Boolean(refs?.some((r) => isSuppressedId(r.sourceFeatureId)));
+
+  if (feat.type === 'CHAMFER' || feat.type === 'FILLET') {
+    return hasSuppressedRefList(feat.targetEdges);
+  }
+  if (feat.type === 'THICK_SOLID') {
+    return hasSuppressedRefList(feat.openingFaces);
+  }
+  if (feat.type === 'DRAFT') {
+    return hasSuppressedRefList(feat.targetFaces);
+  }
+  if (feat.type === 'SKETCH') {
+    return (
+      isSuppressedId(feat.supportFaceRef?.sourceFeatureId) ||
+      isSuppressedId(feat.supportPlaneId)
+    );
+  }
+  return false;
+}
+
 export class DAGEngine {
   public shapeRegistry: ShapeRegistry;
   public featureToolRegistry = new FeatureToolRegistry();
@@ -150,6 +177,7 @@ export class DAGEngine {
   };
 
   private lastMetadata: DAGRecomputeMetadata | null = null;
+  private recomputeVersion = 0;
   private lastDocument: DocumentTree | null = null;
   private tipMeshCache = new Map<string, TipMeshCacheEntry>();
   private lastEvolutionSteps: FeatureTopoEvolution[] = [];
@@ -442,8 +470,21 @@ export class DAGEngine {
     ensureCompoundConstructors(oc);
     this.resetStats();
     this.lastDocument = doc;
+    const runVersion = ++this.recomputeVersion;
 
     if (!doc.bodies || doc.bodies.length === 0) {
+      this.lastMetadata = {
+        bodyId: doc.activeBodyId ?? '',
+        tipFeatureId: null,
+        repairedFeatures: [],
+        featureErrors: {},
+        featureStatuses: {},
+        pausedFeatureIds: {},
+        recomputeVersion: runVersion,
+        isGeometryStale: false,
+        bodyTips: {},
+        solidCatalog: {},
+      };
       return [];
     }
 
@@ -485,6 +526,7 @@ export class DAGEngine {
     const repairedFeatures: DAGRepairedFeatureUpdate[] = [];
     const featureErrors: Record<string, string> = {};
     const featureStatuses: Record<string, DAGFeatureStatus> = {};
+    const pausedFeatureIds: Record<string, string> = {};
     const bodyTips: Record<string, string | null> = {};
     const solidCatalog: Record<string, SolidCatalogEntry[]> = {};
     const allEvaluatedDatumLines: Record<string, EvaluatedDatumLinePose> = {};
@@ -545,6 +587,9 @@ export class DAGEngine {
         bloodlineRebuilt = true;
       }
       let bodyHasFailedFeature = false;
+      const blockedFeatureSources = new Map<string, string>();
+      let blockedByFailedSolidId: string | null = null;
+      const featureById = new Map(effectiveFeatures.map((f) => [f.id, f]));
 
       const { upstreamMap } = this.buildDependencyGraph(effectiveFeatures);
 
@@ -558,8 +603,22 @@ export class DAGEngine {
           continue;
         }
 
-        // 計算幾何指紋
+        // 計算上游依賴；若上游失敗（或同 Body 失敗實體流尚未排除），暫停此下游未抑制特徵，避免無效重算
+        // 例外：若特徵自身顯式參照已受抑制之上游特徵，仍允許其直接診斷 DANGLING 錯誤（避免掩蓋獨立失效原因）
         const upstreamDeps = upstreamMap.get(feat.id) ?? [];
+        const blockedUpstreamId = upstreamDeps.find((uId) => blockedFeatureSources.has(uId));
+        const pauseSourceId =
+          blockedUpstreamId !== undefined
+            ? blockedFeatureSources.get(blockedUpstreamId)
+            : blockedByFailedSolidId !== null && isSolidFeature(feat)
+              ? blockedByFailedSolidId
+              : undefined;
+        if (pauseSourceId !== undefined && !hasSuppressedExplicitRef(feat, featureById)) {
+          featureStatuses[feat.id] = 'PAUSED';
+          pausedFeatureIds[feat.id] = pauseSourceId;
+          blockedFeatureSources.set(feat.id, pauseSourceId);
+          continue;
+        }
         const upstreamRefFp = buildUpstreamRefFingerprint({
           feat,
           upstreamDeps,
@@ -824,6 +883,10 @@ export class DAGEngine {
           }
           if (feat.id !== lastSolidId) {
             this.featureFingerprints.delete(feat.id);
+            const rolledBackFeatShape = this.shapeRegistry.get(feat.id);
+            if (rolledBackFeatShape && rolledBackFeatShape !== prevCurrentSolid) {
+              this.shapeRegistry.delete(feat.id);
+            }
           } else if (prevFeatureFingerprint !== undefined) {
             this.featureFingerprints.set(feat.id, prevFeatureFingerprint);
           } else {
@@ -835,6 +898,10 @@ export class DAGEngine {
           console.warn(`DAGEngine: feature ${feat.id} (${feat.name}) computation failed:`, errMsg);
           featureErrors[feat.id] = errMsg;
           featureStatuses[feat.id] = 'FAILED';
+          blockedFeatureSources.set(feat.id, feat.id);
+          if (isSolidFeature(feat)) {
+            blockedByFailedSolidId = feat.id;
+          }
           bodyHasFailedFeature = true;
         } finally {
           if (!txCommitted) {
@@ -920,6 +987,9 @@ export class DAGEngine {
       repairedFeatures,
       featureErrors,
       featureStatuses,
+      pausedFeatureIds,
+      recomputeVersion: runVersion,
+      isGeometryStale: anyBodyFailed,
       bodyTips,
       solidCatalog,
       evaluatedDatumLines: allEvaluatedDatumLines,
