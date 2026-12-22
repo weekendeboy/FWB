@@ -28,16 +28,20 @@ import {
   extractSolidsFromShape,
   unifyBooleanShape,
   filterDegenerateSliverSolids,
+  verifyBatchCutCoverage,
 } from '../cad/operations/booleanOps';
 import { computeSafeBooleanFuzzyCeiling } from '../cad/operations/booleanOps/booleanTypesAndConfig';
+import { validateGeometry } from '../cad/operations/geometryValidation';
+import { makeHole } from '../cad/operations/makeHole';
 import { combineShapesIntoCompound } from '../cad/operations/makeTransform';
+import { computeHoleCutVolume } from '../../utils/holeStandards';
 import {
   SolidIdentityRegistry,
   executeScopedBoolean,
   registerStandaloneSolids,
 } from '../cad/solidScopeEngine';
 import type { DocumentTree } from '../../types/document';
-import type { FeatureNode, SketchFeature } from '../../types/features';
+import type { FeatureNode, HoleFeature, SketchFeature } from '../../types/features';
 import type { SketchEntity, SketchPlaneDefinition } from '../../types/sketch';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
 
@@ -1822,6 +1826,385 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
         expect(remainingSolids).toHaveLength(2);
         expect(Math.abs(volumes[0] - 0.000729)).toBeLessThan(1e-6);
         expect(Math.abs(volumes[1] - 4000)).toBeLessThan(0.01);
+      } finally {
+        scope.dispose();
+      }
+    });
+  });
+
+  // =========================================================================
+  // S1-4a: 批次布林覆蓋驗證、整批失敗退回逐件與 B02 皿頭孔驗證
+  // =========================================================================
+  describe('S1-4a: 批次布林逐工具覆蓋驗證、退回逐件重試與 B02 孔特徵驗證', () => {
+    it('S1-4a(a): B05 漏孔偵測防呆 — 6 個有效孔位工具僅切出 5 孔時，verifyBatchCutCoverage 必須精準回報 missingToolIndices=[5]', () => {
+      const scope = new OCCTScope();
+      try {
+        const base = makeBox(oc, 0, 0, 0, 120, 50, 20, scope);
+        const holeXs = [15, 33, 51, 69, 87, 105];
+        const allSixTools = holeXs.map((x) => makeCylinderZ(oc, x, 25, -2, 4, 24, scope));
+
+        // 刻意只切前 5 孔，模擬批次布林無警告漏切第 6 孔 (index=5)
+        const onlyFiveRes = batchBooleanShapes(oc, base, allSixTools.slice(0, 5), 'CUT', true, scope, {
+          useBatch: true,
+        });
+        scope.track(onlyFiveRes.shape);
+
+        const missedReport = verifyBatchCutCoverage(oc, base, allSixTools, onlyFiveRes.shape, scope);
+
+        // 對照：完整切除 6 孔必須通過覆蓋驗證
+        const allSixRes = batchBooleanShapes(oc, base, allSixTools, 'CUT', true, scope, {
+          useBatch: true,
+        });
+        scope.track(allSixRes.shape);
+        const fullReport = verifyBatchCutCoverage(oc, base, allSixTools, allSixRes.shape, scope);
+
+        logMetric('S1-4a(a)-b05-missed-hole-detection', {
+          missedOk: missedReport.ok,
+          missedIndices: missedReport.missingToolIndices,
+          missedEffective: missedReport.effectiveToolIndices,
+          missedToolsOverlap: missedReport.toolsOverlapEachOther,
+          missedVolConsistent: missedReport.volumeLossConsistent,
+          hole5ResidualMm3: missedReport.entries[5]?.residualOverlapMm3,
+          hole5ExpectedMm3: missedReport.entries[5]?.expectedOverlapMm3,
+          missedReason: missedReport.reason,
+          fullOk: fullReport.ok,
+          fullMissedIndices: fullReport.missingToolIndices,
+          fullActualLossMm3: fullReport.actualVolumeLossMm3,
+          fullExpectedSumMm3: fullReport.expectedSumOverlapMm3,
+        });
+
+        expect(missedReport.ok).toBe(false);
+        expect(missedReport.toolsOverlapEachOther).toBe(false);
+        expect(missedReport.effectiveToolIndices).toEqual([0, 1, 2, 3, 4, 5]);
+        expect(missedReport.missingToolIndices).toEqual([5]);
+        expect(missedReport.volumeLossConsistent).toBe(false);
+        expect(missedReport.entries[5].covered).toBe(false);
+        expect(missedReport.entries[5].residualOverlapMm3).toBeGreaterThan(1000);
+
+        expect(fullReport.ok).toBe(true);
+        expect(fullReport.missingToolIndices).toEqual([]);
+        expect(fullReport.volumeLossConsistent).toBe(true);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-4a(b): 重疊多工具聯集覆蓋 — 兩互疊切除圓柱走 batchBooleanShapes 必須以聯集覆蓋通過驗證且體積與解析值一致', () => {
+      const scope = new OCCTScope();
+      try {
+        const base = makeBox(oc, 0, 0, 0, 100, 50, 20, scope);
+        const radius = 6;
+        const dist = 8; // 圓心距 8 < 2*R = 12，兩孔具實質透鏡重疊區域
+        const cylA = makeCylinderZ(oc, 46, 25, -2, radius, 24, scope);
+        const cylB = makeCylinderZ(oc, 46 + dist, 25, -2, radius, 24, scope);
+
+        const batchRes = batchBooleanShapes(oc, base, [cylA, cylB], 'CUT', true, scope, {
+          useBatch: true,
+        });
+        scope.track(batchRes.shape);
+
+        const validation = validateGeometry(oc, batchRes.shape, scope, {
+          expectedKind: 'SOLID',
+          operation: 'CUT',
+        });
+        const coverage = verifyBatchCutCoverage(oc, base, [cylA, cylB], batchRes.shape, scope);
+
+        // 解析雙圓聯集面積：2*π*R² - [2*R²*acos(d/(2R)) - (d/2)*sqrt(4R² - d²)]
+        const lensArea =
+          2 * radius * radius * Math.acos(dist / (2 * radius)) -
+          0.5 * dist * Math.sqrt(4 * radius * radius - dist * dist);
+        const unionArea = 2 * Math.PI * radius * radius - lensArea;
+        const expectedCutVol = unionArea * 20;
+        const expectedVol = 100 * 50 * 20 - expectedCutVol;
+        const actualCutVol = 100 * 50 * 20 - validation.totalVolume;
+
+        logMetric('S1-4a(b)-overlapping-tools-union-coverage', {
+          usedBatchPath: batchRes.usedBatchPath,
+          fellBackFromBatch: batchRes.fellBackFromBatch,
+          valid: validation.valid,
+          reasons: validation.reasons,
+          toolsOverlapEachOther: coverage.toolsOverlapEachOther,
+          coverageOk: coverage.ok,
+          missingToolIndices: coverage.missingToolIndices,
+          expectedCutVol,
+          actualCutVol,
+          volErrMm3: Math.abs(actualCutVol - expectedCutVol),
+        });
+
+        expect(batchRes.usedBatchPath).toBe(true);
+        expect(batchRes.fellBackFromBatch).toBe(false);
+        expect(validation.valid).toBe(true);
+        expect(validation.edgeSummary.openEdges).toBe(0);
+        expect(validation.edgeSummary.nonManifoldEdges).toBe(0);
+        expect(coverage.ok).toBe(true);
+        expect(coverage.toolsOverlapEachOther).toBe(true);
+        expect(coverage.missingToolIndices).toEqual([]);
+        expect(coverage.volumeLossConsistent).toBe(true);
+        expect(Math.abs(validation.totalVolume - expectedVol)).toBeLessThan(0.1);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-4a(c): 整批靜默漏切自動退回逐件重試 — 模擬批次路徑漏切第 6 孔，batchBooleanShapes 必偵測並退回逐件 (fellBackFromBatch=true) 切滿 6 孔', () => {
+      const scope = new OCCTScope();
+      try {
+        const base = makeBox(oc, 0, 0, 0, 120, 50, 20, scope);
+        const holeXs = [15, 33, 51, 69, 87, 105];
+        const sixTools = holeXs.map((x) => makeCylinderZ(oc, x, 25, -2, 4, 24, scope));
+        let truncatedBatchCount = 0;
+
+        // 建立非突變 Proxy：當 BRepAlgoAPI_Cut_1 一次收到全部 6 工具（批次路徑）時，刻意只放行前 5 工具，
+        // 模擬 OCCT 批次路徑無警告、拓撲有效但靜默漏切第 6 孔的缺陷；單工具逐件與 COMMON 驗證不受影響。
+        const listAppendedCounts = new WeakMap<object, number>();
+        const faultyBatchOc: OpenCascadeInstance = new Proxy(oc, {
+          get(target, prop, receiver) {
+            const value: unknown = Reflect.get(target, prop, receiver);
+            if (prop === 'TopTools_ListOfShape_1' && typeof value === 'function') {
+              const ListCtor = value as new () => {
+                Append_1: (shape: TopoDS_Shape) => unknown;
+              };
+              return new Proxy(ListCtor, {
+                construct(ctorTarget, argArray: unknown[], newTarget) {
+                  const listInst = Reflect.construct(ctorTarget, argArray, newTarget) as {
+                    Append_1: (shape: TopoDS_Shape) => unknown;
+                  };
+                  listAppendedCounts.set(listInst, 0);
+                  const origAppend = listInst.Append_1;
+                  if (typeof origAppend === 'function') {
+                    listInst.Append_1 = (s: TopoDS_Shape) => {
+                      listAppendedCounts.set(listInst, (listAppendedCounts.get(listInst) ?? 0) + 1);
+                      return origAppend.call(listInst, s);
+                    };
+                  }
+                  return listInst;
+                },
+              });
+            }
+            if (prop === 'BRepAlgoAPI_Cut_1' && typeof value === 'function') {
+              const CutCtor = value as new () => {
+                SetTools?: (list: unknown) => void;
+              };
+              return new Proxy(CutCtor, {
+                construct(ctorTarget, argArray: unknown[], newTarget) {
+                  const inst = Reflect.construct(ctorTarget, argArray, newTarget) as {
+                    SetTools?: (list: unknown) => void;
+                  };
+                  const origSetTools = inst.SetTools;
+                  if (typeof origSetTools === 'function') {
+                    inst.SetTools = (list: unknown) => {
+                      const count =
+                        list && typeof list === 'object' ? (listAppendedCounts.get(list) ?? 0) : 0;
+                      if (count === 6) {
+                        truncatedBatchCount++;
+                        const fiveList = scope.track(new oc.TopTools_ListOfShape_1());
+                        for (let i = 0; i < 5; i++) {
+                          fiveList.Append_1(sixTools[i]);
+                        }
+                        origSetTools.call(inst, fiveList);
+                        return;
+                      }
+                      origSetTools.call(inst, list);
+                    };
+                  }
+                  return inst;
+                },
+              });
+            }
+            return value;
+          },
+        });
+
+        const recoveredRes = batchBooleanShapes(faultyBatchOc, base, sixTools, 'CUT', true, scope, {
+          useBatch: true,
+        });
+        scope.track(recoveredRes.shape);
+
+        const validation = validateGeometry(oc, recoveredRes.shape, scope, {
+          expectedKind: 'SOLID',
+          operation: 'CUT',
+        });
+        const coverage = verifyBatchCutCoverage(oc, base, sixTools, recoveredRes.shape, scope);
+        const metric = inspectShape(oc, recoveredRes.shape, scope, true);
+        const expectedVol = 120 * 50 * 20 - 6 * Math.PI * 16 * 20;
+
+        logMetric('S1-4a(c)-batch-silent-miss-fallback-sequential', {
+          truncatedBatchCount,
+          usedBatchPath: recoveredRes.usedBatchPath,
+          fellBackFromBatch: recoveredRes.fellBackFromBatch,
+          valid: validation.valid,
+          coverageOk: coverage.ok,
+          missingToolIndices: coverage.missingToolIndices,
+          cylindricalFaces: metric.cylindricalFaces,
+          volume: metric.volume,
+          expectedVol,
+        });
+
+        expect(truncatedBatchCount).toBeGreaterThanOrEqual(1);
+        expect(recoveredRes.usedBatchPath).toBe(false);
+        expect(recoveredRes.fellBackFromBatch).toBe(true);
+        expect(validation.valid).toBe(true);
+        expect(coverage.ok).toBe(true);
+        expect(coverage.missingToolIndices).toEqual([]);
+        expect(metric.cylindricalFaces).toBe(6);
+        expect(Math.abs(metric.volume - expectedVol) / expectedVol).toBeLessThan(1e-4);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-4a(d): FUSE 批次零厚度接觸攔截 — 兩外切圓柱透過 batchBooleanShapes(FUSE) 必遭拒絕不得提交假單體', () => {
+      const scope = new OCCTScope();
+      try {
+        const cylA = makeCylinderZ(oc, 0, 0, 0, 10, 20, scope);
+        const cylB = makeCylinderZ(oc, 20, 0, 0, 10, 20, scope);
+
+        let rejected = false;
+        let errorMsg = '';
+        try {
+          const res = batchBooleanShapes(oc, cylA, [cylB], 'FUSE', true, scope, { useBatch: true });
+          scope.track(res.shape);
+        } catch (err) {
+          rejected = true;
+          errorMsg = err instanceof Error ? err.message : String(err);
+        }
+
+        logMetric('S1-4a(d)-batch-fuse-zero-thickness-rejection', {
+          rejected,
+          errorMsg,
+        });
+
+        expect(rejected).toBe(true);
+        expect(errorMsg.length).toBeGreaterThan(0);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-4a(e): B02 規格皿頭孔驗證 — makeHole 鑽 Ø5×10、118° 鑽尖、Ø5.6×90° 皿頭孔，拓撲有效、面數增加且體積誤差 < 0.5 mm³', () => {
+      const scope = new OCCTScope();
+      try {
+        const base = makeBox(oc, 0, 0, 0, 40, 40, 20, scope);
+        const baseMetric = inspectShape(oc, base, scope);
+
+        const holeFeat: HoleFeature = {
+          id: 'hole-b02-cs',
+          name: 'B02 Ø5x10 118° + Ø5.6x90° 皿頭孔',
+          type: 'HOLE',
+          isVisible: true,
+          isSuppressed: false,
+          placementPoints: [{ point: { x: 20, y: 20, z: 20 }, normal: { x: 0, y: 0, z: 1 } }],
+          holeCutType: 'COUNTERSINK',
+          threadStandard: 'ISO_METRIC_COARSE',
+          threadSize: 'M5',
+          fitType: 'NORMAL',
+          diameter: 5.0,
+          depthType: 'DIMENSION',
+          depth: 10.0,
+          holeCutDiameter: 5.6,
+          holeCutAngle: 90,
+          drillPoint: 'ANGLED',
+          drillPointAngle: 118,
+          threaded: false,
+        };
+
+        const { resultSolid } = makeHole(
+          oc,
+          {
+            hole: holeFeat,
+            baseShape: base,
+            allFeatures: [],
+            evaluatedSketchPlanes: new Map(),
+          },
+          scope
+        );
+        scope.track(resultSolid);
+
+        const validation = validateGeometry(oc, resultSolid, scope, {
+          expectedKind: 'SOLID',
+          operation: 'CUT',
+        });
+
+        // 統計柱面、錐面、平面數量（透過 HashCode + IsSame 去重，零 TopExp.MapShapes_*）
+        const surfEnum = oc.GeomAbs_SurfaceType as Record<string, { value?: number }>;
+        const cylVal = getNumericEnum(surfEnum.GeomAbs_Cylinder);
+        const coneVal = getNumericEnum(surfEnum.GeomAbs_Cone);
+        const planeVal = getNumericEnum(surfEnum.GeomAbs_Plane);
+        let cylinders = 0;
+        let cones = 0;
+        let planes = 0;
+        const faceBuckets = new Map<number, TopoDS_Shape[]>();
+        const fExp = scope.track(
+          new oc.TopExp_Explorer_2(
+            resultSolid,
+            oc.TopAbs_ShapeEnum.TopAbs_FACE,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        while (fExp.More()) {
+          const cur = scope.track(fExp.Current());
+          const h = typeof cur.HashCode === 'function' ? cur.HashCode(1_000_003) : 0;
+          const bucket = faceBuckets.get(h) ?? [];
+          if (!bucket.some((s) => (typeof s.IsSame === 'function' ? s.IsSame(cur) : s === cur))) {
+            bucket.push(cur);
+            faceBuckets.set(h, bucket);
+            const face = scope.track(oc.TopoDS.Face_1(cur));
+            const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
+            const st = getNumericEnum(surf.GetType());
+            if (st === cylVal) cylinders++;
+            else if (st === coneVal) cones++;
+            else if (st === planeVal) planes++;
+          }
+          fExp.Next();
+        }
+
+        // 解析公式計算：Ø5 深 10、118° 鑽尖、Ø5.6×90° 皿頭孔
+        const rMain = 2.5;
+        const rCs = 2.8;
+        const hCs = (rCs - rMain) / Math.tan((45 * Math.PI) / 180); // 0.3 mm
+        const vCs = (Math.PI * hCs * (rCs * rCs + rCs * rMain + rMain * rMain)) / 3;
+        const vCyl = Math.PI * rMain * rMain * (10.0 - hCs);
+        const tipH = rMain / Math.tan((59 * Math.PI) / 180);
+        const vTip = (Math.PI * rMain * rMain * tipH) / 3;
+        const analyticalCutVol = vCs + vCyl + vTip;
+        const helperCutVol = computeHoleCutVolume({
+          diameter: 5.0,
+          depth: 10.0,
+          depthType: 'DIMENSION',
+          holeCutType: 'COUNTERSINK',
+          holeCutDiameter: 5.6,
+          holeCutAngle: 90,
+          drillPoint: 'ANGLED',
+          drillPointAngle: 118,
+        });
+        const actualCutVol = baseMetric.volume - validation.totalVolume;
+
+        logMetric('S1-4a(e)-b02-countersink-hole', {
+          valid: validation.valid,
+          reasons: validation.reasons,
+          baseFaces: baseMetric.faces,
+          resultFaces: validation.faceCount,
+          cylinders,
+          cones,
+          planes,
+          analyticalCutVol,
+          helperCutVol,
+          actualCutVol,
+          errVsAnalyticalMm3: Math.abs(actualCutVol - analyticalCutVol),
+          errVsHelperMm3: Math.abs(actualCutVol - helperCutVol),
+        });
+
+        expect(validation.valid).toBe(true);
+        expect(validation.solidCount).toBe(1);
+        expect(validation.edgeSummary.openEdges).toBe(0);
+        expect(validation.edgeSummary.nonManifoldEdges).toBe(0);
+        expect(validation.vertexSummary.pinchVertices).toBe(0);
+        expect(validation.faceCount).toBeGreaterThan(baseMetric.faces);
+        expect(cylinders).toBeGreaterThanOrEqual(1); // 主孔圓柱面
+        expect(cones).toBeGreaterThanOrEqual(2); // 118° 鑽尖錐面 + 90° 皿頭錐面
+        expect(planes).toBeGreaterThanOrEqual(6);
+        expect(Math.abs(actualCutVol - analyticalCutVol)).toBeLessThan(0.5);
+        expect(Math.abs(actualCutVol - helperCutVol)).toBeLessThan(0.5);
       } finally {
         scope.dispose();
       }

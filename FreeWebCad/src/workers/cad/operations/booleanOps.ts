@@ -41,3 +41,10 @@ export {
   batchBooleanShapes,
   multiBooleanShapes,
 } from './booleanOps/booleanCoreExecutor';
+export {
+  type BatchCutToolCoverageEntry,
+  type BatchCutCoverageReport,
+  type PrecomputedCutCoverageContext,
+  precomputeCutCoverageContext,
+  verifyBatchCutCoverage,
+} from './booleanOps/booleanBatchExecutor';
