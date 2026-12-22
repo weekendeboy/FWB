@@ -753,7 +753,21 @@ export function makeSurfaceSweep(
     );
 
     if (quality.solidCount > 0) {
-      throw new Error(`SURFACE_SWEEP 不合法：開殼曲面產出了實體 (solidCount=${quality.solidCount})。`);
+      throw new Error(
+        `SURFACE_SWEEP 不合法 [FAILED]：開殼曲面產出了實體 (solidCount=${quality.solidCount})。`
+      );
+    }
+
+    if (quality.checkStatus === 'FAILED') {
+      throw new Error(
+        `SURFACE_SWEEP 品質檢查失敗 [FAILED]：${quality.failureReason ?? '曲面拓撲無效或存在自相交。'}`
+      );
+    }
+
+    if (!previewMode && quality.checkStatus !== 'PASSED') {
+      throw new Error(
+        `SURFACE_SWEEP 品質檢查未完成 [${quality.checkStatus}]：${quality.failureReason ?? quality.checkError ?? '無法確認曲面安全性，已拒絕正式提交。'}`
+      );
     }
 
     // 所有權脫離 internal opScope 交由呼叫端接管

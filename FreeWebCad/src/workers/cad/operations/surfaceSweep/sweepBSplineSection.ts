@@ -21,6 +21,8 @@ import { chooseOrthogonalVector } from '../../../../utils/datumPlanes';
 import { OCCTScope } from '../../OCCTScope';
 import { createProgressRange } from '../../occtCompat';
 import {
+  type SweepCheckStatus,
+  type SweepSelfIntersectionCheckStatus,
   type SweepCurvatureCheckResult,
   type SurfaceSweepQualityReport,
   type SweepFrame,
@@ -449,9 +451,19 @@ export function inspectSurfaceSweepQuality(
   const totalArea = Math.abs(aProps.Mass());
 
   let isValid = true;
+  let checkError: string | undefined;
+  let brepCheckIncomplete = false;
   if (typeof oc.BRepCheck_Analyzer === 'function') {
-    const analyzer = scope.track(new oc.BRepCheck_Analyzer(shape, true));
-    isValid = analyzer.IsValid_2();
+    try {
+      const analyzer = scope.track(new oc.BRepCheck_Analyzer(shape, true));
+      isValid = analyzer.IsValid_2();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      isValid = false;
+      brepCheckIncomplete = true;
+      checkError = `BRepCheck_Analyzer 檢查拋出例外: ${msg}`;
+      warnings.push(checkError);
+    }
   }
 
   let freeEdgeCount = 0;
@@ -464,44 +476,61 @@ export function inspectSurfaceSweepQuality(
   }
 
   let selfIntersectionDetected = false;
-  if (checkSelfIntersection && faces.length > 2 && apis.hasSection3 && oc.BRepAlgoAPI_Section_3) {
-    // 為每個 Face 記錄其頂點清單以判定是否拓撲相鄰（非鄰接才檢驗截面交線）
-    const faceVertices: Vector3D[][] = faces.map((f) => {
-      const pts: Vector3D[] = [];
-      const vExp = scope.track(
-        new oc.TopExp_Explorer_2(
-          f,
-          oc.TopAbs_ShapeEnum.TopAbs_VERTEX,
-          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
-        )
-      );
-      while (vExp.More()) {
-        const cv = scope.track(vExp.Current());
-        const vtx = scope.track(oc.TopoDS.Vertex_1(cv));
-        const gp = scope.track(oc.BRep_Tool.Pnt(vtx));
-        pts.push({ x: gp.X(), y: gp.Y(), z: gp.Z() });
-        vExp.Next();
-      }
-      return pts;
-    });
+  let selfIntersectionCheckStatus: SweepSelfIntersectionCheckStatus = checkSelfIntersection
+    ? 'PASSED'
+    : 'SKIPPED';
+  let selfIntersectionError: string | undefined;
 
-    const areAdjacent = (i: number, j: number): boolean => {
-      for (const a of faceVertices[i]) {
-        for (const b of faceVertices[j]) {
-          if (vecDist(a, b) <= 1e-3) return true;
+  if (checkSelfIntersection && faces.length > 2) {
+    if (!apis.hasSection3 || !oc.BRepAlgoAPI_Section_3) {
+      selfIntersectionCheckStatus = 'INCOMPLETE';
+      selfIntersectionError =
+        '缺少 BRepAlgoAPI_Section_3 WASM 綁定，無法執行非相鄰曲面自交檢查。';
+      checkError = checkError ?? selfIntersectionError;
+      warnings.push(selfIntersectionError);
+    } else {
+      // 為每個 Face 記錄其頂點清單以判定是否拓撲相鄰（非鄰接才檢驗截面交線）
+      const faceVertices: Vector3D[][] = faces.map((f) => {
+        const pts: Vector3D[] = [];
+        const vExp = scope.track(
+          new oc.TopExp_Explorer_2(
+            f,
+            oc.TopAbs_ShapeEnum.TopAbs_VERTEX,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        while (vExp.More()) {
+          const cv = scope.track(vExp.Current());
+          const vtx = scope.track(oc.TopoDS.Vertex_1(cv));
+          const gp = scope.track(oc.BRep_Tool.Pnt(vtx));
+          pts.push({ x: gp.X(), y: gp.Y(), z: gp.Z() });
+          vExp.Next();
         }
-      }
-      return false;
-    };
+        return pts;
+      });
 
-    for (let i = 0; i < faces.length && !selfIntersectionDetected; i++) {
-      for (let j = i + 2; j < faces.length; j++) {
-        if (areAdjacent(i, j)) continue;
-        const inner = new OCCTScope();
-        try {
-          const sec = inner.track(new oc.BRepAlgoAPI_Section_3(faces[i], faces[j], false));
-          sec.Build();
-          if (sec.IsDone()) {
+      const areAdjacent = (i: number, j: number): boolean => {
+        for (const a of faceVertices[i]) {
+          for (const b of faceVertices[j]) {
+            if (vecDist(a, b) <= 1e-3) return true;
+          }
+        }
+        return false;
+      };
+
+      for (let i = 0; i < faces.length && !selfIntersectionDetected; i++) {
+        for (let j = i + 2; j < faces.length; j++) {
+          if (areAdjacent(i, j)) continue;
+          const inner = new OCCTScope();
+          try {
+            const sec = inner.track(new oc.BRepAlgoAPI_Section_3(faces[i], faces[j], false));
+            sec.Build();
+            if (!sec.IsDone()) {
+              const msg = `非相鄰曲面 (Face ${i}, Face ${j}) 自交檢查未完成 (BRepAlgoAPI_Section_3 IsDone=false)。`;
+              selfIntersectionError = selfIntersectionError ?? msg;
+              warnings.push(msg);
+              continue;
+            }
             const sShape = inner.track(sec.Shape());
             const eExp = inner.track(
               new oc.TopExp_Explorer_2(
@@ -515,12 +544,52 @@ export function inspectSurfaceSweepQuality(
               warnings.push(`偵測到非相鄰曲面 (Face ${i}, Face ${j}) 存在自相交交線。`);
               break;
             }
+          } catch (err: unknown) {
+            const detail = err instanceof Error ? err.message : String(err);
+            const msg = `非相鄰曲面 (Face ${i}, Face ${j}) 自交檢查拋出例外: ${detail}`;
+            selfIntersectionError = selfIntersectionError ?? msg;
+            warnings.push(msg);
+          } finally {
+            inner.dispose();
           }
-        } finally {
-          inner.dispose();
         }
       }
+
+      if (selfIntersectionDetected) {
+        selfIntersectionCheckStatus = 'FAILED';
+      } else if (selfIntersectionError) {
+        selfIntersectionCheckStatus = 'INCOMPLETE';
+        checkError = checkError ?? selfIntersectionError;
+      } else {
+        selfIntersectionCheckStatus = 'PASSED';
+      }
     }
+  }
+
+  const failureReasons: string[] = [];
+  if (solidCount > 0) {
+    failureReasons.push(`開殼曲面異常產出實體 (solidCount=${solidCount})`);
+  }
+  if (faces.length === 0) {
+    failureReasons.push('掃出曲面未產生任何有效拓撲面 (faceCount=0)');
+  }
+  if (!isValid && !brepCheckIncomplete) {
+    failureReasons.push('掃出曲面未通過 BRepCheck_Analyzer 拓撲有效性檢查');
+  }
+  if (selfIntersectionDetected) {
+    failureReasons.push('偵測到掃出曲面非相鄰面自相交');
+  }
+
+  let checkStatus: SweepCheckStatus;
+  let failureReason: string | undefined;
+  if (failureReasons.length > 0) {
+    checkStatus = 'FAILED';
+    failureReason = failureReasons.join('；');
+  } else if (brepCheckIncomplete || selfIntersectionCheckStatus === 'INCOMPLETE') {
+    checkStatus = 'INCOMPLETE';
+    failureReason = checkError ?? selfIntersectionError ?? '掃出曲面品質檢查未完成。';
+  } else {
+    checkStatus = 'PASSED';
   }
 
   return {
@@ -531,6 +600,10 @@ export function inspectSurfaceSweepQuality(
     totalArea,
     selfIntersectionDetected,
     warnings,
+    checkStatus,
+    selfIntersectionCheckStatus,
+    ...(checkError !== undefined ? { checkError } : {}),
+    ...(failureReason !== undefined ? { failureReason } : {}),
   };
 }
 
