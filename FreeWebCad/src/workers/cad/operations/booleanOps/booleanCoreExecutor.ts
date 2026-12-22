@@ -25,7 +25,9 @@ import {
   type BooleanGlueMode,
   type BooleanOpOptions,
   type BooleanOutcomeReport,
+  type SafeBooleanFuzzyCeilingReport,
   BOOLEAN_FUZZY_RETRY_LADDER,
+  computeSafeBooleanFuzzyCeiling,
   isPlanarOnlyShape,
   isGlueEnabled,
   createConfiguredBooleanOp,
@@ -83,6 +85,41 @@ function isAcceptedOutcomeStatus(status: BooleanOutcomeReport['status']): boolea
     status === 'PROVEN_NO_INTERSECTION' ||
     status === 'LEGAL_FULL_CUT'
   );
+}
+
+function formatSafeFuzzyCeilingNote(ceiling: SafeBooleanFuzzyCeilingReport): string {
+  const factorDetail =
+    ceiling.limitingFactor === 'INTER_SHAPE_GAP' && ceiling.interShapeGapMm !== null
+      ? `INTER_SHAPE_GAP=${ceiling.interShapeGapMm.toFixed(6)}mm`
+      : ceiling.limitingFactor === 'MIN_FEATURE_SIZE' && ceiling.minProtectedFeatureSizeMm !== null
+        ? `MIN_FEATURE_SIZE=${ceiling.minProtectedFeatureSizeMm.toFixed(6)}mm`
+        : 'DEFAULT_LADDER_CAP';
+  return `safe fuzzy ceiling=${ceiling.maxSafeFuzzyMm.toExponential(3)}mm (${factorDetail})`;
+}
+
+function resolveClampedExplicitFuzzy(
+  oc: OpenCascadeInstance,
+  safeBase: TopoDS_Shape,
+  safeTool: TopoDS_Shape,
+  requestedFuzzy: number | undefined,
+  scope: OCCTScope
+): {
+  effectiveFuzzy: number | undefined;
+  wasClamped: boolean;
+  ceiling: SafeBooleanFuzzyCeilingReport | null;
+} {
+  if (requestedFuzzy === undefined || !Number.isFinite(requestedFuzzy) || requestedFuzzy <= 0) {
+    return { effectiveFuzzy: requestedFuzzy, wasClamped: false, ceiling: null };
+  }
+  const ceiling = computeSafeBooleanFuzzyCeiling(oc, safeBase, safeTool, scope);
+  if (requestedFuzzy > ceiling.maxSafeFuzzyMm) {
+    return {
+      effectiveFuzzy: ceiling.maxSafeFuzzyMm > 0 ? ceiling.maxSafeFuzzyMm : 0,
+      wasClamped: true,
+      ceiling,
+    };
+  }
+  return { effectiveFuzzy: requestedFuzzy, wasClamped: false, ceiling };
 }
 
 /**
@@ -564,11 +601,17 @@ function runSingleCutAttempt(
     let candidate: TopoDS_Shape;
     if (simplify) {
       const unified = rawHasValidPositiveVol
-        ? unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes)
+        ? unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes, { operation: 'CUT' })
         : runWithBooleanFillHistory(false, () =>
-            unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes)
+            unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes, { operation: 'CUT' })
           );
-      const cleaned = filterDegenerateSliverSolids(oc, unified, attemptScope);
+      const cleaned = filterDegenerateSliverSolids(
+        oc,
+        unified,
+        attemptScope,
+        1e-3,
+        [safeBase, safeTool]
+      );
       if (cleaned !== unified && unified !== rawShape && unified !== preSimplifyRaw) {
         attemptScope.track(unified);
       }
@@ -613,7 +656,7 @@ export function finalizeBooleanResult(
   if (!candidate || candidate.IsNull()) {
     return candidate;
   }
-  const cleaned = filterDegenerateSliverSolids(oc, candidate, scope);
+  const cleaned = filterDegenerateSliverSolids(oc, candidate, scope, 1e-3, inputShapes);
   if (cleaned !== candidate) {
     scope.track(candidate);
   }
@@ -728,14 +771,27 @@ function executeClassifiedFuseOp(
     }
   }
 
+  const explicitFuzzyGuard = resolveClampedExplicitFuzzy(
+    oc,
+    safeBase,
+    safeTool,
+    options?.fuzzyValue,
+    scope
+  );
+  const clampedPrimaryOptions: BooleanOpOptions | undefined = explicitFuzzyGuard.wasClamped
+    ? { ...options, fuzzyValue: explicitFuzzyGuard.effectiveFuzzy }
+    : options;
+
   const runFusePass = (
     glueMode: BooleanGlueMode | undefined,
     fuzzyOverride: number | undefined,
     attemptIndex: number
   ): BooleanOutcomeReport => {
-    const fuzzyUsed = fuzzyOverride ?? options?.fuzzyValue ?? 0;
+    const fuzzyUsed = fuzzyOverride ?? clampedPrimaryOptions?.fuzzyValue ?? 0;
     const passOptions: BooleanOpOptions | undefined =
-      fuzzyOverride !== undefined ? { ...options, fuzzyValue: fuzzyOverride } : options;
+      fuzzyOverride !== undefined
+        ? { ...clampedPrimaryOptions, fuzzyValue: fuzzyOverride }
+        : clampedPrimaryOptions;
     const mkFuse = createConfiguredBooleanOp(
       oc,
       'FUSE',
@@ -828,12 +884,8 @@ function executeClassifiedFuseOp(
 
     let preFinal: TopoDS_Shape = rawShape;
     if (simplify && rawFaceCount <= 120) {
-      const unified = unifySameDomain(oc, rawShape, scope, {
-        unifyEdges: true,
-        unifyFaces: true,
-        concatBSplines: false,
-        safeInputMode: true,
-        keepShapes: options?.keepShapes,
+      const unified = unifyBooleanShape(oc, rawShape, scope, options?.keepShapes, {
+        operation: 'FUSE',
       });
       if (unified !== rawShape) {
         const unifiedVol = measureSolidVolume(oc, unified, scope);
@@ -899,8 +951,17 @@ function executeClassifiedFuseOp(
     }
 
     let lastReport: BooleanOutcomeReport = { ...primaryReport, shape: null };
+    if (explicitFuzzyGuard.wasClamped && explicitFuzzyGuard.ceiling) {
+      lastReport = {
+        ...lastReport,
+        reason: `${lastReport.reason}; clamped requested fuzzyValue=${options?.fuzzyValue} to ${formatSafeFuzzyCeilingNote(explicitFuzzyGuard.ceiling)}`,
+      };
+    }
+
     if (options?.fuzzyValue === undefined && baseVol > 1e-9) {
-      for (const fuzzyValue of BOOLEAN_FUZZY_RETRY_LADDER) {
+      const ceiling = computeSafeBooleanFuzzyCeiling(oc, safeBase, safeTool, scope);
+      const safeLadder = BOOLEAN_FUZZY_RETRY_LADDER.filter((fv) => fv <= ceiling.maxSafeFuzzyMm);
+      for (const fuzzyValue of safeLadder) {
         attempts++;
         restoreActiveEvolutionCheckpoint(beforeFuseCheckpoint);
         try {
@@ -924,6 +985,12 @@ function executeClassifiedFuseOp(
             reason: err instanceof Error ? err.message : String(err),
           };
         }
+      }
+      if (safeLadder.length < BOOLEAN_FUZZY_RETRY_LADDER.length) {
+        lastReport = {
+          ...lastReport,
+          reason: `${lastReport.reason}; stopped at ${formatSafeFuzzyCeilingNote(ceiling)}`,
+        };
       }
     }
 
@@ -996,9 +1063,20 @@ function executeClassifiedCutOp(
     expectedVolumeReduction: options?.expectedVolumeReduction,
   };
 
+  const explicitFuzzyGuard = resolveClampedExplicitFuzzy(
+    oc,
+    safeBase,
+    safeTool,
+    options?.fuzzyValue,
+    scope
+  );
+  const clampedPrimaryOptions: BooleanOpOptions | undefined = explicitFuzzyGuard.wasClamped
+    ? { ...options, fuzzyValue: explicitFuzzyGuard.effectiveFuzzy }
+    : options;
+
   const beforeBestCheckpoint = captureActiveEvolutionCheckpoint();
   let attempts = 1;
-  const primaryFuzzy = options?.fuzzyValue ?? 0;
+  const primaryFuzzy = clampedPrimaryOptions?.fuzzyValue ?? 0;
 
   const attempt1 = runSingleCutAttempt(
     oc,
@@ -1007,7 +1085,7 @@ function executeClassifiedCutOp(
     baseVol,
     primaryGlue,
     simplify,
-    options
+    clampedPrimaryOptions
   );
 
   let bestShape: TopoDS_Shape | null = null;
@@ -1062,8 +1140,17 @@ function executeClassifiedCutOp(
     Boolean(bestReport.validation?.isEmpty) &&
     options?.allowFullCut === false;
 
+  if (explicitFuzzyGuard.wasClamped && explicitFuzzyGuard.ceiling) {
+    bestReport = {
+      ...bestReport,
+      reason: `${bestReport.reason}; clamped requested fuzzyValue=${options?.fuzzyValue} to ${formatSafeFuzzyCeilingNote(explicitFuzzyGuard.ceiling)}`,
+    };
+  }
+
   if (!disallowedFullCut && baseVol > 1e-9 && options?.fuzzyValue === undefined) {
-    for (const fuzzyValue of BOOLEAN_FUZZY_RETRY_LADDER) {
+    const ceiling = computeSafeBooleanFuzzyCeiling(oc, safeBase, safeTool, scope);
+    const safeLadder = BOOLEAN_FUZZY_RETRY_LADDER.filter((fv) => fv <= ceiling.maxSafeFuzzyMm);
+    for (const fuzzyValue of safeLadder) {
       attempts++;
       restoreActiveEvolutionCheckpoint(beforeBestCheckpoint);
       const retry = runSingleCutAttempt(oc, safeBase, safeTool, baseVol, 'OFF', simplify, {
@@ -1106,6 +1193,12 @@ function executeClassifiedCutOp(
       }
       bestReport = { ...retryReport, shape: null, attempts };
     }
+    if (safeLadder.length < BOOLEAN_FUZZY_RETRY_LADDER.length) {
+      bestReport = {
+        ...bestReport,
+        reason: `${bestReport.reason}; stopped at ${formatSafeFuzzyCeilingNote(ceiling)}`,
+      };
+    }
   }
 
   restoreActiveEvolutionCheckpoint(beforeBestCheckpoint);
@@ -1127,7 +1220,17 @@ function executeClassifiedCommonOp(
   options?: BooleanOpOptions & BooleanClassifyOptions
 ): BooleanOutcomeReport {
   const baseVol = measureSolidVolume(oc, safeBase, scope);
-  const fuzzyUsed = options?.fuzzyValue ?? 0;
+  const explicitFuzzyGuard = resolveClampedExplicitFuzzy(
+    oc,
+    safeBase,
+    safeTool,
+    options?.fuzzyValue,
+    scope
+  );
+  const clampedOptions: BooleanOpOptions | undefined = explicitFuzzyGuard.wasClamped
+    ? { ...options, fuzzyValue: explicitFuzzyGuard.effectiveFuzzy }
+    : options;
+  const fuzzyUsed = clampedOptions?.fuzzyValue ?? 0;
   const classifyBaseOpts: BooleanClassifyOptions = {
     allowFullCut: options?.allowFullCut,
     forbidCrossSolidContact: options?.forbidCrossSolidContact,
@@ -1142,7 +1245,7 @@ function executeClassifiedCommonOp(
     safeTool,
     'OFF',
     scope,
-    options
+    clampedOptions
   );
   if (!mkCommon.IsDone()) {
     return {

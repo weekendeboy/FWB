@@ -97,22 +97,37 @@ export function healDegenerateSliverFaces(
     const diag = origBox
       ? Math.hypot(origBox[3] - origBox[0], origBox[4] - origBox[1], origBox[5] - origBox[2])
       : 0;
-    const isSmallScale = diag > 0 && diag < 10;
+    const extractedSolids = extractSolidsFromShape(oc, shape, innerScope);
+    const origSolids = extractedSolids.length;
+    if (origSolids === 0) {
+      return shape;
+    }
+    let minSolidDiag = diag;
+    if (origSolids > 1) {
+      for (const s of extractedSolids) {
+        const sb = getBoundingBoxSpanTuple(oc, s, innerScope);
+        if (!sb) continue;
+        const sDiag = Math.hypot(sb[3] - sb[0], sb[4] - sb[1], sb[5] - sb[2]);
+        if (sDiag > 0 && (minSolidDiag <= 0 || sDiag < minSolidDiag)) {
+          minSolidDiag = sDiag;
+        }
+      }
+    }
+    const scaleDiag = minSolidDiag > 0 ? minSolidDiag : diag;
+    const isSmallScale = scaleDiag > 0 && scaleDiag < 10;
     const effectiveTinyArea = isSmallScale
-      ? Math.min(tinyAreaThreshold, diag * diag * 1e-6)
+      ? Math.min(tinyAreaThreshold, scaleDiag * scaleDiag * 1e-6)
       : tinyAreaThreshold;
-    const fixPrecision = isSmallScale ? Math.min(1e-3, Math.max(1e-6, diag * 1e-4)) : 1e-3;
-    const fixMaxTolerance = isSmallScale ? Math.min(5e-3, Math.max(5e-6, diag * 5e-4)) : 5e-3;
+    const fixPrecision = isSmallScale ? Math.min(1e-3, Math.max(1e-6, scaleDiag * 1e-4)) : 1e-3;
+    const fixMaxTolerance = isSmallScale
+      ? Math.min(5e-3, Math.max(5e-6, scaleDiag * 5e-4))
+      : 5e-3;
 
     const origStats = inspectFaceAreaBreakdown(oc, shape, effectiveTinyArea, innerScope);
     if (origStats.tinyFaces === 0) {
       return shape;
     }
 
-    const origSolids = extractSolidsFromShape(oc, shape, innerScope).length;
-    if (origSolids === 0) {
-      return shape;
-    }
     const origVol = measureSolidVolume(oc, shape, innerScope);
     if (!Number.isFinite(origVol) || origVol <= 1e-2) {
       return shape;

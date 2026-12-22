@@ -12,7 +12,10 @@ import { BooleanOperationType } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
 import { createBRepBuilder, createTopoDSCompound } from '../../occtCompat';
 import { TopoHistoryProvider } from '../../TNPEngine';
-import type { GeometryValidationReport } from '../geometryValidation';
+import {
+  validateSolidTopology,
+  type GeometryValidationReport,
+} from '../geometryValidation';
 
 export type BooleanGlueMode = 'OFF' | 'NONE' | 'SHIFT' | 'FULL' | 'COINCIDENT';
 export type OCCTHistoryProvider = TopoHistoryProvider;
@@ -81,6 +84,20 @@ export interface BooleanOpOptions {
  * 由小到大嘗試之漸進式模糊容差重試階梯（mm），命中首個通過 BRepCheck 與體積守衛之最小容差即止。
  */
 export const BOOLEAN_FUZZY_RETRY_LADDER: readonly number[] = [1e-6, 1e-5, 1e-4, 1e-3];
+
+/** 單次布林模糊容差安全上限計算報告 (Sprint 1 — S1-3) */
+export interface SafeBooleanFuzzyCeilingReport {
+  /** 允許之最大安全模糊容差上限（mm）；絕不越過分離微間隙或受保護短邊/薄壁安全比例 */
+  maxSafeFuzzyMm: number;
+  /** 輸入形體間（或子實體間）偵測到之最小正間隙（mm）；無正間隙時為 null */
+  interShapeGapMm: number | null;
+  /** 輸入形體最小受保護幾何尺度（最小非退化短邊長與最小實體 AABB 跨距之最小值，mm） */
+  minProtectedFeatureSizeMm: number | null;
+  /** 輸入形體當前最大頂點/邊容差（mm） */
+  maxInputToleranceMm: number;
+  /** 決定安全上限之主因 */
+  limitingFactor: 'INTER_SHAPE_GAP' | 'MIN_FEATURE_SIZE' | 'DEFAULT_LADDER_CAP';
+}
 
 export interface UnifySameDomainOptions {
   unifyEdges?: boolean;
@@ -442,9 +459,11 @@ export function measureShapeAABB(
 /**
  * 1. BOPAlgo_Glue 前置幾何安全預檢：
  *    計算 baseShape 與每個 toolShape 的精確 3D AABB 交集厚度（三個座標軸重疊長度之最小值）：
- *    - 若所有工具體與基底在至少一軸僅為邊界貼合（minAxisOverlap <= contactTol，如 1e-2 mm）
+ *    - 若任一軸存在明確分離間隙（axisOverlap < -min(contactToleranceMm, 1e-5)），嚴格判定分離
+ *      （保護 0.001 mm 微間隙不被誤判為表面接觸）；
+ *    - 若所有工具體與基底在至少一軸為零間隙邊界貼合（-separationTol <= minAxisOverlap <= contactToleranceMm）
  *      且另外兩軸具正投影重疊，判定為 ALLOWED_SURFACE_CONTACT；
- *    - 若任一工具體在三軸皆有實質穿透（minAxisOverlap > contactTol），嚴格降級回 'OFF'
+ *    - 若任一工具體在三軸皆有實質穿透（minAxisOverlap > contactToleranceMm），嚴格降級回 'OFF'
  *      並回傳 REJECTED_INTERIOR_OVERLAP，從源頭阻斷 Glue 誤用破體。
  */
 export function checkGluePrecondition(
@@ -453,7 +472,7 @@ export function checkGluePrecondition(
   toolShapes: ReadonlyArray<TopoDS_Shape>,
   requestedGlue: BooleanGlueMode,
   scope: OCCTScope,
-  contactToleranceMm = 1e-2
+  contactToleranceMm = 1e-4
 ): GluePreconditionReport {
   void scope;
   const normalized = normalizeGlueMode(requestedGlue);
@@ -480,6 +499,7 @@ export function checkGluePrecondition(
       };
     }
 
+    const separationTol = Math.min(contactToleranceMm, 1e-5);
     let maxInteriorOverlap = 0;
     let hasSurfaceContact = false;
     let maxContactDepth = 0;
@@ -492,7 +512,7 @@ export function checkGluePrecondition(
       const oy = Math.min(baseBox.maxY, toolBox.maxY) - Math.max(baseBox.minY, toolBox.minY);
       const oz = Math.min(baseBox.maxZ, toolBox.maxZ) - Math.max(baseBox.minZ, toolBox.minZ);
 
-      if (ox < -contactToleranceMm || oy < -contactToleranceMm || oz < -contactToleranceMm) {
+      if (ox < -separationTol || oy < -separationTol || oz < -separationTol) {
         continue;
       }
 
@@ -635,11 +655,381 @@ export function buildCompoundFromSolids(
   return comp;
 }
 
+function measureLocalMaxTolerance(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): number {
+  if (!shape || shape.IsNull() || !oc.BRep_Tool) return 0;
+  let maxTol = 0;
+  if (typeof oc.BRep_Tool.Tolerance_3 === 'function') {
+    const ev = scope.track(
+      new oc.TopExp_Explorer_2(
+        shape,
+        oc.TopAbs_ShapeEnum.TopAbs_VERTEX,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (ev.More()) {
+      try {
+        const v = scope.track(oc.TopoDS.Vertex_1(scope.track(ev.Current())));
+        const t = oc.BRep_Tool.Tolerance_3(v);
+        if (typeof t === 'number' && Number.isFinite(t) && t > maxTol) {
+          maxTol = t;
+        }
+      } catch {
+        // 忽略無效頂點容差查詢
+      }
+      ev.Next();
+    }
+  }
+  if (typeof oc.BRep_Tool.Tolerance_2 === 'function') {
+    const ee = scope.track(
+      new oc.TopExp_Explorer_2(
+        shape,
+        oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (ee.More()) {
+      try {
+        const e = scope.track(oc.TopoDS.Edge_1(scope.track(ee.Current())));
+        const t = oc.BRep_Tool.Tolerance_2(e);
+        if (typeof t === 'number' && Number.isFinite(t) && t > maxTol) {
+          maxTol = t;
+        }
+      } catch {
+        // 忽略無效邊線容差查詢
+      }
+      ee.Next();
+    }
+  }
+  return maxTol;
+}
+
+function measureAABBSeparationGap(a: AABB3D, b: AABB3D): number {
+  const dx = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
+  const dy = Math.max(0, a.minY - b.maxY, b.minY - a.maxY);
+  const dz = Math.max(0, a.minZ - b.maxZ, b.minZ - a.maxZ);
+  return Math.hypot(dx, dy, dz);
+}
+
+function countFacesQuick(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  limit: number
+): number {
+  let count = 0;
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      shape,
+      oc.TopAbs_ShapeEnum.TopAbs_FACE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (exp.More()) {
+    count++;
+    if (count > limit) return count;
+    exp.Next();
+  }
+  return count;
+}
+
+function measureExactPairGap(
+  oc: OpenCascadeInstance,
+  sA: TopoDS_Shape,
+  boxA: AABB3D,
+  sB: TopoDS_Shape,
+  boxB: AABB3D,
+  scope: OCCTScope
+): number {
+  const aabbGap = measureAABBSeparationGap(boxA, boxB);
+  const canRunExtrema =
+    typeof oc.BRepExtrema_DistShapeShape_2 === 'function' &&
+    Boolean(oc.Extrema_ExtFlag) &&
+    Boolean(oc.Extrema_ExtAlgo);
+
+  if (!canRunExtrema) {
+    return aabbGap;
+  }
+
+  // 若 AABB 已相隔 > 1 mm，不需要高成本極值查詢（aabbGap * 0.25 已遠大於階梯上限 1e-3）
+  if (aabbGap > 1.0) {
+    return aabbGap;
+  }
+
+  if (countFacesQuick(oc, sA, scope, 120) > 120 || countFacesQuick(oc, sB, scope, 120) > 120) {
+    return aabbGap;
+  }
+
+  const distScope = new OCCTScope();
+  try {
+    const dss = distScope.track(
+      new oc.BRepExtrema_DistShapeShape_2!(
+        sA,
+        sB,
+        oc.Extrema_ExtFlag!.Extrema_ExtFlag_MINMAX,
+        oc.Extrema_ExtAlgo!.Extrema_ExtAlgo_Grad
+      )
+    );
+    if (dss.IsDone()) {
+      const val = dss.Value();
+      if (Number.isFinite(val) && val >= 0) {
+        return Math.max(aabbGap, val);
+      }
+    }
+  } catch {
+    // 若極值計算例外則安全退回 AABB 下界
+  } finally {
+    distScope.dispose();
+  }
+  return aabbGap;
+}
+
+function measureMinProtectedFeatureSize(
+  oc: OpenCascadeInstance,
+  solids: ReadonlyArray<TopoDS_Shape>,
+  boxes: ReadonlyArray<AABB3D | null>,
+  scope: OCCTScope
+): number | null {
+  let minFeature = Number.POSITIVE_INFINITY;
+  const hasLinearProps =
+    typeof oc.BRepGProp?.LinearProperties === 'function' &&
+    typeof oc.GProp_GProps_1 === 'function';
+  const props = hasLinearProps ? scope.track(new oc.GProp_GProps_1()) : null;
+
+  for (let i = 0; i < solids.length; i++) {
+    const box = boxes[i];
+    if (box) {
+      const spanMin = Math.min(box.maxX - box.minX, box.maxY - box.minY, box.maxZ - box.minZ);
+      if (Number.isFinite(spanMin) && spanMin > 1e-7 && spanMin < minFeature) {
+        minFeature = spanMin;
+      }
+    }
+
+    if (props) {
+      const ee = scope.track(
+        new oc.TopExp_Explorer_2(
+          solids[i],
+          oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (ee.More()) {
+        try {
+          const edge = scope.track(oc.TopoDS.Edge_1(scope.track(ee.Current())));
+          if (typeof oc.BRep_Tool?.Degenerated === 'function' && oc.BRep_Tool.Degenerated(edge)) {
+            ee.Next();
+            continue;
+          }
+          oc.BRepGProp.LinearProperties(edge, props, false, false);
+          const len = Math.abs(props.Mass());
+          if (Number.isFinite(len) && len > 1e-7 && len < minFeature) {
+            minFeature = len;
+          }
+        } catch {
+          // 忽略異常邊線長度量測
+        }
+        ee.Next();
+      }
+    }
+  }
+
+  return Number.isFinite(minFeature) ? minFeature : null;
+}
+
+/**
+ * 計算單次布林運算之安全模糊公差上限 (`SetFuzzyValue` 上限，Sprint 1 — S1-3)：
+ * 1. 量測輸入形體（含多實體子體對）間之最小正分離間隙 `interShapeGapMm`，
+ *    限制 `fuzzyValue <= max(0, (gap - 2 * maxInputTol) * 0.25)`，防止跨過 `0.001 mm` 微間隙焊合；
+ * 2. 量測輸入形體最小受保護短邊與最小 AABB 厚度 `minProtectedFeatureSizeMm`，
+ *    限制 `fuzzyValue <= minProtectedFeatureSizeMm * 0.1`；
+ * 3. 取兩者與 `BOOLEAN_FUZZY_RETRY_LADDER` 上限 (`1e-3`) 之最小值。
+ */
+export function computeSafeBooleanFuzzyCeiling(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  toolShape: TopoDS_Shape,
+  scope: OCCTScope
+): SafeBooleanFuzzyCeilingReport {
+  void scope;
+  const ladderCap = BOOLEAN_FUZZY_RETRY_LADDER[BOOLEAN_FUZZY_RETRY_LADDER.length - 1];
+  const innerScope = new OCCTScope();
+  try {
+    const maxInputToleranceMm = Math.max(
+      measureLocalMaxTolerance(oc, baseShape, innerScope),
+      measureLocalMaxTolerance(oc, toolShape, innerScope)
+    );
+
+    const rawBaseSolids = extractSolidsFromShape(oc, baseShape, innerScope);
+    const rawToolSolids = extractSolidsFromShape(oc, toolShape, innerScope);
+    const baseSolids = rawBaseSolids.length > 0 ? rawBaseSolids : [baseShape];
+    const toolSolids = rawToolSolids.length > 0 ? rawToolSolids : [toolShape];
+
+    const baseBoxes = baseSolids.map((s) => measureShapeAABB(oc, s, innerScope));
+    const toolBoxes = toolSolids.map((s) => measureShapeAABB(oc, s, innerScope));
+
+    let minPositiveGap = Number.POSITIVE_INFINITY;
+    const recordGapIfPositive = (
+      sA: TopoDS_Shape,
+      boxA: AABB3D | null,
+      sB: TopoDS_Shape,
+      boxB: AABB3D | null
+    ): void => {
+      if (!boxA || !boxB) return;
+      const g = measureExactPairGap(oc, sA, boxA, sB, boxB, innerScope);
+      if (Number.isFinite(g) && g > 1e-7 && g < minPositiveGap) {
+        minPositiveGap = g;
+      }
+    };
+
+    for (let i = 0; i < baseSolids.length; i++) {
+      for (let j = 0; j < toolSolids.length; j++) {
+        recordGapIfPositive(baseSolids[i], baseBoxes[i], toolSolids[j], toolBoxes[j]);
+      }
+    }
+    if (baseSolids.length >= 2 && baseSolids.length <= 16) {
+      for (let i = 0; i < baseSolids.length; i++) {
+        for (let j = i + 1; j < baseSolids.length; j++) {
+          recordGapIfPositive(baseSolids[i], baseBoxes[i], baseSolids[j], baseBoxes[j]);
+        }
+      }
+    }
+    if (toolSolids.length >= 2 && toolSolids.length <= 16) {
+      for (let i = 0; i < toolSolids.length; i++) {
+        for (let j = i + 1; j < toolSolids.length; j++) {
+          recordGapIfPositive(toolSolids[i], toolBoxes[i], toolSolids[j], toolBoxes[j]);
+        }
+      }
+    }
+
+    const interShapeGapMm = Number.isFinite(minPositiveGap) ? minPositiveGap : null;
+    const allSolids = [...baseSolids, ...toolSolids];
+    const allBoxes = [...baseBoxes, ...toolBoxes];
+    const minProtectedFeatureSizeMm = measureMinProtectedFeatureSize(
+      oc,
+      allSolids,
+      allBoxes,
+      innerScope
+    );
+
+    const gapCap =
+      interShapeGapMm !== null
+        ? Math.max(0, (interShapeGapMm - maxInputToleranceMm * 2) * 0.25)
+        : Number.POSITIVE_INFINITY;
+    const featureCap =
+      minProtectedFeatureSizeMm !== null
+        ? Math.max(0, minProtectedFeatureSizeMm * 0.1)
+        : Number.POSITIVE_INFINITY;
+
+    const maxSafeFuzzyMm = Math.min(ladderCap, gapCap, featureCap);
+    let limitingFactor: SafeBooleanFuzzyCeilingReport['limitingFactor'] = 'DEFAULT_LADDER_CAP';
+    if (gapCap <= featureCap && gapCap < ladderCap) {
+      limitingFactor = 'INTER_SHAPE_GAP';
+    } else if (featureCap < ladderCap) {
+      limitingFactor = 'MIN_FEATURE_SIZE';
+    }
+
+    return {
+      maxSafeFuzzyMm,
+      interShapeGapMm,
+      minProtectedFeatureSizeMm,
+      maxInputToleranceMm,
+      limitingFactor,
+    };
+  } finally {
+    innerScope.dispose();
+  }
+}
+
+interface ProtectedSolidFingerprint {
+  solid: TopoDS_Shape;
+  volume: number;
+  box: AABB3D | null;
+}
+
+function matchesProtectedSolid(
+  candidate: TopoDS_Shape,
+  candVol: number,
+  candBox: AABB3D | null,
+  protectedList: ReadonlyArray<ProtectedSolidFingerprint>
+): boolean {
+  for (const entry of protectedList) {
+    if (
+      typeof entry.solid.IsSame === 'function'
+        ? entry.solid.IsSame(candidate)
+        : entry.solid === candidate
+    ) {
+      return true;
+    }
+    const volTol = Math.max(1e-9, entry.volume * 1e-4);
+    if (Math.abs(candVol - entry.volume) <= volTol && candBox && entry.box) {
+      const boxTol = 1e-4;
+      if (
+        Math.abs(candBox.minX - entry.box.minX) <= boxTol &&
+        Math.abs(candBox.minY - entry.box.minY) <= boxTol &&
+        Math.abs(candBox.minZ - entry.box.minZ) <= boxTol &&
+        Math.abs(candBox.maxX - entry.box.maxX) <= boxTol &&
+        Math.abs(candBox.maxY - entry.box.maxY) <= boxTol &&
+        Math.abs(candBox.maxZ - entry.box.maxZ) <= boxTol
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function measureMaxFaceArea(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  scope: OCCTScope
+): number {
+  if (
+    typeof oc.BRepGProp?.SurfaceProperties_1 !== 'function' ||
+    typeof oc.GProp_GProps_1 !== 'function'
+  ) {
+    return 0;
+  }
+  let maxArea = 0;
+  const props = scope.track(new oc.GProp_GProps_1());
+  const fe = scope.track(
+    new oc.TopExp_Explorer_2(
+      solid,
+      oc.TopAbs_ShapeEnum.TopAbs_FACE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (fe.More()) {
+    try {
+      const f = scope.track(fe.Current());
+      oc.BRepGProp.SurfaceProperties_1(f, props, false, false);
+      const area = Math.abs(props.Mass());
+      if (Number.isFinite(area) && area > maxArea) {
+        maxArea = area;
+      }
+    } catch {
+      // 忽略單面面積量測失敗
+    }
+    fe.Next();
+  }
+  return maxArea;
+}
+
+/**
+ * 過濾布林運算產生的「極端退化薄片實體」，嚴格保護獨立合法微實體 (Sprint 1 — S1-3)：
+ * - **禁止**僅因體積 `< 0.001 mm³` 就刪除實體（例如 0.09 mm 獨立立方體 = 0.000729 mm³ 必須完整保留）；
+ * - 凡匹配輸入端既有獨立小實體者一律保留；
+ * - 僅當候選小實體同時滿足 `vol < minAbsVolume` 且屬於「拓撲無效（validateSolidTopology 不通過）」
+ *   或「體積 <= 1e-9 / 最小軸跨距或等價薄片厚度 (vol / maxFaceArea) < 1e-4 mm」時才濾除。
+ */
 export function filterDegenerateSliverSolids(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   scope: OCCTScope,
-  minAbsVolume = 1e-3
+  minAbsVolume = 1e-3,
+  protectedInputShapes?: TopoDS_Shape[]
 ): TopoDS_Shape {
   if (!shape || shape.IsNull()) {
     return shape;
@@ -655,14 +1045,91 @@ export function filterDegenerateSliverSolids(
     return shape;
   }
 
-  const kept = solids.filter((_, idx) => volumes[idx] >= minAbsVolume);
-  if (kept.length === 0 || kept.length === solids.length) {
+  const hasSubThresholdCandidate = volumes.some((v) => v < minAbsVolume);
+  if (!hasSubThresholdCandidate) {
     return shape;
   }
 
-  if (kept.length === 1) {
-    scope.untrack(kept[0]);
-    return kept[0];
+  const checkScope = new OCCTScope();
+  try {
+    const protectedFingerprints: ProtectedSolidFingerprint[] = [];
+    if (protectedInputShapes && protectedInputShapes.length > 0) {
+      for (const inp of protectedInputShapes) {
+        if (!inp || inp.IsNull()) continue;
+        const inpSolids = extractSolidsFromShape(oc, inp, checkScope);
+        for (const is of inpSolids) {
+          const iv = measureSolidVolume(oc, is, checkScope);
+          if (iv > 1e-9 && iv < minAbsVolume * 10) {
+            protectedFingerprints.push({
+              solid: is,
+              volume: iv,
+              box: measureShapeAABB(oc, is, checkScope),
+            });
+          }
+        }
+      }
+    }
+
+    const SLIVER_THICKNESS_THRESHOLD_MM = 1e-4;
+    const kept: TopoDS_Shape[] = [];
+
+    for (let idx = 0; idx < solids.length; idx++) {
+      const solid = solids[idx];
+      const vol = volumes[idx];
+
+      if (vol >= minAbsVolume) {
+        kept.push(solid);
+        continue;
+      }
+
+      const box = measureShapeAABB(oc, solid, checkScope);
+      if (
+        protectedFingerprints.length > 0 &&
+        matchesProtectedSolid(solid, vol, box, protectedFingerprints)
+      ) {
+        kept.push(solid);
+        continue;
+      }
+
+      if (!(vol > 1e-9)) {
+        continue;
+      }
+
+      const topoReport = validateSolidTopology(oc, solid, checkScope, {
+        solidIndex: idx,
+        allowMultipleShellsPerSolid: true,
+        minPositiveVolumeMm3: 1e-9,
+      });
+      if (!topoReport.valid) {
+        continue;
+      }
+
+      const minAxisSpan = box
+        ? Math.min(box.maxX - box.minX, box.maxY - box.minY, box.maxZ - box.minZ)
+        : 0;
+      const maxFaceArea = measureMaxFaceArea(oc, solid, checkScope);
+      const equivThickness = maxFaceArea > 1e-12 ? vol / maxFaceArea : minAxisSpan;
+
+      if (
+        minAxisSpan < SLIVER_THICKNESS_THRESHOLD_MM ||
+        equivThickness < SLIVER_THICKNESS_THRESHOLD_MM
+      ) {
+        continue;
+      }
+
+      kept.push(solid);
+    }
+
+    if (kept.length === 0 || kept.length === solids.length) {
+      return shape;
+    }
+
+    if (kept.length === 1) {
+      scope.untrack(kept[0]);
+      return kept[0];
+    }
+    return buildCompoundFromSolids(oc, kept, scope);
+  } finally {
+    checkScope.dispose();
   }
-  return buildCompoundFromSolids(oc, kept, scope);
 }

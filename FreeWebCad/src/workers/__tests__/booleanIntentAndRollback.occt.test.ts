@@ -26,7 +26,10 @@ import {
   multiBooleanShapes,
   checkGluePrecondition,
   extractSolidsFromShape,
+  unifyBooleanShape,
+  filterDegenerateSliverSolids,
 } from '../cad/operations/booleanOps';
+import { computeSafeBooleanFuzzyCeiling } from '../cad/operations/booleanOps/booleanTypesAndConfig';
 import { combineShapesIntoCompound } from '../cad/operations/makeTransform';
 import {
   SolidIdentityRegistry,
@@ -550,8 +553,8 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
       }
     });
 
-    // TODO(S1-3): 現行 18b4b60 上 checkGluePrecondition 預設 contactToleranceMm=1e-2，將 0.001 mm 微間隙誤判為 ALLOWED_SURFACE_CONTACT (safeToGlue=true)
-    it.fails('B04(a2): checkGluePrecondition 不得將 0.001 mm 微間隙誤判為表面接觸 (ALLOWED_SURFACE_CONTACT)', () => {
+    // S1-3 已收斂 checkGluePrecondition 預設 contactToleranceMm=1e-4 並加入 1e-5 分離守衛，0.001 mm 微間隙必判定 REJECTED_DISJOINT_OR_EMPTY
+    it('B04(a2): checkGluePrecondition 不得將 0.001 mm 微間隙誤判為表面接觸 (ALLOWED_SURFACE_CONTACT)', () => {
       const scope = new OCCTScope();
       try {
         const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
@@ -632,8 +635,8 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
       }
     });
 
-    // TODO(S1-3): 現行 18b4b60 上 BOOLEAN_FUZZY_RETRY_LADDER 上限 fuzzyValue=1e-3 缺乏微間隙保護，會將相距 0.001 mm 之兩方塊直接焊合為單一實體 (solids=1, faces=6, volume=2000.1)
-    it.fails('B04(a4): 兩個相距 0.001 mm 的方塊於 fuzzyValue=1e-3 (重試階梯上限) 執行 fuseShapes 亦不得跨間隙黏合', () => {
+    // S1-3 已加入 computeSafeBooleanFuzzyCeiling 安全公差上限守衛，顯式 fuzzyValue=1e-3 與重試階梯皆不得越過微間隙安全上限
+    it('B04(a4): 兩個相距 0.001 mm 的方塊於 fuzzyValue=1e-3 (重試階梯上限) 執行 fuseShapes 亦不得跨間隙黏合', () => {
       const scope = new OCCTScope();
       try {
         const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
@@ -653,8 +656,8 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
       }
     });
 
-    // TODO(S1-4): 現行 18b4b60 上 canBypassScopedBooleanForSingleSolid 在 scopeMode===undefined 時即使多實體亦繞過 executeScopedBoolean，導致整個 Compound 進入 filterDegenerateSliverSolids (minAbsVolume=1e-3) 誤刪 0.09 mm 獨立小立方體 (0.000729 mm³)
-    it.fails('B04(b1): DAGEngine 預設作用域對主體切孔時，並列之 0.09 mm 獨立小立方體 (0.000729 mm³) 必須完整保留', () => {
+    // S1-3 已重寫 filterDegenerateSliverSolids 與微實體公差縮放，有效獨立 0.09 mm 小立方體不再因體積 < 1e-3 mm³ 遭誤刪
+    it('B04(b1): DAGEngine 預設作用域對主體切孔時，並列之 0.09 mm 獨立小立方體 (0.000729 mm³) 必須完整保留', () => {
       const registry = new ShapeRegistry();
       const engine = new DAGEngine(registry);
       const scope = new OCCTScope();
@@ -1635,6 +1638,190 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
         expect(edgeReport.validation?.reasons).toContain('NON_MANIFOLD_EDGE');
 
         expect(singleOpThrew).toBe(true);
+      } finally {
+        scope.dispose();
+      }
+    });
+  });
+
+  // =========================================================================
+  // S1-3: 安全公差上限守衛、微實體保護與 FUSE/CUT 曲線修補隔離
+  // =========================================================================
+  describe('S1-3: 安全公差上限守衛、微實體保護與 FUSE/CUT 曲線修補隔離', () => {
+    it('S1-3(a): computeSafeBooleanFuzzyCeiling 依微間隙與最小受保護特徵尺度封頂，越過上限時停止放寬 fuzzyValue', () => {
+      const scope = new OCCTScope();
+      try {
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxB = makeBox(oc, 10.001, 0, 0, 10, 10, 10, scope);
+
+        const gapCeiling = computeSafeBooleanFuzzyCeiling(oc, boxA, boxB, scope);
+        const clampedReport = executeClassifiedBooleanOp(oc, 'FUSE', boxA, boxB, scope, {
+          fuzzyValue: 1e-3,
+        });
+        if (clampedReport.shape) {
+          scope.track(clampedReport.shape);
+        }
+        const clampedMetric = inspectShape(oc, clampedReport.shape, scope);
+
+        // 測試薄壁 / 短邊受保護特徵（0.002 mm 薄片，安全係數 0.1 -> 上限 <= 2e-4）
+        const thinSlabA = makeBox(oc, 0, 0, 0, 10, 10, 0.002, scope);
+        const thinSlabB = makeBox(oc, 5, 0, 0, 10, 10, 0.002, scope);
+        const featureCeiling = computeSafeBooleanFuzzyCeiling(oc, thinSlabA, thinSlabB, scope);
+
+        logMetric('S1-3(a)-safe-fuzzy-ceiling', {
+          gapCeiling,
+          clampedStatus: clampedReport.status,
+          clampedFuzzyUsed: clampedReport.fuzzyUsed,
+          clampedAttempts: clampedReport.attempts,
+          clampedSolids: clampedMetric.solids,
+          clampedVolume: clampedMetric.volume,
+          featureCeiling,
+        });
+
+        expect(gapCeiling.limitingFactor).toBe('INTER_SHAPE_GAP');
+        expect(gapCeiling.interShapeGapMm).not.toBeNull();
+        expect(Math.abs((gapCeiling.interShapeGapMm ?? 0) - 0.001)).toBeLessThan(1e-5);
+        expect(gapCeiling.maxSafeFuzzyMm).toBeGreaterThan(0);
+        expect(gapCeiling.maxSafeFuzzyMm).toBeLessThan(3e-4);
+
+        expect(clampedReport.status).toBe('VALID_CHANGE');
+        expect(clampedReport.fuzzyUsed).toBeLessThanOrEqual(gapCeiling.maxSafeFuzzyMm + 1e-12);
+        expect(clampedReport.fuzzyUsed).toBeLessThan(1e-3);
+        expect(clampedMetric.valid).toBe(true);
+        expect(clampedMetric.solids).toBe(2);
+        expect(Math.abs(clampedMetric.volume - 2000)).toBeLessThan(0.01);
+
+        expect(featureCeiling.limitingFactor).toBe('MIN_FEATURE_SIZE');
+        expect(featureCeiling.minProtectedFeatureSizeMm).not.toBeNull();
+        expect(Math.abs((featureCeiling.minProtectedFeatureSizeMm ?? 0) - 0.002)).toBeLessThan(1e-5);
+        expect(featureCeiling.maxSafeFuzzyMm).toBeLessThanOrEqual(2e-4 + 1e-12);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-3(b): FUSE 路徑不套用 CUT 專用 concatBSplines=true 曲線合併修補，CUT 路徑則正常保留該修補', () => {
+      const scope = new OCCTScope();
+      try {
+        interface UnifyCallRecord {
+          unifyEdges: boolean;
+          unifyFaces: boolean;
+          concatBSplines: boolean;
+        }
+        const createSpyOc = (records: UnifyCallRecord[]): OpenCascadeInstance =>
+          new Proxy(oc, {
+            get(target, prop, receiver) {
+              const value: unknown = Reflect.get(target, prop, receiver);
+              if (
+                (prop === 'ShapeUpgrade_UnifySameDomain_2' ||
+                  prop === 'ShapeUpgrade_UnifySameDomain') &&
+                typeof value === 'function'
+              ) {
+                const ctor = value as new (...args: unknown[]) => unknown;
+                return new Proxy(ctor, {
+                  construct(ctorTarget, argArray: unknown[], newTarget) {
+                    records.push({
+                      unifyEdges: Boolean(argArray[1]),
+                      unifyFaces: Boolean(argArray[2]),
+                      concatBSplines: Boolean(argArray[3]),
+                    });
+                    return Reflect.construct(ctorTarget, argArray, newTarget);
+                  },
+                });
+              }
+              return value;
+            },
+          });
+
+        const baseBox = makeBox(oc, 0, 0, 0, 20, 20, 10, scope);
+        const bossCyl = makeCylinderZ(oc, 10, 10, 5, 5, 10, scope);
+        const holeCyl = makeCylinderZ(oc, 10, 10, -2, 3, 20, scope);
+
+        const fuseUnifyCalls: UnifyCallRecord[] = [];
+        const fuseSpyOc = createSpyOc(fuseUnifyCalls);
+        const fused = scope.track(fuseShapes(fuseSpyOc, baseBox, bossCyl, scope));
+        const fusedMetric = inspectShape(oc, fused, scope);
+
+        const directFuseCalls: UnifyCallRecord[] = [];
+        const directFuseSpyOc = createSpyOc(directFuseCalls);
+        const directFuseOut = unifyBooleanShape(directFuseSpyOc, fused, scope, undefined, {
+          operation: 'FUSE',
+        });
+        if (directFuseOut !== fused) {
+          scope.track(directFuseOut);
+        }
+
+        const cutUnifyCalls: UnifyCallRecord[] = [];
+        const cutSpyOc = createSpyOc(cutUnifyCalls);
+        const cutOut = scope.track(cutShapes(cutSpyOc, fused, holeCyl, scope));
+        const cutMetric = inspectShape(oc, cutOut, scope);
+
+        const directCutCalls: UnifyCallRecord[] = [];
+        const directCutSpyOc = createSpyOc(directCutCalls);
+        const directCutOut = unifyBooleanShape(directCutSpyOc, cutOut, scope, undefined, {
+          operation: 'CUT',
+        });
+        if (directCutOut !== cutOut) {
+          scope.track(directCutOut);
+        }
+
+        logMetric('S1-3(b)-fuse-vs-cut-curve-healing-isolation', {
+          fuseUnifyCalls,
+          directFuseCalls,
+          cutUnifyCalls,
+          directCutCalls,
+          fusedMetric,
+          cutMetric,
+        });
+
+        expect(fusedMetric.valid).toBe(true);
+        expect(fusedMetric.solids).toBe(1);
+        expect(fuseUnifyCalls.length).toBeGreaterThanOrEqual(1);
+        expect(fuseUnifyCalls.some((c) => c.concatBSplines)).toBe(false);
+
+        expect(directFuseCalls.length).toBe(1);
+        expect(directFuseCalls[0].concatBSplines).toBe(false);
+
+        expect(cutMetric.valid).toBe(true);
+        expect(cutMetric.solids).toBe(1);
+        expect(cutUnifyCalls.some((c) => c.concatBSplines)).toBe(true);
+        expect(directCutCalls.some((c) => c.concatBSplines)).toBe(true);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-3(c): filterDegenerateSliverSolids 保留獨立有效 0.09 mm 微立方體，但仍濾除超薄退化薄片實體', () => {
+      const scope = new OCCTScope();
+      try {
+        const mainBox = makeBox(oc, 0, 0, 0, 20, 20, 10, scope);
+        const microCube = makeBox(oc, 50, 0, 0, 0.09, 0.09, 0.09, scope);
+        // 體積 10 * 10 * 5e-6 = 5e-4 < 1e-3 且厚度 5e-6 < 1e-4 的真正薄片碎屑
+        const waferSliver = makeBox(oc, -30, 0, 0, 10, 10, 5e-6, scope);
+
+        const compound = scope.track(
+          combineShapesIntoCompound(oc, [mainBox, microCube, waferSliver], scope)
+        );
+        const filtered = filterDegenerateSliverSolids(oc, compound, scope, 1e-3, [mainBox]);
+        if (filtered !== compound) {
+          scope.track(filtered);
+        }
+        const remainingSolids = extractSolidsFromShape(oc, filtered, scope);
+        const metric = inspectShape(oc, filtered, scope);
+        const volumes = remainingSolids
+          .map((s) => inspectShape(oc, s, scope).volume)
+          .sort((a, b) => a - b);
+
+        logMetric('S1-3(c)-sliver-filter-micro-vs-wafer', {
+          ...metric,
+          remainingCount: remainingSolids.length,
+          volumes,
+        });
+
+        expect(metric.valid).toBe(true);
+        expect(remainingSolids).toHaveLength(2);
+        expect(Math.abs(volumes[0] - 0.000729)).toBeLessThan(1e-6);
+        expect(Math.abs(volumes[1] - 4000)).toBeLessThan(0.01);
       } finally {
         scope.dispose();
       }

@@ -7,6 +7,7 @@ import {
   OpenCascadeInstance,
   TopoDS_Shape,
 } from '../../../../types/occ';
+import type { BooleanOperationType } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
 import { createProgressRange } from '../../occtCompat';
 import { captureActiveBuilderEvolution, TopoHistoryProvider } from '../../TNPEngine';
@@ -218,42 +219,71 @@ export function countFaces(
   return count;
 }
 
+const EDGE_DEDUP_HASH_BOUND = 1_000_003;
+
 function countUniqueEdges(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape
 ): number {
   if (!shape || shape.IsNull()) return 0;
-  const rec = oc as unknown as {
-    TopExp?: { MapShapes_1?: (s: TopoDS_Shape, t: unknown, m: unknown) => void };
-    TopTools_IndexedMapOfShape_1?: new () => { Extent(): number; delete?(): void };
-  };
-  if (
-    typeof rec.TopExp?.MapShapes_1 === 'function' &&
-    typeof rec.TopTools_IndexedMapOfShape_1 === 'function'
-  ) {
-    const map = new rec.TopTools_IndexedMapOfShape_1();
-    try {
-      rec.TopExp.MapShapes_1(shape, oc.TopAbs_ShapeEnum.TopAbs_EDGE, map);
-      return map.Extent();
-    } finally {
-      map.delete?.();
+  const localScope = new OCCTScope();
+  try {
+    const buckets = new Map<number, TopoDS_Shape[]>();
+    let count = 0;
+    const exp = localScope.track(
+      new oc.TopExp_Explorer_2(
+        shape,
+        oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (exp.More()) {
+      const edge = localScope.track(exp.Current());
+      if (edge && !edge.IsNull()) {
+        const h = typeof edge.HashCode === 'function' ? edge.HashCode(EDGE_DEDUP_HASH_BOUND) : 0;
+        let bucket = buckets.get(h);
+        if (!bucket) {
+          bucket = [];
+          buckets.set(h, bucket);
+        }
+        const dup = bucket.some((existing) =>
+          typeof existing.IsSame === 'function' ? existing.IsSame(edge) : existing === edge
+        );
+        if (!dup) {
+          bucket.push(edge);
+          count++;
+        }
+      }
+      exp.Next();
     }
+    return count;
+  } finally {
+    localScope.dispose();
   }
-  return 0;
+}
+
+export interface UnifyBooleanShapeOptions {
+  /** 來源布林運算語意；當為 'FUSE' 且未顯式允許時，跳過第二步 concatBSplines 邊線合併修補以保護後續薄殼化 */
+  operation?: BooleanOperationType;
+  /** 是否顯式允許第二步 C1 BSpline 邊線合併修補（預設：FUSE 為 false，CUT 或未指定為 true） */
+  allowBSplineEdgeConcat?: boolean;
 }
 
 /**
- * 布林運算標準同域簡化管道：
+ * 布林運算標準同域簡化管道 (Sprint 1 — S1-3)：
  * 1. 先以 `concatBSplines=false` 執行同域面與一般共線邊統一；
- * 2. 若面數 <= 120，再以 `unifyFaces=false, concatBSplines=true` 嘗試合併
- *    被 2 價頂點拆散的 C1 連續 BSpline 邊線，僅在面數不變、唯一邊數嚴格減少
+ * 2. 對於 `FUSE`（且未顯式設定 `allowBSplineEdgeConcat: true`），跳過第二步 `concatBSplines=true`
+ *    以避免改寫圓角/自由曲面邊界參數化、破壞後續 `makeThickSolid`（Shell）穩定性；
+ * 3. 對於 `CUT`（或向下相容未指定 `operation`）且面數 <= 120，以 `unifyFaces=false, concatBSplines=true`
+ *    嘗試合併被 2 價頂點拆散的 C1 連續 BSpline 邊線，僅在面數不變、唯一邊數嚴格減少
  *    且通過 BRepCheck 與體積守衛時採用並寫入演化歷史。
  */
 export function unifyBooleanShape(
   oc: OpenCascadeInstance,
   rawShape: TopoDS_Shape,
   scope: OCCTScope,
-  keepShapes?: TopoDS_Shape[]
+  keepShapes?: TopoDS_Shape[],
+  options?: UnifyBooleanShapeOptions
 ): TopoDS_Shape {
   if (!rawShape || rawShape.IsNull()) {
     return rawShape;
@@ -270,6 +300,14 @@ export function unifyBooleanShape(
     safeInputMode: true,
     keepShapes,
   });
+
+  const shouldAttemptBSplineConcat =
+    options?.allowBSplineEdgeConcat !== undefined
+      ? options.allowBSplineEdgeConcat
+      : options?.operation !== 'FUSE';
+  if (!shouldAttemptBSplineConcat) {
+    return unified;
+  }
 
   const beforeFaces = countFaces(oc, unified, scope);
   const beforeEdges = countUniqueEdges(oc, unified);
