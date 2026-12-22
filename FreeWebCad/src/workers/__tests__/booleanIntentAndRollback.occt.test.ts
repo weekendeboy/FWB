@@ -1,0 +1,1480 @@
+/**
+ * Sprint 1 — 任務 S1-0：布林意圖分類、微間隙/小實體保護、多孔路徑與失敗回滾基準測試 (B03 ~ B06)
+ * File: FreeWebCad/src/workers/__tests__/booleanIntentAndRollback.occt.test.ts
+ * 執行指令: npx vitest run --config vitest.occt.config.ts src/workers/__tests__/booleanIntentAndRollback.occt.test.ts
+ *
+ * 設計規範：
+ * - 100% 透過 loadRealOCCT 載入真實 OCCT WASM，所有暫存 C++ 實例皆由 OCCTScope 管理釋放。
+ * - 每個驗收子案例獨立一個 atomic `it(...)` / `it.fails(...)`。
+ * - 嚴禁放寬容差或使用 `it.skip`；現行基準 (18b4b60) 上重現 Sprint 1 待修復缺口者，
+ *   以 Vitest 原生 `it.fails(...)` 搭配 `// TODO(S1-X): ...` 固定失敗基準並輸出實測指標。
+ */
+
+import { describe, it, expect, beforeAll } from 'vitest';
+import { loadRealOCCT } from './helpers/loadRealOCCT';
+import { OCCTScope } from '../cad/OCCTScope';
+import { ShapeRegistry } from '../cad/ShapeRegistry';
+import { DAGEngine } from '../cad/DAGEngine';
+import {
+  fuseShapes,
+  cutShapes,
+  commonShapes,
+  batchBooleanShapes,
+  multiBooleanShapes,
+  checkGluePrecondition,
+  extractSolidsFromShape,
+} from '../cad/operations/booleanOps';
+import { combineShapesIntoCompound } from '../cad/operations/makeTransform';
+import {
+  SolidIdentityRegistry,
+  executeScopedBoolean,
+  registerStandaloneSolids,
+} from '../cad/solidScopeEngine';
+import type { DocumentTree } from '../../types/document';
+import type { FeatureNode, SketchFeature } from '../../types/features';
+import type { SketchEntity, SketchPlaneDefinition } from '../../types/sketch';
+import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
+
+interface ShapeDiagnostic {
+  solids: number;
+  faces: number;
+  cylindricalFaces?: number;
+  volume: number;
+  valid: boolean;
+  error: string | null;
+}
+
+const FRONT_PLANE: SketchPlaneDefinition = {
+  id: 'plane-front',
+  name: 'Front Plane',
+  origin: { x: 0, y: 0, z: 0 },
+  normal: { x: 0, y: 0, z: 1 },
+  xDir: { x: 1, y: 0, z: 0 },
+  yDir: { x: 0, y: 1, z: 0 },
+};
+
+function getNumericEnum(raw: unknown): number | undefined {
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
+    const val = (raw as { value: unknown }).value;
+    if (typeof val === 'number') return val;
+  }
+  return undefined;
+}
+
+function makeBox(
+  oc: OpenCascadeInstance,
+  x: number,
+  y: number,
+  z: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  scope: OCCTScope
+): TopoDS_Shape {
+  const corner = scope.track(new oc.gp_Pnt_3(x, y, z));
+  const mkBox = scope.track(new oc.BRepPrimAPI_MakeBox_2(corner, dx, dy, dz));
+  return scope.track(mkBox.Shape());
+}
+
+function makeCylinderZ(
+  oc: OpenCascadeInstance,
+  cx: number,
+  cy: number,
+  z0: number,
+  radius: number,
+  height: number,
+  scope: OCCTScope
+): TopoDS_Shape {
+  const origin = scope.track(new oc.gp_Pnt_3(cx, cy, z0));
+  const dir = scope.track(new oc.gp_Dir_4(0, 0, 1));
+  const ax2 = scope.track(new oc.gp_Ax2_3(origin, dir));
+  const mkCyl = scope.track(new oc.BRepPrimAPI_MakeCylinder_3!(ax2, radius, height));
+  return scope.track(mkCyl.Shape());
+}
+
+function inspectShape(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape | null | undefined,
+  scope: OCCTScope,
+  includeCylinders = false
+): ShapeDiagnostic {
+  if (!shape || shape.IsNull()) {
+    return { solids: 0, faces: 0, volume: 0, valid: false, error: null };
+  }
+  const solids = extractSolidsFromShape(oc, shape, scope).length;
+  let faces = 0;
+  let cylindricalFaces = 0;
+  const cylEnumVal = getNumericEnum(oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder);
+
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      shape,
+      oc.TopAbs_ShapeEnum.TopAbs_FACE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (exp.More()) {
+    faces++;
+    if (includeCylinders && cylEnumVal !== undefined) {
+      const fShape = scope.track(exp.Current());
+      const face = scope.track(oc.TopoDS.Face_1(fShape));
+      const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
+      if (getNumericEnum(surf.GetType()) === cylEnumVal) {
+        cylindricalFaces++;
+      }
+    }
+    exp.Next();
+  }
+
+  let volume = 0;
+  if (faces > 0) {
+    const props = scope.track(new oc.GProp_GProps_1());
+    try {
+      oc.BRepGProp.VolumeProperties_1(shape, props, false, false, false);
+    } catch {
+      oc.BRepGProp.VolumeProperties_1(shape, props, false, false);
+    }
+    const mass = props.Mass();
+    volume = Number.isFinite(mass) ? mass : 0;
+  }
+
+  let valid = false;
+  if (faces > 0) {
+    const analyzer = scope.track(new oc.BRepCheck_Analyzer(shape, true));
+    valid = analyzer.IsValid_2();
+  }
+
+  return {
+    solids,
+    faces,
+    ...(includeCylinders ? { cylindricalFaces } : {}),
+    volume,
+    valid,
+    error: null,
+  };
+}
+
+function isSameShape(a: TopoDS_Shape, b: TopoDS_Shape): boolean {
+  return typeof a.IsSame === 'function' ? a.IsSame(b) : a === b;
+}
+
+/**
+ * 檢查多實體結果中是否存在跨實體共用之非流形邊 (edge shared by >2 faces) 或跨實體共用頂點，
+ * 用於偵測零厚度共點/共邊/外切線接觸在未經意圖分類前被 BOP 強行拓撲共享之現象。
+ */
+function inspectNonManifoldContact(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): { nonManifoldEdges: number; sharedVerticesAcrossSolids: number } {
+  const edgeFaceCounts: Array<{ edge: TopoDS_Shape; count: number }> = [];
+  const faceExp = scope.track(
+    new oc.TopExp_Explorer_2(
+      shape,
+      oc.TopAbs_ShapeEnum.TopAbs_FACE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (faceExp.More()) {
+    const face = scope.track(faceExp.Current());
+    const seenOnThisFace: TopoDS_Shape[] = [];
+    const edgeExp = scope.track(
+      new oc.TopExp_Explorer_2(
+        face,
+        oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (edgeExp.More()) {
+      const edge = scope.track(edgeExp.Current());
+      const alreadyOnFace = seenOnThisFace.some((e) => isSameShape(e, edge));
+      if (!alreadyOnFace) {
+        seenOnThisFace.push(edge);
+        const existing = edgeFaceCounts.find((item) => isSameShape(item.edge, edge));
+        if (existing) {
+          existing.count++;
+        } else {
+          edgeFaceCounts.push({ edge, count: 1 });
+        }
+      }
+      edgeExp.Next();
+    }
+    faceExp.Next();
+  }
+  const nonManifoldEdges = edgeFaceCounts.filter((e) => e.count > 2).length;
+
+  const solids = extractSolidsFromShape(oc, shape, scope);
+  const vertexSolidCounts: Array<{ vertex: TopoDS_Shape; count: number }> = [];
+  for (const solid of solids) {
+    const seenOnSolid: TopoDS_Shape[] = [];
+    const vExp = scope.track(
+      new oc.TopExp_Explorer_2(
+        solid,
+        oc.TopAbs_ShapeEnum.TopAbs_VERTEX,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (vExp.More()) {
+      const v = scope.track(vExp.Current());
+      if (!seenOnSolid.some((sv) => isSameShape(sv, v))) {
+        seenOnSolid.push(v);
+        const existing = vertexSolidCounts.find((item) => isSameShape(item.vertex, v));
+        if (existing) {
+          existing.count++;
+        } else {
+          vertexSolidCounts.push({ vertex: v, count: 1 });
+        }
+      }
+      vExp.Next();
+    }
+  }
+  const sharedVerticesAcrossSolids = vertexSolidCounts.filter((v) => v.count > 1).length;
+
+  return { nonManifoldEdges, sharedVerticesAcrossSolids };
+}
+
+function logMetric(caseId: string, data: Record<string, unknown>): void {
+  console.log(`[S1-0][${caseId}] ${JSON.stringify(data)}`);
+}
+
+function makeRectEntities(
+  prefix: string,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number
+): Record<string, SketchEntity> {
+  return {
+    [`${prefix}_l1`]: {
+      id: `${prefix}_l1`,
+      type: 'LINE',
+      isConstruction: false,
+      start: { x: x0, y: y0 },
+      end: { x: x1, y: y0 },
+    },
+    [`${prefix}_l2`]: {
+      id: `${prefix}_l2`,
+      type: 'LINE',
+      isConstruction: false,
+      start: { x: x1, y: y0 },
+      end: { x: x1, y: y1 },
+    },
+    [`${prefix}_l3`]: {
+      id: `${prefix}_l3`,
+      type: 'LINE',
+      isConstruction: false,
+      start: { x: x1, y: y1 },
+      end: { x: x0, y: y1 },
+    },
+    [`${prefix}_l4`]: {
+      id: `${prefix}_l4`,
+      type: 'LINE',
+      isConstruction: false,
+      start: { x: x0, y: y1 },
+      end: { x: x0, y: y0 },
+    },
+  };
+}
+
+function makeRectSketch(
+  id: string,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  plane: SketchPlaneDefinition = FRONT_PLANE
+): SketchFeature {
+  return {
+    id,
+    name: id,
+    type: 'SKETCH',
+    isVisible: false,
+    isSuppressed: false,
+    supportPlaneId: plane.id,
+    plane,
+    entities: makeRectEntities(id, x0, y0, x1, y1),
+    constraints: {},
+  };
+}
+
+function makeCircleSketch(
+  id: string,
+  cx: number,
+  cy: number,
+  radius: number,
+  plane: SketchPlaneDefinition = FRONT_PLANE
+): SketchFeature {
+  return {
+    id,
+    name: id,
+    type: 'SKETCH',
+    isVisible: false,
+    isSuppressed: false,
+    supportPlaneId: plane.id,
+    plane,
+    entities: {
+      [`${id}_c1`]: {
+        id: `${id}_c1`,
+        type: 'CIRCLE',
+        isConstruction: false,
+        center: { x: cx, y: cy },
+        radius,
+      },
+    },
+    constraints: {},
+  };
+}
+
+function makeDoc(id: string, features: FeatureNode[]): DocumentTree {
+  return {
+    id,
+    name: id,
+    unit: 'MMGS',
+    activeBodyId: 'body-1',
+    rollbackIndex: -1,
+    bodies: [
+      {
+        id: 'body-1',
+        name: 'Body 1',
+        placement: {
+          position: { x: 0, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
+        tipFeatureId: null,
+        features,
+      },
+    ],
+  };
+}
+
+describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B03 ~ B06)', () => {
+  let oc: OpenCascadeInstance;
+
+  beforeAll(async () => {
+    oc = await loadRealOCCT();
+  }, 120_000);
+
+  // ===========================================================================
+  // B03: 接觸與交集分類基準
+  // ===========================================================================
+  describe('B03: 接觸與交集分類基準 (Contact & Intersection Classification)', () => {
+    // TODO(S1-1/S1-2): 現行 18b4b60 上 fuseShapes 未先做低維接觸分類，會將外切圓柱於切線處拆面並產出 1 條非流形共享邊 (faces=7, nonManifoldEdges=1, sharedVerticesAcrossSolids=2)
+    it.fails('B03(a): 兩圓柱外切 (R=10, 圓心距 20) 執行 FUSE 不得提交為零厚度假單體', () => {
+      const scope = new OCCTScope();
+      try {
+        const cylA = makeCylinderZ(oc, 0, 0, 0, 10, 20, scope);
+        const cylB = makeCylinderZ(oc, 20, 0, 0, 10, 20, scope);
+        let metric: ShapeDiagnostic = { solids: 0, faces: 0, volume: 0, valid: false, error: null };
+        let nonManifold = { nonManifoldEdges: 0, sharedVerticesAcrossSolids: 0 };
+        let threw = false;
+
+        try {
+          const fused = scope.track(fuseShapes(oc, cylA, cylB, scope));
+          metric = inspectShape(oc, fused, scope);
+          nonManifold = inspectNonManifoldContact(oc, fused, scope);
+        } catch (err) {
+          threw = true;
+          metric.error = err instanceof Error ? err.message : String(err);
+        }
+
+        logMetric('B03(a)-tangent-cylinders-fuse', { ...metric, ...nonManifold, threw });
+
+        // 嚴格基準：兩外切圓柱僅線接觸（零厚度非流形），絕不可提交為 solids === 1 的假單體，
+        // 亦不可產出跨實體共享非流形切線邊之零厚度結合體（必須明確拒絕或保持無共享非流形邊界之雙實體）。
+        const cleanRejectedOrSeparated =
+          threw ||
+          (metric.solids === 2 &&
+            metric.valid &&
+            nonManifold.nonManifoldEdges === 0 &&
+            nonManifold.sharedVerticesAcrossSolids === 0);
+        expect(cleanRejectedOrSeparated).toBe(true);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    // TODO(S1-1/S1-2): 現行 18b4b60 上 fuseShapes 對共點接觸未攔截或隔離，會產出跨實體共享之非流形頂點 (sharedVerticesAcrossSolids=1)
+    it.fails('B03(b1): 兩方塊共點 ([0,10]^3 與 [10,20]^3) 執行 FUSE 不得提交為零厚度假單體', () => {
+      const scope = new OCCTScope();
+      try {
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxB = makeBox(oc, 10, 10, 10, 10, 10, 10, scope);
+        let metric: ShapeDiagnostic = { solids: 0, faces: 0, volume: 0, valid: false, error: null };
+        let nonManifold = { nonManifoldEdges: 0, sharedVerticesAcrossSolids: 0 };
+        let threw = false;
+
+        try {
+          const fused = scope.track(fuseShapes(oc, boxA, boxB, scope));
+          metric = inspectShape(oc, fused, scope);
+          nonManifold = inspectNonManifoldContact(oc, fused, scope);
+        } catch (err) {
+          threw = true;
+          metric.error = err instanceof Error ? err.message : String(err);
+        }
+
+        logMetric('B03(b1)-vertex-touch-boxes-fuse', { ...metric, ...nonManifold, threw });
+
+        // 嚴格基準：共點接觸為零厚度非流形，不可提交為 solids === 1 或跨實體共享非流形頂點之結合體
+        const cleanRejectedOrSeparated =
+          threw ||
+          (metric.solids === 2 &&
+            metric.valid &&
+            nonManifold.nonManifoldEdges === 0 &&
+            nonManifold.sharedVerticesAcrossSolids === 0);
+        expect(cleanRejectedOrSeparated).toBe(true);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    // TODO(S1-1/S1-2): 現行 18b4b60 上 fuseShapes 對共邊接觸未攔截或隔離，會產出跨實體共享之 4 面非流形邊 (nonManifoldEdges=1, sharedVerticesAcrossSolids=2)
+    it.fails('B03(b2): 兩方塊共邊 ([0,10]^3 與 [10,20]x[10,20]x[0,10]) 執行 FUSE 不得提交為零厚度假單體', () => {
+      const scope = new OCCTScope();
+      try {
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxB = makeBox(oc, 10, 10, 0, 10, 10, 10, scope);
+        let metric: ShapeDiagnostic = { solids: 0, faces: 0, volume: 0, valid: false, error: null };
+        let nonManifold = { nonManifoldEdges: 0, sharedVerticesAcrossSolids: 0 };
+        let threw = false;
+
+        try {
+          const fused = scope.track(fuseShapes(oc, boxA, boxB, scope));
+          metric = inspectShape(oc, fused, scope);
+          nonManifold = inspectNonManifoldContact(oc, fused, scope);
+        } catch (err) {
+          threw = true;
+          metric.error = err instanceof Error ? err.message : String(err);
+        }
+
+        logMetric('B03(b2)-edge-touch-boxes-fuse', { ...metric, ...nonManifold, threw });
+
+        // 嚴格基準：共邊接觸為零厚度非流形，不可提交為 solids === 1 或跨實體共享非流形邊之結合體
+        const cleanRejectedOrSeparated =
+          threw ||
+          (metric.solids === 2 &&
+            metric.valid &&
+            nonManifold.nonManifoldEdges === 0 &&
+            nonManifold.sharedVerticesAcrossSolids === 0);
+        expect(cleanRejectedOrSeparated).toBe(true);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('B03(c): 兩方塊整面相貼執行 FUSE 必須合成有效單體且體積誤差 < 0.01 mm³', () => {
+      const scope = new OCCTScope();
+      try {
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxB = makeBox(oc, 10, 0, 0, 10, 10, 10, scope);
+        const fused = scope.track(fuseShapes(oc, boxA, boxB, scope));
+        const metric = inspectShape(oc, fused, scope);
+
+        logMetric('B03(c)-face-touch-boxes-fuse', { ...metric });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(1);
+        expect(metric.faces).toBe(6);
+        expect(Math.abs(metric.volume - 2000)).toBeLessThan(0.01);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('B03(d1): 兩方塊完全分離 (間距 20 mm) 之 COMMON 空交集與 FUSE 雙實體分類實測', () => {
+      const scope = new OCCTScope();
+      try {
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxB = makeBox(oc, 30, 0, 0, 10, 10, 10, scope);
+
+        const commonOut = scope.track(commonShapes(oc, boxA, boxB, scope));
+        const commonMetric = inspectShape(oc, commonOut, scope);
+
+        const fuseOut = scope.track(fuseShapes(oc, boxA, boxB, scope));
+        const fuseMetric = inspectShape(oc, fuseOut, scope);
+
+        logMetric('B03(d1)-disjoint-boxes', {
+          common: commonMetric,
+          fuse: fuseMetric,
+        });
+
+        expect(commonMetric.solids).toBe(0);
+        expect(commonMetric.volume).toBe(0);
+
+        expect(fuseMetric.valid).toBe(true);
+        expect(fuseMetric.solids).toBe(2);
+        expect(fuseMetric.faces).toBe(12);
+        expect(Math.abs(fuseMetric.volume - 2000)).toBeLessThan(0.01);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('B03(d2): 兩方塊實際相交 (重疊 5x10x10 = 500 mm³) 之 COMMON 與 FUSE 實測', () => {
+      const scope = new OCCTScope();
+      try {
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxB = makeBox(oc, 5, 0, 0, 10, 10, 10, scope);
+
+        const commonOut = scope.track(commonShapes(oc, boxA, boxB, scope));
+        const commonMetric = inspectShape(oc, commonOut, scope);
+
+        const fuseOut = scope.track(fuseShapes(oc, boxA, boxB, scope));
+        const fuseMetric = inspectShape(oc, fuseOut, scope);
+
+        logMetric('B03(d2)-overlapping-boxes', {
+          common: commonMetric,
+          fuse: fuseMetric,
+        });
+
+        expect(commonMetric.valid).toBe(true);
+        expect(commonMetric.solids).toBe(1);
+        expect(commonMetric.faces).toBe(6);
+        expect(Math.abs(commonMetric.volume - 500)).toBeLessThan(0.01);
+
+        expect(fuseMetric.valid).toBe(true);
+        expect(fuseMetric.solids).toBe(1);
+        expect(fuseMetric.faces).toBe(6);
+        expect(Math.abs(fuseMetric.volume - 1500)).toBeLessThan(0.01);
+      } finally {
+        scope.dispose();
+      }
+    });
+  });
+
+  // ===========================================================================
+  // B04: 保護 0.001 mm 微間隙與獨立小實體基準
+  // ===========================================================================
+  describe('B04: 保護 0.001 mm 微間隙與獨立小實體基準 (Micro-Gap & Micro-Solid Preservation)', () => {
+    it('B04(a1): 兩個相距 0.001 mm 的方塊執行 fuseShapes 必須維持 2 個獨立實體不可黏合', () => {
+      const scope = new OCCTScope();
+      try {
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxB = makeBox(oc, 10.001, 0, 0, 10, 10, 10, scope);
+
+        const fused = scope.track(fuseShapes(oc, boxA, boxB, scope));
+        const metric = inspectShape(oc, fused, scope);
+
+        logMetric('B04(a1)-micro-gap-0.001-fuse', { ...metric });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(2);
+        expect(metric.faces).toBe(12);
+        expect(Math.abs(metric.volume - 2000)).toBeLessThan(0.01);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    // TODO(S1-3): 現行 18b4b60 上 checkGluePrecondition 預設 contactToleranceMm=1e-2，將 0.001 mm 微間隙誤判為 ALLOWED_SURFACE_CONTACT (safeToGlue=true)
+    it.fails('B04(a2): checkGluePrecondition 不得將 0.001 mm 微間隙誤判為表面接觸 (ALLOWED_SURFACE_CONTACT)', () => {
+      const scope = new OCCTScope();
+      try {
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxB = makeBox(oc, 10.001, 0, 0, 10, 10, 10, scope);
+
+        const report = checkGluePrecondition(oc, boxA, [boxB], 'SHIFT', scope);
+        const fusedGlue = scope.track(fuseShapes(oc, boxA, boxB, scope, { glueMode: 'SHIFT' }));
+        const metric = inspectShape(oc, fusedGlue, scope);
+
+        logMetric('B04(a2)-micro-gap-0.001-glue-precondition', {
+          report,
+          ...metric,
+        });
+
+        expect(report.safeToGlue).toBe(false);
+        expect(report.reason).toBe('REJECTED_DISJOINT_OR_EMPTY');
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(2);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('B04(a3): DAGEngine 連續 PAD (mergeSolids=true) 相距 0.001 mm 必須保留為 2 個獨立實體', () => {
+      const registry = new ShapeRegistry();
+      const engine = new DAGEngine(registry);
+      const scope = new OCCTScope();
+      try {
+        const doc = makeDoc('doc-b04-a3', [
+          makeRectSketch('sk_a', 0, 0, 10, 10),
+          {
+            id: 'pad_a',
+            name: 'Pad A',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_a',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: true,
+          },
+          makeRectSketch('sk_b', 10.001, 0, 20.001, 10),
+          {
+            id: 'pad_b',
+            name: 'Pad B',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_b',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: true,
+          },
+        ]);
+
+        engine.recomputeDocument(doc, oc);
+        const catalog = engine.getSolidCatalog('body-1');
+        const tipShape = registry.get('pad_b');
+        const metric = inspectShape(oc, tipShape, scope);
+
+        logMetric('B04(a3)-dag-micro-gap-0.001', {
+          ...metric,
+          catalogCount: catalog.length,
+          solidKeys: catalog.map((c) => c.solidKey),
+        });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(2);
+        expect(catalog).toHaveLength(2);
+        expect(Math.abs(metric.volume - 2000)).toBeLessThan(0.01);
+      } finally {
+        scope.dispose();
+        engine.clearFingerprints();
+        engine.clearFeatureTools();
+        registry.clear();
+      }
+    });
+
+    // TODO(S1-3): 現行 18b4b60 上 BOOLEAN_FUZZY_RETRY_LADDER 上限 fuzzyValue=1e-3 缺乏微間隙保護，會將相距 0.001 mm 之兩方塊直接焊合為單一實體 (solids=1, faces=6, volume=2000.1)
+    it.fails('B04(a4): 兩個相距 0.001 mm 的方塊於 fuzzyValue=1e-3 (重試階梯上限) 執行 fuseShapes 亦不得跨間隙黏合', () => {
+      const scope = new OCCTScope();
+      try {
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxB = makeBox(oc, 10.001, 0, 0, 10, 10, 10, scope);
+
+        const fused = scope.track(fuseShapes(oc, boxA, boxB, scope, { fuzzyValue: 1e-3 }));
+        const metric = inspectShape(oc, fused, scope);
+
+        logMetric('B04(a4)-micro-gap-0.001-fuzzy-1e-3', { ...metric });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(2);
+        expect(metric.faces).toBe(12);
+        expect(Math.abs(metric.volume - 2000)).toBeLessThan(0.01);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    // TODO(S1-4): 現行 18b4b60 上 canBypassScopedBooleanForSingleSolid 在 scopeMode===undefined 時即使多實體亦繞過 executeScopedBoolean，導致整個 Compound 進入 filterDegenerateSliverSolids (minAbsVolume=1e-3) 誤刪 0.09 mm 獨立小立方體 (0.000729 mm³)
+    it.fails('B04(b1): DAGEngine 預設作用域對主體切孔時，並列之 0.09 mm 獨立小立方體 (0.000729 mm³) 必須完整保留', () => {
+      const registry = new ShapeRegistry();
+      const engine = new DAGEngine(registry);
+      const scope = new OCCTScope();
+      try {
+        const doc = makeDoc('doc-b04-b1', [
+          makeRectSketch('sk_main', 0, 0, 20, 20),
+          {
+            id: 'pad_main',
+            name: 'Main Block',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_main',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: true,
+          },
+          makeRectSketch('sk_micro', 50, 0, 50.09, 0.09),
+          {
+            id: 'pad_micro',
+            name: 'Micro Cube 0.09',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_micro',
+            depth: 0.09,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: false,
+          },
+          makeCircleSketch('sk_hole', 10, 10, 3),
+          {
+            id: 'pocket_main_default',
+            name: 'Hole on Main (Default Scope)',
+            type: 'POCKET',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_hole',
+            depth: 10,
+            isThroughAll: true,
+            isReversed: false,
+          },
+        ]);
+
+        engine.recomputeDocument(doc, oc);
+        const catalog = engine.getSolidCatalog('body-1');
+        const tipShape = registry.get('pocket_main_default');
+        const metric = inspectShape(oc, tipShape, scope);
+        const microEntry = catalog.find((c) => c.solidKey === 'pad_micro');
+        const mainEntry = catalog.find((c) => c.solidKey === 'pad_main');
+        const expectedMainVol = 4000 - Math.PI * 9 * 10;
+
+        logMetric('B04(b1)-micro-solid-dag-default-scope', {
+          ...metric,
+          catalogCount: catalog.length,
+          solidKeys: catalog.map((c) => c.solidKey),
+          microVol: microEntry?.volume ?? null,
+          microCentroid: microEntry?.centroid ?? null,
+          mainVol: mainEntry?.volume ?? null,
+        });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(2);
+        expect(catalog).toHaveLength(2);
+        expect(microEntry).toBeDefined();
+        expect(Math.abs(microEntry!.volume - 0.000729)).toBeLessThan(1e-6);
+        expect(Math.abs(microEntry!.centroid.x - 50.045)).toBeLessThan(1e-4);
+        expect(Math.abs(microEntry!.centroid.y - 0.045)).toBeLessThan(1e-4);
+        expect(Math.abs(microEntry!.centroid.z - 0.045)).toBeLessThan(1e-4);
+        expect(mainEntry).toBeDefined();
+        expect(Math.abs(mainEntry!.volume - expectedMainVol)).toBeLessThan(0.05);
+      } finally {
+        scope.dispose();
+        engine.clearFingerprints();
+        engine.clearFeatureTools();
+        registry.clear();
+      }
+    });
+
+    it('B04(b2): DAGEngine SELECTED_BODIES 僅對主體切孔時，並列之 0.09 mm 獨立小立方體 (0.000729 mm³) 必須完整保留', () => {
+      const registry = new ShapeRegistry();
+      const engine = new DAGEngine(registry);
+      const scope = new OCCTScope();
+      try {
+        const doc = makeDoc('doc-b04-b2', [
+          makeRectSketch('sk_main', 0, 0, 20, 20),
+          {
+            id: 'pad_main',
+            name: 'Main Block',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_main',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: true,
+          },
+          makeRectSketch('sk_micro', 50, 0, 50.09, 0.09),
+          {
+            id: 'pad_micro',
+            name: 'Micro Cube 0.09',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_micro',
+            depth: 0.09,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: false,
+          },
+          makeCircleSketch('sk_hole', 10, 10, 3),
+          {
+            id: 'pocket_main_selected',
+            name: 'Hole on Main (Selected Scope)',
+            type: 'POCKET',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_hole',
+            depth: 10,
+            isThroughAll: true,
+            isReversed: false,
+            scopeMode: 'SELECTED_BODIES',
+            targetSolidKeys: ['pad_main'],
+          },
+        ]);
+
+        engine.recomputeDocument(doc, oc);
+        const catalog = engine.getSolidCatalog('body-1');
+        const tipShape = registry.get('pocket_main_selected');
+        const metric = inspectShape(oc, tipShape, scope);
+        const microEntry = catalog.find((c) => c.solidKey === 'pad_micro');
+        const mainEntry = catalog.find((c) => c.solidKey === 'pad_main');
+        const expectedMainVol = 4000 - Math.PI * 9 * 10;
+
+        logMetric('B04(b2)-micro-solid-dag-selected-scope', {
+          ...metric,
+          catalogCount: catalog.length,
+          solidKeys: catalog.map((c) => c.solidKey),
+          microVol: microEntry?.volume ?? null,
+          microCentroid: microEntry?.centroid ?? null,
+          mainVol: mainEntry?.volume ?? null,
+        });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(2);
+        expect(catalog).toHaveLength(2);
+        expect(microEntry).toBeDefined();
+        expect(Math.abs(microEntry!.volume - 0.000729)).toBeLessThan(1e-6);
+        expect(Math.abs(microEntry!.centroid.x - 50.045)).toBeLessThan(1e-4);
+        expect(Math.abs(microEntry!.centroid.y - 0.045)).toBeLessThan(1e-4);
+        expect(Math.abs(microEntry!.centroid.z - 0.045)).toBeLessThan(1e-4);
+        expect(mainEntry).toBeDefined();
+        expect(Math.abs(mainEntry!.volume - expectedMainVol)).toBeLessThan(0.05);
+      } finally {
+        scope.dispose();
+        engine.clearFingerprints();
+        engine.clearFeatureTools();
+        registry.clear();
+      }
+    });
+
+    it('B04(b3): executeScopedBoolean (ALL_BODIES) 僅與主體相交切孔時，0.09 mm 獨立小立方體必須完整保留', () => {
+      const solidReg = new SolidIdentityRegistry();
+      const scope = new OCCTScope();
+      try {
+        const mainBox = makeBox(oc, 0, 0, 0, 20, 20, 10, scope);
+        const microBox = makeBox(oc, 50, 0, 0, 0.09, 0.09, 0.09, scope);
+        registerStandaloneSolids(oc, 'body-1', 'pad_main', 'Main Block', mainBox, solidReg, scope);
+        registerStandaloneSolids(oc, 'body-1', 'pad_micro', 'Micro Cube', microBox, solidReg, scope);
+
+        const holeTool = makeCylinderZ(oc, 10, 10, -2, 3, 14, scope);
+        const res = executeScopedBoolean({
+          oc,
+          bodyId: 'body-1',
+          featureId: 'cut_main_all',
+          featureName: 'Cut Main All Bodies',
+          operation: 'CUT',
+          toolShape: holeTool,
+          scopeConfig: { scopeMode: 'ALL_BODIES' },
+          registry: solidReg,
+          scope,
+        });
+        scope.track(res.resultShape);
+
+        const catalog = solidReg.toCatalog('body-1');
+        const metric = inspectShape(oc, res.resultShape, scope);
+        const microEntry = catalog.find((c) => c.solidKey === 'pad_micro');
+        const expectedMainVol = 4000 - Math.PI * 9 * 10;
+
+        logMetric('B04(b3)-micro-solid-executeScopedBoolean-all', {
+          ...metric,
+          catalogCount: catalog.length,
+          solidKeys: catalog.map((c) => c.solidKey),
+          microVol: microEntry?.volume ?? null,
+          microCentroid: microEntry?.centroid ?? null,
+        });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(2);
+        expect(catalog).toHaveLength(2);
+        expect(microEntry).toBeDefined();
+        expect(Math.abs(microEntry!.volume - 0.000729)).toBeLessThan(1e-6);
+        expect(Math.abs(microEntry!.centroid.x - 50.045)).toBeLessThan(1e-4);
+        expect(Math.abs(microEntry!.centroid.y - 0.045)).toBeLessThan(1e-4);
+        expect(Math.abs(microEntry!.centroid.z - 0.045)).toBeLessThan(1e-4);
+        expect(Math.abs(metric.volume - (expectedMainVol + 0.000729))).toBeLessThan(0.05);
+      } finally {
+        scope.dispose();
+        solidReg.clearAll();
+      }
+    });
+  });
+
+  // ===========================================================================
+  // B05: 120×50×20 方塊 6 個互不重疊 Ø8 貫穿孔
+  // ===========================================================================
+  describe('B05: 120×50×20 方塊 6 個互不重疊 Ø8 貫穿孔 (Batch / Sequential / Compound / Control)', () => {
+    const SIX_HOLE_CENTERS: ReadonlyArray<readonly [number, number]> = [
+      [20, 15],
+      [60, 15],
+      [100, 15],
+      [20, 35],
+      [60, 35],
+      [100, 35],
+    ];
+    const EXPECTED_6_HOLE_VOL = 120 * 50 * 20 - 6 * Math.PI * 16 * 20;
+    const SINGLE_HOLE_VOL = Math.PI * 16 * 20;
+
+    it('B05(a): 批次路徑 (useBatch: true) 切出 6 個 Ø8 貫穿孔，體積誤差 < 0.01%', () => {
+      const scope = new OCCTScope();
+      try {
+        const plate = makeBox(oc, 0, 0, 0, 120, 50, 20, scope);
+        const tools = SIX_HOLE_CENTERS.map(([cx, cy]) =>
+          makeCylinderZ(oc, cx, cy, -2, 4, 24, scope)
+        );
+
+        const batchRes = batchBooleanShapes(oc, plate, tools, 'CUT', true, scope, {
+          useBatch: true,
+        });
+        scope.track(batchRes.shape);
+        const metric = inspectShape(oc, batchRes.shape, scope, true);
+        const relErr = Math.abs(metric.volume - EXPECTED_6_HOLE_VOL) / EXPECTED_6_HOLE_VOL;
+
+        logMetric('B05(a)-6holes-batch', {
+          ...metric,
+          usedBatchPath: batchRes.usedBatchPath,
+          fellBackFromBatch: batchRes.fellBackFromBatch,
+          expectedVol: EXPECTED_6_HOLE_VOL,
+          relErrPct: relErr * 100,
+        });
+
+        expect(batchRes.usedBatchPath).toBe(true);
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(1);
+        expect(metric.cylindricalFaces).toBe(6);
+        expect(relErr).toBeLessThan(1e-4);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('B05(b): 逐件路徑 (useBatch: false) 切出 6 個 Ø8 貫穿孔，體積誤差 < 0.01%', () => {
+      const scope = new OCCTScope();
+      try {
+        const plate = makeBox(oc, 0, 0, 0, 120, 50, 20, scope);
+        const tools = SIX_HOLE_CENTERS.map(([cx, cy]) =>
+          makeCylinderZ(oc, cx, cy, -2, 4, 24, scope)
+        );
+
+        const out = scope.track(
+          multiBooleanShapes(oc, plate, tools, 'CUT', true, scope, { useBatch: false })
+        );
+        const metric = inspectShape(oc, out, scope, true);
+        const relErr = Math.abs(metric.volume - EXPECTED_6_HOLE_VOL) / EXPECTED_6_HOLE_VOL;
+
+        logMetric('B05(b)-6holes-sequential', {
+          ...metric,
+          expectedVol: EXPECTED_6_HOLE_VOL,
+          relErrPct: relErr * 100,
+        });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(1);
+        expect(metric.cylindricalFaces).toBe(6);
+        expect(relErr).toBeLessThan(1e-4);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('B05(c): 複合工具路徑 (Compound tool) 切出 6 個 Ø8 貫穿孔，體積誤差 < 0.01%', () => {
+      const scope = new OCCTScope();
+      try {
+        const plate = makeBox(oc, 0, 0, 0, 120, 50, 20, scope);
+        const tools = SIX_HOLE_CENTERS.map(([cx, cy]) =>
+          makeCylinderZ(oc, cx, cy, -2, 4, 24, scope)
+        );
+        const compoundTool = scope.track(combineShapesIntoCompound(oc, tools, scope));
+
+        const out = scope.track(cutShapes(oc, plate, compoundTool, scope));
+        const metric = inspectShape(oc, out, scope, true);
+        const relErr = Math.abs(metric.volume - EXPECTED_6_HOLE_VOL) / EXPECTED_6_HOLE_VOL;
+
+        logMetric('B05(c)-6holes-compound-tool', {
+          ...metric,
+          expectedVol: EXPECTED_6_HOLE_VOL,
+          relErrPct: relErr * 100,
+        });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(1);
+        expect(metric.cylindricalFaces).toBe(6);
+        expect(relErr).toBeLessThan(1e-4);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('B05(d): 故意漏掉 1 孔 (僅 5 孔工具 vs 預期 6 孔) 對照基準，體積與孔數差異可被量測檢出', () => {
+      const scope = new OCCTScope();
+      try {
+        const plate = makeBox(oc, 0, 0, 0, 120, 50, 20, scope);
+        const fiveTools = SIX_HOLE_CENTERS.slice(0, 5).map(([cx, cy]) =>
+          makeCylinderZ(oc, cx, cy, -2, 4, 24, scope)
+        );
+
+        const out = scope.track(
+          multiBooleanShapes(oc, plate, fiveTools, 'CUT', true, scope, { useBatch: true })
+        );
+        const metric = inspectShape(oc, out, scope, true);
+        const volDeltaVsSixHoles = metric.volume - EXPECTED_6_HOLE_VOL;
+        const relErrVsSixHoles = Math.abs(volDeltaVsSixHoles) / EXPECTED_6_HOLE_VOL;
+
+        logMetric('B05(d)-missing-1-hole-control', {
+          ...metric,
+          expected6HoleVol: EXPECTED_6_HOLE_VOL,
+          volDeltaVsSixHoles,
+          expectedSingleHoleVol: SINGLE_HOLE_VOL,
+          relErrVsSixHolesPct: relErrVsSixHoles * 100,
+        });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(1);
+        expect(metric.cylindricalFaces).toBe(5);
+        // 缺少 1 孔造成的體積多出應精確等於單孔體積，且遠超 0.01% 門檻
+        expect(Math.abs(volDeltaVsSixHoles - SINGLE_HOLE_VOL)).toBeLessThan(0.05);
+        expect(relErrVsSixHoles).toBeGreaterThan(5e-3);
+      } finally {
+        scope.dispose();
+      }
+    });
+  });
+
+  // ===========================================================================
+  // B06: 合法切空 / 無交集 / 異常失敗回滾基準
+  // ===========================================================================
+  describe('B06: 合法切空 / 無交集 / 異常失敗回滾基準 (Total Cut, Disjoint & Rollback)', () => {
+    it('B06(a1): 工具完全包覆目標執行 cutShapes (合法切空) 必須回傳空實體，不可誤退回原實體', () => {
+      const scope = new OCCTScope();
+      try {
+        const base = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const envelopTool = makeBox(oc, -5, -5, -5, 20, 20, 20, scope);
+
+        let metric: ShapeDiagnostic = { solids: 0, faces: 0, volume: 0, valid: false, error: null };
+        let threw = false;
+        try {
+          const out = scope.track(cutShapes(oc, base, envelopTool, scope));
+          metric = inspectShape(oc, out, scope);
+        } catch (err) {
+          threw = true;
+          metric.error = err instanceof Error ? err.message : String(err);
+        }
+
+        logMetric('B06(a1)-enveloping-total-cut-cutShapes', { ...metric, threw });
+
+        expect(threw).toBe(false);
+        expect(metric.solids).toBe(0);
+        expect(metric.faces).toBe(0);
+        expect(metric.volume).toBe(0);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('B06(a2): executeScopedBoolean 對雙實體中單一實體執行完全包覆切空，應移除被切空實體並保留未選取實體', () => {
+      const solidReg = new SolidIdentityRegistry();
+      const scope = new OCCTScope();
+      try {
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxB = makeBox(oc, 30, 0, 0, 10, 10, 10, scope);
+        registerStandaloneSolids(oc, 'body-1', 'solid_a', 'Solid A', boxA, solidReg, scope);
+        registerStandaloneSolids(oc, 'body-1', 'solid_b', 'Solid B', boxB, solidReg, scope);
+
+        const envelopToolA = makeBox(oc, -5, -5, -5, 20, 20, 20, scope);
+        const res = executeScopedBoolean({
+          oc,
+          bodyId: 'body-1',
+          featureId: 'cut_envelop_a',
+          featureName: 'Cut Envelop A',
+          operation: 'CUT',
+          toolShape: envelopToolA,
+          scopeConfig: { scopeMode: 'SELECTED_BODIES', targetSolidKeys: ['solid_a'] },
+          registry: solidReg,
+          scope,
+        });
+        scope.track(res.resultShape);
+
+        const metric = inspectShape(oc, res.resultShape, scope);
+        const catalog = solidReg.toCatalog('body-1');
+
+        logMetric('B06(a2)-scoped-envelop-one-of-two', {
+          ...metric,
+          catalogCount: catalog.length,
+          solidKeys: catalog.map((c) => c.solidKey),
+        });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(1);
+        expect(Math.abs(metric.volume - 1000)).toBeLessThan(0.01);
+        expect(catalog).toHaveLength(1);
+        expect(catalog[0].solidKey).toBe('solid_b');
+        expect(Math.abs(catalog[0].volume - 1000)).toBeLessThan(0.01);
+      } finally {
+        scope.dispose();
+        solidReg.clearAll();
+      }
+    });
+
+    it('B06(b1): 工具與目標完全無交集執行 cutShapes 必須完整保留原實體', () => {
+      const scope = new OCCTScope();
+      try {
+        const base = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const disjointTool = makeBox(oc, 50, 0, 0, 10, 10, 10, scope);
+
+        const out = scope.track(cutShapes(oc, base, disjointTool, scope));
+        const metric = inspectShape(oc, out, scope);
+
+        logMetric('B06(b1)-disjoint-cut-cutShapes', { ...metric });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(1);
+        expect(metric.faces).toBe(6);
+        expect(Math.abs(metric.volume - 1000)).toBeLessThan(0.01);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('B06(b2): DAGEngine 執行無交集 POCKET 不得誤刪任何既有實體或破壞識別碼', () => {
+      const registry = new ShapeRegistry();
+      const engine = new DAGEngine(registry);
+      const scope = new OCCTScope();
+      try {
+        const doc = makeDoc('doc-b06-b2', [
+          makeRectSketch('sk_a', 0, 0, 10, 10),
+          {
+            id: 'pad_a',
+            name: 'Pad A',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_a',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: true,
+          },
+          makeRectSketch('sk_b', 20, 0, 30, 10),
+          {
+            id: 'pad_b',
+            name: 'Pad B',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_b',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: false,
+          },
+          makeRectSketch('sk_miss', 80, 0, 90, 10),
+          {
+            id: 'pocket_miss',
+            name: 'Pocket Disjoint',
+            type: 'POCKET',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_miss',
+            depth: 10,
+            isThroughAll: true,
+            isReversed: false,
+            scopeMode: 'ALL_BODIES',
+          },
+        ]);
+
+        engine.recomputeDocument(doc, oc);
+        const meta = engine.getLastRecomputeMetadata();
+        const catalog = engine.getSolidCatalog('body-1');
+        const tipShape = registry.get(meta?.tipFeatureId ?? 'pocket_miss');
+        const metric = inspectShape(oc, tipShape, scope);
+
+        logMetric('B06(b2)-dag-disjoint-pocket', {
+          ...metric,
+          status: meta?.featureStatuses?.['pocket_miss'],
+          tipFeatureId: meta?.tipFeatureId,
+          solidKeys: catalog.map((c) => c.solidKey),
+        });
+
+        expect(metric.valid).toBe(true);
+        expect(metric.solids).toBe(2);
+        expect(Math.abs(metric.volume - 2000)).toBeLessThan(0.01);
+        expect(catalog.map((c) => c.solidKey)).toEqual(['pad_a', 'pad_b']);
+      } finally {
+        scope.dispose();
+        engine.clearFingerprints();
+        engine.clearFeatureTools();
+        registry.clear();
+      }
+    });
+
+    it('B06(c1): DAGEngine 下游 BOOLEAN 失敗後維持上游實體/識別碼不變，修正重算後與全新重建一致', () => {
+      const registry = new ShapeRegistry();
+      const engine = new DAGEngine(registry);
+      const freshRegistry = new ShapeRegistry();
+      const freshEngine = new DAGEngine(freshRegistry);
+      const scope = new OCCTScope();
+      try {
+        // Step 1: 建立有效三實體模型（pad_a 與 pad_tool 相離，pad_untouched 獨立）
+        const baseFeatures: FeatureNode[] = [
+          makeRectSketch('sk_a', 0, 0, 20, 20),
+          {
+            id: 'pad_a',
+            name: 'Pad A',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_a',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: true,
+          },
+          makeRectSketch('sk_tool', 40, 0, 50, 10),
+          {
+            id: 'pad_tool',
+            name: 'Pad Tool',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_tool',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: false,
+          },
+          makeRectSketch('sk_untouched', 80, 0, 90, 10),
+          {
+            id: 'pad_untouched',
+            name: 'Pad Untouched',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_untouched',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: false,
+          },
+        ];
+
+        engine.recomputeDocument(makeDoc('doc-b06-c1', baseFeatures), oc);
+        const beforeCatalog = engine.getSolidCatalog('body-1');
+        expect(beforeCatalog).toHaveLength(3);
+
+        // Step 2: 加入會失敗的下游 BOOLEAN COMMON（pad_a 與 pad_tool 完全無交集）
+        const failedDoc = makeDoc('doc-b06-c1', [
+          ...baseFeatures,
+          {
+            id: 'bool_fail',
+            name: 'Boolean Common Fail',
+            type: 'BOOLEAN',
+            isVisible: true,
+            isSuppressed: false,
+            operation: 'COMMON',
+            targetBodyFeatureId: 'pad_a',
+            toolBodyFeatureIds: ['pad_tool'],
+          },
+        ]);
+        engine.recomputeDocument(failedDoc, oc);
+        const failMeta = engine.getLastRecomputeMetadata()!;
+        const afterFailCatalog = engine.getSolidCatalog('body-1');
+        const tipAfterFail = registry.get(failMeta.tipFeatureId ?? '');
+        const failTipMetric = inspectShape(oc, tipAfterFail, scope);
+
+        // Step 3: 修正參數（移動 sk_tool 與 pad_a 相交 [10,20]x[0,10] 並改為 CUT）後重算
+        const fixedFeatures: FeatureNode[] = [
+          baseFeatures[0],
+          baseFeatures[1],
+          makeRectSketch('sk_tool', 10, 0, 20, 10),
+          baseFeatures[3],
+          baseFeatures[4],
+          baseFeatures[5],
+          {
+            id: 'bool_fail',
+            name: 'Boolean Cut Fixed',
+            type: 'BOOLEAN',
+            isVisible: true,
+            isSuppressed: false,
+            operation: 'CUT',
+            targetBodyFeatureId: 'pad_a',
+            toolBodyFeatureIds: ['pad_tool'],
+          },
+        ];
+        const fixedDoc = makeDoc('doc-b06-c1', fixedFeatures);
+        engine.recomputeDocument(fixedDoc, oc);
+        const fixedMeta = engine.getLastRecomputeMetadata()!;
+        const fixedCatalog = engine.getSolidCatalog('body-1');
+        const fixedMetric = inspectShape(oc, registry.get('bool_fail'), scope);
+
+        // Step 4: 全新 DAGEngine 重建對照
+        freshEngine.recomputeDocument(makeDoc('doc-b06-c1-fresh', fixedFeatures), oc);
+        const freshCatalog = freshEngine.getSolidCatalog('body-1');
+        const freshMetric = inspectShape(oc, freshRegistry.get('bool_fail'), scope);
+
+        logMetric('B06(c1)-dag-boolean-fail-and-recover', {
+          failStatus: failMeta.featureStatuses?.['bool_fail'],
+          failError: failMeta.featureErrors?.['bool_fail'] ?? null,
+          failTipFeatureId: failMeta.tipFeatureId,
+          failTipMetric,
+          afterFailKeys: afterFailCatalog.map((c) => c.solidKey),
+          fixedStatus: fixedMeta.featureStatuses?.['bool_fail'],
+          fixedMetric,
+          freshMetric,
+          fixedKeys: fixedCatalog.map((c) => c.solidKey),
+          freshKeys: freshCatalog.map((c) => c.solidKey),
+        });
+
+        // 失敗當下檢查
+        expect(failMeta.featureStatuses?.['bool_fail']).toBe('FAILED');
+        expect(failMeta.tipFeatureId).toBe('pad_untouched');
+        expect(failTipMetric.valid).toBe(true);
+        expect(failTipMetric.solids).toBe(3);
+        expect(Math.abs(failTipMetric.volume - 6000)).toBeLessThan(0.05);
+        expect(afterFailCatalog.map((c) => c.solidKey)).toEqual(
+          beforeCatalog.map((c) => c.solidKey)
+        );
+        expect(
+          Math.abs(
+            afterFailCatalog.find((c) => c.solidKey === 'pad_untouched')!.volume - 1000
+          )
+        ).toBeLessThan(0.01);
+
+        // 修正重算 vs 全新重建一致性
+        expect(fixedMeta.featureStatuses?.['bool_fail']).toBe('SUCCESS');
+        expect(fixedMetric.valid).toBe(true);
+        expect(fixedMetric.solids).toBe(freshMetric.solids);
+        expect(fixedMetric.faces).toBe(freshMetric.faces);
+        expect(Math.abs(fixedMetric.volume - freshMetric.volume)).toBeLessThan(0.01);
+        expect(fixedCatalog.map((c) => c.solidKey)).toEqual(
+          freshCatalog.map((c) => c.solidKey)
+        );
+      } finally {
+        scope.dispose();
+        engine.clearFingerprints();
+        engine.clearFeatureTools();
+        registry.clear();
+        freshEngine.clearFingerprints();
+        freshEngine.clearFeatureTools();
+        freshRegistry.clear();
+      }
+    });
+
+    // TODO(S1-6): 現行 18b4b60 上 executeScopedBoolean 在拋錯前已就地刪除 solidRegistry 紀錄，且 DAGEngine catch 區塊未回滾 solidRegistry，導致失敗後 catalog 被清空 (afterFailCatalogCount=0)
+    it.fails('B06(c2): DAGEngine 下游 POCKET (ALL_BODIES) 全切空失敗後必須完整回滾 solidRegistry，修正重算後與全新重建一致', () => {
+      const registry = new ShapeRegistry();
+      const engine = new DAGEngine(registry);
+      const freshRegistry = new ShapeRegistry();
+      const freshEngine = new DAGEngine(freshRegistry);
+      const scope = new OCCTScope();
+      try {
+        const baseFeatures: FeatureNode[] = [
+          makeRectSketch('sk_a', 0, 0, 10, 10),
+          {
+            id: 'pad_a',
+            name: 'Pad A',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_a',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: true,
+          },
+          makeRectSketch('sk_b', 20, 0, 30, 10),
+          {
+            id: 'pad_b',
+            name: 'Pad B',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_b',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: false,
+          },
+        ];
+
+        engine.recomputeDocument(makeDoc('doc-b06-c2', baseFeatures), oc);
+        const beforeCatalog = engine.getSolidCatalog('body-1');
+        expect(beforeCatalog).toHaveLength(2);
+
+        // 下游 POCKET 完全包覆 pad_a 與 pad_b -> executeScopedBoolean 逐個刪除後拋出「將所有目標實體完全切除」
+        const failDoc = makeDoc('doc-b06-c2', [
+          ...baseFeatures,
+          makeRectSketch('sk_cut', -5, -5, 35, 15),
+          {
+            id: 'pocket_wipe',
+            name: 'Pocket Wipe All',
+            type: 'POCKET',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_cut',
+            depth: 20,
+            isThroughAll: true,
+            isReversed: false,
+            scopeMode: 'ALL_BODIES',
+          },
+        ]);
+        engine.recomputeDocument(failDoc, oc);
+        const failMeta = engine.getLastRecomputeMetadata()!;
+        const afterFailCatalog = engine.getSolidCatalog('body-1');
+        const tipAfterFail = registry.get(failMeta.tipFeatureId ?? '');
+        const failTipMetric = inspectShape(oc, tipAfterFail, scope);
+
+        // 修正草圖參數為只切 pad_a 中央 4x4 貫穿孔，驗證與全新重建一致
+        const fixedFeatures: FeatureNode[] = [
+          ...baseFeatures,
+          makeRectSketch('sk_cut', 3, 3, 7, 7),
+          {
+            id: 'pocket_wipe',
+            name: 'Pocket Fixed',
+            type: 'POCKET',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_cut',
+            depth: 20,
+            isThroughAll: true,
+            isReversed: false,
+            scopeMode: 'ALL_BODIES',
+          },
+        ];
+        engine.recomputeDocument(makeDoc('doc-b06-c2', fixedFeatures), oc);
+        const fixedMeta = engine.getLastRecomputeMetadata()!;
+        const fixedCatalog = engine.getSolidCatalog('body-1');
+        const fixedMetric = inspectShape(oc, registry.get('pocket_wipe'), scope);
+
+        freshEngine.recomputeDocument(makeDoc('doc-b06-c2-fresh', fixedFeatures), oc);
+        const freshCatalog = freshEngine.getSolidCatalog('body-1');
+        const freshMetric = inspectShape(oc, freshRegistry.get('pocket_wipe'), scope);
+
+        logMetric('B06(c2)-dag-pocket-partial-mutate-rollback', {
+          failStatus: failMeta.featureStatuses?.['pocket_wipe'],
+          failError: failMeta.featureErrors?.['pocket_wipe'] ?? null,
+          failTipFeatureId: failMeta.tipFeatureId,
+          failTipMetric,
+          afterFailCatalogCount: afterFailCatalog.length,
+          afterFailKeys: afterFailCatalog.map((c) => c.solidKey),
+          fixedStatus: fixedMeta.featureStatuses?.['pocket_wipe'],
+          fixedMetric,
+          freshMetric,
+        });
+
+        // 失敗當下檢查：solidRegistry 必須完整回滾至上游健康雙實體狀態，不可殘留空表或遭部分刪改
+        expect(failMeta.featureStatuses?.['pocket_wipe']).toBe('FAILED');
+        expect(failMeta.tipFeatureId).toBe('pad_b');
+        expect(failTipMetric.valid).toBe(true);
+        expect(failTipMetric.solids).toBe(2);
+        expect(afterFailCatalog).toHaveLength(2);
+        expect(afterFailCatalog.map((c) => c.solidKey)).toEqual(['pad_a', 'pad_b']);
+        expect(Math.abs(afterFailCatalog[0].volume - 1000)).toBeLessThan(0.01);
+        expect(Math.abs(afterFailCatalog[1].volume - 1000)).toBeLessThan(0.01);
+
+        // 修正重算 vs 全新重建一致性
+        expect(fixedMeta.featureStatuses?.['pocket_wipe']).toBe('SUCCESS');
+        expect(fixedMetric.valid).toBe(true);
+        expect(fixedMetric.solids).toBe(freshMetric.solids);
+        expect(fixedMetric.faces).toBe(freshMetric.faces);
+        expect(Math.abs(fixedMetric.volume - freshMetric.volume)).toBeLessThan(0.01);
+        expect(fixedCatalog.map((c) => c.solidKey)).toEqual(
+          freshCatalog.map((c) => c.solidKey)
+        );
+      } finally {
+        scope.dispose();
+        engine.clearFingerprints();
+        engine.clearFeatureTools();
+        registry.clear();
+        freshEngine.clearFingerprints();
+        freshEngine.clearFeatureTools();
+        freshRegistry.clear();
+      }
+    });
+  });
+});
