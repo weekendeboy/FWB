@@ -457,6 +457,27 @@ export interface FilletFeature extends BaseFeatureNode {
   setbackVertices?: SetbackVertexSpec[]; // P0 Stage 6 新增：指定一個或多個頂點的縮進距離設定
 }
 
+export type FilletGuardErrorCode =
+  | 'UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK'
+  | 'INVALID_NON_POSITIVE_VALUE'
+  | 'INVALID_CONTROL_POINT_STATIONS'
+  | 'SETBACK_OVERLAP_OR_DUPLICATE';
+
+export interface FilletSpecGuardResult {
+  valid: boolean;
+  code?: FilletGuardErrorCode;
+  message?: string;
+}
+
+export interface FilletSpecGuardInput {
+  mode?: FilletMode;
+  radius?: number;
+  variableSpecs?: VariableFilletEdgeSpec[];
+  setbackVertices?: SetbackVertexSpec[];
+  /** 可選：已知邊長對照表（key 可為 edgeRef.persistentId 或 `${sourceFeatureId}:${localIndex}`） */
+  edgeLengths?: Record<string, number> | ReadonlyMap<string, number>;
+}
+
 export interface ChamferFeature extends BaseFeatureNode {
   type: 'CHAMFER';
   distance: number;

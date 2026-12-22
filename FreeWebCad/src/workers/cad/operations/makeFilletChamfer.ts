@@ -22,6 +22,8 @@ import {
 } from '../../../types/occ';
 import { Vector3D } from '../../../types/math';
 import { TopoSubShapeRef } from '../../../types/tnp';
+import type { SetbackVertexSpec } from '../../../types/features';
+import { validateFilletSpecGuard } from '../../../ui/LeftPanel/components/setbackUiUtils';
 import { OCCTScope } from '../OCCTScope';
 import { buildSubShapeIndex, getSubShape, SubShapeIndex } from './tesselate';
 import {
@@ -68,6 +70,23 @@ export function makeFilletChamfer(
 
   if (!baseShape || baseShape.IsNull()) {
     throw new Error('makeFilletChamfer: baseShape is null or undefined.');
+  }
+
+  if (params.type === 'FILLET') {
+    const filletParams = params as MakeFilletParams & {
+      setbackVertices?: SetbackVertexSpec[];
+    };
+    const guardResult = validateFilletSpecGuard({
+      mode: filletParams.mode,
+      radius: filletParams.radius,
+      variableSpecs: filletParams.variableSpecs,
+      setbackVertices: filletParams.setbackVertices,
+    });
+    if (!guardResult.valid) {
+      throw new Error(
+        `makeFilletChamfer [${guardResult.code ?? 'INVALID_FILLET_SPEC'}]: ${guardResult.message ?? '圓角參數不合法。'}`
+      );
+    }
   }
 
   if (

@@ -8,6 +8,11 @@
 import type { TopoSubShapeRef } from '../../../types/tnp';
 import type { TransferableMeshPayload } from '../../../types/worker-rpc';
 import type { Vector3D } from '../../../types/math';
+import type {
+  FilletSpecGuardInput,
+  FilletSpecGuardResult,
+  VariableFilletEdgeSpec,
+} from '../../../types/features';
 
 export interface IncidentEdgeCandidate {
   edgeRef: TopoSubShapeRef;
@@ -211,4 +216,243 @@ export function estimateMinimumSetbackDistance(
   }
 
   return Number((maxStop + 0.05 * maxRadiusPair).toFixed(3));
+}
+
+const RADIUS_EPS = 1e-6;
+const STATION_EPS = 1e-6;
+const SETBACK_OVERLAP_EPS = 1e-4;
+
+/**
+ * 判斷單條變半徑邊線規格是否為「同邊真變半徑」：
+ * - 起終點半徑差 |startRadius - endRadius| > 1e-6，或
+ * - 任一中間控制站點半徑與 startRadius 差 > 1e-6
+ *
+ * 若 startRadius === endRadius 且無異值控制站點（例如各邊分別固定 R3 / R5 / R8），
+ * 屬於「每邊固定常數半徑」（回傳 false），可繼續合法搭配退縮接角。
+ */
+export function isTrueAlongEdgeVariableSpec(spec: VariableFilletEdgeSpec): boolean {
+  if (Math.abs(spec.startRadius - spec.endRadius) > RADIUS_EPS) {
+    return true;
+  }
+  if (spec.controlPoints && spec.controlPoints.length > 0) {
+    for (const cp of spec.controlPoints) {
+      if (Math.abs(cp.radius - spec.startRadius) > RADIUS_EPS) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 判斷變半徑規格陣列中是否包含至少一條「同邊真變半徑」
+ */
+export function hasTrueAlongEdgeVariableSpecs(
+  variableSpecs?: VariableFilletEdgeSpec[]
+): boolean {
+  if (!variableSpecs || variableSpecs.length === 0) return false;
+  return variableSpecs.some(isTrueAlongEdgeVariableSpec);
+}
+
+function getEdgeCanonicalKey(edgeRef: TopoSubShapeRef): string {
+  if (edgeRef.sourceFeatureId) {
+    return `${edgeRef.sourceFeatureId}:${edgeRef.localIndex}`;
+  }
+  return edgeRef.persistentId;
+}
+
+function lookupEdgeLength(
+  edgeRef: TopoSubShapeRef,
+  edgeLengths?: Record<string, number> | ReadonlyMap<string, number>
+): number | undefined {
+  const canonical = getEdgeCanonicalKey(edgeRef);
+  if (edgeLengths) {
+    let found: number | undefined;
+    if (typeof (edgeLengths as ReadonlyMap<string, number>).get === 'function') {
+      const map = edgeLengths as ReadonlyMap<string, number>;
+      found = map.get(edgeRef.persistentId) ?? map.get(canonical);
+    } else {
+      const rec = edgeLengths as Record<string, number>;
+      found = rec[edgeRef.persistentId] ?? rec[canonical];
+    }
+    if (typeof found === 'number' && Number.isFinite(found) && found > 0) {
+      return found;
+    }
+  }
+  const fpLen = edgeRef.fingerprint?.areaOrLength;
+  if (typeof fpLen === 'number' && Number.isFinite(fpLen) && fpLen > 0) {
+    return fpLen;
+  }
+  return undefined;
+}
+
+/**
+ * 共用純函式驗證器（UI Controller / Preview Effect / makeFilletChamfer.ts 統一呼叫）：
+ * 1. 明確攔截「同邊真變半徑＋退縮接角」組合（禁止無聲降級）
+ * 2. 檢查非正值／非有限值（半徑、站點半徑、退縮距離）
+ * 3. 檢查控制站點 u 越界（不在 (0, 1) 開區間）、重複站點與未嚴格遞增
+ * 4. 檢查同頂點同邊重複退縮，以及同邊兩端退縮距離重疊 (d1 + d2 >= edgeLength - 1e-4)
+ */
+export function validateFilletSpecGuard(
+  input: FilletSpecGuardInput
+): FilletSpecGuardResult {
+  const variableSpecs = input.variableSpecs ?? [];
+  const setbackVertices = input.setbackVertices ?? [];
+
+  // 1. 同邊真變半徑＋退縮接角明確攔截（每邊固定不同常數半徑允許放行）
+  if (setbackVertices.length > 0 && hasTrueAlongEdgeVariableSpecs(variableSpecs)) {
+    return {
+      valid: false,
+      code: 'UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK',
+      message:
+        '同邊變半徑與退縮接角組合尚未啟用（每邊固定常數半徑仍可搭配退縮接角）。',
+    };
+  }
+
+  // 2. 檢查非正值 / 非有限值
+  if (input.radius !== undefined && (!Number.isFinite(input.radius) || input.radius <= 0)) {
+    return {
+      valid: false,
+      code: 'INVALID_NON_POSITIVE_VALUE',
+      message: `圓角半徑 (radius) 必須為大於 0 之有限正數（目前為 ${input.radius} mm）。`,
+    };
+  }
+
+  for (let i = 0; i < variableSpecs.length; i++) {
+    const spec = variableSpecs[i];
+    if (!Number.isFinite(spec.startRadius) || spec.startRadius <= 0) {
+      return {
+        valid: false,
+        code: 'INVALID_NON_POSITIVE_VALUE',
+        message: `變化半徑圓角第 ${i + 1} 條邊線起點半徑 (startRadius) 必須為大於 0 之有限正數（目前為 ${spec.startRadius} mm）。`,
+      };
+    }
+    if (!Number.isFinite(spec.endRadius) || spec.endRadius <= 0) {
+      return {
+        valid: false,
+        code: 'INVALID_NON_POSITIVE_VALUE',
+        message: `變化半徑圓角第 ${i + 1} 條邊線終點半徑 (endRadius) 必須為大於 0 之有限正數（目前為 ${spec.endRadius} mm）。`,
+      };
+    }
+
+    const cps = spec.controlPoints ?? [];
+    for (let k = 0; k < cps.length; k++) {
+      const cp = cps[k];
+      if (!Number.isFinite(cp.radius) || cp.radius <= 0) {
+        return {
+          valid: false,
+          code: 'INVALID_NON_POSITIVE_VALUE',
+          message: `變化半徑圓角第 ${i + 1} 條邊線控制站點 #${k + 1} 半徑必須為大於 0 之有限正數（目前為 ${cp.radius} mm）。`,
+        };
+      }
+    }
+  }
+
+  for (let vIdx = 0; vIdx < setbackVertices.length; vIdx++) {
+    const sv = setbackVertices[vIdx];
+    for (const ed of sv.edgeDistances) {
+      if (!Number.isFinite(ed.setbackDistance) || ed.setbackDistance <= 0) {
+        return {
+          valid: false,
+          code: 'INVALID_NON_POSITIVE_VALUE',
+          message: `頂點 <${sv.vertexRef.localIndex}> 邊線 <${ed.edgeRef.localIndex}> 退縮距離必須為大於 0 之有限正數（目前為 ${ed.setbackDistance} mm）。`,
+        };
+      }
+    }
+  }
+
+  // 3. 檢查控制站點參數 u：嚴格位於 (0, 1)、不可重複、必須嚴格遞增
+  for (let i = 0; i < variableSpecs.length; i++) {
+    const cps = variableSpecs[i].controlPoints ?? [];
+    for (let k = 0; k < cps.length; k++) {
+      const u = cps[k].u;
+      if (!Number.isFinite(u) || u <= 0 || u >= 1) {
+        return {
+          valid: false,
+          code: 'INVALID_CONTROL_POINT_STATIONS',
+          message: `變化半徑圓角控制站點比例 u 必須嚴格介於 (0, 1) 開區間內（目前為 ${u}）。`,
+        };
+      }
+      if (k > 0) {
+        const prevU = cps[k - 1].u;
+        if (Math.abs(u - prevU) <= STATION_EPS) {
+          return {
+            valid: false,
+            code: 'INVALID_CONTROL_POINT_STATIONS',
+            message: `變化半徑圓角控制站點比例 u 不可重複（站點 #${k} 與 #${k + 1} 皆接近 ${u}）。`,
+          };
+        }
+        if (u <= prevU) {
+          return {
+            valid: false,
+            code: 'INVALID_CONTROL_POINT_STATIONS',
+            message: `變化半徑圓角控制站點比例 u 必須嚴格遞增（站點 #${k} 為 ${prevU}，站點 #${k + 1} 為 ${u}）。`,
+          };
+        }
+      }
+    }
+  }
+
+  // 4. 檢查退縮設定重複與兩端距離重疊
+  const edgeAccumulators = new Map<
+    string,
+    Array<{
+      vertexKey: string;
+      vertexLocalIndex: number;
+      edgeLocalIndex: number;
+      edgeRef: TopoSubShapeRef;
+      distance: number;
+    }>
+  >();
+
+  for (const sv of setbackVertices) {
+    const vertexKey = sv.vertexRef.persistentId || `v:${sv.vertexRef.localIndex}`;
+    const seenEdgesInVertex = new Set<string>();
+
+    for (const ed of sv.edgeDistances) {
+      const edgeKey = getEdgeCanonicalKey(ed.edgeRef);
+      if (seenEdgesInVertex.has(edgeKey)) {
+        return {
+          valid: false,
+          code: 'SETBACK_OVERLAP_OR_DUPLICATE',
+          message: `頂點 <${sv.vertexRef.localIndex}> 對邊線 <${ed.edgeRef.localIndex}> 重複設定退縮距離。`,
+        };
+      }
+      seenEdgesInVertex.add(edgeKey);
+
+      const list = edgeAccumulators.get(edgeKey);
+      const entry = {
+        vertexKey,
+        vertexLocalIndex: sv.vertexRef.localIndex,
+        edgeLocalIndex: ed.edgeRef.localIndex,
+        edgeRef: ed.edgeRef,
+        distance: ed.setbackDistance,
+      };
+      if (list) {
+        list.push(entry);
+      } else {
+        edgeAccumulators.set(edgeKey, [entry]);
+      }
+    }
+  }
+
+  for (const entries of edgeAccumulators.values()) {
+    const distinctVertices = new Set(entries.map((e) => e.vertexKey));
+    if (distinctVertices.size < 2) continue;
+
+    const edgeRef = entries[0].edgeRef;
+    const edgeLength = lookupEdgeLength(edgeRef, input.edgeLengths);
+    if (edgeLength === undefined) continue;
+
+    const totalDistance = entries.reduce((sum, e) => sum + e.distance, 0);
+    if (totalDistance >= edgeLength - SETBACK_OVERLAP_EPS) {
+      return {
+        valid: false,
+        code: 'SETBACK_OVERLAP_OR_DUPLICATE',
+        message: `邊線 <${entries[0].edgeLocalIndex}> 兩端退縮距離總和 (${totalDistance.toFixed(2)} mm) 重疊或超過邊長 (${edgeLength.toFixed(2)} mm)。`,
+      };
+    }
+  }
+
+  return { valid: true };
 }
