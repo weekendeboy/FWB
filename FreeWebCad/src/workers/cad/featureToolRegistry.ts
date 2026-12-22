@@ -209,6 +209,10 @@ export class FeatureToolRegistry {
     }
   }
 
+  public get size(): number {
+    return this.registry.size;
+  }
+
   public keys(): IterableIterator<string> {
     return this.registry.keys();
   }

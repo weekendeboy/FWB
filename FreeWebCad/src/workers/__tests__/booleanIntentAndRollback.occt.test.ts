@@ -12,9 +12,10 @@
 
 import { describe, it, expect, beforeAll } from 'vitest';
 import { loadRealOCCT } from './helpers/loadRealOCCT';
-import { OCCTScope } from '../cad/OCCTScope';
+import { OCCTScope, isDeletableDeleted } from '../cad/OCCTScope';
 import { ShapeRegistry } from '../cad/ShapeRegistry';
 import { DAGEngine } from '../cad/DAGEngine';
+import { isInEvolutionTransaction } from '../cad/tnpEvolutionHistory';
 import {
   fuseShapes,
   cutShapes,
@@ -3179,6 +3180,354 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
         engine2.clearFingerprints();
         engine2.clearFeatureTools();
         registry2.clear();
+      }
+    });
+  });
+
+  // ===========================================================================
+  // S1-6b: DAGEngine 延遲釋放交易接線與全狀態原子回滾驗證
+  // ===========================================================================
+  describe('S1-6b: DAGEngine 延遲釋放交易接線與全狀態原子回滾 (Full Transaction Rollback)', () => {
+    it('S1-6b(a): 失敗後完整回滾 Shape/Tool/Solid/Evolution/Tip、維持無關 Body 獨立成功，修正重算與全新重建一致', () => {
+      const registry = new ShapeRegistry();
+      const engine = new DAGEngine(registry);
+      const freshRegistry = new ShapeRegistry();
+      const freshEngine = new DAGEngine(freshRegistry);
+      const scope = new OCCTScope();
+
+      try {
+        const baseFeatures: FeatureNode[] = [
+          makeRectSketch('sk_a', 0, 0, 10, 10),
+          {
+            id: 'pad_a',
+            name: 'Pad A',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_a',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: true,
+          },
+          makeRectSketch('sk_b', 20, 0, 30, 10),
+          {
+            id: 'pad_b',
+            name: 'Pad B',
+            type: 'PAD',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_b',
+            depth: 10,
+            isSymmetric: false,
+            isReversed: false,
+            mergeSolids: false,
+          },
+          makeRectSketch('sk_hole_a', 3, 3, 7, 7),
+          {
+            id: 'pocket_a',
+            name: 'Pocket A',
+            type: 'POCKET',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_hole_a',
+            depth: 10,
+            isThroughAll: true,
+            isReversed: false,
+            scopeMode: 'SELECTED_BODIES',
+            targetSolidKeys: ['pad_a'],
+          },
+        ];
+
+        // 步驟 1: 單 Body 建立基準狀態（含工具快取、演化歷史、指紋與雙實體）
+        engine.recomputeDocument(makeDoc('doc-s1-6b-a', baseFeatures), oc);
+        const healthyMeta = engine.getLastRecomputeMetadata()!;
+        expect(healthyMeta.tipFeatureId).toBe('pocket_a');
+
+        const prevTipShape = registry.get('pocket_a')!;
+        const prevToolPadA = engine.getFeatureTool('pad_a');
+        const prevToolPadB = engine.getFeatureTool('pad_b');
+        const prevToolPocketA = engine.getFeatureTool('pocket_a');
+        const prevCatalog = engine.getSolidCatalog('body-1');
+        const prevEvoFeatureIds = engine.getLastEvolutionSteps().map((s) => s.featureId);
+
+        expect(prevToolPadA).toBeDefined();
+        expect(prevToolPadB).toBeDefined();
+        expect(prevToolPocketA).toBeDefined();
+        expect(prevCatalog.map((c) => c.solidKey)).toEqual(['pad_a', 'pad_b']);
+        expect(Math.abs(prevCatalog[0].volume - 840)).toBeLessThan(0.01);
+        expect(Math.abs(prevCatalog[1].volume - 1000)).toBeLessThan(0.01);
+
+        // 步驟 2: 加入非法全切空 POCKET（單 Body），驗證演化歷史不殘留髒步驟、工具快取不殘留髒工具
+        const failSingleDoc = makeDoc('doc-s1-6b-a', [
+          ...baseFeatures,
+          makeRectSketch('sk_wipe', -5, -5, 35, 15),
+          {
+            id: 'pocket_wipe',
+            name: 'Pocket Wipe All',
+            type: 'POCKET',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_wipe',
+            depth: 20,
+            isThroughAll: true,
+            isReversed: false,
+            scopeMode: 'ALL_BODIES',
+          },
+        ]);
+        engine.recomputeDocument(failSingleDoc, oc);
+        const failSingleMeta = engine.getLastRecomputeMetadata()!;
+        const afterFailEvoIds = engine.getLastEvolutionSteps().map((s) => s.featureId);
+
+        expect(failSingleMeta.featureStatuses?.['pocket_wipe']).toBe('FAILED');
+        expect(failSingleMeta.tipFeatureId).toBe('pocket_a');
+        expect(afterFailEvoIds).toEqual(prevEvoFeatureIds);
+        expect(afterFailEvoIds).not.toContain('pocket_wipe');
+
+        // 交易皆已妥善關閉
+        expect(registry.isInTransaction()).toBe(false);
+        expect(engine.featureToolRegistry.isInTransaction()).toBe(false);
+        expect(engine.solidRegistry.isInTransaction()).toBe(false);
+        expect(isInEvolutionTransaction()).toBe(false);
+
+        // 上游形體指標存活且有效（絕未誤釋放）
+        expect(registry.get('pocket_a')).toBe(prevTipShape);
+        expect(isDeletableDeleted(prevTipShape)).toBe(false);
+        const tipMetricAfterFail = inspectShape(oc, prevTipShape, scope);
+        expect(tipMetricAfterFail.valid).toBe(true);
+        expect(tipMetricAfterFail.solids).toBe(2);
+        expect(Math.abs(tipMetricAfterFail.volume - 1840)).toBeLessThan(0.05);
+
+        // 上游工具快取完整存活且未殘留失敗特徵髒工具
+        expect(engine.getFeatureTool('pad_a')?.shape).toBe(prevToolPadA?.shape);
+        expect(engine.getFeatureTool('pad_b')?.shape).toBe(prevToolPadB?.shape);
+        expect(engine.getFeatureTool('pocket_a')?.shape).toBe(prevToolPocketA?.shape);
+        expect(isDeletableDeleted(prevToolPadA?.shape)).toBe(false);
+        expect(isDeletableDeleted(prevToolPadB?.shape)).toBe(false);
+        expect(isDeletableDeleted(prevToolPocketA?.shape)).toBe(false);
+        expect(engine.getFeatureTool('pocket_wipe')).toBeUndefined();
+
+        // 實體目錄與未選實體 100% 不變
+        const afterFailCatalog = engine.getSolidCatalog('body-1');
+        expect(afterFailCatalog.map((c) => c.solidKey)).toEqual(['pad_a', 'pad_b']);
+        expect(Math.abs(afterFailCatalog[0].volume - 840)).toBeLessThan(0.01);
+        expect(Math.abs(afterFailCatalog[1].volume - 1000)).toBeLessThan(0.01);
+
+        // 步驟 3: 同文件內加入第二個無關 Body，驗證 body-1 失敗絕不污染 body-2
+        const multiBodyFailDoc: DocumentTree = {
+          ...failSingleDoc,
+          bodies: [
+            failSingleDoc.bodies[0],
+            {
+              id: 'body-2',
+              name: 'Independent Body',
+              placement: {
+                position: { x: 0, y: 0, z: 0 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+              tipFeatureId: null,
+              features: [
+                makeRectSketch('sk_other', 100, 0, 115, 15),
+                {
+                  id: 'pad_other',
+                  name: 'Pad Other',
+                  type: 'PAD',
+                  isVisible: true,
+                  isSuppressed: false,
+                  sketchId: 'sk_other',
+                  depth: 10,
+                  isSymmetric: false,
+                  isReversed: false,
+                  mergeSolids: true,
+                },
+              ],
+            },
+          ],
+        };
+        const multiPayloads = engine.recomputeDocument(multiBodyFailDoc, oc);
+        const multiMeta = engine.getLastRecomputeMetadata()!;
+        expect(multiMeta.featureStatuses?.['pocket_wipe']).toBe('FAILED');
+        expect(multiMeta.featureStatuses?.['pad_other']).toBe('SUCCESS');
+        expect(multiMeta.bodyTips?.['body-1']).toBe('pocket_a');
+        expect(multiMeta.bodyTips?.['body-2']).toBe('pad_other');
+        expect(multiPayloads.some((p) => p.featureId === 'pocket_a')).toBe(true);
+        expect(multiPayloads.some((p) => p.featureId === 'pad_other')).toBe(true);
+        const body2Catalog = engine.getSolidCatalog('body-2');
+        expect(body2Catalog).toHaveLength(1);
+        expect(Math.abs(body2Catalog[0].volume - 2250)).toBeLessThan(0.01);
+
+        // 步驟 4: 修正失敗特徵為合法切孔並重算，驗證與全新 DAGEngine 完全一致
+        const fixedFeatures: FeatureNode[] = [
+          ...baseFeatures,
+          makeRectSketch('sk_wipe', 24, 4, 26, 6),
+          {
+            id: 'pocket_wipe',
+            name: 'Pocket Fixed',
+            type: 'POCKET',
+            isVisible: true,
+            isSuppressed: false,
+            sketchId: 'sk_wipe',
+            depth: 20,
+            isThroughAll: true,
+            isReversed: false,
+            scopeMode: 'ALL_BODIES',
+          },
+        ];
+        engine.recomputeDocument(makeDoc('doc-s1-6b-a', fixedFeatures), oc);
+        const fixedMeta = engine.getLastRecomputeMetadata()!;
+        const fixedMetric = inspectShape(oc, registry.get('pocket_wipe'), scope);
+        const fixedCatalog = engine.getSolidCatalog('body-1');
+
+        freshEngine.recomputeDocument(makeDoc('doc-s1-6b-a-fresh', fixedFeatures), oc);
+        const freshMetric = inspectShape(oc, freshRegistry.get('pocket_wipe'), scope);
+        const freshCatalog = freshEngine.getSolidCatalog('body-1');
+
+        logMetric('S1-6b(a)-dag-full-tx-rollback', {
+          failTip: failSingleMeta.tipFeatureId,
+          afterFailEvoIds,
+          body2Vol: body2Catalog[0].volume,
+          fixedMetric,
+          freshMetric,
+          fixedKeys: fixedCatalog.map((c) => c.solidKey),
+        });
+
+        expect(fixedMeta.featureStatuses?.['pocket_wipe']).toBe('SUCCESS');
+        expect(fixedMetric.valid).toBe(true);
+        expect(fixedMetric.solids).toBe(freshMetric.solids);
+        expect(fixedMetric.faces).toBe(freshMetric.faces);
+        expect(Math.abs(fixedMetric.volume - freshMetric.volume)).toBeLessThan(0.01);
+        expect(fixedCatalog.map((c) => c.solidKey)).toEqual(freshCatalog.map((c) => c.solidKey));
+      } finally {
+        scope.dispose();
+        engine.clearFingerprints();
+        engine.clearFeatureTools();
+        registry.clear();
+        freshEngine.clearFingerprints();
+        freshEngine.clearFeatureTools();
+        freshRegistry.clear();
+      }
+    });
+
+    it('S1-6b(b): 連續失敗→修正重算 20 輪壓測：無重複釋放例外且 HEAPU8.byteLength 無膨脹', () => {
+      const registry = new ShapeRegistry();
+      const engine = new DAGEngine(registry);
+      const scope = new OCCTScope();
+
+      const baseFeatures: FeatureNode[] = [
+        makeRectSketch('sk_a', 0, 0, 20, 20),
+        {
+          id: 'pad_a',
+          name: 'Pad A',
+          type: 'PAD',
+          isVisible: true,
+          isSuppressed: false,
+          sketchId: 'sk_a',
+          depth: 10,
+          isSymmetric: false,
+          isReversed: false,
+          mergeSolids: true,
+        },
+        makeRectSketch('sk_b', 30, 0, 50, 20),
+        {
+          id: 'pad_b',
+          name: 'Pad B',
+          type: 'PAD',
+          isVisible: true,
+          isSuppressed: false,
+          sketchId: 'sk_b',
+          depth: 10,
+          isSymmetric: false,
+          isReversed: false,
+          mergeSolids: false,
+        },
+      ];
+
+      const runFailFixCycle = (i: number): void => {
+        const prevPocketTool = engine.getFeatureTool('pocket_cycle');
+        // 1) 失敗輪：完全包覆雙實體切空
+        engine.recomputeDocument(
+          makeDoc('doc-s1-6b-stress', [
+            ...baseFeatures,
+            makeRectSketch('sk_cut', -5, -5, 55, 25),
+            {
+              id: 'pocket_cycle',
+              name: 'Pocket Cycle Fail',
+              type: 'POCKET',
+              isVisible: true,
+              isSuppressed: false,
+              sketchId: 'sk_cut',
+              depth: 20,
+              isThroughAll: true,
+              isReversed: false,
+              scopeMode: 'ALL_BODIES',
+            },
+          ]),
+          oc
+        );
+        const failMeta = engine.getLastRecomputeMetadata()!;
+        expect(failMeta.featureStatuses?.['pocket_cycle']).toBe('FAILED');
+        expect(failMeta.tipFeatureId).toBe('pad_b');
+        expect(engine.getSolidCatalog('body-1')).toHaveLength(2);
+        expect(engine.getFeatureTool('pocket_cycle')?.shape).toBe(prevPocketTool?.shape);
+        if (prevPocketTool) {
+          expect(isDeletableDeleted(prevPocketTool.shape)).toBe(false);
+        }
+
+        // 2) 修正輪：動態變動孔尺寸強制重算
+        const half = 2 + (i % 4) * 0.5;
+        engine.recomputeDocument(
+          makeDoc('doc-s1-6b-stress', [
+            ...baseFeatures,
+            makeRectSketch('sk_cut', 10 - half, 10 - half, 10 + half, 10 + half),
+            {
+              id: 'pocket_cycle',
+              name: 'Pocket Cycle Fix',
+              type: 'POCKET',
+              isVisible: true,
+              isSuppressed: false,
+              sketchId: 'sk_cut',
+              depth: 20,
+              isThroughAll: true,
+              isReversed: false,
+              scopeMode: 'ALL_BODIES',
+            },
+          ]),
+          oc
+        );
+        const fixMeta = engine.getLastRecomputeMetadata()!;
+        expect(fixMeta.featureStatuses?.['pocket_cycle']).toBe('SUCCESS');
+        expect(fixMeta.tipFeatureId).toBe('pocket_cycle');
+        expect(engine.getSolidCatalog('body-1')).toHaveLength(2);
+      };
+
+      try {
+        // 暖機 3 輪
+        for (let i = 0; i < 3; i++) {
+          runFailFixCycle(i);
+        }
+
+        const heapBefore = (oc as unknown as { HEAPU8: Uint8Array }).HEAPU8.byteLength;
+        for (let i = 0; i < 20; i++) {
+          runFailFixCycle(i);
+        }
+        const heapAfter = (oc as unknown as { HEAPU8: Uint8Array }).HEAPU8.byteLength;
+
+        logMetric('S1-6b(b)-20-cycle-fail-fix-heap', {
+          heapBefore,
+          heapAfter,
+          delta: heapAfter - heapBefore,
+        });
+
+        expect(heapAfter).toBe(heapBefore);
+        expect(registry.isInTransaction()).toBe(false);
+        expect(engine.featureToolRegistry.isInTransaction()).toBe(false);
+        expect(engine.solidRegistry.isInTransaction()).toBe(false);
+        expect(isInEvolutionTransaction()).toBe(false);
+      } finally {
+        scope.dispose();
+        engine.clearFingerprints();
+        engine.clearFeatureTools();
+        registry.clear();
       }
     });
   });
