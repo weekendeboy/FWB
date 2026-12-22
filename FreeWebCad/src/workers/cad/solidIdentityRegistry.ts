@@ -6,7 +6,12 @@
 import type { BoundingBox3D, Vector3D } from '../../types/math';
 import type { SolidCatalogEntry } from '../../types/features';
 import type { OpenCascadeInstance, TopoDS_Shape, TopoDS_Solid } from '../../types/occ';
-import { OCCTScope, type Deletable } from './OCCTScope';
+import {
+  OCCTScope,
+  type Deletable,
+  type DeferredTransaction,
+  safeDeleteWasmObject,
+} from './OCCTScope';
 import { extractSolidsFromShape } from './operations/booleanOps';
 import { cloneShape, combineShapesIntoCompound } from './operations/makeTransform';
 
@@ -32,19 +37,7 @@ export function getNumericEnum(raw: unknown): number | undefined {
 }
 
 export function safeDeleteObject(obj: Deletable | undefined | null): void {
-  if (!obj || typeof obj.delete !== 'function') return;
-  try {
-    const alreadyDeleted =
-      typeof obj.isDeleted === 'function' ? obj.isDeleted() : Boolean(obj.isDeleted);
-    if (!alreadyDeleted) {
-      obj.delete();
-      if (typeof obj.isDeleted !== 'function') {
-        obj.isDeleted = true;
-      }
-    }
-  } catch (err) {
-    console.warn('solidScopeEngine: failed to dispose OCCT object:', err);
-  }
+  safeDeleteWasmObject(obj, 'solidScopeEngine');
 }
 
 function cloneBoundingBox(box: BoundingBox3D): BoundingBox3D {
@@ -54,10 +47,39 @@ function cloneBoundingBox(box: BoundingBox3D): BoundingBox3D {
   };
 }
 
+function cloneSolidRecord(rec: SolidIdentityRecord): SolidIdentityRecord {
+  return {
+    solidKey: rec.solidKey,
+    sourceFeatureId: rec.sourceFeatureId,
+    name: rec.name,
+    solid: rec.solid,
+    volume: rec.volume,
+    centroid: { x: rec.centroid.x, y: rec.centroid.y, z: rec.centroid.z },
+    boundingBox: cloneBoundingBox(rec.boundingBox),
+  };
+}
+
+function cloneBodySolidMap(
+  src: ReadonlyMap<string, SolidIdentityRecord>
+): Map<string, SolidIdentityRecord> {
+  const out = new Map<string, SolidIdentityRecord>();
+  for (const [k, rec] of src.entries()) {
+    out.set(k, cloneSolidRecord(rec));
+  }
+  return out;
+}
+
 export function compareCentroids(a: Vector3D, b: Vector3D, tol = 1e-4): number {
   if (Math.abs(a.x - b.x) > tol) return a.x - b.x;
   if (Math.abs(a.y - b.y) > tol) return a.y - b.y;
   return a.z - b.z;
+}
+
+interface SolidIdentityTransactionState {
+  preTxBodies: Map<string, Map<string, SolidIdentityRecord> | undefined>;
+  preTxAbsorptions: Map<string, Map<string, string> | undefined>;
+  txAllocatedSolids: Set<TopoDS_Solid>;
+  finalized: boolean;
 }
 
 /**
@@ -65,12 +87,131 @@ export function compareCentroids(a: Vector3D, b: Vector3D, tol = 1e-4): number {
  * 鐵律：
  * 1. 寫入之 solid 一律經 BRepBuilderAPI_Copy_2(solid, true, false) 深拷貝並 untrack。
  * 2. 覆寫同 solidKey、deleteBody、clearAll 前必須明確對舊 solid 呼叫 .delete() 防止 WASM 洩漏。
+ * 3. 支援延遲釋放交易（beginTransaction / commit / rollback），同時涵蓋 bodySolids 與 bodyAbsorptions。
  */
 export class SolidIdentityRegistry {
   private bodySolids = new Map<string, Map<string, SolidIdentityRecord>>();
   private bodyAbsorptions = new Map<string, Map<string, string>>();
+  private activeTx: SolidIdentityTransactionState | null = null;
+
+  public isInTransaction(): boolean {
+    return this.activeTx !== null;
+  }
+
+  public beginTransaction(): DeferredTransaction {
+    if (this.activeTx !== null) {
+      throw new Error('SolidIdentityRegistry: transaction already active');
+    }
+    const tx: SolidIdentityTransactionState = {
+      preTxBodies: new Map<string, Map<string, SolidIdentityRecord> | undefined>(),
+      preTxAbsorptions: new Map<string, Map<string, string> | undefined>(),
+      txAllocatedSolids: new Set<TopoDS_Solid>(),
+      finalized: false,
+    };
+    this.activeTx = tx;
+
+    return {
+      commit: () => this.commitActiveTransaction(tx),
+      rollback: () => this.rollbackActiveTransaction(tx),
+    };
+  }
+
+  private captureBodySnapshot(tx: SolidIdentityTransactionState, bodyId: string): void {
+    if (!tx.preTxBodies.has(bodyId)) {
+      const existing = this.bodySolids.get(bodyId);
+      tx.preTxBodies.set(bodyId, existing ? cloneBodySolidMap(existing) : undefined);
+    }
+  }
+
+  private captureAbsorptionSnapshot(tx: SolidIdentityTransactionState, bodyId: string): void {
+    if (!tx.preTxAbsorptions.has(bodyId)) {
+      const existing = this.bodyAbsorptions.get(bodyId);
+      tx.preTxAbsorptions.set(bodyId, existing ? new Map(existing) : undefined);
+    }
+  }
+
+  private collectLiveSolids(): Set<TopoDS_Solid> {
+    const live = new Set<TopoDS_Solid>();
+    for (const solidMap of this.bodySolids.values()) {
+      for (const rec of solidMap.values()) {
+        live.add(rec.solid);
+      }
+    }
+    return live;
+  }
+
+  private commitActiveTransaction(tx: SolidIdentityTransactionState): void {
+    if (tx.finalized || this.activeTx !== tx) {
+      return;
+    }
+    tx.finalized = true;
+    this.activeTx = null;
+
+    const liveSolids = this.collectLiveSolids();
+    const candidates = new Set<TopoDS_Solid>();
+    for (const snapshot of tx.preTxBodies.values()) {
+      if (snapshot) {
+        for (const rec of snapshot.values()) {
+          candidates.add(rec.solid);
+        }
+      }
+    }
+    for (const alloc of tx.txAllocatedSolids) {
+      candidates.add(alloc);
+    }
+    tx.preTxBodies.clear();
+    tx.preTxAbsorptions.clear();
+    tx.txAllocatedSolids.clear();
+
+    for (const solid of candidates) {
+      if (!liveSolids.has(solid)) {
+        safeDeleteWasmObject(solid, 'SolidIdentityRegistry.commit');
+      }
+    }
+  }
+
+  private rollbackActiveTransaction(tx: SolidIdentityTransactionState): void {
+    if (tx.finalized || this.activeTx !== tx) {
+      return;
+    }
+    tx.finalized = true;
+    this.activeTx = null;
+
+    for (const [bodyId, snapshot] of tx.preTxBodies.entries()) {
+      if (!snapshot || snapshot.size === 0) {
+        this.bodySolids.delete(bodyId);
+      } else {
+        this.bodySolids.set(bodyId, snapshot);
+      }
+    }
+    for (const [bodyId, snapshot] of tx.preTxAbsorptions.entries()) {
+      if (!snapshot || snapshot.size === 0) {
+        this.bodyAbsorptions.delete(bodyId);
+      } else {
+        this.bodyAbsorptions.set(bodyId, snapshot);
+      }
+    }
+
+    const liveSolids = this.collectLiveSolids();
+    const allocated = Array.from(tx.txAllocatedSolids);
+    tx.preTxBodies.clear();
+    tx.preTxAbsorptions.clear();
+    tx.txAllocatedSolids.clear();
+
+    for (const solid of allocated) {
+      if (!liveSolids.has(solid)) {
+        safeDeleteWasmObject(solid, 'SolidIdentityRegistry.rollback');
+      }
+    }
+  }
 
   public setSolid(bodyId: string, record: SolidIdentityRecord): void {
+    const tx = this.activeTx;
+    if (tx) {
+      this.captureBodySnapshot(tx, bodyId);
+      this.captureAbsorptionSnapshot(tx, bodyId);
+    }
+
     let solidMap = this.bodySolids.get(bodyId);
     if (!solidMap) {
       solidMap = new Map<string, SolidIdentityRecord>();
@@ -78,8 +219,13 @@ export class SolidIdentityRegistry {
     }
 
     const existing = solidMap.get(record.solidKey);
-    if (existing && existing.solid !== record.solid) {
-      safeDeleteObject(existing.solid);
+    if (tx) {
+      if (existing && existing.solid !== record.solid) {
+        tx.txAllocatedSolids.add(existing.solid);
+      }
+      tx.txAllocatedSolids.add(record.solid);
+    } else if (existing && existing.solid !== record.solid) {
+      safeDeleteWasmObject(existing.solid, `SolidIdentityRegistry.setSolid("${bodyId}:${record.solidKey}")`);
     }
 
     solidMap.set(record.solidKey, record);
@@ -118,6 +264,10 @@ export class SolidIdentityRegistry {
     if (!absorbedKey || !hostKey || absorbedKey === hostKey) {
       return;
     }
+    const tx = this.activeTx;
+    if (tx) {
+      this.captureAbsorptionSnapshot(tx, bodyId);
+    }
     let absMap = this.bodyAbsorptions.get(bodyId);
     if (!absMap) {
       absMap = new Map<string, string>();
@@ -149,12 +299,32 @@ export class SolidIdentityRegistry {
     return current;
   }
 
-  /** 清空並釋放指定 Body 之所有 Solid WASM 實例與吸收映射 */
+  /** 清空並釋放指定 Body 之所有 Solid WASM 實例與吸收映射（交易期間延遲釋放） */
   public clearBody(bodyId: string): void {
+    const tx = this.activeTx;
+    if (tx) {
+      this.captureBodySnapshot(tx, bodyId);
+      this.captureAbsorptionSnapshot(tx, bodyId);
+      const solidMap = this.bodySolids.get(bodyId);
+      if (solidMap) {
+        for (const rec of solidMap.values()) {
+          tx.txAllocatedSolids.add(rec.solid);
+        }
+        solidMap.clear();
+        this.bodySolids.delete(bodyId);
+      }
+      const absMap = this.bodyAbsorptions.get(bodyId);
+      if (absMap) {
+        absMap.clear();
+        this.bodyAbsorptions.delete(bodyId);
+      }
+      return;
+    }
+
     const solidMap = this.bodySolids.get(bodyId);
     if (solidMap) {
       for (const rec of solidMap.values()) {
-        safeDeleteObject(rec.solid);
+        safeDeleteWasmObject(rec.solid, `SolidIdentityRegistry.clearBody("${bodyId}")`);
       }
       solidMap.clear();
       this.bodySolids.delete(bodyId);
@@ -166,7 +336,7 @@ export class SolidIdentityRegistry {
     }
   }
 
-  /** 刪除指定 Body 內單一 Solid 並釋放其 WASM 記憶體 */
+  /** 刪除指定 Body 內單一 Solid 並釋放其 WASM 記憶體（交易期間延遲釋放） */
   public deleteSolid(bodyId: string, solidKey: string): boolean {
     const solidMap = this.bodySolids.get(bodyId);
     if (!solidMap) {
@@ -176,7 +346,13 @@ export class SolidIdentityRegistry {
     if (!existing) {
       return false;
     }
-    safeDeleteObject(existing.solid);
+    const tx = this.activeTx;
+    if (tx) {
+      this.captureBodySnapshot(tx, bodyId);
+      tx.txAllocatedSolids.add(existing.solid);
+    } else {
+      safeDeleteWasmObject(existing.solid, `SolidIdentityRegistry.deleteSolid("${bodyId}:${solidKey}")`);
+    }
     solidMap.delete(solidKey);
     if (solidMap.size === 0) {
       this.bodySolids.delete(bodyId);
@@ -184,13 +360,34 @@ export class SolidIdentityRegistry {
     return true;
   }
 
-  /** 清空全部 Body 並釋放所有 WASM 記憶體 */
+  /** 清空全部 Body 並釋放所有 WASM 記憶體（若存在活動交易，一併安全清理並終止交易） */
   public clearAll(): void {
-    for (const bodyId of Array.from(this.bodySolids.keys())) {
-      this.clearBody(bodyId);
+    const toDispose = this.collectLiveSolids();
+    const tx = this.activeTx;
+    if (tx) {
+      tx.finalized = true;
+      this.activeTx = null;
+      for (const snapshot of tx.preTxBodies.values()) {
+        if (snapshot) {
+          for (const rec of snapshot.values()) {
+            toDispose.add(rec.solid);
+          }
+        }
+      }
+      for (const alloc of tx.txAllocatedSolids) {
+        toDispose.add(alloc);
+      }
+      tx.preTxBodies.clear();
+      tx.preTxAbsorptions.clear();
+      tx.txAllocatedSolids.clear();
     }
+
     this.bodySolids.clear();
     this.bodyAbsorptions.clear();
+
+    for (const solid of toDispose) {
+      safeDeleteWasmObject(solid, 'SolidIdentityRegistry.clearAll');
+    }
   }
 
   /** 輸出純資料目錄（按 solidKey 穩定排序，不含 TopoDS_Shape 指標） */

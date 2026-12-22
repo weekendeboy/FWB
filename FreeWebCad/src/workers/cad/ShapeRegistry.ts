@@ -9,35 +9,124 @@
  */
 
 import { TopoDS_Shape } from '../../types/occ';
+import { type DeferredTransaction, safeDeleteWasmObject } from './OCCTScope';
+
+interface ShapeRegistryTransactionState {
+  preTxEntries: Map<string, TopoDS_Shape | undefined>;
+  txAllocatedShapes: Set<TopoDS_Shape>;
+  finalized: boolean;
+}
 
 export class ShapeRegistry {
   private shapes: Map<string, TopoDS_Shape> = new Map();
+  private activeTx: ShapeRegistryTransactionState | null = null;
+
+  /**
+   * 查詢目前是否處於活動中的延遲釋放交易
+   */
+  public isInTransaction(): boolean {
+    return this.activeTx !== null;
+  }
+
+  /**
+   * 開啟延遲釋放交易（Deferred-Disposal Transaction）
+   * 交易期間 set / delete 不立即呼叫舊 C++ 形體 .delete()，
+   * 僅於 commit() 時釋放不再存活之舊形體與被覆寫中間形體；
+   * 若呼叫 rollback()，則完整還原交易前形體指標並僅釋放交易期新建立之形體。
+   */
+  public beginTransaction(): DeferredTransaction {
+    if (this.activeTx !== null) {
+      throw new Error('ShapeRegistry: transaction already active');
+    }
+    const tx: ShapeRegistryTransactionState = {
+      preTxEntries: new Map<string, TopoDS_Shape | undefined>(),
+      txAllocatedShapes: new Set<TopoDS_Shape>(),
+      finalized: false,
+    };
+    this.activeTx = tx;
+
+    return {
+      commit: () => this.commitActiveTransaction(tx),
+      rollback: () => this.rollbackActiveTransaction(tx),
+    };
+  }
+
+  private commitActiveTransaction(tx: ShapeRegistryTransactionState): void {
+    if (tx.finalized || this.activeTx !== tx) {
+      return;
+    }
+    tx.finalized = true;
+    this.activeTx = null;
+
+    const liveShapes = new Set<TopoDS_Shape>(this.shapes.values());
+    const candidates = new Set<TopoDS_Shape>();
+    for (const prev of tx.preTxEntries.values()) {
+      if (prev) candidates.add(prev);
+    }
+    for (const alloc of tx.txAllocatedShapes) {
+      candidates.add(alloc);
+    }
+    tx.preTxEntries.clear();
+    tx.txAllocatedShapes.clear();
+
+    for (const shape of candidates) {
+      if (!liveShapes.has(shape)) {
+        safeDeleteWasmObject(shape, 'ShapeRegistry.commit');
+      }
+    }
+  }
+
+  private rollbackActiveTransaction(tx: ShapeRegistryTransactionState): void {
+    if (tx.finalized || this.activeTx !== tx) {
+      return;
+    }
+    tx.finalized = true;
+    this.activeTx = null;
+
+    for (const [featureId, prev] of tx.preTxEntries.entries()) {
+      if (prev === undefined) {
+        this.shapes.delete(featureId);
+      } else {
+        this.shapes.set(featureId, prev);
+      }
+    }
+
+    const liveShapes = new Set<TopoDS_Shape>(this.shapes.values());
+    const allocated = Array.from(tx.txAllocatedShapes);
+    tx.preTxEntries.clear();
+    tx.txAllocatedShapes.clear();
+
+    for (const shape of allocated) {
+      if (!liveShapes.has(shape)) {
+        safeDeleteWasmObject(shape, 'ShapeRegistry.rollback');
+      }
+    }
+  }
 
   /**
    * 寫入或更新特徵形體快取
-   * 若該 featureId 已存在舊形體，必須先呼叫舊形體的 .delete() 避免 WASM OOM 洩漏
+   * 若無活動交易且 featureId 已存在舊形體，立即呼叫舊形體的 .delete() 避免 WASM OOM 洩漏；
+   * 若位於交易中，則延遲釋放至 commit() / rollback()。
    * @param featureId 特徵 ID
    * @param shape TopoDS_Shape 實例
    */
   public set(featureId: string, shape: TopoDS_Shape): void {
     const existing = this.shapes.get(featureId);
-    if (existing && existing !== shape) {
-      try {
-        if (typeof existing.delete === 'function') {
-          const alreadyDeleted =
-            typeof existing.isDeleted === 'function'
-              ? existing.isDeleted()
-              : Boolean(existing.isDeleted);
-          if (!alreadyDeleted) {
-            existing.delete();
-            if (typeof existing.isDeleted !== 'function') {
-              existing.isDeleted = true;
-            }
-          }
-        }
-      } catch (err) {
-        console.warn(`ShapeRegistry: failed to dispose previous shape for feature "${featureId}":`, err);
+    const tx = this.activeTx;
+    if (tx) {
+      if (!tx.preTxEntries.has(featureId)) {
+        tx.preTxEntries.set(featureId, existing);
       }
+      if (existing && existing !== shape) {
+        tx.txAllocatedShapes.add(existing);
+      }
+      tx.txAllocatedShapes.add(shape);
+      this.shapes.set(featureId, shape);
+      return;
+    }
+
+    if (existing && existing !== shape) {
+      safeDeleteWasmObject(existing, `ShapeRegistry.set("${featureId}")`);
     }
     this.shapes.set(featureId, shape);
   }
@@ -57,57 +146,50 @@ export class ShapeRegistry {
   }
 
   /**
-   * 刪除指定特徵的形體快取並釋放其 C++ 記憶體
+   * 刪除指定特徵的形體快取並釋放其 C++ 記憶體（交易期間延遲釋放）
    * @param featureId 特徵 ID
    * @returns 若存在且成功刪除回傳 true，否則 false
    */
   public delete(featureId: string): boolean {
+    if (!this.shapes.has(featureId)) {
+      return false;
+    }
     const shape = this.shapes.get(featureId);
-    if (shape) {
-      try {
-        if (typeof shape.delete === 'function') {
-          const alreadyDeleted =
-            typeof shape.isDeleted === 'function'
-              ? shape.isDeleted()
-              : Boolean(shape.isDeleted);
-          if (!alreadyDeleted) {
-            shape.delete();
-            if (typeof shape.isDeleted !== 'function') {
-              shape.isDeleted = true;
-            }
-          }
-        }
-      } catch (err) {
-        console.warn(`ShapeRegistry: failed to delete shape for feature "${featureId}":`, err);
+    const tx = this.activeTx;
+    if (tx) {
+      if (!tx.preTxEntries.has(featureId)) {
+        tx.preTxEntries.set(featureId, shape);
       }
       return this.shapes.delete(featureId);
     }
-    return false;
+
+    safeDeleteWasmObject(shape, `ShapeRegistry.delete("${featureId}")`);
+    return this.shapes.delete(featureId);
   }
 
   /**
-   * 清空所有快取形體並釋放其 C++ 記憶體
+   * 清空所有快取形體並釋放其 C++ 記憶體（若存在活動交易，一併安全清理並終止交易）
    */
   public clear(): void {
-    for (const [featureId, shape] of this.shapes.entries()) {
-      try {
-        if (shape && typeof shape.delete === 'function') {
-          const alreadyDeleted =
-            typeof shape.isDeleted === 'function'
-              ? shape.isDeleted()
-              : Boolean(shape.isDeleted);
-          if (!alreadyDeleted) {
-            shape.delete();
-            if (typeof shape.isDeleted !== 'function') {
-              shape.isDeleted = true;
-            }
-          }
-        }
-      } catch (err) {
-        console.warn(`ShapeRegistry: failed to dispose shape for "${featureId}" during clear():`, err);
+    const toDispose = new Set<TopoDS_Shape>(this.shapes.values());
+    const tx = this.activeTx;
+    if (tx) {
+      tx.finalized = true;
+      this.activeTx = null;
+      for (const prev of tx.preTxEntries.values()) {
+        if (prev) toDispose.add(prev);
       }
+      for (const alloc of tx.txAllocatedShapes) {
+        toDispose.add(alloc);
+      }
+      tx.preTxEntries.clear();
+      tx.txAllocatedShapes.clear();
     }
     this.shapes.clear();
+
+    for (const shape of toDispose) {
+      safeDeleteWasmObject(shape, 'ShapeRegistry.clear');
+    }
   }
 
   /**

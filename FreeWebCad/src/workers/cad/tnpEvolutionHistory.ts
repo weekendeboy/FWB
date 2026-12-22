@@ -338,6 +338,133 @@ export function restoreActiveEvolutionCheckpoint(
   ctx.recorded = recorded;
 }
 
+interface EvolutionTransactionState {
+  checkpoint: ActiveEvolutionCheckpoint | null;
+  session: EvolutionHistorySession | null;
+  sessionStepsSnapshot: FeatureTopoEvolution[] | null;
+  deferredCallbacks: Array<() => void>;
+  finalized: boolean;
+}
+
+export interface EvolutionTransactionHandle {
+  defer(cb: () => void): void;
+  commit(): void;
+  rollback(): void;
+}
+
+const activeEvolutionTxStack: EvolutionTransactionState[] = [];
+
+function removeEvolutionTx(state: EvolutionTransactionState): boolean {
+  const idx = activeEvolutionTxStack.lastIndexOf(state);
+  if (idx === -1) return false;
+  activeEvolutionTxStack.splice(idx, 1);
+  return true;
+}
+
+function finalizeCommitEvolutionTx(state: EvolutionTransactionState): void {
+  if (state.finalized) return;
+  state.finalized = true;
+  removeEvolutionTx(state);
+
+  const callbacks = state.deferredCallbacks.splice(0, state.deferredCallbacks.length);
+  if (callbacks.length === 0) return;
+
+  // 若尚有外層交易，將延遲回呼上移至外層交易，確保外層 rollback 仍可完整丟棄
+  if (activeEvolutionTxStack.length > 0) {
+    activeEvolutionTxStack[activeEvolutionTxStack.length - 1].deferredCallbacks.push(...callbacks);
+    return;
+  }
+
+  for (const cb of callbacks) {
+    cb();
+  }
+}
+
+function finalizeRollbackEvolutionTx(state: EvolutionTransactionState): void {
+  if (state.finalized) return;
+  state.finalized = true;
+  removeEvolutionTx(state);
+
+  state.deferredCallbacks.length = 0;
+  if (state.checkpoint) {
+    restoreActiveEvolutionCheckpoint(state.checkpoint);
+  } else if (state.session && state.sessionStepsSnapshot) {
+    state.session.restoreSteps(state.sessionStepsSnapshot);
+  }
+  state.sessionStepsSnapshot = null;
+}
+
+/**
+ * 查詢目前是否存在活動中之延遲演化歷史交易
+ */
+export function isInEvolutionTransaction(): boolean {
+  return activeEvolutionTxStack.length > 0;
+}
+
+/**
+ * 開啟延遲演化歷史交易（Deferred Evolution Transaction）：
+ * 同步擷取當前特徵演化 checkpoint（或會話步驟快照），並緩衝單次嘗試期間的演化回呼；
+ * commit() 時正式執行回呼並保留演化步驟，rollback() 時丟棄回呼並還原演化點。
+ */
+export function beginEvolutionTransaction(
+  sessionOverride?: EvolutionHistorySession
+): EvolutionTransactionHandle {
+  const checkpoint = captureActiveEvolutionCheckpoint();
+  const session =
+    sessionOverride ?? checkpoint?.ctx.session ?? getActiveEvolutionHistorySession() ?? null;
+  const sessionStepsSnapshot =
+    !checkpoint && session ? session.cloneSteps() : null;
+
+  const state: EvolutionTransactionState = {
+    checkpoint,
+    session,
+    sessionStepsSnapshot,
+    deferredCallbacks: [],
+    finalized: false,
+  };
+  activeEvolutionTxStack.push(state);
+
+  return {
+    defer: (cb: () => void) => {
+      if (state.finalized) return;
+      state.deferredCallbacks.push(cb);
+    },
+    commit: () => finalizeCommitEvolutionTx(state),
+    rollback: () => finalizeRollbackEvolutionTx(state),
+  };
+}
+
+/**
+ * 註冊延遲演化歷史回呼：
+ * 若處於活動交易內，回呼將緩衝至最頂層交易 commit() 時執行；若無活動交易則立即執行。
+ */
+export function deferEvolutionCallback(cb: () => void): void {
+  if (activeEvolutionTxStack.length > 0) {
+    const top = activeEvolutionTxStack[activeEvolutionTxStack.length - 1];
+    if (!top.finalized) {
+      top.deferredCallbacks.push(cb);
+      return;
+    }
+  }
+  cb();
+}
+
+/**
+ * 提交最頂層延遲演化歷史交易
+ */
+export function commitEvolutionTransaction(): void {
+  if (activeEvolutionTxStack.length === 0) return;
+  finalizeCommitEvolutionTx(activeEvolutionTxStack[activeEvolutionTxStack.length - 1]);
+}
+
+/**
+ * 回滾最頂層延遲演化歷史交易：丟棄延遲回呼並還原快照演化點
+ */
+export function rollbackEvolutionTransaction(): void {
+  if (activeEvolutionTxStack.length === 0) return;
+  finalizeRollbackEvolutionTx(activeEvolutionTxStack[activeEvolutionTxStack.length - 1]);
+}
+
 export function remapActiveEvolutionInputShape(
   prevShape: TopoDS_Shape,
   workingShape: TopoDS_Shape
