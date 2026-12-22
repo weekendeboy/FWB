@@ -340,25 +340,6 @@ export function executeMultiBodyBooleanFeature(
       { useBatch: true }
     );
     boolOut = batchRes.shape;
-
-    const checkScope = new OCCTScope();
-    try {
-      const val = validateGeometry(oc, boolOut, checkScope, {
-        expectedKind: 'MULTI_SOLID',
-        operation: bf.operation,
-        allowEmpty: false,
-        forbidCrossSolidContact: true,
-        allowMultipleShellsPerSolid: true,
-      });
-      if (!val.valid) {
-        scope.track(boolOut);
-        throw new Error(
-          `BOOLEAN ${bf.operation} (${bf.id}) 多工具批次驗證失敗：${val.reasons.join(', ') || 'INVALID'}`
-        );
-      }
-    } finally {
-      checkScope.dispose();
-    }
   }
 
   if (uninvolvedSolids.length > 0) {

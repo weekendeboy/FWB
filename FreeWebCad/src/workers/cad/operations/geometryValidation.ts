@@ -400,6 +400,8 @@ function analyzeEdgesAndVertices(
 } {
   const forwardEnum = getNumericEnum(oc.TopAbs_Orientation.TopAbs_FORWARD) ?? 0;
   const reversedEnum = getNumericEnum(oc.TopAbs_Orientation.TopAbs_REVERSED) ?? 1;
+  const internalEnum = getNumericEnum(oc.TopAbs_Orientation.TopAbs_INTERNAL) ?? 2;
+  const externalEnum = getNumericEnum(oc.TopAbs_Orientation.TopAbs_EXTERNAL) ?? 3;
 
   const faceTable = new TopoShapeTable<{ id: number; shape: TopoDS_Shape }>();
   const faceExp = scope.track(
@@ -478,8 +480,14 @@ function analyzeEdgesAndVertices(
         continue;
       }
 
-      const seamOnFace = isEdgeClosedOnFace(oc, edge, face);
       const ori = getShapeOrientation(edge);
+      // 位於單一面內部的 TopAbs_INTERNAL / TopAbs_EXTERNAL 輔助邊不屬流形邊界邊，不參與配對計數
+      if (ori === internalEnum || ori === externalEnum) {
+        edgeExp.Next();
+        continue;
+      }
+
+      const seamOnFace = isEdgeClosedOnFace(oc, edge, face);
       const eEntry = edgeTable.getOrCreate(edge, (id) => ({
         id,
         shape: edge,

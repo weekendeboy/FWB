@@ -52,7 +52,11 @@ import {
   healInvalidBooleanCut,
   normalizeInputIfBloated,
 } from './booleanToleranceAndCutHealing';
-import { finalizeBooleanResult, runSingleBooleanOp } from './booleanCoreExecutor';
+import {
+  areAllNonManifoldEdgesBalanced,
+  finalizeBooleanResult,
+  runSingleBooleanOp,
+} from './booleanCoreExecutor';
 
 const EFFECTIVE_TOOL_OVERLAP_MIN_MM3 = 1e-6;
 const AABB_DISJOINT_MARGIN_MM = 1e-4;
@@ -198,7 +202,6 @@ function measurePairCommonSolidVolume(
           ...(fuzzyValue !== undefined ? { fuzzyValue } : {}),
         }
       );
-      mkCommon.Build();
       if (!mkCommon.IsDone()) {
         return null;
       }
@@ -478,7 +481,8 @@ function evaluateBatchCandidate(
   candidateShape: TopoDS_Shape,
   baseVol: number,
   cutCoverageCtx: PrecomputedCutCoverageContext | null,
-  scope: OCCTScope
+  scope: OCCTScope,
+  options?: { verifiedPerStep?: boolean }
 ): BatchCandidateEvaluation {
   const validation = validateGeometry(
     oc,
@@ -491,13 +495,54 @@ function evaluateBatchCandidate(
     validation.reasons.includes('CROSS_SOLID_SHARED_VERTEX');
 
   if (!validation.valid) {
-    return {
-      ok: false,
-      validation,
-      coverage: null,
-      isCrossSolidContact,
-      reason: `Geometry validation failed (${operation}): [${validation.reasons.join(', ')}] (solids=${validation.solidCount}, openEdges=${validation.edgeSummary.openEdges}, nonManifoldEdges=${validation.edgeSummary.nonManifoldEdges})`,
-    };
+    const canAllowBalancedAxialCrease = (() => {
+      if (
+        operation !== 'FUSE' ||
+        validation.reasons.length !== 1 ||
+        validation.reasons[0] !== 'NON_MANIFOLD_EDGE' ||
+        !validation.brepValid ||
+        validation.solidCount !== 1 ||
+        validation.crossSolidContact.hasZeroThicknessContact ||
+        validation.edgeSummary.openEdges !== 0 ||
+        validation.edgeSummary.sameOrientationEdges !== 0 ||
+        validation.vertexSummary.pinchVertices !== 0
+      ) {
+        return false;
+      }
+      if (!areAllNonManifoldEdgesBalanced(oc, candidateShape, scope)) {
+        return false;
+      }
+      if (!options?.verifiedPerStep) {
+        const baseBox = computeShapeBBox(oc, effectiveBase);
+        const allToolsOverlapBase =
+          normalizedTools.length > 0 &&
+          normalizedTools.every((tool) => {
+            const toolBox = computeShapeBBox(oc, tool);
+            const overlapVol = measurePairCommonSolidVolume(
+              oc,
+              effectiveBase,
+              tool,
+              baseBox,
+              toolBox
+            );
+            return overlapVol !== null && overlapVol > EFFECTIVE_TOOL_OVERLAP_MIN_MM3;
+          });
+        if (!allToolsOverlapBase) {
+          return false;
+        }
+      }
+      return true;
+    })();
+
+    if (!canAllowBalancedAxialCrease) {
+      return {
+        ok: false,
+        validation,
+        coverage: null,
+        isCrossSolidContact,
+        reason: `Geometry validation failed (${operation}): [${validation.reasons.join(', ')}] (solids=${validation.solidCount}, openEdges=${validation.edgeSummary.openEdges}, nonManifoldEdges=${validation.edgeSummary.nonManifoldEdges})`,
+      };
+    }
   }
 
   if (operation === 'FUSE') {
@@ -867,7 +912,8 @@ export function batchBooleanShapes(
         seqShape,
         baseVol,
         cutCoverageCtx,
-        innerScope
+        innerScope,
+        { verifiedPerStep: true }
       );
       if (!seqEval.ok) {
         if (seqShape !== effectiveBase && seqShape !== baseShape) {

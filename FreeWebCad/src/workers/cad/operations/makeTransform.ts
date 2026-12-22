@@ -28,6 +28,7 @@ import {
   type PrecomputedCutCoverageContext,
 } from './booleanOps';
 import { validateGeometry, type GeometryValidationReport } from './geometryValidation';
+import { areAllNonManifoldEdgesBalanced } from './booleanOps/booleanCoreExecutor';
 
 export interface FeatureToolItem {
   op: 'FUSE' | 'CUT';
@@ -547,7 +548,17 @@ function applyPatternTransforms(
             }
           }
           const finalVal = validatePatternGeometry(oc, seqAcc, 'FUSE');
-          if (!finalVal.valid) {
+          const allowBalancedAxialCrease =
+            finalVal.reasons.length === 1 &&
+            finalVal.reasons[0] === 'NON_MANIFOLD_EDGE' &&
+            finalVal.brepValid &&
+            finalVal.solidCount === 1 &&
+            !finalVal.crossSolidContact.hasZeroThicknessContact &&
+            finalVal.edgeSummary.openEdges === 0 &&
+            finalVal.edgeSummary.sameOrientationEdges === 0 &&
+            finalVal.vertexSummary.pinchVertices === 0 &&
+            areAllNonManifoldEdgesBalanced(oc, seqAcc, opScope);
+          if (!finalVal.valid && !allowBalancedAxialCrease) {
             throw new Error(
               `makeTransform: Pattern FUSE validation failed [INVALID]: [${finalVal.reasons.join(', ')}]`
             );
