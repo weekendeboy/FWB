@@ -16,6 +16,7 @@ import { useCadStore } from '../../store/useCadStore';
 import { canExportFormatInCurrentState } from '../../store/slices/cadStoreHelpers';
 import { useSketchStore } from '../../store/useSketchStore';
 import { workerPool } from '../../workers/workerPool';
+import { validateBinaryStlBuffer } from '../../workers/cad/io/stlValidation';
 import { WCADWriter } from '../../io/wcad/WCADWriter';
 import { DxfWriter } from '../../io/dxf/DxfWriter';
 import { SvgWriter } from '../../io/svg/SvgWriter';
@@ -122,8 +123,16 @@ export const ExportDialog: React.FC = () => {
         const cadWorker = workerPool.getCADWorker();
         const stlBuffer = await cadWorker.exportSTL(document, linearDeflection);
 
-        if (!stlBuffer || stlBuffer.byteLength === 0) {
-          throw new Error('STL 網格匯出失敗，產出資料長度為 0');
+        if (!stlBuffer || stlBuffer.byteLength <= 84) {
+          throw new Error('STL 網格匯出失敗：產出資料為空或僅含 84-byte 空標頭（無有效實體三角形）');
+        }
+        const stlValidation = validateBinaryStlBuffer(stlBuffer, {
+          requirePositiveVolume: true,
+        });
+        if (!stlValidation.valid) {
+          throw new Error(
+            `STL 網格匯出驗證失敗：${stlValidation.reason ?? '二進位內容無效'}`
+          );
         }
 
         const blob = new Blob([stlBuffer], { type: 'model/stl' });

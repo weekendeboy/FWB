@@ -409,6 +409,9 @@ export class DAGEngine {
     solidKey: string,
     oc: OpenCascadeInstance
   ): ArrayBuffer {
+    if (this.lastMetadata?.isGeometryStale === true) {
+      throw new Error('模型特徵樹存在錯誤或幾何已陳舊（stale），禁止匯出單體 STEP');
+    }
     return exportSingleSolidSTEP(oc, this.solidRegistry, bodyId, solidKey);
   }
 
@@ -419,6 +422,9 @@ export class DAGEngine {
     linearDeflection: number,
     oc: OpenCascadeInstance
   ): ArrayBuffer {
+    if (this.lastMetadata?.isGeometryStale === true) {
+      throw new Error('模型特徵樹存在錯誤或幾何已陳舊（stale），禁止匯出單體 STL');
+    }
     return exportSingleSolidSTL(oc, this.solidRegistry, bodyId, solidKey, linearDeflection);
   }
 

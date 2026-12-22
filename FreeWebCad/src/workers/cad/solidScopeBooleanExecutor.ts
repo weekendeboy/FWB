@@ -7,6 +7,7 @@ import type { FeatureScopeConfig } from '../../types/features';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
 import { OCCTScope } from './OCCTScope';
 import { getFaceTriangulation } from './occtCompat';
+import { validateBinaryStlBuffer } from './io/stlValidation';
 import {
   classifySingleBooleanOutcome,
   executeClassifiedBooleanOp,
@@ -659,6 +660,12 @@ export function exportSingleSolidSTL(
       faceExp.Next();
     }
 
+    if (facets.length === 0) {
+      throw new Error(
+        `單體「${solidKey}」未產生任何有效三角面，拒絕匯出 84-byte 空 STL`
+      );
+    }
+
     const triCount = Math.floor(facets.length / 12);
     const buffer = new ArrayBuffer(84 + triCount * 50);
     const view = new DataView(buffer);
@@ -691,6 +698,15 @@ export function exportSingleSolidSTL(
 
       view.setUint16(offset + 48, 0, true);
       offset += 50;
+    }
+
+    const validation = validateBinaryStlBuffer(buffer, {
+      requirePositiveVolume: true,
+    });
+    if (!validation.valid) {
+      throw new Error(
+        `單體「${solidKey}」STL 匯出驗證失敗：${validation.reason ?? '二進位內容無效'}`
+      );
     }
 
     return buffer;

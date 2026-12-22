@@ -1,5 +1,12 @@
-import { type CadSlice, type CadActions, notifyScopeSolidPickListeners, triggerBrowserDownload } from './cadStoreHelpers';
+import {
+  type CadSlice,
+  type CadActions,
+  canExportFormatInCurrentState,
+  notifyScopeSolidPickListeners,
+  triggerBrowserDownload,
+} from './cadStoreHelpers';
 import { workerPool } from '../../workers/workerPool';
+import { validateBinaryStlBuffer } from '../../workers/cad/io/stlValidation';
 
 export type CadSelectionScopeSlice = Pick<
   CadActions,
@@ -77,6 +84,16 @@ export const createCadSelectionScopeSlice: CadSlice<CadSelectionScopeSlice> = (s
     },
 
     exportSolidSTEP: async (bodyId, solidKey, fileName) => {
+      const guard = canExportFormatInCurrentState('STEP', {
+        isGeometryStale: get().isGeometryStale,
+        isRecomputing: get().isRecomputing,
+      });
+      if (!guard.allowed) {
+        get().setStatusMessage?.(
+          `單體 ${solidKey} STEP 匯出已阻止：${guard.reason ?? '目前狀態禁止匯出'}`
+        );
+        return false;
+      }
       try {
         get().setStatusMessage?.(`正在匯出單體 STEP (${solidKey})...`);
         const cadWorker = workerPool.getCADWorker();
@@ -97,12 +114,33 @@ export const createCadSelectionScopeSlice: CadSlice<CadSelectionScopeSlice> = (s
     },
 
     exportSolidSTL: async (bodyId, solidKey, linearDeflection = 0.1, fileName) => {
+      const guard = canExportFormatInCurrentState('STL', {
+        isGeometryStale: get().isGeometryStale,
+        isRecomputing: get().isRecomputing,
+      });
+      if (!guard.allowed) {
+        get().setStatusMessage?.(
+          `單體 ${solidKey} STL 匯出已阻止：${guard.reason ?? '目前狀態禁止匯出'}`
+        );
+        return false;
+      }
       try {
         get().setStatusMessage?.(`正在匯出單體 Binary STL (${solidKey})...`);
         const cadWorker = workerPool.getCADWorker();
         const buf = await cadWorker.exportSolidSTL(bodyId, solidKey, linearDeflection);
-        if (!buf || buf.byteLength === 0) {
-          get().setStatusMessage?.(`單體 ${solidKey} STL 匯出失敗：產出資料為空`);
+        if (!buf || buf.byteLength <= 84) {
+          get().setStatusMessage?.(
+            `單體 ${solidKey} STL 匯出失敗：產出資料為空或僅含 84-byte 空標頭`
+          );
+          return false;
+        }
+        const validation = validateBinaryStlBuffer(buf, {
+          requirePositiveVolume: true,
+        });
+        if (!validation.valid) {
+          get().setStatusMessage?.(
+            `單體 ${solidKey} STL 匯出驗證失敗：${validation.reason ?? '二進位內容無效'}`
+          );
           return false;
         }
         const safeName = (fileName || solidKey || 'solid').replace(/[\\/:*?"<>|]/g, '_');

@@ -324,13 +324,10 @@ const cadWorkerAPI: CADWorkerAPI = {
    * 匯出 STL 二進位網格檔案
    */
   async exportSTL(doc: DocumentTree, linearDeflection: number): Promise<ArrayBuffer> {
-    try {
-      const oc = getOC();
-      return exportStlFromDoc(oc, doc, linearDeflection);
-    } catch (err) {
-      console.error('cad.worker: exportSTL failed:', err);
-      return new ArrayBuffer(0);
-    }
+    const oc = getOC();
+    return exportStlFromDoc(oc, doc, linearDeflection, {
+      isGeometryStale: dagEngine.getLastRecomputeMetadata()?.isGeometryStale === true,
+    });
   },
 
   /**
