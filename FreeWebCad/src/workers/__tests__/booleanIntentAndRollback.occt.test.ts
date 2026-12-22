@@ -19,6 +19,9 @@ import {
   fuseShapes,
   cutShapes,
   commonShapes,
+  runSingleBooleanOp,
+  classifySingleBooleanOutcome,
+  executeClassifiedBooleanOp,
   batchBooleanShapes,
   multiBooleanShapes,
   checkGluePrecondition,
@@ -359,8 +362,7 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
   // B03: 接觸與交集分類基準
   // ===========================================================================
   describe('B03: 接觸與交集分類基準 (Contact & Intersection Classification)', () => {
-    // TODO(S1-1/S1-2): 現行 18b4b60 上 fuseShapes 未先做低維接觸分類，會將外切圓柱於切線處拆面並產出 1 條非流形共享邊 (faces=7, nonManifoldEdges=1, sharedVerticesAcrossSolids=2)
-    it.fails('B03(a): 兩圓柱外切 (R=10, 圓心距 20) 執行 FUSE 不得提交為零厚度假單體', () => {
+    it('B03(a): 兩圓柱外切 (R=10, 圓心距 20) 執行 FUSE 必須拒絕零厚度非流形接觸', () => {
       const scope = new OCCTScope();
       try {
         const cylA = makeCylinderZ(oc, 0, 0, 0, 10, 20, scope);
@@ -380,22 +382,15 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
 
         logMetric('B03(a)-tangent-cylinders-fuse', { ...metric, ...nonManifold, threw });
 
-        // 嚴格基準：兩外切圓柱僅線接觸（零厚度非流形），絕不可提交為 solids === 1 的假單體，
-        // 亦不可產出跨實體共享非流形切線邊之零厚度結合體（必須明確拒絕或保持無共享非流形邊界之雙實體）。
-        const cleanRejectedOrSeparated =
-          threw ||
-          (metric.solids === 2 &&
-            metric.valid &&
-            nonManifold.nonManifoldEdges === 0 &&
-            nonManifold.sharedVerticesAcrossSolids === 0);
-        expect(cleanRejectedOrSeparated).toBe(true);
+        // 嚴格基準：兩外切圓柱僅線接觸（零厚度非流形），必須明確拒絕（拋錯）且不得提交為零厚度假單體
+        expect(threw).toBe(true);
+        expect(metric.error).toContain('INVALID');
       } finally {
         scope.dispose();
       }
     });
 
-    // TODO(S1-1/S1-2): 現行 18b4b60 上 fuseShapes 對共點接觸未攔截或隔離，會產出跨實體共享之非流形頂點 (sharedVerticesAcrossSolids=1)
-    it.fails('B03(b1): 兩方塊共點 ([0,10]^3 與 [10,20]^3) 執行 FUSE 不得提交為零厚度假單體', () => {
+    it('B03(b1): 兩方塊共點 ([0,10]^3 與 [10,20]^3) 執行 FUSE 必須拒絕零厚度非流形接觸', () => {
       const scope = new OCCTScope();
       try {
         const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
@@ -415,21 +410,15 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
 
         logMetric('B03(b1)-vertex-touch-boxes-fuse', { ...metric, ...nonManifold, threw });
 
-        // 嚴格基準：共點接觸為零厚度非流形，不可提交為 solids === 1 或跨實體共享非流形頂點之結合體
-        const cleanRejectedOrSeparated =
-          threw ||
-          (metric.solids === 2 &&
-            metric.valid &&
-            nonManifold.nonManifoldEdges === 0 &&
-            nonManifold.sharedVerticesAcrossSolids === 0);
-        expect(cleanRejectedOrSeparated).toBe(true);
+        // 嚴格基準：共點接觸為零厚度非流形，必須明確拒絕（拋錯）
+        expect(threw).toBe(true);
+        expect(metric.error).toContain('INVALID');
       } finally {
         scope.dispose();
       }
     });
 
-    // TODO(S1-1/S1-2): 現行 18b4b60 上 fuseShapes 對共邊接觸未攔截或隔離，會產出跨實體共享之 4 面非流形邊 (nonManifoldEdges=1, sharedVerticesAcrossSolids=2)
-    it.fails('B03(b2): 兩方塊共邊 ([0,10]^3 與 [10,20]x[10,20]x[0,10]) 執行 FUSE 不得提交為零厚度假單體', () => {
+    it('B03(b2): 兩方塊共邊 ([0,10]^3 與 [10,20]x[10,20]x[0,10]) 執行 FUSE 必須拒絕零厚度非流形接觸', () => {
       const scope = new OCCTScope();
       try {
         const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
@@ -449,14 +438,9 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
 
         logMetric('B03(b2)-edge-touch-boxes-fuse', { ...metric, ...nonManifold, threw });
 
-        // 嚴格基準：共邊接觸為零厚度非流形，不可提交為 solids === 1 或跨實體共享非流形邊之結合體
-        const cleanRejectedOrSeparated =
-          threw ||
-          (metric.solids === 2 &&
-            metric.valid &&
-            nonManifold.nonManifoldEdges === 0 &&
-            nonManifold.sharedVerticesAcrossSolids === 0);
-        expect(cleanRejectedOrSeparated).toBe(true);
+        // 嚴格基準：共邊接觸為零厚度非流形，必須明確拒絕（拋錯）
+        expect(threw).toBe(true);
+        expect(metric.error).toContain('INVALID');
       } finally {
         scope.dispose();
       }
@@ -1474,6 +1458,185 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
         freshEngine.clearFingerprints();
         freshEngine.clearFeatureTools();
         freshRegistry.clear();
+      }
+    });
+  });
+
+  // ===========================================================================
+  // S1-2: 單次布林結果分類與零厚度接觸拒絕驗證
+  // ===========================================================================
+  describe('S1-2: 單次布林結果分類 (Single-Boolean Outcome Classification)', () => {
+    it('S1-2(a): 無警告卻回傳未切除原形 (hadWarnings=false 且具真實交集) 必須分類為 EXPECTED_CUT_NO_VOLUME_LOSS', () => {
+      const scope = new OCCTScope();
+      try {
+        const base = makeBox(oc, 0, 0, 0, 20, 20, 10, scope);
+        const overlappingTool = makeBox(oc, 5, 5, -2, 10, 10, 14, scope);
+
+        // 模擬 OCCT HasWarnings() === false 但靜默回傳未切除基底形體
+        const report = classifySingleBooleanOutcome(
+          oc,
+          'CUT',
+          base,
+          overlappingTool,
+          base,
+          scope,
+          { hadWarnings: false, fuzzyUsed: 0, attempts: 1 }
+        );
+
+        logMetric('S1-2(a)-silent-noop-cut', {
+          status: report.status,
+          baseVolume: report.baseVolume,
+          resultVolume: report.resultVolume,
+          volumeDelta: report.volumeDelta,
+          hadWarnings: report.hadWarnings,
+          reason: report.reason,
+        });
+
+        expect(report.status).toBe('EXPECTED_CUT_NO_VOLUME_LOSS');
+        expect(report.hadWarnings).toBe(false);
+        expect(Math.abs(report.baseVolume - 4000)).toBeLessThan(0.01);
+        expect(Math.abs(report.resultVolume - 4000)).toBeLessThan(0.01);
+        expect(Math.abs(report.volumeDelta)).toBeLessThan(1e-6);
+        expect(report.reason).toContain('COMMON overlap');
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-2(b): 合法切空透過 executeClassifiedBooleanOp 必為 LEGAL_FULL_CUT 且 attempts=1，allowFullCut=false 則為 INVALID', () => {
+      const scope = new OCCTScope();
+      try {
+        const base = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const envelopTool = makeBox(oc, -5, -5, -5, 20, 20, 20, scope);
+
+        const allowedReport = executeClassifiedBooleanOp(oc, 'CUT', base, envelopTool, scope, {
+          allowFullCut: true,
+        });
+        if (allowedReport.shape) {
+          scope.track(allowedReport.shape);
+        }
+
+        const disallowedReport = executeClassifiedBooleanOp(oc, 'CUT', base, envelopTool, scope, {
+          allowFullCut: false,
+        });
+
+        logMetric('S1-2(b)-legal-full-cut', {
+          allowedStatus: allowedReport.status,
+          allowedAttempts: allowedReport.attempts,
+          allowedFuzzy: allowedReport.fuzzyUsed,
+          disallowedStatus: disallowedReport.status,
+          disallowedAttempts: disallowedReport.attempts,
+          disallowedShapeNull: disallowedReport.shape === null,
+        });
+
+        expect(allowedReport.status).toBe('LEGAL_FULL_CUT');
+        expect(allowedReport.attempts).toBe(1);
+        expect(allowedReport.fuzzyUsed).toBe(0);
+        expect(allowedReport.resultVolume).toBe(0);
+        expect(Math.abs(allowedReport.baseVolume - 1000)).toBeLessThan(0.01);
+
+        expect(disallowedReport.status).toBe('INVALID');
+        expect(disallowedReport.attempts).toBe(1);
+        expect(disallowedReport.shape).toBeNull();
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-2(c): 工具與目標無交集透過 executeClassifiedBooleanOp 必為 PROVEN_NO_INTERSECTION 且保留原形，部分重疊空結果必為 INDETERMINATE', () => {
+      const scope = new OCCTScope();
+      try {
+        const base = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const disjointTool = makeBox(oc, 40, 0, 0, 10, 10, 10, scope);
+        const partialTool = makeBox(oc, 5, 0, 0, 10, 10, 10, scope);
+
+        const disjointReport = executeClassifiedBooleanOp(oc, 'CUT', base, disjointTool, scope);
+        if (disjointReport.shape) {
+          scope.track(disjointReport.shape);
+        }
+
+        const unexpectedEmptyReport = classifySingleBooleanOutcome(
+          oc,
+          'CUT',
+          base,
+          partialTool,
+          null,
+          scope
+        );
+
+        logMetric('S1-2(c)-no-intersection-vs-indeterminate', {
+          disjointStatus: disjointReport.status,
+          disjointAttempts: disjointReport.attempts,
+          disjointResultVol: disjointReport.resultVolume,
+          unexpectedEmptyStatus: unexpectedEmptyReport.status,
+          unexpectedEmptyReason: unexpectedEmptyReport.reason,
+        });
+
+        expect(disjointReport.status).toBe('PROVEN_NO_INTERSECTION');
+        expect(disjointReport.attempts).toBe(1);
+        expect(disjointReport.shape).not.toBeNull();
+        expect(Math.abs(disjointReport.resultVolume - 1000)).toBeLessThan(0.01);
+
+        expect(unexpectedEmptyReport.status).toBe('INDETERMINATE');
+        expect(unexpectedEmptyReport.resultVolume).toBe(0);
+      } finally {
+        scope.dispose();
+      }
+    });
+
+    it('S1-2(d): 零厚度接觸透過 executeClassifiedBooleanOp(FUSE) 必為 INVALID 且不重試模糊焊合 (attempts=1)，runSingleBooleanOp 同步拒絕', () => {
+      const scope = new OCCTScope();
+      try {
+        const cylA = makeCylinderZ(oc, 0, 0, 0, 10, 20, scope);
+        const cylB = makeCylinderZ(oc, 20, 0, 0, 10, 20, scope);
+        const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
+        const boxVertex = makeBox(oc, 10, 10, 10, 10, 10, 10, scope);
+        const boxEdge = makeBox(oc, 10, 10, 0, 10, 10, 10, scope);
+
+        const cylReport = executeClassifiedBooleanOp(oc, 'FUSE', cylA, cylB, scope);
+        const vertexReport = executeClassifiedBooleanOp(oc, 'FUSE', boxA, boxVertex, scope);
+        const edgeReport = executeClassifiedBooleanOp(oc, 'FUSE', boxA, boxEdge, scope);
+
+        let singleOpThrew = false;
+        try {
+          const out = runSingleBooleanOp(oc, boxA, boxEdge, 'FUSE', true, scope);
+          scope.track(out);
+        } catch {
+          singleOpThrew = true;
+        }
+
+        logMetric('S1-2(d)-zero-thickness-classified-rejection', {
+          cylStatus: cylReport.status,
+          cylAttempts: cylReport.attempts,
+          cylReasons: cylReport.validation?.reasons ?? [],
+          vertexStatus: vertexReport.status,
+          vertexAttempts: vertexReport.attempts,
+          vertexReasons: vertexReport.validation?.reasons ?? [],
+          edgeStatus: edgeReport.status,
+          edgeAttempts: edgeReport.attempts,
+          edgeReasons: edgeReport.validation?.reasons ?? [],
+          singleOpThrew,
+        });
+
+        expect(cylReport.status).toBe('INVALID');
+        expect(cylReport.shape).toBeNull();
+        expect(cylReport.attempts).toBe(1);
+        expect(cylReport.validation?.reasons).toContain('CROSS_SOLID_SHARED_EDGE');
+
+        expect(vertexReport.status).toBe('INVALID');
+        expect(vertexReport.shape).toBeNull();
+        expect(vertexReport.attempts).toBe(1);
+        expect(vertexReport.validation?.reasons).toContain('CROSS_SOLID_SHARED_VERTEX');
+
+        expect(edgeReport.status).toBe('INVALID');
+        expect(edgeReport.shape).toBeNull();
+        expect(edgeReport.attempts).toBe(1);
+        expect(edgeReport.validation?.reasons).toContain('CROSS_SOLID_SHARED_EDGE');
+        expect(edgeReport.validation?.reasons).toContain('NON_MANIFOLD_EDGE');
+
+        expect(singleOpThrew).toBe(true);
+      } finally {
+        scope.dispose();
       }
     });
   });

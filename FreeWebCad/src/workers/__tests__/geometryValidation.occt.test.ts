@@ -8,13 +8,30 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { loadRealOCCT } from './helpers/loadRealOCCT';
 import { OCCTScope } from '../cad/OCCTScope';
 import { createBRepBuilder, createTopoDSCompound } from '../cad/occtCompat';
-import { cutShapes, fuseShapes } from '../cad/operations/booleanOps';
+import {
+  createConfiguredBooleanOp,
+  cutShapes,
+  fuseShapes,
+} from '../cad/operations/booleanOps';
 import {
   validateGeometry,
   validateSolidTopology,
   detectCrossSolidContact,
 } from '../cad/operations/geometryValidation';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
+
+function makeRawBopFuse(
+  oc: OpenCascadeInstance,
+  left: TopoDS_Shape,
+  right: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape {
+  const mkFuse = createConfiguredBooleanOp(oc, 'FUSE', left, right, 'OFF', scope, {
+    fillHistory: false,
+    nonDestructive: true,
+  });
+  return scope.track(mkFuse.Shape());
+}
 
 function makeBox(
   oc: OpenCascadeInstance,
@@ -305,7 +322,7 @@ describe('Sprint 1 S1-1: Shared Geometry Validation Contract (geometryValidation
     try {
       const cylA = makeCylinderZ(oc, 0, 0, 0, 10, 20, scope);
       const cylB = makeCylinderZ(oc, 20, 0, 0, 10, 20, scope);
-      const fused = scope.track(fuseShapes(oc, cylA, cylB, scope));
+      const fused = makeRawBopFuse(oc, cylA, cylB, scope);
 
       // 即便預期 MULTI_SOLID，跨實體零厚度切線共享仍必須被攔截
       const report = validateGeometry(oc, fused, scope, {
@@ -329,7 +346,7 @@ describe('Sprint 1 S1-1: Shared Geometry Validation Contract (geometryValidation
     try {
       const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
       const boxB = makeBox(oc, 10, 10, 10, 10, 10, 10, scope);
-      const fused = scope.track(fuseShapes(oc, boxA, boxB, scope));
+      const fused = makeRawBopFuse(oc, boxA, boxB, scope);
 
       const report = validateGeometry(oc, fused, scope, {
         expectedKind: 'MULTI_SOLID',
@@ -351,7 +368,7 @@ describe('Sprint 1 S1-1: Shared Geometry Validation Contract (geometryValidation
     try {
       const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
       const boxB = makeBox(oc, 10, 10, 10, 10, 10, 10, scope);
-      const fused = scope.track(fuseShapes(oc, boxA, boxB, scope));
+      const fused = makeRawBopFuse(oc, boxA, boxB, scope);
 
       // 擷取兩方塊已共享 (10,10,10) 頂點之兩個殼層，強行組裝成單一 TopoDS_Solid 以驗證捏合頂點偵測器
       const mkSolid = scope.track(new oc.BRepBuilderAPI_MakeSolid_1!());
@@ -387,7 +404,7 @@ describe('Sprint 1 S1-1: Shared Geometry Validation Contract (geometryValidation
     try {
       const boxA = makeBox(oc, 0, 0, 0, 10, 10, 10, scope);
       const boxB = makeBox(oc, 10, 10, 0, 10, 10, 10, scope);
-      const fused = scope.track(fuseShapes(oc, boxA, boxB, scope));
+      const fused = makeRawBopFuse(oc, boxA, boxB, scope);
 
       const report = validateGeometry(oc, fused, scope, {
         expectedKind: 'MULTI_SOLID',

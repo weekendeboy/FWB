@@ -6,6 +6,9 @@
 export {
   type BooleanGlueMode,
   type OCCTHistoryProvider,
+  type BooleanOutcomeStatus,
+  type BooleanClassifyOptions,
+  type BooleanOutcomeReport,
   type BooleanOpOptions,
   type UnifySameDomainOptions,
   type GluePreconditionReport,
@@ -29,9 +32,12 @@ export {
   stripStrayOpenInternalShells,
 } from './booleanOps/booleanSliverAndShellHealing';
 export {
+  classifySingleBooleanOutcome,
+  executeClassifiedBooleanOp,
   fuseShapes,
   cutShapes,
   commonShapes,
+  runSingleBooleanOp,
   batchBooleanShapes,
   multiBooleanShapes,
 } from './booleanOps/booleanCoreExecutor';

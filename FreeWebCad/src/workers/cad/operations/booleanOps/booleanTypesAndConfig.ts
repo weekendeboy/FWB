@@ -12,9 +12,50 @@ import { BooleanOperationType } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
 import { createBRepBuilder, createTopoDSCompound } from '../../occtCompat';
 import { TopoHistoryProvider } from '../../TNPEngine';
+import type { GeometryValidationReport } from '../geometryValidation';
 
 export type BooleanGlueMode = 'OFF' | 'NONE' | 'SHIFT' | 'FULL' | 'COINCIDENT';
 export type OCCTHistoryProvider = TopoHistoryProvider;
+
+/** 單次布林運算結果之結構化分類狀態 (Sprint 1 — S1-2) */
+export type BooleanOutcomeStatus =
+  | 'VALID_CHANGE'
+  | 'PROVEN_NO_INTERSECTION'
+  | 'LEGAL_FULL_CUT'
+  | 'EXPECTED_CUT_NO_VOLUME_LOSS'
+  | 'INVALID'
+  | 'INDETERMINATE';
+
+/** 單次布林結果分類選項 */
+export interface BooleanClassifyOptions {
+  /** 是否允許工具完全包覆目標之合法切空（預設 true） */
+  allowFullCut?: boolean;
+  /** 是否禁止多實體間跨實體共享邊/頂點之零厚度接觸（預設 true） */
+  forbidCrossSolidContact?: boolean;
+  /** 是否顯式預期 CUT 必須產生體積減少（仍以獨立 COMMON 交集為最終判準） */
+  expectedVolumeReduction?: boolean;
+  /** 本次嘗試使用之模糊容差值（mm，預設 0） */
+  fuzzyUsed?: number;
+  /** 總嘗試次數（預設 1） */
+  attempts?: number;
+  /** OCCT 演算法是否回報 HasWarnings() === true */
+  hadWarnings?: boolean;
+}
+
+/** 單次布林結果分類報告與判定證據 */
+export interface BooleanOutcomeReport {
+  status: BooleanOutcomeStatus;
+  operation: BooleanOperationType;
+  shape: TopoDS_Shape | null;
+  validation: GeometryValidationReport | null;
+  baseVolume: number;
+  resultVolume: number;
+  volumeDelta: number;
+  fuzzyUsed: number;
+  attempts: number;
+  hadWarnings: boolean;
+  reason: string;
+}
 
 export interface BooleanOpOptions {
   /** 是否填寫 OCCT 內部歷史對照表 (預覽路徑設為 false 可省記憶體) */
