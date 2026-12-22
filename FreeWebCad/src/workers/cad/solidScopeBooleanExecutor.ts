@@ -8,11 +8,12 @@ import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
 import { OCCTScope } from './OCCTScope';
 import { getFaceTriangulation } from './occtCompat';
 import {
-  cutShapes,
+  classifySingleBooleanOutcome,
+  executeClassifiedBooleanOp,
   extractSolidsFromShape,
-  fuseShapes,
   type BooleanOpOptions,
 } from './operations/booleanOps';
+import { validateGeometry } from './operations/geometryValidation';
 import { combineShapesIntoCompound } from './operations/makeTransform';
 import {
   SolidIdentityRegistry,
@@ -39,6 +40,8 @@ export interface ScopedBooleanParams {
   registry: SolidIdentityRegistry;
   scope: OCCTScope;
   booleanOptions?: BooleanOpOptions;
+  /** 是否允許工具完全包覆並合法切空目標實體（預設 true；僅在獨立 COMMON 證實 LEGAL_FULL_CUT 且剩餘實體非空時生效） */
+  allowFullCutRemoval?: boolean;
   /** 可選自訂切除函式（例如放樣除料共面極薄保護 cutLoftWithCoplanarFallback） */
   cutShapeFn?: (
     oc: OpenCascadeInstance,
@@ -81,11 +84,40 @@ function buildFinalResultShape(
   return combineShapesIntoCompound(oc, pieces, scope);
 }
 
+function validateScopedResultOrThrow(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  operation: 'FUSE' | 'CUT',
+  featureId: string,
+  label: string
+): void {
+  const checkScope = new OCCTScope();
+  try {
+    const report = validateGeometry(oc, shape, checkScope, {
+      expectedKind: 'MULTI_SOLID',
+      operation,
+      allowEmpty: false,
+      forbidCrossSolidContact: true,
+      allowMultipleShellsPerSolid: true,
+    });
+    if (!report.valid) {
+      throw new Error(
+        `${label} (${featureId}) 幾何拓撲驗證失敗：${report.reasons.join(', ') || 'INVALID'}`
+      );
+    }
+  } finally {
+    checkScope.dispose();
+  }
+}
+
 /**
- * Extract-Operate-Recombine 核心管線：
- * - 僅對 targeted 實體執行 fuseShapes / 逐體 AABB 預檢後之 cutShapes（確保 UnifySameDomain 不波及 untouched）
- * - 自動維護血統演進：1->1 保留原鍵、1->N 依質心排序衍生 `${oldKey}#0..N-1`、N->1 保留主鍵並寫入 absorption
- * - 將新產出實體與 untouched 實體重組為 TopoDS_Compound（若總數為 1 則回傳單一 Solid）
+ * Extract-Operate-Recombine 核心管線（原子暫存提交）：
+ * - 僅對 targeted 實體執行分類布林（確保 UnifySameDomain 與零厚度拒絕不波及 untouched）；
+ * - 所有 Registry 變更（更新／刪除／吸收）一律先暫存於 staged 緩衝區與 stagedCopyScope，
+ *   僅於全數目標運算完成、確認至少保留有效實體且通過 validateGeometry 後才一次原子提交；
+ *   任何中途失敗或拒絕，立即釋放暫存副本並保持 Registry 零變動。
+ * - CUT 模式嚴格要求獨立 COMMON 證實 LEGAL_FULL_CUT 且允許移除時才可標記刪除目標，
+ *   原因不明空結果（INDETERMINATE / INVALID / EXPECTED_CUT_NO_VOLUME_LOSS）一律拒絕提交並拋錯。
  */
 export function executeScopedBoolean(params: ScopedBooleanParams): ScopedBooleanResult {
   const {
@@ -99,8 +131,13 @@ export function executeScopedBoolean(params: ScopedBooleanParams): ScopedBoolean
     registry,
     scope,
     booleanOptions,
+    allowFullCutRemoval = true,
     cutShapeFn,
   } = params;
+
+  if (!toolShape || toolShape.IsNull()) {
+    throw new Error(`executeScopedBoolean (${featureId}): toolShape 為空或無效`);
+  }
 
   const { targeted, untouched, redirectedTargetKeys } = resolveFeatureScope(
     oc,
@@ -117,21 +154,177 @@ export function executeScopedBoolean(params: ScopedBooleanParams): ScopedBoolean
   const untouchedPieces: TopoDS_Shape[] = untouched.map((u) => u.solid);
   const registrySolidsSet = new Set<TopoDS_Shape>(untouched.map((u) => u.solid));
 
-  if (operation === 'FUSE') {
-    if (targeted.length === 0) {
-      const addedKeys = registerStandaloneSolids(
-        oc,
-        bodyId,
-        featureId,
-        featureName,
-        toolShape,
-        registry,
-        scope
-      );
-      updatedSolidKeys.push(...addedKeys);
-      const newToolPieces = extractSolidsFromShape(oc, toolShape, scope);
-      const allPieces = [...untouchedPieces, ...newToolPieces];
-      const resultShape = buildFinalResultShape(oc, allPieces, registrySolidsSet, scope);
+  // 暫存提交區：若任何步驟拋錯，stagedCopyScope.dispose() 立即回收所有 deepCopySolid 副本，registry 零變動
+  const stagedCopyScope = new OCCTScope();
+  const stagedDeletes: string[] = [];
+  const stagedUpdates: SolidIdentityRecord[] = [];
+  const stagedAbsorptions: Array<{ from: string; to: string }> = [];
+
+  const commitStagedChanges = (): void => {
+    for (const delKey of stagedDeletes) {
+      registry.deleteSolid(bodyId, delKey);
+    }
+    for (const upd of stagedUpdates) {
+      stagedCopyScope.untrack(upd.solid);
+      registry.setSolid(bodyId, upd);
+    }
+    for (const abs of stagedAbsorptions) {
+      registry.recordAbsorption(bodyId, abs.from, abs.to);
+    }
+  };
+
+  try {
+    if (operation === 'FUSE') {
+      if (targeted.length === 0) {
+        validateScopedResultOrThrow(oc, toolShape, 'FUSE', featureId, '局部獨立增料工具');
+        const newToolPieces = extractSolidsFromShape(oc, toolShape, scope);
+        if (newToolPieces.length === 0) {
+          throw new Error(`局部融合 (${featureId}) 工具體不含任何有效 3D 實體`);
+        }
+        const allPieces = [...untouchedPieces, ...newToolPieces];
+        const resultShape = buildFinalResultShape(oc, allPieces, registrySolidsSet, scope);
+        try {
+          validateScopedResultOrThrow(oc, resultShape, 'FUSE', featureId, '局部獨立增料');
+        } catch (err) {
+          scope.track(resultShape);
+          throw err;
+        }
+        const addedKeys = registerStandaloneSolids(
+          oc,
+          bodyId,
+          featureId,
+          featureName,
+          toolShape,
+          registry,
+          scope
+        );
+        updatedSolidKeys.push(...addedKeys);
+        return {
+          resultShape,
+          updatedSolidKeys,
+          absorbedMap,
+          ...(redirectedTargetKeys ? { redirectedTargetKeys } : {}),
+        };
+      }
+
+      const targetBase =
+        targeted.length === 1
+          ? targeted[0].solid
+          : scope.track(
+              combineShapesIntoCompound(
+                oc,
+                targeted.map((t) => t.solid),
+                scope
+              )
+            );
+
+      const fuseReport = executeClassifiedBooleanOp(oc, 'FUSE', targetBase, toolShape, scope, {
+        ...booleanOptions,
+        simplify: true,
+        forbidCrossSolidContact: true,
+      });
+      if (fuseReport.status !== 'VALID_CHANGE' || !fuseReport.shape || fuseReport.shape.IsNull()) {
+        if (fuseReport.shape) {
+          scope.track(fuseReport.shape);
+        }
+        throw new Error(
+          `局部融合 (${featureId}) 被拒絕 [${fuseReport.status}]：${fuseReport.reason}`
+        );
+      }
+
+      const fused = fuseReport.shape;
+      const fusedSolids = extractSolidsFromShape(oc, fused, scope);
+      if (fusedSolids.length === 0) {
+        scope.track(fused);
+        throw new Error(`局部融合 (${featureId}) 未產生有效的 3D 實體`);
+      }
+
+      // 選定主鍵：取 targeted 中體積最大者（同體積取字典序較小鍵）
+      const sortedTargets = [...targeted].sort((a, b) => {
+        if (Math.abs(b.volume - a.volume) > 1e-6) return b.volume - a.volume;
+        return a.solidKey < b.solidKey ? -1 : a.solidKey > b.solidKey ? 1 : 0;
+      });
+      const hostRec = sortedTargets[0];
+
+      if (fusedSolids.length === 1) {
+        const s = fusedSolids[0];
+        const metrics = computeSolidGeometryMetrics(oc, s, scope);
+        const copy = stagedCopyScope.track(deepCopySolid(oc, s, scope));
+        stagedUpdates.push({
+          solidKey: hostRec.solidKey,
+          sourceFeatureId: featureId,
+          name: hostRec.name,
+          solid: copy,
+          volume: metrics.volume,
+          centroid: metrics.centroid,
+          boundingBox: metrics.boundingBox,
+        });
+        updatedSolidKeys.push(hostRec.solidKey);
+
+        for (const oldRec of targeted) {
+          if (oldRec.solidKey !== hostRec.solidKey) {
+            stagedDeletes.push(oldRec.solidKey);
+            stagedAbsorptions.push({ from: oldRec.solidKey, to: hostRec.solidKey });
+            absorbedMap[oldRec.solidKey] = hostRec.solidKey;
+          }
+        }
+      } else {
+        // 多實體輸出：按質心穩定排序並配對主鍵或衍生 #idx
+        const measured = fusedSolids.map((s) => ({
+          shape: s,
+          metrics: computeSolidGeometryMetrics(oc, s, scope),
+        }));
+        measured.sort((a, b) => compareCentroids(a.metrics.centroid, b.metrics.centroid));
+
+        for (const oldRec of targeted) {
+          stagedDeletes.push(oldRec.solidKey);
+        }
+
+        for (let idx = 0; idx < measured.length; idx++) {
+          const newKey = `${hostRec.solidKey}#${idx}`;
+          const newName = `${hostRec.name}#${idx}`;
+          const copy = stagedCopyScope.track(deepCopySolid(oc, measured[idx].shape, scope));
+          stagedUpdates.push({
+            solidKey: newKey,
+            sourceFeatureId: featureId,
+            name: newName,
+            solid: copy,
+            volume: measured[idx].metrics.volume,
+            centroid: measured[idx].metrics.centroid,
+            boundingBox: measured[idx].metrics.boundingBox,
+          });
+          updatedSolidKeys.push(newKey);
+        }
+
+        for (const oldRec of targeted) {
+          if (oldRec.solidKey !== hostRec.solidKey) {
+            stagedAbsorptions.push({ from: oldRec.solidKey, to: `${hostRec.solidKey}#0` });
+            absorbedMap[oldRec.solidKey] = `${hostRec.solidKey}#0`;
+          }
+        }
+      }
+
+      let resultShape: TopoDS_Shape;
+      if (untouchedPieces.length === 0) {
+        resultShape = fused;
+      } else {
+        scope.track(fused);
+        resultShape = buildFinalResultShape(
+          oc,
+          [...fusedSolids, ...untouchedPieces],
+          registrySolidsSet,
+          scope
+        );
+      }
+
+      try {
+        validateScopedResultOrThrow(oc, resultShape, 'FUSE', featureId, '局部融合');
+      } catch (err) {
+        scope.track(resultShape);
+        throw err;
+      }
+
+      commitStagedChanges();
       return {
         resultShape,
         updatedSolidKeys,
@@ -140,187 +333,134 @@ export function executeScopedBoolean(params: ScopedBooleanParams): ScopedBoolean
       };
     }
 
-    const targetBase =
-      targeted.length === 1
-        ? targeted[0].solid
-        : scope.track(
-            combineShapesIntoCompound(
-              oc,
-              targeted.map((t) => t.solid),
-              scope
-            )
-          );
+    // CUT 模式：僅對 targeted 中通過 AABB 重疊預檢之實體逐一執行分類切除，全部驗證後才原子提交
+    const toolMetrics = computeSolidGeometryMetrics(oc, toolShape, scope);
+    const operatedPieces: TopoDS_Shape[] = [];
 
-    const fused = fuseShapes(oc, targetBase, toolShape, scope, booleanOptions);
-    const fusedSolids = extractSolidsFromShape(oc, fused, scope);
-    if (fusedSolids.length === 0) {
-      scope.track(fused);
-      throw new Error(`局部融合 (${featureId}) 未產生有效的 3D 實體`);
-    }
+    for (const rec of targeted) {
+      if (!areBoundingBoxesIntersecting(rec.boundingBox, toolMetrics.boundingBox, 1e-4)) {
+        operatedPieces.push(rec.solid);
+        registrySolidsSet.add(rec.solid);
+        continue;
+      }
 
-    // 選定主鍵：取 targeted 中體積最大者（同體積取字典序較小鍵）
-    const sortedTargets = [...targeted].sort((a, b) => {
-      if (Math.abs(b.volume - a.volume) > 1e-6) return b.volume - a.volume;
-      return a.solidKey < b.solidKey ? -1 : a.solidKey > b.solidKey ? 1 : 0;
-    });
-    const hostRec = sortedTargets[0];
-
-    if (fusedSolids.length === 1) {
-      const s = fusedSolids[0];
-      const metrics = computeSolidGeometryMetrics(oc, s, scope);
-      const copy = deepCopySolid(oc, s, scope);
-      registry.setSolid(bodyId, {
-        solidKey: hostRec.solidKey,
-        sourceFeatureId: featureId,
-        name: hostRec.name,
-        solid: copy,
-        volume: metrics.volume,
-        centroid: metrics.centroid,
-        boundingBox: metrics.boundingBox,
-      });
-      updatedSolidKeys.push(hostRec.solidKey);
-
-      for (const oldRec of targeted) {
-        if (oldRec.solidKey !== hostRec.solidKey) {
-          registry.deleteSolid(bodyId, oldRec.solidKey);
-          registry.recordAbsorption(bodyId, oldRec.solidKey, hostRec.solidKey);
-          absorbedMap[oldRec.solidKey] = hostRec.solidKey;
+      let report;
+      if (cutShapeFn) {
+        const rawCut = cutShapeFn(oc, rec.solid, toolShape, scope);
+        if (rawCut) {
+          scope.track(rawCut);
         }
-      }
-    } else {
-      // 多實體輸出：按質心穩定排序並配對主鍵或衍生 #idx
-      const measured = fusedSolids.map((s) => ({
-        shape: s,
-        metrics: computeSolidGeometryMetrics(oc, s, scope),
-      }));
-      measured.sort((a, b) => compareCentroids(a.metrics.centroid, b.metrics.centroid));
-
-      for (const oldRec of targeted) {
-        registry.deleteSolid(bodyId, oldRec.solidKey);
-      }
-
-      for (let idx = 0; idx < measured.length; idx++) {
-        const newKey = `${hostRec.solidKey}#${idx}`;
-        const newName = `${hostRec.name}#${idx}`;
-        const copy = deepCopySolid(oc, measured[idx].shape, scope);
-        registry.setSolid(bodyId, {
-          solidKey: newKey,
-          sourceFeatureId: featureId,
-          name: newName,
-          solid: copy,
-          volume: measured[idx].metrics.volume,
-          centroid: measured[idx].metrics.centroid,
-          boundingBox: measured[idx].metrics.boundingBox,
+        report = classifySingleBooleanOutcome(oc, 'CUT', rec.solid, toolShape, rawCut, scope, {
+          allowFullCut: allowFullCutRemoval,
+          forbidCrossSolidContact: true,
         });
-        updatedSolidKeys.push(newKey);
+      } else {
+        report = executeClassifiedBooleanOp(oc, 'CUT', rec.solid, toolShape, scope, {
+          ...booleanOptions,
+          simplify: true,
+          allowFullCut: allowFullCutRemoval,
+          forbidCrossSolidContact: true,
+        });
+        if (report.shape) {
+          scope.track(report.shape);
+        }
       }
 
-      for (const oldRec of targeted) {
-        if (oldRec.solidKey !== hostRec.solidKey) {
-          registry.recordAbsorption(bodyId, oldRec.solidKey, `${hostRec.solidKey}#0`);
-          absorbedMap[oldRec.solidKey] = `${hostRec.solidKey}#0`;
+      if (report.status === 'PROVEN_NO_INTERSECTION') {
+        operatedPieces.push(rec.solid);
+        registrySolidsSet.add(rec.solid);
+        continue;
+      }
+
+      if (report.status === 'LEGAL_FULL_CUT') {
+        if (!allowFullCutRemoval) {
+          throw new Error(
+            `局部除料 (${featureId}) 禁止完全切空移除目標實體 "${rec.solidKey}"`
+          );
+        }
+        stagedDeletes.push(rec.solidKey);
+        continue;
+      }
+
+      if (report.status !== 'VALID_CHANGE' || !report.shape || report.shape.IsNull()) {
+        throw new Error(
+          `局部除料 (${featureId}) 對目標實體 "${rec.solidKey}" 失敗 [${report.status}]：${report.reason}`
+        );
+      }
+
+      const cutSolids = extractSolidsFromShape(oc, report.shape, scope);
+      if (cutSolids.length === 0) {
+        throw new Error(
+          `局部除料 (${featureId}) 對目標實體 "${rec.solidKey}" 回傳空實體且缺乏合法切空證據，拒絕刪除目標`
+        );
+      }
+
+      if (cutSolids.length === 1) {
+        const s = cutSolids[0];
+        const metrics = computeSolidGeometryMetrics(oc, s, scope);
+        const copy = stagedCopyScope.track(deepCopySolid(oc, s, scope));
+        stagedUpdates.push({
+          solidKey: rec.solidKey,
+          sourceFeatureId: featureId,
+          name: rec.name,
+          solid: copy,
+          volume: metrics.volume,
+          centroid: metrics.centroid,
+          boundingBox: metrics.boundingBox,
+        });
+        updatedSolidKeys.push(rec.solidKey);
+        operatedPieces.push(s);
+      } else {
+        // 1->N 切斷分裂：按質心 (x, y, z) 穩定排序並衍生 `${oldKey}#0..N-1`
+        const measured = cutSolids.map((s) => ({
+          shape: s,
+          metrics: computeSolidGeometryMetrics(oc, s, scope),
+        }));
+        measured.sort((a, b) => compareCentroids(a.metrics.centroid, b.metrics.centroid));
+
+        stagedDeletes.push(rec.solidKey);
+        for (let idx = 0; idx < measured.length; idx++) {
+          const newKey = `${rec.solidKey}#${idx}`;
+          const newName = `${rec.name}#${idx}`;
+          const copy = stagedCopyScope.track(deepCopySolid(oc, measured[idx].shape, scope));
+          stagedUpdates.push({
+            solidKey: newKey,
+            sourceFeatureId: featureId,
+            name: newName,
+            solid: copy,
+            volume: measured[idx].metrics.volume,
+            centroid: measured[idx].metrics.centroid,
+            boundingBox: measured[idx].metrics.boundingBox,
+          });
+          updatedSolidKeys.push(newKey);
+          operatedPieces.push(measured[idx].shape);
         }
       }
     }
 
-    let resultShape: TopoDS_Shape;
-    if (untouchedPieces.length === 0) {
-      resultShape = fused;
-    } else {
-      scope.track(fused);
-      resultShape = buildFinalResultShape(
-        oc,
-        [...fusedSolids, ...untouchedPieces],
-        registrySolidsSet,
-        scope
-      );
+    const allResultPieces = [...operatedPieces, ...untouchedPieces];
+    if (allResultPieces.length === 0) {
+      throw new Error(`局部除料 (${featureId}) 將所有目標實體完全切除，無法產生有效實體`);
     }
 
+    const resultShape = buildFinalResultShape(oc, allResultPieces, registrySolidsSet, scope);
+    try {
+      validateScopedResultOrThrow(oc, resultShape, 'CUT', featureId, '局部除料');
+    } catch (err) {
+      scope.track(resultShape);
+      throw err;
+    }
+
+    commitStagedChanges();
     return {
       resultShape,
       updatedSolidKeys,
       absorbedMap,
       ...(redirectedTargetKeys ? { redirectedTargetKeys } : {}),
     };
+  } finally {
+    stagedCopyScope.dispose();
   }
-
-  // CUT 模式：僅對 targeted 中通過 AABB 重疊預檢之實體逐一執行 cutShapes
-  const toolMetrics = computeSolidGeometryMetrics(oc, toolShape, scope);
-  const operatedPieces: TopoDS_Shape[] = [];
-
-  for (const rec of targeted) {
-    if (!areBoundingBoxesIntersecting(rec.boundingBox, toolMetrics.boundingBox, 1e-4)) {
-      operatedPieces.push(rec.solid);
-      registrySolidsSet.add(rec.solid);
-      continue;
-    }
-
-    const cutRes = cutShapeFn
-      ? cutShapeFn(oc, rec.solid, toolShape, scope)
-      : cutShapes(oc, rec.solid, toolShape, scope, booleanOptions);
-    scope.track(cutRes);
-    const cutSolids = extractSolidsFromShape(oc, cutRes, scope);
-
-    if (cutSolids.length === 0) {
-      registry.deleteSolid(bodyId, rec.solidKey);
-      continue;
-    }
-
-    if (cutSolids.length === 1) {
-      const s = cutSolids[0];
-      const metrics = computeSolidGeometryMetrics(oc, s, scope);
-      const copy = deepCopySolid(oc, s, scope);
-      registry.setSolid(bodyId, {
-        solidKey: rec.solidKey,
-        sourceFeatureId: featureId,
-        name: rec.name,
-        solid: copy,
-        volume: metrics.volume,
-        centroid: metrics.centroid,
-        boundingBox: metrics.boundingBox,
-      });
-      updatedSolidKeys.push(rec.solidKey);
-      operatedPieces.push(s);
-    } else {
-      // 1->N 切斷分裂：按質心 (x, y, z) 穩定排序並衍生 `${oldKey}#0..N-1`
-      const measured = cutSolids.map((s) => ({
-        shape: s,
-        metrics: computeSolidGeometryMetrics(oc, s, scope),
-      }));
-      measured.sort((a, b) => compareCentroids(a.metrics.centroid, b.metrics.centroid));
-
-      registry.deleteSolid(bodyId, rec.solidKey);
-      for (let idx = 0; idx < measured.length; idx++) {
-        const newKey = `${rec.solidKey}#${idx}`;
-        const newName = `${rec.name}#${idx}`;
-        const copy = deepCopySolid(oc, measured[idx].shape, scope);
-        registry.setSolid(bodyId, {
-          solidKey: newKey,
-          sourceFeatureId: featureId,
-          name: newName,
-          solid: copy,
-          volume: measured[idx].metrics.volume,
-          centroid: measured[idx].metrics.centroid,
-          boundingBox: measured[idx].metrics.boundingBox,
-        });
-        updatedSolidKeys.push(newKey);
-        operatedPieces.push(measured[idx].shape);
-      }
-    }
-  }
-
-  const allResultPieces = [...operatedPieces, ...untouchedPieces];
-  if (allResultPieces.length === 0) {
-    throw new Error(`局部除料 (${featureId}) 將所有目標實體完全切除，無法產生有效實體`);
-  }
-
-  const resultShape = buildFinalResultShape(oc, allResultPieces, registrySolidsSet, scope);
-  return {
-    resultShape,
-    updatedSolidKeys,
-    absorbedMap,
-    ...(redirectedTargetKeys ? { redirectedTargetKeys } : {}),
-  };
 }
 
 function getSolidRecordOrThrow(
