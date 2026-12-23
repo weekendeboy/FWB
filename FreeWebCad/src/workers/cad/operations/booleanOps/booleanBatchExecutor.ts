@@ -14,6 +14,7 @@
  * 4. 所有 OCCT 暫存實例 100% 納入本地 `OCCTScope` 釋放，絕不呼叫 `TopExp.MapShapes_*`。
  */
 
+import type { Vector3D } from '../../../../types/math';
 import {
   OpenCascadeInstance,
   TopoDS_Shape,
@@ -39,7 +40,9 @@ import {
   shouldFillBooleanHistory,
   checkGluePrecondition,
   computeSafeBooleanFuzzyCeiling,
+  measureSignedVolumeAndCentroid,
   measureSolidVolume,
+  getActiveImmutableSolidMetricsCache,
   extractSolidsFromShape,
   buildCompoundFromSolids,
   filterDegenerateSliverSolids,
@@ -52,6 +55,7 @@ import {
   countFaces,
   healInvalidBooleanCut,
   normalizeInputIfBloated,
+  type UnifyBooleanShapeResolvedMetrics,
 } from './booleanToleranceAndCutHealing';
 import {
   areAllNonManifoldEdgesBalanced,
@@ -61,6 +65,7 @@ import {
 
 const EFFECTIVE_TOOL_OVERLAP_MIN_MM3 = 1e-6;
 const AABB_DISJOINT_MARGIN_MM = 1e-4;
+const EXTREMA_FAST_DISJOINT_MAX_FACES = 40;
 
 interface ShapeBBox {
   minX: number;
@@ -105,12 +110,145 @@ export interface PrecomputedCutCoverageContext {
   toolsOverlapEachOther: boolean;
 }
 
+interface LazyCutCoverageState {
+  baseVolumeMm3: number;
+  baseBBox?: ShapeBBox | null;
+  toolVolumesMm3?: number[];
+  toolBBoxes?: Array<ShapeBBox | null>;
+  expectedOverlapsMm3?: number[];
+  effectiveToolIndices?: number[];
+  expectedSumOverlapMm3?: number;
+  maxSingleExpectedOverlapMm3?: number;
+  toolsOverlapEachOther?: boolean;
+}
+
 interface BatchCandidateEvaluation {
   ok: boolean;
   validation: GeometryValidationReport;
   coverage: BatchCutCoverageReport | null;
   isCrossSolidContact: boolean;
   reason: string;
+}
+
+function resolveCachedOrMeasureVolume(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  isImmutableInput: boolean,
+  scope: OCCTScope
+): number {
+  const cache = isImmutableInput ? getActiveImmutableSolidMetricsCache() : null;
+  if (cache) {
+    const cached = cache.get(shape);
+    if (cached && Number.isFinite(cached.volume)) {
+      return cached.volume;
+    }
+  }
+  const measured = measureSignedVolumeAndCentroid(oc, shape, scope);
+  if (measured) {
+    const vol = Math.abs(measured.signedVolume);
+    if (cache) {
+      cache.set(oc, shape, {
+        signedVolume: measured.signedVolume,
+        volume: vol,
+        centroid: measured.centroid,
+      });
+    }
+    return vol;
+  }
+  return measureSolidVolume(oc, shape, scope);
+}
+
+function seedAcceptedShapeMetrics(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  signedVolume: number | undefined,
+  centroid: Vector3D | undefined,
+  scope: OCCTScope
+): void {
+  const cache = getActiveImmutableSolidMetricsCache();
+  if (!cache || !shape || shape.IsNull() || signedVolume === undefined || !Number.isFinite(signedVolume)) {
+    return;
+  }
+  const patch = {
+    signedVolume,
+    volume: Math.abs(signedVolume),
+    ...(centroid ? { centroid } : {}),
+  };
+  cache.set(oc, shape, patch);
+  const compEnum = getNumericEnum(oc.TopAbs_ShapeEnum?.TopAbs_COMPOUND);
+  const shapeType = getNumericEnum(shape.ShapeType?.());
+  if (compEnum !== undefined && shapeType === compEnum) {
+    const solids = extractSolidsFromShape(oc, shape, scope);
+    if (solids.length === 1 && solids[0] !== shape) {
+      cache.set(oc, solids[0], patch);
+    }
+  }
+}
+
+function hasAtMostNFaces(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  limit: number,
+  scope: OCCTScope
+): boolean {
+  let count = 0;
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      shape,
+      oc.TopAbs_ShapeEnum.TopAbs_FACE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (exp.More()) {
+    count++;
+    if (count > limit) {
+      return false;
+    }
+    exp.Next();
+  }
+  return true;
+}
+
+function areShapesDisjointByExtrema(
+  oc: OpenCascadeInstance,
+  shapeA: TopoDS_Shape,
+  shapeB: TopoDS_Shape
+): boolean {
+  if (
+    typeof oc.BRepExtrema_DistShapeShape_2 !== 'function' ||
+    !oc.Extrema_ExtFlag ||
+    !oc.Extrema_ExtAlgo
+  ) {
+    return false;
+  }
+  const localScope = new OCCTScope();
+  try {
+    if (
+      !hasAtMostNFaces(oc, shapeA, EXTREMA_FAST_DISJOINT_MAX_FACES, localScope) ||
+      !hasAtMostNFaces(oc, shapeB, EXTREMA_FAST_DISJOINT_MAX_FACES, localScope)
+    ) {
+      return false;
+    }
+    const dss = localScope.track(
+      new oc.BRepExtrema_DistShapeShape_2(
+        shapeA,
+        shapeB,
+        oc.Extrema_ExtFlag.Extrema_ExtFlag_MINMAX,
+        oc.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad
+      )
+    );
+    if (dss.IsDone()) {
+      const dist = dss.Value();
+      if (Number.isFinite(dist) && dist > AABB_DISJOINT_MARGIN_MM) {
+        return true;
+      }
+    }
+  } catch {
+    // 若極值計算例外則安全退回精確 COMMON
+  } finally {
+    localScope.dispose();
+  }
+  return false;
 }
 
 function computeShapeBBox(
@@ -184,6 +322,9 @@ function measurePairCommonSolidVolume(
     return 0;
   }
   if (!bboxesOverlap(bboxA, bboxB, AABB_DISJOINT_MARGIN_MM)) {
+    return 0;
+  }
+  if (areShapesDisjointByExtrema(oc, shapeA, shapeB)) {
     return 0;
   }
 
@@ -272,7 +413,7 @@ function precomputeCutCoverageContextImpl(
   const localScope = new OCCTScope();
   try {
     const baseBBox = computeShapeBBox(oc, baseShape);
-    const baseVolumeMm3 = measureSolidVolume(oc, baseShape, localScope);
+    const baseVolumeMm3 = resolveCachedOrMeasureVolume(oc, baseShape, true, localScope);
     const toolBBoxes = toolShapes.map((tool) => computeShapeBBox(oc, tool));
     const expectedOverlapsMm3: number[] = [];
     const effectiveToolIndices: number[] = [];
@@ -350,6 +491,10 @@ export function verifyBatchCutCoverage(
   options?: {
     precomputed?: PrecomputedCutCoverageContext;
     knownResultVolumeMm3?: number;
+    knownBaseVolumeMm3?: number;
+    lazyState?: LazyCutCoverageState;
+    isBaseImmutable?: boolean;
+    toolImmutabilityFlags?: boolean[];
   }
 ): BatchCutCoverageReport {
   if (isKernelProfilerEnabled()) {
@@ -376,50 +521,204 @@ function verifyBatchCutCoverageImpl(
   options?: {
     precomputed?: PrecomputedCutCoverageContext;
     knownResultVolumeMm3?: number;
+    knownBaseVolumeMm3?: number;
+    lazyState?: LazyCutCoverageState;
+    isBaseImmutable?: boolean;
+    toolImmutabilityFlags?: boolean[];
   }
 ): BatchCutCoverageReport {
   void scope;
   const localScope = new OCCTScope();
   try {
-    const ctx =
-      options?.precomputed ??
-      precomputeCutCoverageContext(oc, baseShape, toolShapes, localScope);
-
     const resultNull = !candidateResult || candidateResult.IsNull();
     const resultVolumeMm3 = resultNull
       ? 0
       : options?.knownResultVolumeMm3 !== undefined
         ? options.knownResultVolumeMm3
         : measureSolidVolume(oc, candidateResult, localScope);
-    const actualVolumeLossMm3 = ctx.baseVolumeMm3 - resultVolumeMm3;
+
+    const lazyState = options?.lazyState;
+
+    // Tier 0 嚴格測度不等式快速路徑（100% 數學等價，零放寬）：
+    // 對任意工具集合 T_0..T_{n-1}，恆有 |base ∩ (⋃ T_i)| <= Σ |base ∩ T_i| <= Σ |T_i|。
+    // 若所有工具皆具正體積且 actualVolumeLoss 嚴格等於 Σ |T_i|（同時小於 max(1e-4, sum*1e-4) 與 0.5*min|T_i|），
+    // 則數學上必然每個工具 100% 落於基底內、兩兩無實質重疊、且無任何單一工具漏切，可直接省去全部 COMMON。
+    if (!options?.precomputed && !resultNull && toolShapes.length > 0 && !lazyState?.expectedOverlapsMm3) {
+      const baseVolumeMm3 =
+        options?.knownBaseVolumeMm3 ??
+        lazyState?.baseVolumeMm3 ??
+        resolveCachedOrMeasureVolume(oc, baseShape, options?.isBaseImmutable !== false, localScope);
+      const actualVolumeLossMm3 = baseVolumeMm3 - resultVolumeMm3;
+
+      let toolVolumesMm3 = lazyState?.toolVolumesMm3;
+      if (!toolVolumesMm3) {
+        toolVolumesMm3 = toolShapes.map((tool, i) =>
+          resolveCachedOrMeasureVolume(
+            oc,
+            tool,
+            options?.toolImmutabilityFlags ? options.toolImmutabilityFlags[i] === true : true,
+            localScope
+          )
+        );
+        if (lazyState) {
+          lazyState.toolVolumesMm3 = toolVolumesMm3;
+        }
+      }
+
+      let allPositive = true;
+      let sumToolVol = 0;
+      let minToolVol = Number.POSITIVE_INFINITY;
+      for (const tv of toolVolumesMm3) {
+        if (!Number.isFinite(tv) || tv <= EFFECTIVE_TOOL_OVERLAP_MIN_MM3) {
+          allPositive = false;
+          break;
+        }
+        sumToolVol += tv;
+        if (tv < minToolVol) {
+          minToolVol = tv;
+        }
+      }
+
+      if (allPositive && sumToolVol > EFFECTIVE_TOOL_OVERLAP_MIN_MM3) {
+        const exactToolSumTolMm3 = Math.min(
+          Math.max(1e-4, sumToolVol * 1e-4),
+          minToolVol * 0.5
+        );
+        if (
+          Number.isFinite(actualVolumeLossMm3) &&
+          actualVolumeLossMm3 > 0 &&
+          Math.abs(actualVolumeLossMm3 - sumToolVol) <= exactToolSumTolMm3
+        ) {
+          const entries: BatchCutToolCoverageEntry[] = [];
+          const effectiveToolIndices: number[] = [];
+          for (let i = 0; i < toolShapes.length; i++) {
+            const tv = toolVolumesMm3[i];
+            effectiveToolIndices.push(i);
+            entries.push({
+              toolIndex: i,
+              expectedOverlapMm3: tv,
+              residualOverlapMm3: 0,
+              effective: true,
+              covered: true,
+              residualToleranceMm3: Math.max(1e-4, tv * 1e-3),
+            });
+          }
+          return {
+            ok: true,
+            effectiveToolIndices,
+            missingToolIndices: [],
+            toolsOverlapEachOther: false,
+            baseVolumeMm3,
+            resultVolumeMm3,
+            actualVolumeLossMm3,
+            expectedSumOverlapMm3: sumToolVol,
+            volumeLossConsistent: true,
+            entries,
+            reason: `Batch CUT disjoint coverage verified via strict total-tool volume balance (${effectiveToolIndices.length} effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³, sumToolVol=${sumToolVol.toFixed(4)} mm³)`,
+          };
+        }
+      }
+    }
+
+    // Tier 1：若未傳入 precomputed，先惰性計算各工具預期交集 COMMON(base, tool_i)（不預先跑 C(N,2) 工具間 COMMON）
+    let baseVolumeMm3: number;
+    let toolBBoxes: Array<ShapeBBox | null>;
+    let expectedOverlapsMm3: number[];
+    let effectiveToolIndices: number[];
+    let expectedSumOverlapMm3: number;
+    let maxSingleExpectedOverlapMm3: number;
+    let knownToolsOverlap: boolean | undefined;
+
+    if (options?.precomputed) {
+      baseVolumeMm3 = options.precomputed.baseVolumeMm3;
+      toolBBoxes = options.precomputed.toolBBoxes;
+      expectedOverlapsMm3 = options.precomputed.expectedOverlapsMm3;
+      effectiveToolIndices = options.precomputed.effectiveToolIndices;
+      expectedSumOverlapMm3 = options.precomputed.expectedSumOverlapMm3;
+      maxSingleExpectedOverlapMm3 = options.precomputed.maxSingleExpectedOverlapMm3;
+      knownToolsOverlap = options.precomputed.toolsOverlapEachOther;
+    } else if (lazyState?.expectedOverlapsMm3 && lazyState.toolBBoxes && lazyState.effectiveToolIndices) {
+      baseVolumeMm3 = lazyState.baseVolumeMm3;
+      toolBBoxes = lazyState.toolBBoxes;
+      expectedOverlapsMm3 = lazyState.expectedOverlapsMm3;
+      effectiveToolIndices = lazyState.effectiveToolIndices;
+      expectedSumOverlapMm3 = lazyState.expectedSumOverlapMm3 ?? 0;
+      maxSingleExpectedOverlapMm3 = lazyState.maxSingleExpectedOverlapMm3 ?? 0;
+      knownToolsOverlap = lazyState.toolsOverlapEachOther;
+    } else {
+      const baseBBox = lazyState?.baseBBox ?? computeShapeBBox(oc, baseShape);
+      baseVolumeMm3 =
+        options?.knownBaseVolumeMm3 ??
+        lazyState?.baseVolumeMm3 ??
+        resolveCachedOrMeasureVolume(oc, baseShape, options?.isBaseImmutable !== false, localScope);
+      toolBBoxes = lazyState?.toolBBoxes ?? toolShapes.map((tool) => computeShapeBBox(oc, tool));
+      expectedOverlapsMm3 = [];
+      effectiveToolIndices = [];
+      expectedSumOverlapMm3 = 0;
+      maxSingleExpectedOverlapMm3 = 0;
+
+      for (let i = 0; i < toolShapes.length; i++) {
+        const overlap = measurePairCommonSolidVolume(
+          oc,
+          baseShape,
+          toolShapes[i],
+          baseBBox,
+          toolBBoxes[i]
+        );
+        const expectedVol = overlap !== null && overlap > 0 ? overlap : 0;
+        expectedOverlapsMm3.push(expectedVol);
+        if (expectedVol > EFFECTIVE_TOOL_OVERLAP_MIN_MM3) {
+          effectiveToolIndices.push(i);
+          expectedSumOverlapMm3 += expectedVol;
+          if (expectedVol > maxSingleExpectedOverlapMm3) {
+            maxSingleExpectedOverlapMm3 = expectedVol;
+          }
+        }
+      }
+
+      if (lazyState) {
+        lazyState.baseBBox = baseBBox;
+        lazyState.baseVolumeMm3 = baseVolumeMm3;
+        lazyState.toolBBoxes = toolBBoxes;
+        lazyState.expectedOverlapsMm3 = expectedOverlapsMm3;
+        lazyState.effectiveToolIndices = effectiveToolIndices;
+        lazyState.expectedSumOverlapMm3 = expectedSumOverlapMm3;
+        lazyState.maxSingleExpectedOverlapMm3 = maxSingleExpectedOverlapMm3;
+      }
+    }
+
+    const actualVolumeLossMm3 = baseVolumeMm3 - resultVolumeMm3;
 
     const entries: BatchCutToolCoverageEntry[] = [];
     const missingToolIndices: number[] = [];
 
-    // 互不重疊工具之嚴格體積守恆快速路徑：
-    // 僅當工具兩兩不重疊且實際減量嚴格等於預期交集總和（同時小於 max(1e-4, sum*1e-4) 與最小有效工具之 50%）時，
-    // 數學上可保證無單一有效工具漏切，免逐工具對高面數基底重跑 COMMON(result, tool_i)。
+    // 嚴格體積守恆快速路徑（Tier 1 數學等價）：
+    // 由測度次可加性 |base ∩ (⋃ T_i)| <= Σ |base ∩ T_i| - |base ∩ T_a ∩ T_b| <= expectedSumOverlapMm3，
+    // 若 actualVolumeLoss 嚴格等於 expectedSumOverlapMm3（誤差 <= min(max(1e-4, sum*1e-4), 0.5*minEffective)），
+    // 數學上必然無有效工具對在基底內實質重疊、且無任何單一有效工具漏切，
+    // 同時免去 C(N,2) 次 COMMON(tool_a, tool_b) 與 N 次 COMMON(result, tool_i)。
     let verifiedByDisjointVolumeBalance = false;
-    if (!resultNull && ctx.effectiveToolIndices.length > 0 && !ctx.toolsOverlapEachOther) {
+    if (!resultNull && effectiveToolIndices.length > 0 && knownToolsOverlap !== true) {
       let minEffectiveExpectedOverlapMm3 = Number.POSITIVE_INFINITY;
-      for (const idx of ctx.effectiveToolIndices) {
-        const exp = ctx.expectedOverlapsMm3[idx] ?? 0;
+      for (const idx of effectiveToolIndices) {
+        const exp = expectedOverlapsMm3[idx] ?? 0;
         if (exp < minEffectiveExpectedOverlapMm3) {
           minEffectiveExpectedOverlapMm3 = exp;
         }
       }
       const exactSumTolMm3 = Math.min(
-        Math.max(1e-4, ctx.expectedSumOverlapMm3 * 1e-4),
+        Math.max(1e-4, expectedSumOverlapMm3 * 1e-4),
         minEffectiveExpectedOverlapMm3 * 0.5
       );
       if (
         Number.isFinite(actualVolumeLossMm3) &&
         actualVolumeLossMm3 > 0 &&
-        Math.abs(actualVolumeLossMm3 - ctx.expectedSumOverlapMm3) <= exactSumTolMm3
+        Math.abs(actualVolumeLossMm3 - expectedSumOverlapMm3) <= exactSumTolMm3
       ) {
         verifiedByDisjointVolumeBalance = true;
+        knownToolsOverlap = false;
         for (let i = 0; i < toolShapes.length; i++) {
-          const expectedOverlapMm3 = ctx.expectedOverlapsMm3[i] ?? 0;
+          const expectedOverlapMm3 = expectedOverlapsMm3[i] ?? 0;
           const effective = expectedOverlapMm3 > EFFECTIVE_TOOL_OVERLAP_MIN_MM3;
           entries.push({
             toolIndex: i,
@@ -433,10 +732,39 @@ function verifyBatchCutCoverageImpl(
       }
     }
 
+    // Tier 2：唯有 Tier 0 與 Tier 1 皆未命中（工具彼此重疊、漏切或零有效工具）時，才惰性計算 toolsOverlapEachOther 並逐工具驗殘留交集
+    let toolsOverlapEachOther = knownToolsOverlap ?? false;
+    if (!verifiedByDisjointVolumeBalance && knownToolsOverlap === undefined) {
+      toolsOverlapEachOther = false;
+      for (let a = 0; a < effectiveToolIndices.length && !toolsOverlapEachOther; a++) {
+        const idxA = effectiveToolIndices[a];
+        for (let b = a + 1; b < effectiveToolIndices.length; b++) {
+          const idxB = effectiveToolIndices[b];
+          if (!bboxesOverlap(toolBBoxes[idxA], toolBBoxes[idxB], AABB_DISJOINT_MARGIN_MM)) {
+            continue;
+          }
+          const pairVol = measurePairCommonSolidVolume(
+            oc,
+            toolShapes[idxA],
+            toolShapes[idxB],
+            toolBBoxes[idxA],
+            toolBBoxes[idxB]
+          );
+          if (pairVol === null || pairVol > EFFECTIVE_TOOL_OVERLAP_MIN_MM3) {
+            toolsOverlapEachOther = true;
+            break;
+          }
+        }
+      }
+      if (lazyState) {
+        lazyState.toolsOverlapEachOther = toolsOverlapEachOther;
+      }
+    }
+
     if (!verifiedByDisjointVolumeBalance) {
       const resultBBox = resultNull ? null : computeShapeBBox(oc, candidateResult);
       for (let i = 0; i < toolShapes.length; i++) {
-        const expectedOverlapMm3 = ctx.expectedOverlapsMm3[i] ?? 0;
+        const expectedOverlapMm3 = expectedOverlapsMm3[i] ?? 0;
         const effective = expectedOverlapMm3 > EFFECTIVE_TOOL_OVERLAP_MIN_MM3;
         if (!effective) {
           entries.push({
@@ -458,7 +786,7 @@ function verifyBatchCutCoverageImpl(
               candidateResult,
               toolShapes[i],
               resultBBox,
-              ctx.toolBBoxes[i]
+              toolBBoxes[i]
             );
         const residualOverlapMm3 =
           residualMeasured !== null ? residualMeasured : expectedOverlapMm3;
@@ -482,28 +810,28 @@ function verifyBatchCutCoverageImpl(
     let volumeLossConsistent = true;
     if (verifiedByDisjointVolumeBalance) {
       volumeLossConsistent = true;
-    } else if (ctx.effectiveToolIndices.length === 0) {
-      const noopTol = Math.max(1e-3, ctx.baseVolumeMm3 * 1e-4);
+    } else if (effectiveToolIndices.length === 0) {
+      const noopTol = Math.max(1e-3, baseVolumeMm3 * 1e-4);
       volumeLossConsistent = Math.abs(actualVolumeLossMm3) <= noopTol;
-    } else if (!ctx.toolsOverlapEachOther) {
-      const sumTol = Math.max(1e-2, ctx.expectedSumOverlapMm3 * 1e-3, ctx.baseVolumeMm3 * 1e-5);
-      volumeLossConsistent = Math.abs(actualVolumeLossMm3 - ctx.expectedSumOverlapMm3) <= sumTol;
+    } else if (!toolsOverlapEachOther) {
+      const sumTol = Math.max(1e-2, expectedSumOverlapMm3 * 1e-3, baseVolumeMm3 * 1e-5);
+      volumeLossConsistent = Math.abs(actualVolumeLossMm3 - expectedSumOverlapMm3) <= sumTol;
     } else {
-      const minTol = Math.max(1e-2, ctx.maxSingleExpectedOverlapMm3 * 1e-3);
-      const maxTol = Math.max(1e-2, ctx.expectedSumOverlapMm3 * 1e-3, ctx.baseVolumeMm3 * 1e-5);
+      const minTol = Math.max(1e-2, maxSingleExpectedOverlapMm3 * 1e-3);
+      const maxTol = Math.max(1e-2, expectedSumOverlapMm3 * 1e-3, baseVolumeMm3 * 1e-5);
       volumeLossConsistent =
-        actualVolumeLossMm3 >= ctx.maxSingleExpectedOverlapMm3 - minTol &&
-        actualVolumeLossMm3 <= ctx.expectedSumOverlapMm3 + maxTol;
+        actualVolumeLossMm3 >= maxSingleExpectedOverlapMm3 - minTol &&
+        actualVolumeLossMm3 <= expectedSumOverlapMm3 + maxTol;
     }
 
     const ok = missingToolIndices.length === 0 && volumeLossConsistent;
     let reason: string;
     if (ok) {
-      reason = ctx.toolsOverlapEachOther
-        ? `Batch CUT union coverage verified (${ctx.effectiveToolIndices.length} overlapping effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³)`
+      reason = toolsOverlapEachOther
+        ? `Batch CUT union coverage verified (${effectiveToolIndices.length} overlapping effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³)`
         : verifiedByDisjointVolumeBalance
-          ? `Batch CUT disjoint coverage verified via exact volume balance (${ctx.effectiveToolIndices.length} effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³, expectedSum=${ctx.expectedSumOverlapMm3.toFixed(4)} mm³)`
-          : `Batch CUT disjoint coverage verified (${ctx.effectiveToolIndices.length} effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³, expectedSum=${ctx.expectedSumOverlapMm3.toFixed(4)} mm³)`;
+          ? `Batch CUT disjoint coverage verified via exact volume balance (${effectiveToolIndices.length} effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³, expectedSum=${expectedSumOverlapMm3.toFixed(4)} mm³)`
+          : `Batch CUT disjoint coverage verified (${effectiveToolIndices.length} effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³, expectedSum=${expectedSumOverlapMm3.toFixed(4)} mm³)`;
     } else {
       const parts: string[] = [];
       if (missingToolIndices.length > 0) {
@@ -517,9 +845,9 @@ function verifyBatchCutCoverageImpl(
       }
       if (!volumeLossConsistent) {
         parts.push(
-          ctx.toolsOverlapEachOther
-            ? `union volume loss out of range (actualLoss=${actualVolumeLossMm3.toFixed(4)}, minSingle=${ctx.maxSingleExpectedOverlapMm3.toFixed(4)}, maxSum=${ctx.expectedSumOverlapMm3.toFixed(4)})`
-            : `total volume loss mismatch (actualLoss=${actualVolumeLossMm3.toFixed(4)}, expectedSum=${ctx.expectedSumOverlapMm3.toFixed(4)})`
+          toolsOverlapEachOther
+            ? `union volume loss out of range (actualLoss=${actualVolumeLossMm3.toFixed(4)}, minSingle=${maxSingleExpectedOverlapMm3.toFixed(4)}, maxSum=${expectedSumOverlapMm3.toFixed(4)})`
+            : `total volume loss mismatch (actualLoss=${actualVolumeLossMm3.toFixed(4)}, expectedSum=${expectedSumOverlapMm3.toFixed(4)})`
         );
       }
       reason = `Batch CUT coverage check failed: ${parts.join('; ')}`;
@@ -527,13 +855,13 @@ function verifyBatchCutCoverageImpl(
 
     return {
       ok,
-      effectiveToolIndices: [...ctx.effectiveToolIndices],
+      effectiveToolIndices: [...effectiveToolIndices],
       missingToolIndices,
-      toolsOverlapEachOther: ctx.toolsOverlapEachOther,
-      baseVolumeMm3: ctx.baseVolumeMm3,
+      toolsOverlapEachOther,
+      baseVolumeMm3,
       resultVolumeMm3,
       actualVolumeLossMm3,
-      expectedSumOverlapMm3: ctx.expectedSumOverlapMm3,
+      expectedSumOverlapMm3,
       volumeLossConsistent,
       entries,
       reason,
@@ -543,13 +871,20 @@ function verifyBatchCutCoverageImpl(
   }
 }
 
-function buildBatchValidationIntent(operation: BooleanOperationType): GeometryValidationIntent {
+function buildBatchValidationIntent(
+  operation: BooleanOperationType,
+  knownMetrics?: UnifyBooleanShapeResolvedMetrics
+): GeometryValidationIntent {
   return {
     expectedKind: 'MULTI_SOLID',
     operation,
     forbidCrossSolidContact: true,
     allowMultipleShellsPerSolid: true,
     allowEmpty: false,
+    ...(knownMetrics?.brepValid === true ? { knownBrepValid: true } : {}),
+    ...(knownMetrics?.signedVolume !== undefined && Number.isFinite(knownMetrics.signedVolume)
+      ? { knownSingleSolidSignedVolume: knownMetrics.signedVolume }
+      : {}),
   };
 }
 
@@ -576,15 +911,20 @@ function evaluateBatchCandidate(
   normalizedTools: TopoDS_Shape[],
   candidateShape: TopoDS_Shape,
   baseVol: number,
-  cutCoverageCtx: PrecomputedCutCoverageContext | null,
+  lazyCutCoverageState: LazyCutCoverageState | null,
   scope: OCCTScope,
-  options?: { verifiedPerStep?: boolean }
+  options?: {
+    verifiedPerStep?: boolean;
+    knownMetrics?: UnifyBooleanShapeResolvedMetrics;
+    isBaseImmutable?: boolean;
+    toolImmutabilityFlags?: boolean[];
+  }
 ): BatchCandidateEvaluation {
   const validation = validateGeometry(
     oc,
     candidateShape,
     scope,
-    buildBatchValidationIntent(operation)
+    buildBatchValidationIntent(operation, options?.knownMetrics)
   );
   const isCrossSolidContact =
     validation.reasons.includes('CROSS_SOLID_SHARED_EDGE') ||
@@ -675,8 +1015,11 @@ function evaluateBatchCandidate(
       candidateShape,
       scope,
       {
-        ...(cutCoverageCtx ? { precomputed: cutCoverageCtx } : {}),
+        knownBaseVolumeMm3: baseVol,
+        ...(lazyCutCoverageState ? { lazyState: lazyCutCoverageState } : {}),
         ...(knownResultVolumeMm3 !== undefined ? { knownResultVolumeMm3 } : {}),
+        isBaseImmutable: options?.isBaseImmutable,
+        toolImmutabilityFlags: options?.toolImmutabilityFlags,
       }
     );
     if (!coverage.ok) {
@@ -836,18 +1179,18 @@ function batchBooleanShapesImpl(
   try {
     const strippedBase = stripSelfToolsFromCompound(oc, baseShape, validTools, innerScope);
     const effectiveBase = normalizeInputIfBloated(oc, strippedBase, innerScope);
+    const isBaseImmutable = effectiveBase === strippedBase && strippedBase === baseShape;
     const normalizedTools = validTools.map((t) => normalizeInputIfBloated(oc, t, innerScope));
+    const toolImmutabilityFlags = normalizedTools.map((nt, i) => nt === validTools[i]);
     const requestedGlue = options?.glueMode ?? 'OFF';
     const guardGlue = options?.guardGlue !== false;
 
-    const cutCoverageCtx =
-      operation === 'CUT'
-        ? precomputeCutCoverageContext(oc, effectiveBase, normalizedTools, innerScope)
-        : null;
     const baseVol =
-      cutCoverageCtx !== null
-        ? cutCoverageCtx.baseVolumeMm3
-        : measureSolidVolume(oc, effectiveBase, innerScope);
+      options?.knownBaseVolume !== undefined && Number.isFinite(options.knownBaseVolume)
+        ? Math.abs(options.knownBaseVolume)
+        : resolveCachedOrMeasureVolume(oc, effectiveBase, isBaseImmutable, innerScope);
+    const lazyCutCoverageState: LazyCutCoverageState | null =
+      operation === 'CUT' ? { baseVolumeMm3: baseVol } : null;
 
     let effectiveGlue: BooleanGlueMode = requestedGlue;
     let fellBackFromGlue = false;
@@ -885,7 +1228,10 @@ function batchBooleanShapesImpl(
           )
         : options?.fuzzyValue;
 
-    const executeBatchPass = (glueToApply: BooleanGlueMode, fuzzyOverride?: number): TopoDS_Shape => {
+    const executeBatchPass = (
+      glueToApply: BooleanGlueMode,
+      fuzzyOverride?: number
+    ): { shape: TopoDS_Shape; resolvedMetrics?: UnifyBooleanShapeResolvedMetrics } => {
       const argsList = innerScope.track(new oc.TopTools_ListOfShape_1());
       argsList.Append_1(effectiveBase);
       const toolsList = innerScope.track(new oc.TopTools_ListOfShape_1());
@@ -937,13 +1283,83 @@ function batchBooleanShapesImpl(
 
       const protectedInputs = [effectiveBase, ...normalizedTools];
       let finalShape = rawShape;
+      let resolvedMetrics: UnifyBooleanShapeResolvedMetrics | undefined;
+
       if (simplify) {
-        const unified =
-          operation === 'CUT'
-            ? unifyBooleanShape(oc, rawShape, innerScope, options?.keepShapes, {
-                operation: 'CUT',
-              })
-            : countFaces(oc, rawShape, innerScope) > 120
+        if (operation === 'CUT') {
+          const rawMeasured = measureSignedVolumeAndCentroid(oc, rawShape, innerScope);
+          let unifyMetrics: UnifyBooleanShapeResolvedMetrics | undefined;
+          const unified = unifyBooleanShape(oc, rawShape, innerScope, options?.keepShapes, {
+            operation: 'CUT',
+            ...(rawMeasured ? { knownInputVolume: Math.abs(rawMeasured.signedVolume) } : {}),
+            onResolvedMetrics: (m) => {
+              unifyMetrics = m;
+            },
+          });
+          const cleaned = filterDegenerateSliverSolids(
+            oc,
+            unified,
+            innerScope,
+            1e-3,
+            protectedInputs
+          );
+          if (preSimplifyRaw) {
+            if (cleaned !== unified && unified !== rawShape && unified !== preSimplifyRaw) {
+              innerScope.track(unified);
+            }
+            const candMetrics =
+              cleaned === unified
+                ? unified === rawShape
+                  ? rawMeasured
+                    ? { signedVolume: rawMeasured.signedVolume, centroid: rawMeasured.centroid }
+                    : undefined
+                  : unifyMetrics
+                : undefined;
+            finalShape = healInvalidBooleanCut(
+              oc,
+              cleaned,
+              preSimplifyRaw,
+              rawShape,
+              baseVol,
+              innerScope,
+              {
+                ...(candMetrics?.signedVolume !== undefined
+                  ? { knownCandidateSignedVolume: candMetrics.signedVolume }
+                  : {}),
+                ...(candMetrics?.centroid ? { knownCandidateCentroid: candMetrics.centroid } : {}),
+                ...(candMetrics?.brepValid === true ? { knownCandidateBrepValid: true } : {}),
+                ...(rawMeasured
+                  ? {
+                      knownRawSignedVolume: rawMeasured.signedVolume,
+                      knownRawCentroid: rawMeasured.centroid,
+                    }
+                  : {}),
+                onResolvedMetrics: (m) => {
+                  resolvedMetrics = m;
+                },
+              }
+            );
+          } else {
+            if (unified !== rawShape) {
+              innerScope.track(rawShape);
+            }
+            if (cleaned !== unified) {
+              innerScope.track(unified);
+            }
+            finalShape = cleaned;
+            if (cleaned === unified) {
+              resolvedMetrics =
+                unified === rawShape
+                  ? rawMeasured
+                    ? { signedVolume: rawMeasured.signedVolume, centroid: rawMeasured.centroid }
+                    : undefined
+                  : unifyMetrics;
+            }
+          }
+        } else {
+          let unifyMetrics: UnifyBooleanShapeResolvedMetrics | undefined;
+          const unified =
+            countFaces(oc, rawShape, innerScope) > 120
               ? rawShape
               : unifySameDomain(oc, rawShape, innerScope, {
                   unifyEdges: true,
@@ -951,27 +1367,17 @@ function batchBooleanShapesImpl(
                   concatBSplines: false,
                   safeInputMode: true,
                   keepShapes: options?.keepShapes,
+                  onResultSignedVolume: (sv, c) => {
+                    unifyMetrics = { signedVolume: sv, centroid: c };
+                  },
                 });
-        const cleaned = filterDegenerateSliverSolids(
-          oc,
-          unified,
-          innerScope,
-          1e-3,
-          protectedInputs
-        );
-        if (operation === 'CUT' && preSimplifyRaw) {
-          if (cleaned !== unified && unified !== rawShape && unified !== preSimplifyRaw) {
-            innerScope.track(unified);
-          }
-          finalShape = healInvalidBooleanCut(
+          const cleaned = filterDegenerateSliverSolids(
             oc,
-            cleaned,
-            preSimplifyRaw,
-            rawShape,
-            baseVol,
-            innerScope
+            unified,
+            innerScope,
+            1e-3,
+            protectedInputs
           );
-        } else {
           if (unified !== rawShape) {
             innerScope.track(rawShape);
           }
@@ -979,6 +1385,9 @@ function batchBooleanShapesImpl(
             innerScope.track(unified);
           }
           finalShape = cleaned;
+          if (cleaned === unified && unified !== rawShape && unifyMetrics) {
+            resolvedMetrics = unifyMetrics;
+          }
         }
       } else {
         if (operation === 'CUT' && preSimplifyRaw) {
@@ -988,7 +1397,12 @@ function batchBooleanShapesImpl(
             preSimplifyRaw,
             rawShape,
             baseVol,
-            innerScope
+            innerScope,
+            {
+              onResolvedMetrics: (m) => {
+                resolvedMetrics = m;
+              },
+            }
           );
         } else {
           if (preSimplifyRaw && preSimplifyRaw !== rawShape) {
@@ -999,7 +1413,22 @@ function batchBooleanShapesImpl(
       }
 
       if (operation === 'FUSE') {
-        const outVol = measureSolidVolume(oc, finalShape, innerScope);
+        let outVol: number;
+        if (resolvedMetrics?.signedVolume !== undefined && Number.isFinite(resolvedMetrics.signedVolume)) {
+          outVol = Math.abs(resolvedMetrics.signedVolume);
+        } else {
+          const measuredOut = measureSignedVolumeAndCentroid(oc, finalShape, innerScope);
+          if (measuredOut) {
+            outVol = Math.abs(measuredOut.signedVolume);
+            resolvedMetrics = {
+              ...(resolvedMetrics ?? {}),
+              signedVolume: measuredOut.signedVolume,
+              centroid: measuredOut.centroid,
+            };
+          } else {
+            outVol = measureSolidVolume(oc, finalShape, innerScope);
+          }
+        }
         if (baseVol > 1e-3 && outVol < baseVol * 0.9) {
           innerScope.track(finalShape);
           throw new Error(`批次布林聯集產生體積潰縮 (${baseVol.toFixed(3)} -> ${outVol.toFixed(6)})`);
@@ -1016,13 +1445,14 @@ function batchBooleanShapesImpl(
       if (finalized !== finalShape) {
         innerScope.track(finalShape);
         finalShape = finalized;
+        resolvedMetrics = undefined;
       }
 
       if (typeof options?.onHistory === 'function') {
         options.onHistory(mkOp as unknown as OCCTHistoryProvider, finalShape);
       }
 
-      return finalShape;
+      return { shape: finalShape, resolvedMetrics };
     };
 
     const runAndValidateSequential = (
@@ -1046,9 +1476,13 @@ function batchBooleanShapesImpl(
         normalizedTools,
         seqShape,
         baseVol,
-        cutCoverageCtx,
+        lazyCutCoverageState,
         innerScope,
-        { verifiedPerStep: true }
+        {
+          verifiedPerStep: true,
+          isBaseImmutable,
+          toolImmutabilityFlags,
+        }
       );
       if (!seqEval.ok) {
         if (seqShape !== effectiveBase && seqShape !== baseShape) {
@@ -1056,6 +1490,15 @@ function batchBooleanShapesImpl(
         }
         throw new Error(
           `批次布林逐件驗證失敗 (${operation}${fellBackFromBatch ? ', after batch fallback' : ''})：${seqEval.reason}`
+        );
+      }
+      if (seqEval.validation.solidCount === 1 && seqEval.validation.solids[0]?.signedVolume > 0) {
+        seedAcceptedShapeMetrics(
+          oc,
+          seqShape,
+          seqEval.validation.solids[0].signedVolume,
+          undefined,
+          innerScope
         );
       }
       innerScope.untrack(seqShape);
@@ -1070,7 +1513,9 @@ function batchBooleanShapesImpl(
 
     if (canUseBatch) {
       try {
-        let shapeResult = executeBatchPass(effectiveGlue);
+        let passRes = executeBatchPass(effectiveGlue);
+        let shapeResult = passRes.shape;
+        let resultMetrics = passRes.resolvedMetrics;
         let glueApplied: BooleanGlueMode = isGlueEnabled(effectiveGlue) ? effectiveGlue : 'OFF';
 
         let evalRes = evaluateBatchCandidate(
@@ -1080,8 +1525,13 @@ function batchBooleanShapesImpl(
           normalizedTools,
           shapeResult,
           baseVol,
-          cutCoverageCtx,
-          innerScope
+          lazyCutCoverageState,
+          innerScope,
+          {
+            knownMetrics: resultMetrics,
+            isBaseImmutable,
+            toolImmutabilityFlags,
+          }
         );
 
         if (isGlueEnabled(glueApplied) && guardGlue && !evalRes.ok) {
@@ -1090,7 +1540,9 @@ function batchBooleanShapesImpl(
           }
           fellBackFromGlue = true;
           glueApplied = 'OFF';
-          shapeResult = executeBatchPass('OFF');
+          passRes = executeBatchPass('OFF');
+          shapeResult = passRes.shape;
+          resultMetrics = passRes.resolvedMetrics;
           evalRes = evaluateBatchCandidate(
             oc,
             operation,
@@ -1098,8 +1550,13 @@ function batchBooleanShapesImpl(
             normalizedTools,
             shapeResult,
             baseVol,
-            cutCoverageCtx,
-            innerScope
+            lazyCutCoverageState,
+            innerScope,
+            {
+              knownMetrics: resultMetrics,
+              isBaseImmutable,
+              toolImmutabilityFlags,
+            }
           );
         }
 
@@ -1118,7 +1575,8 @@ function batchBooleanShapesImpl(
           const safeLadder = BOOLEAN_FUZZY_RETRY_LADDER.filter((fv) => fv <= safeCeilingMm);
           for (const fuzzyVal of safeLadder) {
             try {
-              const fuzzyCand = executeBatchPass('OFF', fuzzyVal);
+              const fuzzyPass = executeBatchPass('OFF', fuzzyVal);
+              const fuzzyCand = fuzzyPass.shape;
               const fuzzyEval = evaluateBatchCandidate(
                 oc,
                 operation,
@@ -1126,14 +1584,20 @@ function batchBooleanShapesImpl(
                 normalizedTools,
                 fuzzyCand,
                 baseVol,
-                cutCoverageCtx,
-                innerScope
+                lazyCutCoverageState,
+                innerScope,
+                {
+                  knownMetrics: fuzzyPass.resolvedMetrics,
+                  isBaseImmutable,
+                  toolImmutabilityFlags,
+                }
               );
               if (fuzzyEval.ok) {
                 if (shapeResult !== effectiveBase && shapeResult !== baseShape) {
                   innerScope.track(shapeResult);
                 }
                 shapeResult = fuzzyCand;
+                resultMetrics = fuzzyPass.resolvedMetrics;
                 evalRes = fuzzyEval;
                 glueApplied = 'OFF';
                 break;
@@ -1153,6 +1617,19 @@ function batchBooleanShapesImpl(
           }
           throw new Error(`批次布林驗證未通過 (${operation})：${evalRes.reason}`);
         }
+
+        const acceptedSignedVol =
+          resultMetrics?.signedVolume ??
+          (evalRes.validation.solidCount === 1 && evalRes.validation.solids[0]?.signedVolume > 0
+            ? evalRes.validation.solids[0].signedVolume
+            : undefined);
+        seedAcceptedShapeMetrics(
+          oc,
+          shapeResult,
+          acceptedSignedVol,
+          resultMetrics?.centroid,
+          innerScope
+        );
 
         innerScope.untrack(shapeResult);
         return {
