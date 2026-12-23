@@ -48,6 +48,7 @@ import {
   normalizeInputIfBloated,
   sanitizeInflatedBooleanTolerances,
   runShapeFix,
+  unifySameDomainKeepingPinchedCylinderSeams,
 } from './booleanToleranceAndCutHealing';
 import {
   healDegenerateSliverFaces,
@@ -1177,13 +1178,19 @@ function executeClassifiedFuseOp(
                     }
                   }
                   const fixed = copiedOk ? runShapeFix(oc, fixInput, healScope) : null;
+                  const candidates: TopoDS_Shape[] = [];
                   if (fixed && !fixed.IsNull() && fixed !== unified) {
+                    candidates.push(fixed);
+                  }
+                  const unifiedFaces = countFaces(oc, unified, healScope);
+                  const volTol = Math.max(1e-2, Math.abs(rawVol) * 1e-3);
+                  for (const cand of candidates) {
                     const fixedReport = classifySingleBooleanOutcome(
                       oc,
                       'FUSE',
                       safeBase,
                       safeTool,
-                      fixed,
+                      cand,
                       healScope,
                       {
                         ...classifyBaseOpts,
@@ -1193,19 +1200,55 @@ function executeClassifiedFuseOp(
                       },
                       pairCache
                     );
-                    const unifiedFaces = countFaces(oc, unified, healScope);
-                    const fixedFaces = countFaces(oc, fixed, healScope);
-                    const volTol = Math.max(1e-2, Math.abs(rawVol) * 1e-3);
+                    const fixedFaces = countFaces(oc, cand, healScope);
                     if (
                       fixedReport.status === 'VALID_CHANGE' &&
                       fixedFaces === unifiedFaces &&
                       Math.abs(fixedReport.resultVolume - rawVol) <= volTol
                     ) {
-                      healScope.untrack(fixed);
-                      healedUnified = fixed;
+                      healScope.untrack(cand);
+                      healedUnified = cand;
                       healedUnifiedReport = fixedReport;
-                    } else if (fixed !== fixInput) {
-                      healScope.track(fixed);
+                      break;
+                    } else if (cand !== fixInput) {
+                      healScope.track(cand);
+                    }
+                  }
+                  if (!healedUnified) {
+                    const seamHealed = unifySameDomainKeepingPinchedCylinderSeams(
+                      oc,
+                      rawShape,
+                      unified,
+                      healScope,
+                      rawVol
+                    );
+                    if (seamHealed && !seamHealed.IsNull() && seamHealed !== unified) {
+                      const seamReport = classifySingleBooleanOutcome(
+                        oc,
+                        'FUSE',
+                        safeBase,
+                        safeTool,
+                        seamHealed,
+                        healScope,
+                        {
+                          ...classifyBaseOpts,
+                          fuzzyUsed,
+                          attempts: attemptIndex,
+                          hadWarnings,
+                        },
+                        pairCache
+                      );
+                      const seamFaces = countFaces(oc, seamHealed, healScope);
+                      if (
+                        seamReport.status === 'VALID_CHANGE' &&
+                        seamFaces < rawFaceCount &&
+                        seamFaces >= unifiedFaces &&
+                        Math.abs(seamReport.resultVolume - rawVol) <= volTol
+                      ) {
+                        healScope.untrack(seamHealed);
+                        healedUnified = seamHealed;
+                        healedUnifiedReport = seamReport;
+                      }
                     }
                   }
                 } catch {

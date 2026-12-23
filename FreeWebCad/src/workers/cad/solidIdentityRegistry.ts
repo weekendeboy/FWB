@@ -15,7 +15,7 @@ import {
 import { extractSolidsFromShape } from './operations/booleanOps';
 import { cloneShape, combineShapesIntoCompound } from './operations/makeTransform';
 
-/** 單一持久化實體之內部註冊記錄（持有獨立 BRepBuilderAPI_Copy_2 副本所有權） */
+/** 單一持久化實體之內部註冊記錄（持有獨立 BRepBuilderAPI_Copy_2 拓撲副本所有權） */
 export interface SolidIdentityRecord {
   solidKey: string;
   sourceFeatureId: string;
@@ -85,7 +85,8 @@ interface SolidIdentityTransactionState {
 /**
  * 持久化多實體血統註冊表（與 ShapeRegistry 平行運作）
  * 鐵律：
- * 1. 寫入之 solid 一律經 BRepBuilderAPI_Copy_2(solid, true, false) 深拷貝並 untrack。
+ * 1. 寫入之 solid 一律經 BRepBuilderAPI_Copy_2(solid, false, false) 複製獨立拓撲 TShape 並 untrack，
+ *    保留不可變之共享 Handle_Geom_Surface 指標以確保 ShapeUpgrade_UnifySameDomain 可合併分割之旋轉面。
  * 2. 覆寫同 solidKey、deleteBody、clearAll 前必須明確對舊 solid 呼叫 .delete() 防止 WASM 洩漏。
  * 3. 支援延遲釋放交易（beginTransaction / commit / rollback），同時涵蓋 bodySolids 與 bodyAbsorptions。
  */
@@ -439,7 +440,11 @@ export function computeSolidGeometryMetrics(
   };
 }
 
-/** 深拷貝單一實體（BRepBuilderAPI_Copy_2(solid, true, false)），回傳不歸屬 scope 之獨立副本 */
+/**
+ * 複製單一實體之獨立拓撲副本（BRepBuilderAPI_Copy_2(solid, false, false)），回傳不歸屬 scope 之獨立副本。
+ * 保留不可變 Handle_Geom_Surface 共享指標，避免拆散同一旋轉面分割半面導致 ShapeUpgrade_UnifySameDomain 失效；
+ * 所有 TShape（Solid/Shell/Face/Wire/Edge/Vertex）仍完全獨立隔離容差、方向與網格化狀態。
+ */
 export function deepCopySolid(
   oc: OpenCascadeInstance,
   solid: TopoDS_Shape,
@@ -451,14 +456,14 @@ export function deepCopySolid(
 
   let copiedShape: TopoDS_Shape;
   if (typeof oc.BRepBuilderAPI_Copy_2 === 'function') {
-    const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(solid, true, false));
+    const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(solid, false, false));
     if (!copier.IsDone()) {
       throw new Error('deepCopySolid: BRepBuilderAPI_Copy_2 failed');
     }
     copiedShape = copier.Shape();
   } else if (typeof oc.BRepBuilderAPI_Copy_1 === 'function') {
     const copier = scope.track(new oc.BRepBuilderAPI_Copy_1());
-    copier.Perform(solid, true, false);
+    copier.Perform(solid, false, false);
     if (!copier.IsDone()) {
       throw new Error('deepCopySolid: BRepBuilderAPI_Copy_1 failed');
     }
