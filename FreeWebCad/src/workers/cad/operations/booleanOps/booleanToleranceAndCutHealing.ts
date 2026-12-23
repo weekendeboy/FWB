@@ -608,6 +608,9 @@ export function sanitizeInflatedBooleanTolerances(
   }
 
   const maxOutTol = measureMaxVertexEdgeTolerance(oc, resultShape);
+  if (options?.forceTriggerThreshold === undefined && maxOutTol <= 0.05) {
+    return resultShape;
+  }
   const maxInputTol = inputShapes.reduce(
     (maxVal, s) => (s && !s.IsNull() ? Math.max(maxVal, measureMaxVertexEdgeTolerance(oc, s)) : maxVal),
     0

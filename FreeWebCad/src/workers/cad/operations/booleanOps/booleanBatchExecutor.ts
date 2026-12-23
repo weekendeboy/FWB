@@ -327,6 +327,7 @@ export function verifyBatchCutCoverage(
   scope: OCCTScope,
   options?: {
     precomputed?: PrecomputedCutCoverageContext;
+    knownResultVolumeMm3?: number;
   }
 ): BatchCutCoverageReport {
   void scope;
@@ -337,58 +338,103 @@ export function verifyBatchCutCoverage(
       precomputeCutCoverageContext(oc, baseShape, toolShapes, localScope);
 
     const resultNull = !candidateResult || candidateResult.IsNull();
-    const resultBBox = resultNull ? null : computeShapeBBox(oc, candidateResult);
-    const resultVolumeMm3 = resultNull ? 0 : measureSolidVolume(oc, candidateResult, localScope);
+    const resultVolumeMm3 = resultNull
+      ? 0
+      : options?.knownResultVolumeMm3 !== undefined
+        ? options.knownResultVolumeMm3
+        : measureSolidVolume(oc, candidateResult, localScope);
     const actualVolumeLossMm3 = ctx.baseVolumeMm3 - resultVolumeMm3;
 
     const entries: BatchCutToolCoverageEntry[] = [];
     const missingToolIndices: number[] = [];
 
-    for (let i = 0; i < toolShapes.length; i++) {
-      const expectedOverlapMm3 = ctx.expectedOverlapsMm3[i] ?? 0;
-      const effective = expectedOverlapMm3 > EFFECTIVE_TOOL_OVERLAP_MIN_MM3;
-      if (!effective) {
+    // 互不重疊工具之嚴格體積守恆快速路徑：
+    // 僅當工具兩兩不重疊且實際減量嚴格等於預期交集總和（同時小於 max(1e-4, sum*1e-4) 與最小有效工具之 50%）時，
+    // 數學上可保證無單一有效工具漏切，免逐工具對高面數基底重跑 COMMON(result, tool_i)。
+    let verifiedByDisjointVolumeBalance = false;
+    if (!resultNull && ctx.effectiveToolIndices.length > 0 && !ctx.toolsOverlapEachOther) {
+      let minEffectiveExpectedOverlapMm3 = Number.POSITIVE_INFINITY;
+      for (const idx of ctx.effectiveToolIndices) {
+        const exp = ctx.expectedOverlapsMm3[idx] ?? 0;
+        if (exp < minEffectiveExpectedOverlapMm3) {
+          minEffectiveExpectedOverlapMm3 = exp;
+        }
+      }
+      const exactSumTolMm3 = Math.min(
+        Math.max(1e-4, ctx.expectedSumOverlapMm3 * 1e-4),
+        minEffectiveExpectedOverlapMm3 * 0.5
+      );
+      if (
+        Number.isFinite(actualVolumeLossMm3) &&
+        actualVolumeLossMm3 > 0 &&
+        Math.abs(actualVolumeLossMm3 - ctx.expectedSumOverlapMm3) <= exactSumTolMm3
+      ) {
+        verifiedByDisjointVolumeBalance = true;
+        for (let i = 0; i < toolShapes.length; i++) {
+          const expectedOverlapMm3 = ctx.expectedOverlapsMm3[i] ?? 0;
+          const effective = expectedOverlapMm3 > EFFECTIVE_TOOL_OVERLAP_MIN_MM3;
+          entries.push({
+            toolIndex: i,
+            expectedOverlapMm3,
+            residualOverlapMm3: 0,
+            effective,
+            covered: true,
+            residualToleranceMm3: effective ? Math.max(1e-4, expectedOverlapMm3 * 1e-3) : 0,
+          });
+        }
+      }
+    }
+
+    if (!verifiedByDisjointVolumeBalance) {
+      const resultBBox = resultNull ? null : computeShapeBBox(oc, candidateResult);
+      for (let i = 0; i < toolShapes.length; i++) {
+        const expectedOverlapMm3 = ctx.expectedOverlapsMm3[i] ?? 0;
+        const effective = expectedOverlapMm3 > EFFECTIVE_TOOL_OVERLAP_MIN_MM3;
+        if (!effective) {
+          entries.push({
+            toolIndex: i,
+            expectedOverlapMm3,
+            residualOverlapMm3: 0,
+            effective: false,
+            covered: true,
+            residualToleranceMm3: 0,
+          });
+          continue;
+        }
+
+        const residualToleranceMm3 = Math.max(1e-4, expectedOverlapMm3 * 1e-3);
+        const residualMeasured = resultNull
+          ? 0
+          : measurePairCommonSolidVolume(
+              oc,
+              candidateResult,
+              toolShapes[i],
+              resultBBox,
+              ctx.toolBBoxes[i]
+            );
+        const residualOverlapMm3 =
+          residualMeasured !== null ? residualMeasured : expectedOverlapMm3;
+        const covered = residualMeasured !== null && residualOverlapMm3 <= residualToleranceMm3;
+
+        if (!covered) {
+          missingToolIndices.push(i);
+        }
+
         entries.push({
           toolIndex: i,
           expectedOverlapMm3,
-          residualOverlapMm3: 0,
-          effective: false,
-          covered: true,
-          residualToleranceMm3: 0,
+          residualOverlapMm3,
+          effective: true,
+          covered,
+          residualToleranceMm3,
         });
-        continue;
       }
-
-      const residualToleranceMm3 = Math.max(1e-4, expectedOverlapMm3 * 1e-3);
-      const residualMeasured = resultNull
-        ? 0
-        : measurePairCommonSolidVolume(
-            oc,
-            candidateResult,
-            toolShapes[i],
-            resultBBox,
-            ctx.toolBBoxes[i]
-          );
-      const residualOverlapMm3 =
-        residualMeasured !== null ? residualMeasured : expectedOverlapMm3;
-      const covered = residualMeasured !== null && residualOverlapMm3 <= residualToleranceMm3;
-
-      if (!covered) {
-        missingToolIndices.push(i);
-      }
-
-      entries.push({
-        toolIndex: i,
-        expectedOverlapMm3,
-        residualOverlapMm3,
-        effective: true,
-        covered,
-        residualToleranceMm3,
-      });
     }
 
     let volumeLossConsistent = true;
-    if (ctx.effectiveToolIndices.length === 0) {
+    if (verifiedByDisjointVolumeBalance) {
+      volumeLossConsistent = true;
+    } else if (ctx.effectiveToolIndices.length === 0) {
       const noopTol = Math.max(1e-3, ctx.baseVolumeMm3 * 1e-4);
       volumeLossConsistent = Math.abs(actualVolumeLossMm3) <= noopTol;
     } else if (!ctx.toolsOverlapEachOther) {
@@ -407,7 +453,9 @@ export function verifyBatchCutCoverage(
     if (ok) {
       reason = ctx.toolsOverlapEachOther
         ? `Batch CUT union coverage verified (${ctx.effectiveToolIndices.length} overlapping effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³)`
-        : `Batch CUT disjoint coverage verified (${ctx.effectiveToolIndices.length} effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³, expectedSum=${ctx.expectedSumOverlapMm3.toFixed(4)} mm³)`;
+        : verifiedByDisjointVolumeBalance
+          ? `Batch CUT disjoint coverage verified via exact volume balance (${ctx.effectiveToolIndices.length} effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³, expectedSum=${ctx.expectedSumOverlapMm3.toFixed(4)} mm³)`
+          : `Batch CUT disjoint coverage verified (${ctx.effectiveToolIndices.length} effective tools, actualLoss=${actualVolumeLossMm3.toFixed(4)} mm³, expectedSum=${ctx.expectedSumOverlapMm3.toFixed(4)} mm³)`;
     } else {
       const parts: string[] = [];
       if (missingToolIndices.length > 0) {
@@ -566,13 +614,22 @@ function evaluateBatchCandidate(
   }
 
   if (operation === 'CUT') {
+    const knownResultVolumeMm3 =
+      !validation.isEmpty &&
+      validation.solidCount > 0 &&
+      validation.solids.every((s) => s.signedVolume > 0)
+        ? validation.totalVolume
+        : undefined;
     const coverage = verifyBatchCutCoverage(
       oc,
       effectiveBase,
       normalizedTools,
       candidateShape,
       scope,
-      cutCoverageCtx ? { precomputed: cutCoverageCtx } : undefined
+      {
+        ...(cutCoverageCtx ? { precomputed: cutCoverageCtx } : {}),
+        ...(knownResultVolumeMm3 !== undefined ? { knownResultVolumeMm3 } : {}),
+      }
     );
     if (!coverage.ok) {
       return {

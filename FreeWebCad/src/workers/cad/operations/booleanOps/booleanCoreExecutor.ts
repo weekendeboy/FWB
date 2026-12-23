@@ -34,7 +34,6 @@ import {
   createConfiguredBooleanOp,
   shouldFillBooleanHistory,
   runWithBooleanFillHistory,
-  isHealthyCutShape,
   measureShapeAABB,
   measureSignedVolume,
   measureSolidVolume,
@@ -70,6 +69,7 @@ interface IsolatedOverlapResult {
 }
 
 interface FusePairCheckCache {
+  baseVolume?: number;
   toolVolume?: number;
   overlap?: IsolatedOverlapResult;
 }
@@ -413,8 +413,22 @@ export function classifySingleBooleanOutcome(
 
   const checkScope = new OCCTScope();
   try {
-    const baseVolume = measureSolidVolume(oc, baseShape, checkScope);
+    const baseVolume =
+      pairCache?.baseVolume !== undefined
+        ? pairCache.baseVolume
+        : measureSolidVolume(oc, baseShape, checkScope);
     const hasCandidate = Boolean(candidateShape && !candidateShape.IsNull());
+    const resolveCandidateVolume = (validation: GeometryValidationReport): number => {
+      if (!hasCandidate || validation.isEmpty || !candidateShape) return 0;
+      if (
+        validation.solidCount > 0 &&
+        validation.solids.length === validation.solidCount &&
+        validation.solids.every((s) => s.signedVolume > 0)
+      ) {
+        return validation.totalVolume;
+      }
+      return measureSolidVolume(oc, candidateShape, checkScope);
+    };
 
     if (operation === 'FUSE') {
       const validation = validateGeometry(oc, candidateShape, checkScope, {
@@ -424,10 +438,7 @@ export function classifySingleBooleanOutcome(
         forbidCrossSolidContact,
         allowMultipleShellsPerSolid: true,
       });
-      const resultVolume =
-        hasCandidate && !validation.isEmpty && candidateShape
-          ? measureSolidVolume(oc, candidateShape, checkScope)
-          : 0;
+      const resultVolume = resolveCandidateVolume(validation);
       const volumeDelta = resultVolume - baseVolume;
 
       if (!validation.valid) {
@@ -510,10 +521,7 @@ export function classifySingleBooleanOutcome(
         forbidCrossSolidContact,
         allowMultipleShellsPerSolid: true,
       });
-      const resultVolume =
-        hasCandidate && !validation.isEmpty && candidateShape
-          ? measureSolidVolume(oc, candidateShape, checkScope)
-          : 0;
+      const resultVolume = resolveCandidateVolume(validation);
       const volumeDelta = resultVolume - baseVolume;
 
       // 1) 空結果：以獨立 COMMON(base, tool) 判定合法完全切空 vs 異常空形體
@@ -694,10 +702,7 @@ export function classifySingleBooleanOutcome(
       forbidCrossSolidContact,
       allowMultipleShellsPerSolid: true,
     });
-    const resultVolume =
-      hasCandidate && !validation.isEmpty && candidateShape
-        ? measureSolidVolume(oc, candidateShape, checkScope)
-        : 0;
+    const resultVolume = resolveCandidateVolume(validation);
     const volumeDelta = resultVolume - baseVolume;
 
     if (!hasCandidate || validation.isEmpty) {
@@ -838,8 +843,6 @@ function runSingleCutAttempt(
       candidate = healInvalidBooleanCut(oc, rawShape, preSimplifyRaw, rawShape, baseVol, attemptScope);
     }
 
-    const healthy = isHealthyCutShape(oc, candidate, baseVol, attemptScope);
-    const signedVol = healthy ? measureSignedVolume(oc, candidate, attemptScope) : 0;
     attemptScope.untrack(candidate);
     if (preSimplifyRaw !== candidate && !preSimplifyRaw.IsNull()) {
       attemptScope.track(preSimplifyRaw);
@@ -847,7 +850,7 @@ function runSingleCutAttempt(
     if (rawShape !== candidate && rawShape !== preSimplifyRaw && !rawShape.IsNull()) {
       attemptScope.track(rawShape);
     }
-    return { shape: candidate, healthy, isDone: true, hasWarnings, signedVol };
+    return { shape: candidate, healthy: true, isDone: true, hasWarnings, signedVol: 0 };
   } catch {
     return { shape: null, healthy: false, isDone: false, hasWarnings: false, signedVol: 0 };
   } finally {
@@ -929,7 +932,7 @@ function executeClassifiedFuseOp(
 ): BooleanOutcomeReport {
   const baseVol = measureSolidVolume(oc, safeBase, scope);
   const toolVol = measureSolidVolume(oc, safeTool, scope);
-  const pairCache: FusePairCheckCache = { toolVolume: toolVol };
+  const pairCache: FusePairCheckCache = { baseVolume: baseVol, toolVolume: toolVol };
   const classifyBaseOpts: BooleanClassifyOptions = {
     allowFullCut: options?.allowFullCut,
     forbidCrossSolidContact: options?.forbidCrossSolidContact,

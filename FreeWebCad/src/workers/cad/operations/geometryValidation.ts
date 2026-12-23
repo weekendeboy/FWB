@@ -126,6 +126,8 @@ export interface ValidateSolidOptions {
   solidIndex?: number;
   allowMultipleShellsPerSolid?: boolean;
   minPositiveVolumeMm3?: number;
+  /** 若外層容器已通過 BRepCheck_Analyzer(shape, true)，子實體必定合法，可免重複執行 */
+  knownBrepValid?: boolean;
 }
 
 interface EdgeUsageRecord {
@@ -686,7 +688,10 @@ export function validateSolidTopology(
       true
     );
 
-    const brepValid = checkBRepValid(oc, typedSolid, localScope);
+    const brepValid =
+      options?.knownBrepValid !== undefined
+        ? options.knownBrepValid
+        : checkBRepValid(oc, typedSolid, localScope);
     const signedVolume = faceCount > 0 ? computeSignedVolume(oc, typedSolid, localScope) : 0;
 
     if (faceCount === 0) {
@@ -914,11 +919,30 @@ export function validateGeometry(
       oc.TopAbs_ShapeEnum.TopAbs_SOLID,
       localScope
     );
+    const solidEnum = getNumericEnum(oc.TopAbs_ShapeEnum?.TopAbs_SOLID);
+    const isSingleSolidDirect = (() => {
+      if (solidShapes.length !== 1) return false;
+      const shapeTypeNum = getNumericEnum(shape.ShapeType?.());
+      if (solidEnum !== undefined && shapeTypeNum === solidEnum) return true;
+      const hasOrphanSubShape = (toFind: number): boolean => {
+        const exp = localScope.track(
+          new oc.TopExp_Explorer_2(shape, toFind, oc.TopAbs_ShapeEnum.TopAbs_SOLID)
+        );
+        return exp.More();
+      };
+      return (
+        !hasOrphanSubShape(oc.TopAbs_ShapeEnum.TopAbs_FACE) &&
+        !hasOrphanSubShape(oc.TopAbs_ShapeEnum.TopAbs_EDGE) &&
+        !hasOrphanSubShape(oc.TopAbs_ShapeEnum.TopAbs_VERTEX)
+      );
+    })();
+    const shouldCheckPinchOnGlobal =
+      resolved.expectedKind !== 'SURFACE' && (solidShapes.length === 0 || isSingleSolidDirect);
     const globalTopology = analyzeEdgesAndVertices(
       oc,
-      shape,
+      isSingleSolidDirect ? solidShapes[0] : shape,
       localScope,
-      solidShapes.length === 0
+      shouldCheckPinchOnGlobal
     );
     const solidCount = solidShapes.length;
     const faceCount = globalTopology.faceCount;
@@ -984,14 +1008,70 @@ export function validateGeometry(
       };
     }
 
-    // 預期實體模式或 ANY：逐一驗證每個 Solid
-    const solidReports: SolidTopologyValidation[] = solidShapes.map((s, idx) =>
-      validateSolidTopology(oc, s, localScope, {
-        solidIndex: idx,
-        allowMultipleShellsPerSolid: resolved.allowMultipleShellsPerSolid,
-        minPositiveVolumeMm3: resolved.minPositiveVolumeMm3,
-      })
-    );
+    // 預期實體模式或 ANY：單一無游離子形體直接複用全域拓撲與 BRepCheck 結果，避免重複走訪與二次 BRepCheck_Analyzer
+    const solidReports: SolidTopologyValidation[] = isSingleSolidDirect
+      ? (() => {
+          const typedSolid = localScope.track(oc.TopoDS.Solid_1(solidShapes[0]));
+          const shells = collectUniqueSubShapes(
+            oc,
+            typedSolid,
+            oc.TopAbs_ShapeEnum.TopAbs_SHELL,
+            localScope
+          );
+          for (const sh of shells) {
+            localScope.track(oc.TopoDS.Shell_1(sh));
+          }
+          const shellCount = shells.length;
+          const signedVolume =
+            faceCount > 0 ? computeSignedVolume(oc, typedSolid, localScope) : 0;
+          const solidReasons: GeometryValidationReason[] = [];
+          if (faceCount === 0) {
+            addUniqueReason(solidReasons, 'NO_FACES');
+          }
+          if (!brepValid) {
+            addUniqueReason(solidReasons, 'BREP_CHECK_INVALID');
+          }
+          if (!Number.isFinite(signedVolume) || signedVolume <= resolved.minPositiveVolumeMm3) {
+            addUniqueReason(solidReasons, 'NON_POSITIVE_VOLUME');
+          }
+          if (!resolved.allowMultipleShellsPerSolid && shellCount > 1) {
+            addUniqueReason(solidReasons, 'MULTIPLE_SHELLS_NOT_ALLOWED');
+          }
+          if (globalTopology.edgeSummary.openEdges > 0) {
+            addUniqueReason(solidReasons, 'OPEN_EDGE');
+          }
+          if (globalTopology.edgeSummary.sameOrientationEdges > 0) {
+            addUniqueReason(solidReasons, 'SAME_ORIENTATION_EDGE');
+          }
+          if (globalTopology.edgeSummary.nonManifoldEdges > 0) {
+            addUniqueReason(solidReasons, 'NON_MANIFOLD_EDGE');
+          }
+          if (globalTopology.vertexSummary.pinchVertices > 0) {
+            addUniqueReason(solidReasons, 'PINCH_VERTEX');
+          }
+          return [
+            {
+              solidIndex: 0,
+              valid: solidReasons.length === 0,
+              reasons: solidReasons,
+              brepValid,
+              shellCount,
+              faceCount,
+              signedVolume: Number.isFinite(signedVolume) ? signedVolume : 0,
+              edgeSummary: globalTopology.edgeSummary,
+              vertexSummary: globalTopology.vertexSummary,
+            },
+          ];
+        })()
+      : solidShapes.map((s, idx) =>
+          validateSolidTopology(oc, s, localScope, {
+            solidIndex: idx,
+            allowMultipleShellsPerSolid: resolved.allowMultipleShellsPerSolid,
+            minPositiveVolumeMm3: resolved.minPositiveVolumeMm3,
+            // OCCT BRepCheck_Analyzer(shape, true) 為遞迴檢驗；外層通過時所有子實體必合法
+            ...(brepValid ? { knownBrepValid: true } : {}),
+          })
+        );
 
     const crossSolidContact = detectCrossSolidContact(oc, solidShapes, localScope);
     const totalVolume = solidReports.reduce((acc, s) => acc + s.signedVolume, 0);
