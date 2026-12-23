@@ -1071,6 +1071,10 @@ export function filterDegenerateSliverSolids(
     }
 
     const SLIVER_THICKNESS_THRESHOLD_MM = 1e-4;
+    // 區分「合法刻意建立之獨立微實體 (如 B04(b1) / S1-3(c) 之 0.09³ = 7.29e-4 mm³)」與
+    // 「主體旁之極微布林殘片 (如 DEBT-308-1-06 之 0.02³ = 8e-6 mm³, 佔比 1e-9)」。
+    const MICRO_FRAGMENT_MAX_VOLUME_MM3 = 1e-4;
+    const MICRO_FRAGMENT_MAX_VOLUME_RATIO = 1e-5;
     const kept: TopoDS_Shape[] = [];
 
     for (let idx = 0; idx < solids.length; idx++) {
@@ -1101,6 +1105,13 @@ export function filterDegenerateSliverSolids(
         minPositiveVolumeMm3: 1e-9,
       });
       if (!topoReport.valid) {
+        continue;
+      }
+
+      if (
+        vol < MICRO_FRAGMENT_MAX_VOLUME_MM3 &&
+        vol / maxVol < MICRO_FRAGMENT_MAX_VOLUME_RATIO
+      ) {
         continue;
       }
 

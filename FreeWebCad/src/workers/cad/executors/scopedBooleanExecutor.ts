@@ -175,7 +175,34 @@ export function resolveFeatureStandaloneSolids(
             (s) => !prevSolids.some((ps) => areSolidsMatching(oc, s, ps, scope, massCache))
           );
           if (addedSolids.length > 0) {
-            return addedSolids;
+            const feat = allFeatures[featIdx];
+            const isUnmergedPattern =
+              (feat.type === 'CIRCULAR_PATTERN' ||
+                feat.type === 'LINEAR_PATTERN' ||
+                feat.type === 'MIRRORED') &&
+              feat.mergeSolids === false &&
+              Array.isArray(feat.sourceFeatureIds) &&
+              feat.sourceFeatureIds.length > 0;
+            if (!isUnmergedPattern) {
+              return addedSolids;
+            }
+            const combined: TopoDS_Shape[] = [...addedSolids];
+            for (const srcId of feat.sourceFeatureIds) {
+              const srcTool = getFeatureTool(srcId);
+              if (!srcTool || srcTool.op !== 'FUSE' || !srcTool.shape || srcTool.shape.IsNull()) {
+                continue;
+              }
+              const srcSolids = extractSolidsFromShape(oc, srcTool.shape, scope);
+              for (const rs of regSolids) {
+                if (
+                  srcSolids.some((ss) => areSolidsMatching(oc, rs, ss, scope, massCache)) &&
+                  !combined.some((cs) => areSolidsMatching(oc, rs, cs, scope, massCache))
+                ) {
+                  combined.push(rs);
+                }
+              }
+            }
+            return combined;
           }
         }
         break;
