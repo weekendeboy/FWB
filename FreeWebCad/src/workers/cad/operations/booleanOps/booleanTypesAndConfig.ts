@@ -12,7 +12,7 @@ import {
 import { BooleanOperationType } from '../../../../types/features';
 import { OCCTScope, isDeletableDeleted } from '../../OCCTScope';
 import { createBRepBuilder, createTopoDSCompound } from '../../occtCompat';
-import { TopoHistoryProvider } from '../../TNPEngine';
+import type { TopoHistoryProvider } from '../../TNPEngine';
 import {
   validateSolidTopology,
   type GeometryValidationReport,
@@ -676,7 +676,10 @@ export interface ImmutableSolidMetrics {
   volume: number;
   centroid?: Vector3D;
   boundingBox?: BoundingBox3D;
+  brepValid?: boolean;
 }
+
+export type ImmutableSolidMetricsPatch = Partial<ImmutableSolidMetrics>;
 
 const IMMUTABLE_METRICS_HASH_BOUND = 1_048_573;
 
@@ -695,6 +698,7 @@ function cloneImmutableMetrics(metrics: ImmutableSolidMetrics): ImmutableSolidMe
       ? { centroid: { x: metrics.centroid.x, y: metrics.centroid.y, z: metrics.centroid.z } }
       : {}),
     ...(metrics.boundingBox ? { boundingBox: cloneMetricsBoundingBox(metrics.boundingBox) } : {}),
+    ...(metrics.brepValid !== undefined ? { brepValid: metrics.brepValid } : {}),
   };
 }
 
@@ -773,7 +777,7 @@ export class ImmutableSolidMetricsCache {
   public set(
     oc: OpenCascadeInstance,
     shape: TopoDS_Shape | undefined | null,
-    patch: ImmutableSolidMetrics
+    patch: ImmutableSolidMetricsPatch
   ): void {
     if (this.disposed || !shape || isDeletableDeleted(shape) || shape.IsNull()) {
       return;
@@ -781,7 +785,17 @@ export class ImmutableSolidMetricsCache {
     if (typeof shape.HashCode !== 'function' || typeof shape.IsEqual !== 'function') {
       return;
     }
-    if (!Number.isFinite(patch.volume)) {
+    const hasFiniteVolume = patch.volume !== undefined && Number.isFinite(patch.volume);
+    const hasFiniteSignedVolume =
+      patch.signedVolume !== undefined && Number.isFinite(patch.signedVolume);
+    const effectiveVolume = hasFiniteVolume
+      ? patch.volume!
+      : hasFiniteSignedVolume
+        ? Math.abs(patch.signedVolume!)
+        : undefined;
+    const hasBrepValid = typeof patch.brepValid === 'boolean';
+
+    if (effectiveVolume === undefined && !hasBrepValid) {
       return;
     }
 
@@ -796,11 +810,13 @@ export class ImmutableSolidMetricsCache {
           entry.shape === shape ||
           (typeof entry.shape.IsEqual === 'function' && entry.shape.IsEqual(shape))
         ) {
-          if (patch.signedVolume !== undefined && Number.isFinite(patch.signedVolume)) {
+          if (hasFiniteSignedVolume) {
             entry.metrics.signedVolume = patch.signedVolume;
           }
-          entry.metrics.volume = patch.volume;
-          if (patch.centroid) {
+          if (effectiveVolume !== undefined) {
+            entry.metrics.volume = effectiveVolume;
+          }
+          if (patch.centroid && (effectiveVolume !== undefined || Number.isFinite(entry.metrics.volume))) {
             entry.metrics.centroid = {
               x: patch.centroid.x,
               y: patch.centroid.y,
@@ -809,6 +825,9 @@ export class ImmutableSolidMetricsCache {
           }
           if (patch.boundingBox) {
             entry.metrics.boundingBox = cloneMetricsBoundingBox(patch.boundingBox);
+          }
+          if (hasBrepValid) {
+            entry.metrics.brepValid = patch.brepValid;
           }
           return;
         }
@@ -824,9 +843,16 @@ export class ImmutableSolidMetricsCache {
       bucket = [];
       this.buckets.set(hash, bucket);
     }
+    const initialMetrics: ImmutableSolidMetrics = {
+      ...(hasFiniteSignedVolume ? { signedVolume: patch.signedVolume } : {}),
+      volume: effectiveVolume ?? Number.NaN,
+      ...(patch.centroid && effectiveVolume !== undefined ? { centroid: patch.centroid } : {}),
+      ...(patch.boundingBox ? { boundingBox: patch.boundingBox } : {}),
+      ...(hasBrepValid ? { brepValid: patch.brepValid } : {}),
+    };
     bucket.push({
       shape: retained,
-      metrics: cloneImmutableMetrics(patch),
+      metrics: cloneImmutableMetrics(initialMetrics),
     });
   }
 

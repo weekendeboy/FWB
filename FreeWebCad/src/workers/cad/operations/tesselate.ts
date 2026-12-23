@@ -10,7 +10,7 @@
  * 5. 打包為 TransferableMeshPayload，供 Comlink.transfer 零拷貝傳遞
  */
 
-import type { OpenCascadeInstance, TopoDS_Shape, TopoDS_Face, TopoDS_Edge, TopoDS_Vertex } from '../../../types/occ';
+import type { OpenCascadeInstance, TopoDS_Shape, TopoDS_Face, TopoDS_Edge, TopoDS_Vertex, GProp_GProps } from '../../../types/occ';
 import { getFaceTriangulation, createProgressRange } from '../occtCompat';
 import type {
   MeshSolidSubRange,
@@ -361,12 +361,40 @@ function getIsFaceReversed(oc: OpenCascadeInstance, face: TopoDS_Shape): boolean
   return currentVal === reversedVal;
 }
 
+type SurfacePropertiesAdaptiveFn = (
+  shape: TopoDS_Shape,
+  props: GProp_GProps,
+  eps: number,
+  onlyClosed?: boolean
+) => number;
+
 function getFaceBrepArea(
   oc: OpenCascadeInstance,
   face: TopoDS_Face,
   scope: OCCTScope
 ): number {
   try {
+    const surfacePropsAdaptive = (
+      oc.BRepGProp as unknown as { SurfaceProperties_2?: SurfacePropertiesAdaptiveFn } | undefined
+    )?.SurfaceProperties_2;
+    if (typeof surfacePropsAdaptive === 'function') {
+      try {
+        const gpFast = scope.track(new oc.GProp_GProps_1());
+        const relErr = surfacePropsAdaptive.call(oc.BRepGProp, face, gpFast, 0.01, false);
+        const estMass = gpFast.Mass();
+        if (
+          Number.isFinite(estMass) &&
+          estMass > 0 &&
+          Number.isFinite(relErr) &&
+          relErr >= 0 &&
+          relErr <= 0.02
+        ) {
+          return estMass;
+        }
+      } catch {
+        // fallback to exact SurfaceProperties_1
+      }
+    }
     if (typeof oc.BRepGProp?.SurfaceProperties_1 === 'function') {
       const gp = scope.track(new oc.GProp_GProps_1());
       oc.BRepGProp.SurfaceProperties_1(face, gp, false, false);

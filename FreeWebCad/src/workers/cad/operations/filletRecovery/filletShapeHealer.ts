@@ -17,6 +17,7 @@ import {
   TopoDS_Shape,
   TopoDS_Edge,
   TopoDS_Face,
+  GProp_GProps,
   Handle_Geom_BSplineCurve,
   Handle_Message_ProgressIndicator,
   Message_ProgressRange,
@@ -24,6 +25,7 @@ import {
 import { Vector3D } from '../../../../types/math';
 import { OCCTScope } from '../../OCCTScope';
 import { createProgressRange } from '../../occtCompat';
+import { isKernelProfilerEnabled, recordCacheEvent } from '../../profiler';
 import {
   collectFaces,
   collectSolids,
@@ -36,10 +38,81 @@ import {
   sanitizeInflatedBooleanTolerances,
 } from '../booleanOps';
 import {
+  getActiveImmutableSolidMetricsCache,
+  measureSignedVolume,
+  measureSignedVolumeAndCentroid,
+} from '../booleanOps/booleanTypesAndConfig';
+import {
   assembleSolidsFromClosedShells,
   collectUniqueShellsFromShape,
   combineSolidsIntoShape,
 } from '../shellAssembly';
+
+type SurfacePropertiesAdaptiveFn = (
+  shape: TopoDS_Shape,
+  props: GProp_GProps,
+  eps: number,
+  onlyClosed?: boolean
+) => number;
+
+const SLIVER_FAST_SCREEN_EPS = 0.05;
+const SLIVER_FAST_SCREEN_MAX_REL_ERR = 0.25;
+const SLIVER_FAST_SCREEN_AREA_SAFETY_MULTIPLIER = 100;
+
+export function isImmutableShapeBrepValid(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  allowCacheWrite: boolean
+): boolean {
+  if (!shape || shape.IsNull()) return false;
+  if (typeof oc.BRepCheck_Analyzer !== 'function') return true;
+  const activeCache = getActiveImmutableSolidMetricsCache();
+  const cached = activeCache?.get(shape);
+  if (cached && typeof cached.brepValid === 'boolean') {
+    return cached.brepValid;
+  }
+  const chk = scope.track(new oc.BRepCheck_Analyzer(shape, true));
+  const valid = chk.IsValid_1(shape);
+  if (allowCacheWrite && activeCache) {
+    activeCache.set(oc, shape, { brepValid: valid });
+  }
+  return valid;
+}
+
+function resolveSignedVolumeWithCache(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  allowCacheRead: boolean,
+  allowCacheWrite: boolean
+): number {
+  const activeCache = allowCacheRead || allowCacheWrite ? getActiveImmutableSolidMetricsCache() : null;
+  if (allowCacheRead && activeCache) {
+    const cached = activeCache.get(shape);
+    if (cached && cached.signedVolume !== undefined && Number.isFinite(cached.signedVolume)) {
+      if (isKernelProfilerEnabled()) {
+        recordCacheEvent('solidMassCache', true);
+      }
+      return cached.signedVolume;
+    }
+  }
+  if (allowCacheWrite && activeCache) {
+    if (allowCacheRead && isKernelProfilerEnabled()) {
+      recordCacheEvent('solidMassCache', false);
+    }
+    const measured = measureSignedVolumeAndCentroid(oc, shape, scope);
+    if (measured && Number.isFinite(measured.signedVolume)) {
+      activeCache.set(oc, shape, {
+        signedVolume: measured.signedVolume,
+        volume: Math.abs(measured.signedVolume),
+        centroid: measured.centroid,
+      });
+      return measured.signedVolume;
+    }
+  }
+  return measureSignedVolume(oc, shape, scope);
+}
 
 export interface EdgeGeometrySummary {
   edge: TopoDS_Edge;
@@ -151,10 +224,39 @@ export function summarizeEdge(
 export function measureFaceAreaAndCentroid(
   oc: OpenCascadeInstance,
   face: TopoDS_Face,
-  scope: OCCTScope
+  scope: OCCTScope,
+  tinyAreaThreshold?: number
 ): { area: number; centroid: Vector3D } {
   const props = scope.track(new oc.GProp_GProps_1());
-  oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
+  let usedAdaptive = false;
+  if (tinyAreaThreshold !== undefined && tinyAreaThreshold > 0) {
+    const adaptiveRaw = oc.BRepGProp['SurfaceProperties_2'];
+    if (typeof adaptiveRaw === 'function') {
+      try {
+        const relErr = (adaptiveRaw as SurfacePropertiesAdaptiveFn)(
+          face,
+          props,
+          SLIVER_FAST_SCREEN_EPS,
+          false
+        );
+        const estArea = Math.abs(props.Mass());
+        if (
+          Number.isFinite(estArea) &&
+          estArea >= tinyAreaThreshold * SLIVER_FAST_SCREEN_AREA_SAFETY_MULTIPLIER &&
+          Number.isFinite(relErr) &&
+          relErr >= 0 &&
+          relErr <= SLIVER_FAST_SCREEN_MAX_REL_ERR
+        ) {
+          usedAdaptive = true;
+        }
+      } catch {
+        // 自適應積分異常時安全回退精確 SurfaceProperties_1
+      }
+    }
+  }
+  if (!usedAdaptive) {
+    oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
+  }
   const c = scope.track(props.CentreOfMass());
   return {
     area: props.Mass(),
@@ -277,6 +379,7 @@ export function sanitizeFilletTolerance(
   if (memCleaned !== shape) {
     const newTol = measureMaxVertexEdgeTolerance(oc, memCleaned);
     if (Number.isFinite(newTol) && newTol <= targetMaxTol) {
+      getActiveImmutableSolidMetricsCache()?.set(oc, memCleaned, { brepValid: true });
       return memCleaned;
     }
     scope.track(memCleaned);
@@ -286,9 +389,7 @@ export function sanitizeFilletTolerance(
   const localScope = new OCCTScope();
   try {
     const origSolids = collectSolids(oc, shape, localScope).length;
-    const origGp = localScope.track(new oc.GProp_GProps_1());
-    oc.BRepGProp.VolumeProperties_1(shape, origGp, true, false, false);
-    const origMass = origGp.Mass();
+    const origMass = resolveSignedVolumeWithCache(oc, shape, localScope, true, true);
 
     const stepBytes = exportStepFromShapes(oc, [shape]);
     if (stepBytes.length === 0) return shape;
@@ -307,10 +408,12 @@ export function sanitizeFilletTolerance(
       return shape;
     }
 
+    let rtMeasured: { signedVolume: number; centroid?: Vector3D } | null = null;
     if (Math.abs(origMass) > 1e-3) {
-      const rtGp = localScope.track(new oc.GProp_GProps_1());
-      oc.BRepGProp.VolumeProperties_1(rtShape, rtGp, true, false, false);
-      const rtMass = rtGp.Mass();
+      rtMeasured = measureSignedVolumeAndCentroid(oc, rtShape, localScope);
+      const rtMass = rtMeasured
+        ? rtMeasured.signedVolume
+        : measureSignedVolume(oc, rtShape, localScope);
       if (!Number.isFinite(rtMass) || Math.abs(rtMass - origMass) / Math.abs(origMass) > 0.01) {
         localScope.track(rtShape);
         return shape;
@@ -319,6 +422,19 @@ export function sanitizeFilletTolerance(
 
     const rtTol = measureMaxVertexEdgeTolerance(oc, rtShape);
     if (Number.isFinite(rtTol) && rtTol < curTol && rtTol <= Math.max(targetMaxTol, 0.1)) {
+      const activeCache = getActiveImmutableSolidMetricsCache();
+      if (activeCache) {
+        activeCache.set(oc, rtShape, {
+          ...(rtMeasured && Number.isFinite(rtMeasured.signedVolume)
+            ? {
+                signedVolume: rtMeasured.signedVolume,
+                volume: Math.abs(rtMeasured.signedVolume),
+                centroid: rtMeasured.centroid,
+              }
+            : {}),
+          brepValid: true,
+        });
+      }
       return rtShape;
     }
 
@@ -349,13 +465,40 @@ function computeShapeBBoxTuple(
   return [mn.X(), mn.Y(), mn.Z(), mx.X(), mx.Y(), mx.Z()];
 }
 
-function measureFaceAbsArea(
+export function measureFaceAbsArea(
   oc: OpenCascadeInstance,
   face: TopoDS_Face,
-  scope: OCCTScope
+  scope: OCCTScope,
+  tinyAreaThreshold?: number,
+  sharedProps?: GProp_GProps
 ): number {
   try {
-    const props = scope.track(new oc.GProp_GProps_1());
+    const props = sharedProps ?? scope.track(new oc.GProp_GProps_1());
+    if (tinyAreaThreshold !== undefined && tinyAreaThreshold > 0) {
+      const adaptiveRaw = oc.BRepGProp['SurfaceProperties_2'];
+      if (typeof adaptiveRaw === 'function') {
+        try {
+          const relErr = (adaptiveRaw as SurfacePropertiesAdaptiveFn)(
+            face,
+            props,
+            SLIVER_FAST_SCREEN_EPS,
+            false
+          );
+          const estArea = Math.abs(props.Mass());
+          if (
+            Number.isFinite(estArea) &&
+            estArea >= tinyAreaThreshold * SLIVER_FAST_SCREEN_AREA_SAFETY_MULTIPLIER &&
+            Number.isFinite(relErr) &&
+            relErr >= 0 &&
+            relErr <= SLIVER_FAST_SCREEN_MAX_REL_ERR
+          ) {
+            return estArea;
+          }
+        } catch {
+          // 自適應積分異常時安全回退精確 SurfaceProperties_1
+        }
+      }
+    }
     oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
     const area = props.Mass();
     return Number.isFinite(area) ? Math.abs(area) : 0;
@@ -411,9 +554,10 @@ export function removeDegenerateZeroAreaFilletFaces(
     const keptFaces: TopoDS_Face[] = [];
     let degenerateCount = 0;
     let maxTinyEdgeLen = 0;
+    const areaProps = localScope.track(new oc.GProp_GProps_1());
 
     for (const face of faces) {
-      const area = measureFaceAbsArea(oc, face, localScope);
+      const area = measureFaceAbsArea(oc, face, localScope, effectiveTinyArea, areaProps);
       if (area >= effectiveTinyArea) {
         keptFaces.push(face);
         continue;
@@ -485,9 +629,7 @@ export function removeDegenerateZeroAreaFilletFaces(
       return shape;
     }
 
-    const origVolGp = localScope.track(new oc.GProp_GProps_1());
-    oc.BRepGProp.VolumeProperties_1(shape, origVolGp, false, false, false);
-    const origVol = origVolGp.Mass();
+    const origVol = resolveSignedVolumeWithCache(oc, shape, localScope, true, true);
     if (!Number.isFinite(origVol) || origVol <= 1e-2) {
       return shape;
     }
@@ -496,42 +638,54 @@ export function removeDegenerateZeroAreaFilletFaces(
     const origTotalFaces = faces.length;
     const origKeptFaceCount = keptFaces.length;
 
-    const validateCandidate = (candidate: TopoDS_Shape): boolean => {
-      if (!candidate || candidate.IsNull()) return false;
-      const checker = localScope.track(new oc.BRepCheck_Analyzer(candidate, true));
-      if (!checker.IsValid_1(candidate)) return false;
+    interface ValidatedCandidateMetrics {
+      valid: boolean;
+      signedVolume?: number;
+      centroid?: Vector3D;
+    }
+
+    const validateCandidate = (
+      candidate: TopoDS_Shape,
+      preValidatedBrep = false
+    ): ValidatedCandidateMetrics => {
+      if (!candidate || candidate.IsNull()) return { valid: false };
+      if (!preValidatedBrep) {
+        const checker = localScope.track(new oc.BRepCheck_Analyzer(candidate, true));
+        if (!checker.IsValid_1(candidate)) return { valid: false };
+      }
 
       if (collectSolids(oc, candidate, localScope).length !== origSolids) {
-        return false;
+        return { valid: false };
       }
 
       const candFaces = collectFaces(oc, candidate, localScope);
       if (candFaces.length >= origTotalFaces) {
-        return false;
+        return { valid: false };
       }
       let candNonTiny = 0;
       for (const cf of candFaces) {
-        if (measureFaceAbsArea(oc, cf, localScope) >= effectiveTinyArea) {
+        if (measureFaceAbsArea(oc, cf, localScope, effectiveTinyArea, areaProps) >= effectiveTinyArea) {
           candNonTiny++;
         }
       }
       if (candNonTiny < origKeptFaceCount) {
-        return false;
+        return { valid: false };
       }
 
-      const candVolGp = localScope.track(new oc.GProp_GProps_1());
-      oc.BRepGProp.VolumeProperties_1(candidate, candVolGp, false, false, false);
-      const candVol = candVolGp.Mass();
+      const candMeasured = measureSignedVolumeAndCentroid(oc, candidate, localScope);
+      const candVol = candMeasured
+        ? candMeasured.signedVolume
+        : measureSignedVolume(oc, candidate, localScope);
       if (!Number.isFinite(candVol) || Math.abs(candVol - origVol) / origVol > 1e-4) {
-        return false;
+        return { valid: false };
       }
 
       if (origBox) {
         const candBox = computeShapeBBoxTuple(oc, candidate, localScope);
-        if (!candBox) return false;
+        if (!candBox) return { valid: false };
         for (let i = 0; i < 6; i++) {
           if (Math.abs(candBox[i] - origBox[i]) > 1e-2) {
-            return false;
+            return { valid: false };
           }
         }
       }
@@ -542,10 +696,32 @@ export function removeDegenerateZeroAreaFilletFaces(
         Number.isFinite(candMaxTol) &&
         candMaxTol > Math.max(origMaxTol * 1.15, 0.05)
       ) {
-        return false;
+        return { valid: false };
       }
 
-      return true;
+      return {
+        valid: true,
+        signedVolume: candVol,
+        centroid: candMeasured?.centroid,
+      };
+    };
+
+    const seedCopiedResultMetrics = (
+      outShape: TopoDS_Shape,
+      candMetrics: ValidatedCandidateMetrics
+    ): void => {
+      const activeCache = getActiveImmutableSolidMetricsCache();
+      if (!activeCache) return;
+      activeCache.set(oc, outShape, {
+        ...(candMetrics.signedVolume !== undefined && Number.isFinite(candMetrics.signedVolume)
+          ? {
+              signedVolume: candMetrics.signedVolume,
+              volume: Math.abs(candMetrics.signedVolume),
+              centroid: candMetrics.centroid,
+            }
+          : {}),
+        brepValid: true,
+      });
     };
 
     const copyIndependentResult = (candidate: TopoDS_Shape): TopoDS_Shape | null => {
@@ -585,9 +761,12 @@ export function removeDegenerateZeroAreaFilletFaces(
           }
           const promoted = promoteClosedShellToSolid(oc, sewed, localScope);
           if (promoted !== sewed && !promoted.IsNull()) {
+            let preValidatedBrep = false;
             if (typeof bRepLibSameParam?.SameParameter_1 === 'function') {
               const preChk = localScope.track(new oc.BRepCheck_Analyzer(promoted, true));
-              if (!preChk.IsValid_1(promoted)) {
+              if (preChk.IsValid_1(promoted)) {
+                preValidatedBrep = true;
+              } else {
                 try {
                   bRepLibSameParam.SameParameter_1(promoted, false);
                 } catch {
@@ -595,9 +774,13 @@ export function removeDegenerateZeroAreaFilletFaces(
                 }
               }
             }
-            if (validateCandidate(promoted)) {
+            const candMetrics = validateCandidate(promoted, preValidatedBrep);
+            if (candMetrics.valid) {
               const out = copyIndependentResult(promoted);
-              if (out) return out;
+              if (out) {
+                seedCopiedResultMetrics(out, candMetrics);
+                return out;
+              }
             }
           }
         } catch {
@@ -625,9 +808,13 @@ export function removeDegenerateZeroAreaFilletFaces(
               if (fixed !== copied) {
                 localScope.track(fixed);
               }
-              if (validateCandidate(fixed)) {
+              const candMetrics = validateCandidate(fixed);
+              if (candMetrics.valid) {
                 const out = copyIndependentResult(fixed);
-                if (out) return out;
+                if (out) {
+                  seedCopiedResultMetrics(out, candMetrics);
+                  return out;
+                }
               }
             }
           }
@@ -658,7 +845,9 @@ export function healViaStepRoundTrip(
 
     let candidate: TopoDS_Shape = rtShape;
     const rtChecker = scope.track(new oc.BRepCheck_Analyzer(candidate, true));
-    if (!rtChecker.IsValid_1(candidate) || collectSolids(oc, candidate, scope).length === 0) {
+    let candidateValid = rtChecker.IsValid_1(candidate);
+    let candidateMutatedOrReplaced = false;
+    if (!candidateValid || collectSolids(oc, candidate, scope).length === 0) {
       // 經 STEPControl XSAlgo 癒合後之各面依漸進公差重建封閉殼層，再升格為實體
       const rtFaces = collectFaces(oc, candidate, scope);
       if (rtFaces.length > 0 && typeof oc.BRepBuilderAPI_Sewing === 'function') {
@@ -673,6 +862,7 @@ export function healViaStepRoundTrip(
             const sewed = scope.track(reSewer.SewedShape());
             if (sewed && !sewed.IsNull()) {
               candidate = promoteClosedShellToSolid(oc, sewed, scope);
+              candidateMutatedOrReplaced = true;
               break;
             }
           }
@@ -680,27 +870,32 @@ export function healViaStepRoundTrip(
       }
       if (collectSolids(oc, candidate, scope).length === 0) {
         candidate = promoteClosedShellToSolid(oc, rtShape, scope);
+        candidateMutatedOrReplaced = true;
       }
     }
 
-    let checker = scope.track(new oc.BRepCheck_Analyzer(candidate, true));
-    if (!checker.IsValid_1(candidate)) {
+    if (candidateMutatedOrReplaced) {
+      const postChecker = scope.track(new oc.BRepCheck_Analyzer(candidate, true));
+      candidateValid = postChecker.IsValid_1(candidate);
+    }
+    if (!candidateValid) {
       const fixedCand = healShapeWithShapeFix(oc, candidate, scope, 1e-3);
       if (fixedCand !== candidate) {
         const fixChecker = scope.track(new oc.BRepCheck_Analyzer(fixedCand, true));
         if (fixChecker.IsValid_1(fixedCand)) {
           candidate = fixedCand;
-          checker = fixChecker;
+          candidateValid = true;
         }
       }
     }
-    if (!checker.IsValid_1(candidate)) {
+    if (!candidateValid) {
       return null;
     }
     const sanitized = sanitizeFilletTolerance(oc, candidate, scope, 0.05);
     if (sanitized !== candidate) {
       return scope.track(sanitized);
     }
+    getActiveImmutableSolidMetricsCache()?.set(oc, candidate, { brepValid: true });
     return candidate;
   } catch {
     return null;
@@ -743,9 +938,7 @@ function tryLightweightReSewHeal(
   const origSolids = countUniqueSubShapes(oc, rawResult, oc.TopAbs_ShapeEnum.TopAbs_SOLID, scope);
   if (origSolids !== 1) return null;
   const origFaces = countUniqueSubShapes(oc, rawResult, oc.TopAbs_ShapeEnum.TopAbs_FACE, scope);
-  const origVolProps = scope.track(new oc.GProp_GProps_1());
-  oc.BRepGProp.VolumeProperties_1(rawResult, origVolProps, false, false, false);
-  const origVol = origVolProps.Mass();
+  const origVol = measureSignedVolume(oc, rawResult, scope);
   if (!Number.isFinite(origVol) || origVol <= 1e-6) return null;
 
   for (const tol of [1e-3, 1e-2]) {
@@ -807,14 +1000,25 @@ function tryLightweightReSewHeal(
       const newFaces = countUniqueSubShapes(oc, sol, oc.TopAbs_ShapeEnum.TopAbs_FACE, tryScope);
       if (newSolids !== 1 || newFaces !== origFaces) continue;
 
-      const newVolProps = tryScope.track(new oc.GProp_GProps_1());
-      oc.BRepGProp.VolumeProperties_1(sol, newVolProps, false, false, false);
-      const newVol = newVolProps.Mass();
+      const newMeasured = measureSignedVolumeAndCentroid(oc, sol, tryScope);
+      const newVol = newMeasured
+        ? newMeasured.signedVolume
+        : measureSignedVolume(oc, sol, tryScope);
       if (!Number.isFinite(newVol) || newVol <= 0) continue;
       if (Math.abs(newVol - origVol) / origVol > 0.001) continue;
 
       const checker = tryScope.track(new oc.BRepCheck_Analyzer(sol, true));
       if (!checker.IsValid_1(sol)) continue;
+
+      const activeCache = getActiveImmutableSolidMetricsCache();
+      if (activeCache) {
+        activeCache.set(oc, sol, {
+          signedVolume: newVol,
+          volume: Math.abs(newVol),
+          centroid: newMeasured?.centroid,
+          brepValid: true,
+        });
+      }
 
       console.info('[filletShapeHealer] lightweight ReSew healed fillet result', {
         tol,
@@ -854,6 +1058,7 @@ export function healFilletedSolidIfInvalid(
     if (fixed !== rawResult) {
       const check1 = internalScope.track(new oc.BRepCheck_Analyzer(fixed, true));
       if (check1.IsValid_1(fixed)) {
+        getActiveImmutableSolidMetricsCache()?.set(oc, fixed, { brepValid: true });
         internalScope.untrack(fixed);
         return fixed;
       }
@@ -1124,8 +1329,10 @@ export function tryPreconditionedNativeFillet(
     let workShape = baseShape;
     let workEdges = activeEdges;
 
-    const analyzer = internalScope.track(new oc.BRepCheck_Analyzer(baseShape, true));
-    if (!analyzer.IsValid_1(baseShape) && typeof oc.ShapeFix_Shape_2 === 'function') {
+    const baseBrepValid = isImmutableShapeBrepValid(oc, baseShape, internalScope, false);
+    if (baseBrepValid) {
+      getActiveImmutableSolidMetricsCache()?.set(oc, baseShape, { brepValid: true });
+    } else if (typeof oc.ShapeFix_Shape_2 === 'function') {
       const healed = healShapeWithShapeFix(oc, baseShape, internalScope);
       if (healed !== baseShape) {
         const healedEdges = collectUniqueEdges(oc, healed, internalScope).map((e) =>
@@ -1176,6 +1383,7 @@ export function tryPreconditionedNativeFillet(
             if (res && !res.IsNull()) {
               const outCheck = internalScope.track(new oc.BRepCheck_Analyzer(res, true));
               if (outCheck.IsValid_1(res)) {
+                getActiveImmutableSolidMetricsCache()?.set(oc, res, { brepValid: true });
                 internalScope.untrack(res);
                 return res;
               }

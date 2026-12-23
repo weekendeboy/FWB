@@ -26,6 +26,11 @@ import {
 } from '../../../types/occ';
 import { Vector3D } from '../../../types/math';
 import { OCCTScope } from '../OCCTScope';
+import { isKernelProfilerEnabled, recordCacheEvent } from '../profiler';
+import {
+  getActiveImmutableSolidMetricsCache,
+  measureSignedVolumeAndCentroid,
+} from './booleanOps/booleanTypesAndConfig';
 import {
   collectFaces,
   collectSolids,
@@ -41,6 +46,7 @@ import {
   collectUniqueEdges,
   summarizeEdge,
   measureFaceAreaAndCentroid,
+  measureFaceAbsArea,
   measurePointToShapeDist,
   createProgressIndicator,
   healShapeWithShapeFix,
@@ -52,6 +58,7 @@ import {
   tryPreconditionedNativeFillet,
   sanitizeFilletTolerance,
   removeDegenerateZeroAreaFilletFaces,
+  isImmutableShapeBrepValid,
 } from './filletRecovery/filletShapeHealer';
 import {
   assembleSolidsFromClosedShells,
@@ -98,15 +105,50 @@ export function tryHybridFilletRecovery(
   const internalScope = new OCCTScope();
   try {
     // 0. 取得底體基礎體積並對有輕微容差缺陷的實體進行前置癒合
-    const baseStats = computeSolidCentroid(oc, baseShape, internalScope);
-    if (!Number.isFinite(baseStats.mass) || baseStats.mass <= 1e-6) {
+    const activeCache = getActiveImmutableSolidMetricsCache();
+    const cachedBase = activeCache?.get(baseShape);
+    let baseMass: number;
+    let measuredBase: { signedVolume: number; centroid?: Vector3D } | null = null;
+    if (cachedBase && cachedBase.signedVolume !== undefined && Number.isFinite(cachedBase.signedVolume)) {
+      if (isKernelProfilerEnabled()) {
+        recordCacheEvent('solidMassCache', true);
+      }
+      baseMass = cachedBase.signedVolume;
+    } else if (cachedBase && Number.isFinite(cachedBase.volume) && cachedBase.volume > 0) {
+      if (isKernelProfilerEnabled()) {
+        recordCacheEvent('solidMassCache', true);
+      }
+      baseMass = cachedBase.volume;
+    } else {
+      if (activeCache && isKernelProfilerEnabled()) {
+        recordCacheEvent('solidMassCache', false);
+      }
+      measuredBase = measureSignedVolumeAndCentroid(oc, baseShape, internalScope);
+      baseMass = measuredBase
+        ? measuredBase.signedVolume
+        : computeSolidCentroid(oc, baseShape, internalScope).mass;
+    }
+    if (!Number.isFinite(baseMass) || baseMass <= 1e-6) {
       return null;
     }
 
     let workShape = baseShape;
     let workEdges = activeEdges;
-    const preCheck = internalScope.track(new oc.BRepCheck_Analyzer(baseShape, true));
-    if (!preCheck.IsValid_1(baseShape)) {
+    const baseBrepValid = isImmutableShapeBrepValid(oc, baseShape, internalScope, false);
+    if (baseBrepValid) {
+      if (activeCache) {
+        activeCache.set(oc, baseShape, {
+          ...(measuredBase && Number.isFinite(measuredBase.signedVolume)
+            ? {
+                signedVolume: measuredBase.signedVolume,
+                volume: Math.abs(measuredBase.signedVolume),
+                centroid: measuredBase.centroid,
+              }
+            : {}),
+          brepValid: true,
+        });
+      }
+    } else {
       const healed = healShapeWithShapeFix(oc, baseShape, internalScope);
       if (healed !== baseShape) {
         const healedEdges = collectUniqueEdges(oc, healed, internalScope).map((e) =>
@@ -364,12 +406,12 @@ export function tryHybridFilletRecovery(
           if (spBff.IsDone()) {
             const pcs = collectFaces(oc, internalScope.track(spBff.Shape()), internalScope);
             if (pcs.length >= 2) {
-              pcs.sort(
-                (a, b) =>
-                  measureFaceAreaAndCentroid(oc, b, internalScope).area -
-                  measureFaceAreaAndCentroid(oc, a, internalScope).area
-              );
-              finalBff = pcs[0];
+              const pcsWithArea = pcs.map((face) => ({
+                face,
+                area: measureFaceAbsArea(oc, face, internalScope),
+              }));
+              pcsWithArea.sort((a, b) => b.area - a.area);
+              finalBff = pcsWithArea[0].face;
             }
           }
         }
@@ -497,7 +539,7 @@ export function tryHybridFilletRecovery(
             (re) => measurePointToShapeDist(oc, re.mid, piece, internalScope) < stripTouchTol
           );
           if (!touchesRemovedEdgeMid) {
-            const { area } = measureFaceAreaAndCentroid(oc, piece, internalScope);
+            const area = measureFaceAbsArea(oc, piece, internalScope, 1e-4);
             if (area > 1e-4) {
               survived.push(piece);
             }
@@ -562,7 +604,7 @@ export function tryHybridFilletRecovery(
       const rawSolid = assembled;
       let finalShape = healShapeWithShapeFix(oc, rawSolid, internalScope, tol);
 
-      let postCheck = internalScope.track(new oc.BRepCheck_Analyzer(finalShape, true));
+      const postCheck = internalScope.track(new oc.BRepCheck_Analyzer(finalShape, true));
       if (!postCheck.IsValid_1(finalShape)) {
         // 若縫合於零角尖點壓縮極小邊但未自動標記 Degenerated，交由 STEPControl XSAlgo C++ 管線癒合
         const stepHealed = healViaStepRoundTrip(oc, rawSolid, internalScope);
@@ -570,8 +612,7 @@ export function tryHybridFilletRecovery(
           continue;
         }
         finalShape = stepHealed;
-        postCheck = internalScope.track(new oc.BRepCheck_Analyzer(finalShape, true));
-        if (!postCheck.IsValid_1(finalShape)) {
+        if (!isImmutableShapeBrepValid(oc, finalShape, internalScope, true)) {
           continue;
         }
       }
@@ -581,32 +622,88 @@ export function tryHybridFilletRecovery(
         continue;
       }
       let solidMass = 0;
+      let singleSolidCentroid: Vector3D | undefined;
       for (const s of finalSolids) {
-        solidMass += computeSolidCentroid(oc, s, internalScope).mass;
+        const measured = measureSignedVolumeAndCentroid(oc, s, internalScope);
+        if (measured) {
+          solidMass += measured.signedVolume;
+          if (finalSolids.length === 1) {
+            singleSolidCentroid = measured.centroid;
+          }
+        } else {
+          const stats = computeSolidCentroid(oc, s, internalScope);
+          solidMass += stats.mass;
+          if (finalSolids.length === 1) {
+            singleSolidCentroid = stats.centroid;
+          }
+        }
       }
       if (
         !Number.isFinite(solidMass) ||
         solidMass <= 1e-6 ||
-        Math.abs(solidMass - baseStats.mass) / baseStats.mass > 0.25
+        Math.abs(solidMass - baseMass) / baseMass > 0.25
       ) {
         continue;
       }
 
+      if (activeCache) {
+        activeCache.set(oc, finalShape, {
+          signedVolume: solidMass,
+          volume: Math.abs(solidMass),
+          ...(singleSolidCentroid ? { centroid: singleSolidCentroid } : {}),
+          brepValid: true,
+        });
+      }
+
       const tolSanitized = sanitizeFilletTolerance(oc, finalShape, internalScope, 0.05);
       if (tolSanitized !== finalShape) {
-        const sanCheck = internalScope.track(new oc.BRepCheck_Analyzer(tolSanitized, true));
+        const sanValid = isImmutableShapeBrepValid(oc, tolSanitized, internalScope, false);
         const sanSolids = collectSolids(oc, tolSanitized, internalScope);
         let sanMass = 0;
-        for (const s of sanSolids) {
-          sanMass += computeSolidCentroid(oc, s, internalScope).mass;
+        let sanSingleCentroid: Vector3D | undefined;
+        const cachedSan = sanSolids.length === 1 ? activeCache?.get(tolSanitized) : undefined;
+        if (
+          cachedSan &&
+          cachedSan.signedVolume !== undefined &&
+          Number.isFinite(cachedSan.signedVolume)
+        ) {
+          if (isKernelProfilerEnabled()) {
+            recordCacheEvent('solidMassCache', true);
+          }
+          sanMass = cachedSan.signedVolume;
+          sanSingleCentroid = cachedSan.centroid;
+        } else {
+          for (const s of sanSolids) {
+            const measured = measureSignedVolumeAndCentroid(oc, s, internalScope);
+            if (measured) {
+              sanMass += measured.signedVolume;
+              if (sanSolids.length === 1) {
+                sanSingleCentroid = measured.centroid;
+              }
+            } else {
+              const stats = computeSolidCentroid(oc, s, internalScope);
+              sanMass += stats.mass;
+              if (sanSolids.length === 1) {
+                sanSingleCentroid = stats.centroid;
+              }
+            }
+          }
         }
         if (
-          sanCheck.IsValid_1(tolSanitized) &&
+          sanValid &&
           sanSolids.length > 0 &&
           Number.isFinite(sanMass) &&
           sanMass > 1e-6 &&
-          Math.abs(sanMass - baseStats.mass) / baseStats.mass <= 0.25
+          Math.abs(sanMass - baseMass) / baseMass <= 0.25
         ) {
+          if (activeCache) {
+            activeCache.set(oc, tolSanitized, {
+              signedVolume: sanMass,
+              volume: Math.abs(sanMass),
+              ...(sanSingleCentroid ? { centroid: sanSingleCentroid } : {}),
+              brepValid: true,
+            });
+          }
           return tolSanitized;
         }
         internalScope.track(tolSanitized);

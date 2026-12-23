@@ -9,7 +9,8 @@ import type {
 } from '../../../../types/worker-rpc';
 import type { BoundingBox3D, Vector3D } from '../../../../types/math';
 import { OCCTScope } from '../../OCCTScope';
-import { isKernelProfilerEnabled, profileProcedure } from '../../profiler';
+import { isKernelProfilerEnabled, profileProcedure, recordCacheEvent } from '../../profiler';
+import { getActiveImmutableSolidMetricsCache } from '../booleanOps/booleanTypesAndConfig';
 
 
 export interface TesselateSolidMetadata {
@@ -287,11 +288,56 @@ export function measureSolidProps(
   solid: TopoDS_Shape,
   scope: OCCTScope
 ): { volume: number; centroid: Vector3D } {
+  const activeCache = getActiveImmutableSolidMetricsCache();
+  if (activeCache) {
+    const cached = activeCache.get(solid);
+    if (
+      cached &&
+      typeof cached.signedVolume === 'number' &&
+      Number.isFinite(cached.signedVolume) &&
+      cached.centroid &&
+      Number.isFinite(cached.centroid.x) &&
+      Number.isFinite(cached.centroid.y) &&
+      Number.isFinite(cached.centroid.z)
+    ) {
+      if (isKernelProfilerEnabled()) {
+        recordCacheEvent('solidMassCache', true);
+      }
+      return {
+        volume: cached.signedVolume,
+        centroid: {
+          x: cached.centroid.x,
+          y: cached.centroid.y,
+          z: cached.centroid.z,
+        },
+      };
+    }
+    if (isKernelProfilerEnabled()) {
+      recordCacheEvent('solidMassCache', false);
+    }
+  }
+
   const props = scope.track(new oc.GProp_GProps_1());
   oc.BRepGProp.VolumeProperties_1(solid, props, false, false, false);
   const volume = props.Mass();
   const c = scope.track(props.CentreOfMass());
-  return { volume, centroid: { x: c.X(), y: c.Y(), z: c.Z() } };
+  const centroid: Vector3D = { x: c.X(), y: c.Y(), z: c.Z() };
+
+  if (
+    activeCache &&
+    Number.isFinite(volume) &&
+    Number.isFinite(centroid.x) &&
+    Number.isFinite(centroid.y) &&
+    Number.isFinite(centroid.z)
+  ) {
+    activeCache.set(oc, solid, {
+      signedVolume: volume,
+      volume: Math.abs(volume),
+      centroid,
+    });
+  }
+
+  return { volume, centroid };
 }
 
 export function buildFaceToSolidMap(
@@ -343,33 +389,46 @@ export function buildFaceToSolidMap(
   const usedMetaIndices = new Set<number>();
   const matchedKeys: string[] = new Array<string>(rawSolids.length);
 
+  const singleSolidExactMatch =
+    rawSolids.length === 1 &&
+    solidMetadata.length === 1 &&
+    Number.isFinite(solidMetadata[0].volume) &&
+    Number.isFinite(solidMetadata[0].centroid.x) &&
+    Number.isFinite(solidMetadata[0].centroid.y) &&
+    Number.isFinite(solidMetadata[0].centroid.z);
+
   for (let sIdx = 0; sIdx < rawSolids.length; sIdx++) {
     const subSolid = rawSolids[sIdx];
-    const props = measureSolidProps(oc, subSolid, scope);
-
-    let bestMetaIdx = -1;
-    let bestScore = Infinity;
-    for (let mIdx = 0; mIdx < solidMetadata.length; mIdx++) {
-      if (usedMetaIndices.has(mIdx)) continue;
-      const rec = solidMetadata[mIdx];
-      const dist = Math.hypot(
-        props.centroid.x - rec.centroid.x,
-        props.centroid.y - rec.centroid.y,
-        props.centroid.z - rec.centroid.z
-      );
-      const volDiff = Math.abs(props.volume - rec.volume);
-      const score = dist + volDiff * 0.01;
-      if (score < bestScore) {
-        bestScore = score;
-        bestMetaIdx = mIdx;
-      }
-    }
-
-    if (bestMetaIdx >= 0) {
-      usedMetaIndices.add(bestMetaIdx);
-      matchedKeys[sIdx] = solidMetadata[bestMetaIdx].solidKey;
+    if (singleSolidExactMatch) {
+      usedMetaIndices.add(0);
+      matchedKeys[0] = solidMetadata[0].solidKey;
     } else {
-      matchedKeys[sIdx] = `solid#${sIdx}`;
+      const props = measureSolidProps(oc, subSolid, scope);
+
+      let bestMetaIdx = -1;
+      let bestScore = Infinity;
+      for (let mIdx = 0; mIdx < solidMetadata.length; mIdx++) {
+        if (usedMetaIndices.has(mIdx)) continue;
+        const rec = solidMetadata[mIdx];
+        const dist = Math.hypot(
+          props.centroid.x - rec.centroid.x,
+          props.centroid.y - rec.centroid.y,
+          props.centroid.z - rec.centroid.z
+        );
+        const volDiff = Math.abs(props.volume - rec.volume);
+        const score = dist + volDiff * 0.01;
+        if (score < bestScore) {
+          bestScore = score;
+          bestMetaIdx = mIdx;
+        }
+      }
+
+      if (bestMetaIdx >= 0) {
+        usedMetaIndices.add(bestMetaIdx);
+        matchedKeys[sIdx] = solidMetadata[bestMetaIdx].solidKey;
+      } else {
+        matchedKeys[sIdx] = `solid#${sIdx}`;
+      }
     }
 
     const fExp = scope.track(
