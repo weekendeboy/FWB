@@ -1199,9 +1199,14 @@ function executeClassifiedFuseOp(
     };
   }
 
-  // 對大型複雜實體與高面數工具體，優先以局部面濾除布林聯集加速；仍須經統一分類驗證
+  // 對大型複雜實體與局部工具體，優先以局部面濾除布林聯集加速；仍須經統一分類驗證
   if (!isGlueEnabled(options?.glueMode)) {
-    const localized = tryLocalizedBooleanFuse(oc, safeBase, safeTool);
+    const localizedMeta: { brepValid?: boolean; signedVolume?: number } = {};
+    const localized = tryLocalizedBooleanFuse(oc, safeBase, safeTool, {
+      knownBaseVolume: baseVol,
+      knownToolVolume: toolVol,
+      outMeta: localizedMeta,
+    });
     if (localized && !localized.IsNull()) {
       const finalizedLoc = finalizeBooleanResult(
         oc,
@@ -1210,6 +1215,7 @@ function executeClassifiedFuseOp(
         scope,
         options?.keepShapes
       );
+      const unchangedFromLocalized = finalizedLoc === localized;
       const locReport = classifySingleBooleanOutcome(
         oc,
         'FUSE',
@@ -1222,6 +1228,14 @@ function executeClassifiedFuseOp(
           fuzzyUsed: 0,
           attempts: 1,
           hadWarnings: false,
+          ...(unchangedFromLocalized && localizedMeta.brepValid === true
+            ? { knownCandidateBrepValid: true }
+            : {}),
+          ...(unchangedFromLocalized &&
+          localizedMeta.signedVolume !== undefined &&
+          Number.isFinite(localizedMeta.signedVolume)
+            ? { knownCandidateSignedVolume: localizedMeta.signedVolume }
+            : {}),
         },
         pairCache
       );

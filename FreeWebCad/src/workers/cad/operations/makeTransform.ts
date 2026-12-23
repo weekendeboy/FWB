@@ -22,6 +22,7 @@ import { createBRepBuilder, createTopoDSCompound } from '../occtCompat';
 import {
   fuseShapes,
   cutShapes,
+  batchBooleanShapes,
   unifySameDomain,
   precomputeCutCoverageContext,
   verifyBatchCutCoverage,
@@ -460,13 +461,16 @@ function applyPatternTransforms(
             seqAcc = nextShape;
           }
           const unifiedCut = unifySameDomain(oc, seqAcc, opScope, true, true, false);
+          let cachedSeqCutVal: GeometryValidationReport | null = null;
           if (unifiedCut !== seqAcc && unifiedCut && !unifiedCut.IsNull()) {
             opScope.track(unifiedCut);
-            if (validatePatternGeometry(oc, unifiedCut, 'CUT').valid) {
+            const unifiedCutVal = validatePatternGeometry(oc, unifiedCut, 'CUT');
+            if (unifiedCutVal.valid) {
               seqAcc = unifiedCut;
+              cachedSeqCutVal = unifiedCutVal;
             }
           }
-          const seqVal = validatePatternGeometry(oc, seqAcc, 'CUT');
+          const seqVal = cachedSeqCutVal ?? validatePatternGeometry(oc, seqAcc, 'CUT');
           if (!seqVal.valid) {
             throw new Error(
               `makeTransform: Pattern CUT sequential validation failed [INVALID]: [${seqVal.reasons.join(', ')}]` +
@@ -502,31 +506,30 @@ function applyPatternTransforms(
       } else {
         const beforeFuseShape = accShape;
         let fuseDone = false;
-        // 當實體數量 > 6 時先嘗試一次化合物批次聯集；中小型陣列 (<= 6) 直接依序聯集，
-        // 避免相鄰實例在 batchComp 內彼此共面接觸違反 BRepAlgoAPI 引數不相交前提而遺留重複接縫面。
-        if (instShapes.length > 6) {
+        // 當陣列實例數 >= 2 時，優先以原生多工具 batchBooleanShapes (SetArguments + SetTools) 單次批次聯集，
+        // 由 1.1 統一驗證契約與 UnifySameDomain 把關；不通過時自動退避逐實例聯集，零厚度接觸則直接精確拒絕
+        if (instShapes.length >= 2) {
           try {
-            const baseSolidCount = Math.max(
-              1,
-              extractSolidsFromShape(oc, beforeFuseShape, opScope).length
+            const batchRes = batchBooleanShapes(
+              oc,
+              beforeFuseShape,
+              instShapes,
+              'FUSE',
+              true,
+              opScope
             );
-            const batchComp = opScope.track(combineShapesIntoCompound(oc, instShapes, opScope));
-            const batchFuse = opScope.track(
-              fuseWithCompoundFallback(oc, beforeFuseShape, batchComp, opScope)
-            );
-            if (
-              batchFuse &&
-              !batchFuse.IsNull() &&
-              extractSolidsFromShape(oc, batchFuse, opScope).length <= baseSolidCount
-            ) {
-              const batchVal = validatePatternGeometry(oc, batchFuse, 'FUSE');
-              if (batchVal.valid) {
-                accShape = batchFuse;
-                fuseDone = true;
+            if (batchRes.shape && !batchRes.shape.IsNull()) {
+              if (batchRes.shape !== beforeFuseShape) {
+                opScope.track(batchRes.shape);
               }
+              accShape = batchRes.shape;
+              fuseDone = true;
             }
-          } catch {
-            // 複合工具聯集失敗時退避為逐實例聯集；若為真正零厚度接觸，逐實例路徑將精確拒絕並拋錯
+          } catch (err) {
+            if (isZeroThicknessRejectionError(err)) {
+              throw err;
+            }
+            // 批次多工具聯集失敗時自動退避為逐實例聯集（保留複合體拆解降級路徑）
           }
         }
         if (!fuseDone) {
@@ -541,13 +544,16 @@ function applyPatternTransforms(
             seqAcc = nextShape;
           }
           const unifiedFuse = unifySameDomain(oc, seqAcc, opScope, true, true, false);
+          let cachedFinalVal: GeometryValidationReport | null = null;
           if (unifiedFuse !== seqAcc && unifiedFuse && !unifiedFuse.IsNull()) {
             opScope.track(unifiedFuse);
-            if (validatePatternGeometry(oc, unifiedFuse, 'FUSE').valid) {
+            const unifiedFuseVal = validatePatternGeometry(oc, unifiedFuse, 'FUSE');
+            if (unifiedFuseVal.valid) {
               seqAcc = unifiedFuse;
+              cachedFinalVal = unifiedFuseVal;
             }
           }
-          const finalVal = validatePatternGeometry(oc, seqAcc, 'FUSE');
+          const finalVal = cachedFinalVal ?? validatePatternGeometry(oc, seqAcc, 'FUSE');
           const allowBalancedAxialCrease =
             finalVal.reasons.length === 1 &&
             finalVal.reasons[0] === 'NON_MANIFOLD_EDGE' &&

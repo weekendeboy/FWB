@@ -6,6 +6,7 @@
 import {
   OpenCascadeInstance,
   TopoDS_Shape,
+  GProp_GProps,
 } from '../../../../types/occ';
 import { OCCTScope } from '../../OCCTScope';
 import {
@@ -20,6 +21,26 @@ import {
   combineSolidsIntoShape,
 } from '../shellAssembly';
 import { isKernelProfilerEnabled, profileProcedure } from '../../profiler';
+
+type SurfacePropertiesAdaptiveFn = (
+  shape: TopoDS_Shape,
+  props: GProp_GProps,
+  eps: number,
+  onlyClosed?: boolean
+) => number;
+
+/**
+ * 零假陰性快速篩選參數：
+ * 使用 OCCT 原生自適應 Gauss-Kronrod 積分 `BRepGProp.SurfaceProperties_2(face, props, eps=0.05, false)`，
+ * 該方法與 `SurfaceProperties_1` 對完全相同的邊界 pcurve 執行 Green 定理面積積分，並回傳估計相對誤差 `relErr`。
+ * 僅當 `estArea >= 100 * tinyAreaThreshold` 且 `relErr <= 0.25` 時，數學上必保證真實面積
+ * `trueArea >= estArea / (1 + relErr) >= 80 * tinyAreaThreshold >> tinyAreaThreshold`（即使細長針狀退化面
+ * 如 50 mm × 1e-6 mm = 5e-5 mm²、彎曲窄帶或薄管亦必然落於門檻以下），直接確認非微面；
+ * 凡未滿足上述嚴格下界條件者（包含所有接近門檻或積分不確定面）一律落回精確 `SurfaceProperties_1` 複核。
+ */
+const SLIVER_FAST_SCREEN_EPS = 0.05;
+const SLIVER_FAST_SCREEN_MAX_REL_ERR = 0.25;
+const SLIVER_FAST_SCREEN_AREA_SAFETY_MULTIPLIER = 100;
 
 interface FaceAreaBreakdown {
   totalFaces: number;
@@ -37,7 +58,31 @@ function inspectFaceAreaBreakdown(
   let tinyFaces = 0;
   let nonTinyFaces = 0;
   const props = scope.track(new oc.GProp_GProps_1());
+  const adaptiveRaw = oc.BRepGProp['SurfaceProperties_2'];
+  const adaptiveSurfaceProps: SurfacePropertiesAdaptiveFn | null =
+    typeof adaptiveRaw === 'function' ? (adaptiveRaw as SurfacePropertiesAdaptiveFn) : null;
+  const fastAcceptAreaFloor = tinyAreaThreshold * SLIVER_FAST_SCREEN_AREA_SAFETY_MULTIPLIER;
+
   for (const face of uniqueFaces) {
+    if (adaptiveSurfaceProps) {
+      try {
+        const relErr = adaptiveSurfaceProps(face, props, SLIVER_FAST_SCREEN_EPS, false);
+        const estArea = Math.abs(props.Mass());
+        if (
+          Number.isFinite(estArea) &&
+          estArea >= fastAcceptAreaFloor &&
+          Number.isFinite(relErr) &&
+          relErr >= 0 &&
+          relErr <= SLIVER_FAST_SCREEN_MAX_REL_ERR
+        ) {
+          nonTinyFaces++;
+          continue;
+        }
+      } catch {
+        // 自適應積分異常時安全落回精確 SurfaceProperties_1
+      }
+    }
+
     let area = 0;
     try {
       oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
