@@ -23,9 +23,14 @@ import {
 } from '../../../types/occ';
 import { Vector3D } from '../../../types/math';
 import { OCCTScope } from '../OCCTScope';
+import { isKernelProfilerEnabled, recordCacheEvent } from '../profiler';
 import { createProgressRange } from '../occtCompat';
 import { buildSubShapeIndex } from './tesselate';
 import { measureMaxVertexEdgeTolerance, unifySameDomain } from './booleanOps';
+import {
+  getActiveImmutableSolidMetricsCache,
+  measureSignedVolumeAndCentroid,
+} from './booleanOps/booleanTypesAndConfig';
 
 function isSameShape(a: TopoDS_Shape, b: TopoDS_Shape): boolean {
   return typeof a.IsSame === 'function' ? a.IsSame(b) : a === b;
@@ -54,8 +59,35 @@ function countUniqueShapes(
 function computeSignedVolume(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
-  scope: OCCTScope
+  scope: OCCTScope,
+  allowCache = false
 ): number {
+  const activeCache = allowCache ? getActiveImmutableSolidMetricsCache() : null;
+  if (activeCache) {
+    const cached = activeCache.get(shape);
+    if (
+      cached &&
+      cached.signedVolume !== undefined &&
+      Number.isFinite(cached.signedVolume)
+    ) {
+      if (isKernelProfilerEnabled()) {
+        recordCacheEvent('solidMassCache', true);
+      }
+      return cached.signedVolume;
+    }
+    if (isKernelProfilerEnabled()) {
+      recordCacheEvent('solidMassCache', false);
+    }
+    const measured = measureSignedVolumeAndCentroid(oc, shape, scope);
+    if (measured && Number.isFinite(measured.signedVolume)) {
+      activeCache.set(oc, shape, {
+        signedVolume: measured.signedVolume,
+        volume: Math.abs(measured.signedVolume),
+        ...(measured.centroid ? { centroid: measured.centroid } : {}),
+      });
+      return measured.signedVolume;
+    }
+  }
   try {
     const props = scope.track(new oc.GProp_GProps_1());
     oc.BRepGProp.VolumeProperties_1(shape, props, false, false, false);
@@ -68,7 +100,8 @@ function computeSignedVolume(
 function computeSolidsOnlySignedVolume(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
-  scope: OCCTScope
+  scope: OCCTScope,
+  allowCache = false
 ): number {
   const seen: TopoDS_Shape[] = [];
   const exp = scope.track(
@@ -79,7 +112,7 @@ function computeSolidsOnlySignedVolume(
     const cur = scope.track(exp.Current());
     if (!seen.some((s) => isSameShape(s, cur))) {
       seen.push(cur);
-      const v = computeSignedVolume(oc, cur, scope);
+      const v = computeSignedVolume(oc, cur, scope, allowCache);
       if (!Number.isFinite(v)) return NaN;
       total += v;
     }
@@ -91,13 +124,25 @@ function computeSolidsOnlySignedVolume(
 function isValidByBRepCheck(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
-  scope: OCCTScope
+  scope: OCCTScope,
+  allowCache = false
 ): boolean {
   if (!shape || shape.IsNull()) return false;
   if (typeof oc.BRepCheck_Analyzer !== 'function') return true;
+  const activeCache = allowCache ? getActiveImmutableSolidMetricsCache() : null;
+  if (activeCache) {
+    const cached = activeCache.get(shape);
+    if (cached && typeof cached.brepValid === 'boolean') {
+      return cached.brepValid;
+    }
+  }
   try {
     const analyzer = scope.track(new oc.BRepCheck_Analyzer(shape, true));
-    return analyzer.IsValid_1(shape);
+    const valid = analyzer.IsValid_1(shape);
+    if (activeCache) {
+      activeCache.set(oc, shape, { brepValid: valid });
+    }
+    return valid;
   } catch {
     return false;
   }
@@ -134,9 +179,25 @@ export function validateFilletResultIntegrity(
       };
     }
 
-    const baseSignedVol = computeSignedVolume(oc, baseShape, scope);
-    const outSignedVol = computeSignedVolume(oc, candidateShape, scope);
-    const outSolidsVol = baseSolids > 0 ? computeSolidsOnlySignedVolume(oc, candidateShape, scope) : outSignedVol;
+    const baseSignedVol = computeSignedVolume(oc, baseShape, scope, true);
+    const outSignedVol = computeSignedVolume(oc, candidateShape, scope, true);
+    const stRaw = typeof candidateShape.ShapeType === 'function' ? (candidateShape.ShapeType() as unknown) : undefined;
+    const solidRaw = oc.TopAbs_ShapeEnum.TopAbs_SOLID as unknown;
+    const stVal =
+      typeof stRaw === 'object' && stRaw !== null && 'value' in stRaw
+        ? (stRaw as { value: number }).value
+        : Number(stRaw);
+    const solidVal =
+      typeof solidRaw === 'object' && solidRaw !== null && 'value' in solidRaw
+        ? (solidRaw as { value: number }).value
+        : Number(solidRaw);
+    const isSingleDirectSolid = outSolids === 1 && stVal === solidVal;
+    const outSolidsVol =
+      baseSolids > 0
+        ? isSingleDirectSolid
+          ? outSignedVol
+          : computeSolidsOnlySignedVolume(oc, candidateShape, scope, true)
+        : outSignedVol;
     if (baseSolids > 0 && Number.isFinite(baseSignedVol) && baseSignedVol > 1e-6) {
       if (!Number.isFinite(outSignedVol) || outSignedVol <= 0) {
         return {
@@ -156,7 +217,7 @@ export function validateFilletResultIntegrity(
     const outFaces = countUniqueShapes(oc, candidateShape, oc.TopAbs_ShapeEnum.TopAbs_FACE, scope);
     void targetEdgeCount;
 
-    if (!isValidByBRepCheck(oc, candidateShape, scope)) {
+    if (!isValidByBRepCheck(oc, candidateShape, scope, true)) {
       return {
         intact: false,
         reason: `invalid B-Rep topology (faces ${baseFaces} -> ${outFaces}, vol ${baseSignedVol.toFixed(2)} -> ${outSignedVol.toFixed(2)})`,
@@ -1286,20 +1347,22 @@ function tryMergeSingleSeamSplitPair(
     let candidateSolid: TopoDS_Shape = scope.track(mkSolid.Solid());
     oc.BRepLib.OrientClosedSolid(candidateSolid as unknown as Parameters<typeof oc.BRepLib.OrientClosedSolid>[0]);
 
-    if (!isValidByBRepCheck(oc, candidateSolid, scope)) {
+    let candValid = isValidByBRepCheck(oc, candidateSolid, scope, false);
+    if (!candValid) {
       const sameParamFn = (oc.BRepLib as unknown as {
         SameParameter_1?: (s: TopoDS_Shape, forced: boolean) => boolean;
       }).SameParameter_1;
       if (typeof sameParamFn === 'function') {
         try {
           sameParamFn(candidateSolid, true);
+          candValid = isValidByBRepCheck(oc, candidateSolid, scope, false);
         } catch {
           // 忽略 SameParameter 例外，改採 ShapeFix_Shape 修復
         }
       }
     }
 
-    if (!isValidByBRepCheck(oc, candidateSolid, scope) && typeof oc.ShapeFix_Shape_2 === 'function') {
+    if (!candValid && typeof oc.ShapeFix_Shape_2 === 'function') {
       try {
         const sfs = scope.track(new oc.ShapeFix_Shape_2(candidateSolid));
         sfs.SetPrecision?.(1e-4);
@@ -1309,31 +1372,58 @@ function tryMergeSingleSeamSplitPair(
         const sfsOut = scope.track(sfs.Shape());
         if (sfsOut && !sfsOut.IsNull()) {
           candidateSolid = sfsOut;
+          candValid = false;
         }
       } catch {
         // 保留 candidateSolid 繼續校驗
       }
     }
 
+    let unifiedVol: number | undefined;
+    let unifiedCentroid: Vector3D | undefined;
     const unified = unifySameDomain(oc, candidateSolid, scope, {
       unifyEdges: true,
       unifyFaces: false,
       concatBSplines: true,
+      onResultSignedVolume: (sv, c) => {
+        unifiedVol = sv;
+        unifiedCentroid = c;
+      },
     });
+    const activeCache = getActiveImmutableSolidMetricsCache();
     if (
       unified &&
       !unified.IsNull() &&
-      countUniqueShapes(oc, unified, oc.TopAbs_ShapeEnum.TopAbs_FACE, scope) === sub.faceCount - 1 &&
-      isValidByBRepCheck(oc, unified, scope)
+      countUniqueShapes(oc, unified, oc.TopAbs_ShapeEnum.TopAbs_FACE, scope) === sub.faceCount - 1
     ) {
-      candidateSolid = unified;
+      const unifiedValid =
+        unified === candidateSolid
+          ? candValid || isValidByBRepCheck(oc, unified, scope, false)
+          : isValidByBRepCheck(oc, unified, scope, true);
+      if (unifiedValid) {
+        candidateSolid = unified;
+        candValid = true;
+        if (activeCache && unifiedVol !== undefined && Number.isFinite(unifiedVol)) {
+          activeCache.set(oc, unified, {
+            signedVolume: unifiedVol,
+            volume: Math.abs(unifiedVol),
+            ...(unifiedCentroid ? { centroid: unifiedCentroid } : {}),
+            brepValid: true,
+          });
+        }
+      }
     }
 
-    const inVol = computeSignedVolume(oc, workingShape, scope);
-    const outVol = computeSignedVolume(oc, candidateSolid, scope);
+    const inVol = computeSignedVolume(oc, workingShape, scope, true);
+    const outVol =
+      candidateSolid === unified &&
+      unifiedVol !== undefined &&
+      Number.isFinite(unifiedVol)
+        ? unifiedVol
+        : computeSignedVolume(oc, candidateSolid, scope, true);
     const outSolids = countUniqueShapes(oc, candidateSolid, oc.TopAbs_ShapeEnum.TopAbs_SOLID, scope);
     const outFaces = countUniqueShapes(oc, candidateSolid, oc.TopAbs_ShapeEnum.TopAbs_FACE, scope);
-    const valid = isValidByBRepCheck(oc, candidateSolid, scope);
+    const valid = candValid || isValidByBRepCheck(oc, candidateSolid, scope, true);
     const maxTol = measureMaxVertexEdgeTolerance(oc, candidateSolid);
 
     if (
@@ -1349,6 +1439,14 @@ function tryMergeSingleSeamSplitPair(
       continue;
     }
 
+    if (activeCache) {
+      activeCache.set(oc, candidateSolid, {
+        signedVolume: outVol,
+        volume: Math.abs(outVol),
+        ...(candidateSolid === unified && unifiedCentroid ? { centroid: unifiedCentroid } : {}),
+        brepValid: true,
+      });
+    }
     return candidateSolid;
   }
 
