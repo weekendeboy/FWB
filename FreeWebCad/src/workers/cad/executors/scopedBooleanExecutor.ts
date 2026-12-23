@@ -33,6 +33,7 @@ import {
   registerStandaloneSolids,
   syncRegistryFromCompoundFallback,
 } from '../solidScopeEngine';
+import { isKernelProfilerEnabled, profileProcedure, recordCacheEvent } from '../profiler';
 
 export function computeSolidMassAndCentroid(
   oc: OpenCascadeInstance,
@@ -89,9 +90,15 @@ export class SolidMassCache {
               ? entry.shape.IsSame(shape)
               : false);
         if (match) {
+          if (isKernelProfilerEnabled()) {
+            recordCacheEvent('solidMassCache', true);
+          }
           return entry.info;
         }
       }
+    }
+    if (isKernelProfilerEnabled()) {
+      recordCacheEvent('solidMassCache', false);
     }
     const info = computeSolidMassAndCentroid(oc, shape, scope);
     if (!bucket) {
@@ -219,6 +226,51 @@ export function resolveFeatureStandaloneSolids(
  * 確保工具本體做完布林後不會殘留重複分身。
  */
 export function executeMultiBodyBooleanFeature(
+  oc: OpenCascadeInstance,
+  bf: BooleanFeature,
+  currentSolid: TopoDS_Shape | undefined,
+  allFeatures: FeatureNode[],
+  getShape: (id: string) => TopoDS_Shape | undefined,
+  getFeatureTool: (id: string) => FeatureToolItem | undefined,
+  scope: OCCTScope
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'executeMultiBodyBooleanFeature',
+      'BOOLEAN_PIPELINE',
+      'scopedBooleanExecutor',
+      () =>
+        executeMultiBodyBooleanFeatureImpl(
+          oc,
+          bf,
+          currentSolid,
+          allFeatures,
+          getShape,
+          getFeatureTool,
+          scope
+        ),
+      {
+        ...(currentSolid ? { inputShapes: [currentSolid] } : {}),
+        params: {
+          featureId: bf.id,
+          operation: bf.operation,
+          toolCount: bf.toolBodyFeatureIds?.length ?? 0,
+        },
+      }
+    );
+  }
+  return executeMultiBodyBooleanFeatureImpl(
+    oc,
+    bf,
+    currentSolid,
+    allFeatures,
+    getShape,
+    getFeatureTool,
+    scope
+  );
+}
+
+function executeMultiBodyBooleanFeatureImpl(
   oc: OpenCascadeInstance,
   bf: BooleanFeature,
   currentSolid: TopoDS_Shape | undefined,

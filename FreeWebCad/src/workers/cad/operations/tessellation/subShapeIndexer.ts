@@ -9,6 +9,7 @@ import type {
 } from '../../../../types/worker-rpc';
 import type { BoundingBox3D, Vector3D } from '../../../../types/math';
 import { OCCTScope } from '../../OCCTScope';
+import { isKernelProfilerEnabled, profileProcedure } from '../../profiler';
 
 
 export interface TesselateSolidMetadata {
@@ -186,6 +187,23 @@ function collectUniqueViaHashBuckets(
  * 並於同一 OCCTScope 生命週期內重用已建置索引，維持 100% 一致的 0-based 編號順序。
  */
 export function buildSubShapeIndex(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): SubShapeIndex {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'buildSubShapeIndex',
+      'SUBSHAPE_INDEX',
+      'subShapeIndexer',
+      () => buildSubShapeIndexImpl(oc, shape, scope),
+      { inputShapes: [shape] }
+    );
+  }
+  return buildSubShapeIndexImpl(oc, shape, scope);
+}
+
+function buildSubShapeIndexImpl(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   scope: OCCTScope

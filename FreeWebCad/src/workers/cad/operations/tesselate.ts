@@ -21,6 +21,7 @@ import type {
 } from '../../../types/worker-rpc';
 import type { BoundingBox3D } from '../../../types/math';
 import { OCCTScope } from '../OCCTScope';
+import { isKernelProfilerEnabled, profileProcedure } from '../profiler';
 
 import {
   type TesselateSolidMetadata,
@@ -1005,6 +1006,35 @@ function computeTightTrimmedDiagonal(
 }
 
 export function tesselateShape(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  featureId: string,
+  linDeflectionOrOptions: number | TessellationOptions = 0.1,
+  angDeflection = 0.4,
+  legacyOptions?: TesselateShapeOptions
+): TransferableMeshPayload {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'tesselateShape',
+      'TESSELLATION',
+      'tesselate',
+      () => tesselateShapeImpl(oc, shape, featureId, linDeflectionOrOptions, angDeflection, legacyOptions),
+      {
+        inputShapes: [shape],
+        params: {
+          featureId,
+          quality:
+            typeof linDeflectionOrOptions === 'object' && linDeflectionOrOptions !== null
+              ? (linDeflectionOrOptions.quality ?? 'BALANCED')
+              : 'CUSTOM',
+        },
+      }
+    );
+  }
+  return tesselateShapeImpl(oc, shape, featureId, linDeflectionOrOptions, angDeflection, legacyOptions);
+}
+
+function tesselateShapeImpl(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   featureId: string,

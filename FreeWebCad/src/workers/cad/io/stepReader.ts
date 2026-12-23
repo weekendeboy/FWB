@@ -31,6 +31,7 @@ import {
   combineSolidsIntoShape,
 } from '../operations/shellAssembly';
 import { allocateShortMemfsPath } from './memfsTempPath';
+import { isKernelProfilerEnabled, profileProcedure } from '../profiler';
 
 export interface HealedStepResult {
   shape: TopoDS_Shape;
@@ -458,6 +459,22 @@ export function healImportedStepShape(
 }
 
 export function readStepStream(
+  oc: OpenCascadeInstance,
+  stepBuffer: ArrayBuffer | Uint8Array
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'readStepStream',
+      'STEP_IMPORT',
+      'stepReader',
+      () => readStepStreamImpl(oc, stepBuffer),
+      { params: { byteLength: stepBuffer.byteLength } }
+    );
+  }
+  return readStepStreamImpl(oc, stepBuffer);
+}
+
+function readStepStreamImpl(
   oc: OpenCascadeInstance,
   stepBuffer: ArrayBuffer | Uint8Array
 ): TopoDS_Shape {

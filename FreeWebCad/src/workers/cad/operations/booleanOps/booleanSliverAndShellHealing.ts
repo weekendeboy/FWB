@@ -19,6 +19,7 @@ import {
   assembleSolidsFromClosedShells,
   combineSolidsIntoShape,
 } from '../shellAssembly';
+import { isKernelProfilerEnabled, profileProcedure } from '../../profiler';
 
 interface FaceAreaBreakdown {
   totalFaces: number;
@@ -74,6 +75,24 @@ function getBoundingBoxSpanTuple(
  * 任一驗證不通過時安全回退原始形體。
  */
 export function healDegenerateSliverFaces(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  tinyAreaThreshold = 1e-4
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'healDegenerateSliverFaces',
+      'HEALING',
+      'booleanSliverAndShellHealing',
+      () => healDegenerateSliverFacesImpl(oc, shape, scope, tinyAreaThreshold),
+      { inputShapes: [shape], tolerance: tinyAreaThreshold }
+    );
+  }
+  return healDegenerateSliverFacesImpl(oc, shape, scope, tinyAreaThreshold);
+}
+
+function healDegenerateSliverFacesImpl(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   scope: OCCTScope,
@@ -343,6 +362,24 @@ function measureShapeBBoxAndCentroid(
  * 合法中空雙閉合殼、多實體或任何幾何驗證不通過之情況一律安全回退原形體。
  */
 export function stripStrayOpenInternalShells(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  _scope?: OCCTScope,
+  keepShapes?: TopoDS_Shape[]
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'stripStrayOpenInternalShells',
+      'HEALING',
+      'booleanSliverAndShellHealing',
+      () => stripStrayOpenInternalShellsImpl(oc, shape, _scope, keepShapes),
+      { inputShapes: [shape] }
+    );
+  }
+  return stripStrayOpenInternalShellsImpl(oc, shape, _scope, keepShapes);
+}
+
+function stripStrayOpenInternalShellsImpl(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   _scope?: OCCTScope,

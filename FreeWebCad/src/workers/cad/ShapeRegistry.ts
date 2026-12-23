@@ -10,6 +10,7 @@
 
 import { TopoDS_Shape } from '../../types/occ';
 import { type DeferredTransaction, safeDeleteWasmObject } from './OCCTScope';
+import { isKernelProfilerEnabled, tagRegistryShape } from './profiler';
 
 interface ShapeRegistryTransactionState {
   preTxEntries: Map<string, TopoDS_Shape | undefined>;
@@ -122,6 +123,9 @@ export class ShapeRegistry {
       }
       tx.txAllocatedShapes.add(shape);
       this.shapes.set(featureId, shape);
+      if (isKernelProfilerEnabled()) {
+        tagRegistryShape(featureId, shape);
+      }
       return;
     }
 
@@ -129,6 +133,9 @@ export class ShapeRegistry {
       safeDeleteWasmObject(existing, `ShapeRegistry.set("${featureId}")`);
     }
     this.shapes.set(featureId, shape);
+    if (isKernelProfilerEnabled()) {
+      tagRegistryShape(featureId, shape);
+    }
   }
 
   /**

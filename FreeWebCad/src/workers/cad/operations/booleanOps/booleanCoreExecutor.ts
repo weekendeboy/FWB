@@ -20,6 +20,7 @@ import {
   validateGeometry,
   type GeometryValidationReport,
 } from '../geometryValidation';
+import { isKernelProfilerEnabled, profileProcedure, recordCacheEvent } from '../../profiler';
 import {
   getNumericEnum,
   type BooleanClassifyOptions,
@@ -94,6 +95,23 @@ function getEdgeOrientationNumeric(shape: TopoDS_Shape): number | undefined {
  * 若存在任何奇數度（T 形肋/內部片）、正反向失衡、或未配對輔助異常，立即回傳 false。
  */
 export function areAllNonManifoldEdgesBalanced(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): boolean {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'areAllNonManifoldEdgesBalanced',
+      'VALIDATION',
+      'booleanCoreExecutor',
+      () => areAllNonManifoldEdgesBalancedImpl(oc, shape, scope),
+      { inputShapes: [shape] }
+    );
+  }
+  return areAllNonManifoldEdgesBalancedImpl(oc, shape, scope);
+}
+
+function areAllNonManifoldEdgesBalancedImpl(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   scope: OCCTScope
@@ -237,10 +255,13 @@ function isValidOverlappingSingleSolidAxialCreaseFuse(
     return false;
   }
 
-  const toolVolume =
-    pairCache?.toolVolume !== undefined
-      ? pairCache.toolVolume
-      : measureSolidVolume(oc, toolShape, scope);
+  const hasToolVolHit = pairCache?.toolVolume !== undefined;
+  if (pairCache && isKernelProfilerEnabled()) {
+    recordCacheEvent('fusePairCheckCache', hasToolVolHit);
+  }
+  const toolVolume = hasToolVolHit
+    ? pairCache.toolVolume!
+    : measureSolidVolume(oc, toolShape, scope);
   if (pairCache && pairCache.toolVolume === undefined) {
     pairCache.toolVolume = toolVolume;
   }
@@ -248,6 +269,10 @@ function isValidOverlappingSingleSolidAxialCreaseFuse(
     return false;
   }
 
+  const hasOverlapHit = pairCache?.overlap !== undefined;
+  if (pairCache && isKernelProfilerEnabled()) {
+    recordCacheEvent('fusePairCheckCache', hasOverlapHit);
+  }
   const overlap =
     pairCache?.overlap ?? measureCommonOverlapVolumeIsolated(oc, baseShape, toolShape);
   if (pairCache && !pairCache.overlap) {
@@ -405,6 +430,55 @@ export function classifySingleBooleanOutcome(
   options?: BooleanClassifyOptions,
   pairCache?: FusePairCheckCache
 ): BooleanOutcomeReport {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'classifySingleBooleanOutcome',
+      'CLASSIFICATION',
+      'booleanCoreExecutor',
+      () =>
+        classifySingleBooleanOutcomeImpl(
+          oc,
+          operation,
+          baseShape,
+          toolShape,
+          candidateShape,
+          scope,
+          options,
+          pairCache
+        ),
+      {
+        inputShapes: candidateShape ? [baseShape, toolShape, candidateShape] : [baseShape, toolShape],
+        params: {
+          operation,
+          allowFullCut: options?.allowFullCut ?? true,
+          attempts: options?.attempts ?? 1,
+        },
+        tolerance: options?.fuzzyUsed ?? 0,
+      }
+    );
+  }
+  return classifySingleBooleanOutcomeImpl(
+    oc,
+    operation,
+    baseShape,
+    toolShape,
+    candidateShape,
+    scope,
+    options,
+    pairCache
+  );
+}
+
+function classifySingleBooleanOutcomeImpl(
+  oc: OpenCascadeInstance,
+  operation: BooleanOperationType,
+  baseShape: TopoDS_Shape,
+  toolShape: TopoDS_Shape,
+  candidateShape: TopoDS_Shape | null,
+  scope: OCCTScope,
+  options?: BooleanClassifyOptions,
+  pairCache?: FusePairCheckCache
+): BooleanOutcomeReport {
   void scope;
   const allowFullCut = options?.allowFullCut ?? true;
   const forbidCrossSolidContact = options?.forbidCrossSolidContact ?? true;
@@ -414,10 +488,13 @@ export function classifySingleBooleanOutcome(
 
   const checkScope = new OCCTScope();
   try {
-    const baseVolume =
-      pairCache?.baseVolume !== undefined
-        ? pairCache.baseVolume
-        : measureSolidVolume(oc, baseShape, checkScope);
+    const hasBaseVolHit = pairCache?.baseVolume !== undefined;
+    if (pairCache && isKernelProfilerEnabled()) {
+      recordCacheEvent('fusePairCheckCache', hasBaseVolHit);
+    }
+    const baseVolume = hasBaseVolHit
+      ? pairCache.baseVolume!
+      : measureSolidVolume(oc, baseShape, checkScope);
     const hasCandidate = Boolean(candidateShape && !candidateShape.IsNull());
     const resolveCandidateVolume = (validation: GeometryValidationReport): number => {
       if (!hasCandidate || validation.isEmpty || !candidateShape) return 0;
@@ -869,6 +946,25 @@ function runSingleCutAttempt(
  * 回傳值為**未納入 `scope`** 之最終形體，所有被取代之中間產物皆安全交由 `scope` 釋放。
  */
 export function finalizeBooleanResult(
+  oc: OpenCascadeInstance,
+  candidate: TopoDS_Shape,
+  inputShapes: TopoDS_Shape[],
+  scope: OCCTScope,
+  keepShapes?: TopoDS_Shape[]
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'finalizeBooleanResult',
+      'HEALING',
+      'booleanCoreExecutor',
+      () => finalizeBooleanResultImpl(oc, candidate, inputShapes, scope, keepShapes),
+      { inputShapes: [candidate] }
+    );
+  }
+  return finalizeBooleanResultImpl(oc, candidate, inputShapes, scope, keepShapes);
+}
+
+function finalizeBooleanResultImpl(
   oc: OpenCascadeInstance,
   candidate: TopoDS_Shape,
   inputShapes: TopoDS_Shape[],
@@ -1785,6 +1881,34 @@ export function executeClassifiedBooleanOp(
   scope: OCCTScope,
   options?: BooleanOpOptions & BooleanClassifyOptions & { simplify?: boolean }
 ): BooleanOutcomeReport {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'executeClassifiedBooleanOp',
+      'BOOLEAN_PIPELINE',
+      'booleanCoreExecutor',
+      () => executeClassifiedBooleanOpImpl(oc, operation, baseShape, toolShape, scope, options),
+      {
+        inputShapes: [baseShape, toolShape],
+        params: {
+          operation,
+          simplify: options?.simplify ?? true,
+          glueMode: options?.glueMode ?? 'OFF',
+        },
+        tolerance: options?.fuzzyValue ?? null,
+      }
+    );
+  }
+  return executeClassifiedBooleanOpImpl(oc, operation, baseShape, toolShape, scope, options);
+}
+
+function executeClassifiedBooleanOpImpl(
+  oc: OpenCascadeInstance,
+  operation: BooleanOperationType,
+  baseShape: TopoDS_Shape,
+  toolShape: TopoDS_Shape,
+  scope: OCCTScope,
+  options?: BooleanOpOptions & BooleanClassifyOptions & { simplify?: boolean }
+): BooleanOutcomeReport {
   if (!baseShape || baseShape.IsNull()) {
     return {
       status: 'INVALID',
@@ -1911,6 +2035,31 @@ export function commonShapes(
 }
 
 export function runSingleBooleanOp(
+  oc: OpenCascadeInstance,
+  left: TopoDS_Shape,
+  right: TopoDS_Shape,
+  operation: BooleanOperationType,
+  simplify: boolean,
+  scope: OCCTScope,
+  options?: BooleanOpOptions
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'runSingleBooleanOp',
+      'BOOLEAN_PIPELINE',
+      'booleanCoreExecutor',
+      () => runSingleBooleanOpImpl(oc, left, right, operation, simplify, scope, options),
+      {
+        inputShapes: [left, right],
+        params: { operation, simplify, glueMode: options?.glueMode ?? 'OFF' },
+        tolerance: options?.fuzzyValue ?? null,
+      }
+    );
+  }
+  return runSingleBooleanOpImpl(oc, left, right, operation, simplify, scope, options);
+}
+
+function runSingleBooleanOpImpl(
   oc: OpenCascadeInstance,
   left: TopoDS_Shape,
   right: TopoDS_Shape,

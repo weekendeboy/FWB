@@ -28,6 +28,7 @@ import {
   registerStandaloneSolids,
 } from './solidIdentityRegistry';
 import { resolveFeatureScope } from './solidScopeResolver';
+import { isKernelProfilerEnabled, profileProcedure } from './profiler';
 
 /** 局部作用域布林運算參數 */
 export interface ScopedBooleanParams {
@@ -121,6 +122,26 @@ function validateScopedResultOrThrow(
  *   原因不明空結果（INDETERMINATE / INVALID / EXPECTED_CUT_NO_VOLUME_LOSS）一律拒絕提交並拋錯。
  */
 export function executeScopedBoolean(params: ScopedBooleanParams): ScopedBooleanResult {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'executeScopedBoolean',
+      'BOOLEAN_PIPELINE',
+      'solidScopeBooleanExecutor',
+      () => executeScopedBooleanImpl(params),
+      {
+        inputShapes: [params.toolShape],
+        params: {
+          featureId: params.featureId,
+          operation: params.operation,
+          bodyId: params.bodyId,
+        },
+      }
+    );
+  }
+  return executeScopedBooleanImpl(params);
+}
+
+function executeScopedBooleanImpl(params: ScopedBooleanParams): ScopedBooleanResult {
   const {
     oc,
     bodyId,

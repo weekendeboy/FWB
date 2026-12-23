@@ -37,6 +37,7 @@ import {
   BRepBuilderAPI_Sewing,
 } from '../../../types/occ';
 import { OCCTScope } from '../OCCTScope';
+import { isKernelProfilerEnabled, profileProcedure } from '../profiler';
 import {
   createBRepBuilder,
   createProgressRange,
@@ -497,6 +498,23 @@ function collectUniqueSubShapes<T extends TopoDS_Shape>(
  * - 若不符合資格或任何守衛未通過，立即釋放所有暫存物件並回傳 `null` 交由標準 `BRepAlgoAPI_Fuse_3` 處理。
  */
 export function tryLocalizedBooleanFuse(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  toolShape: TopoDS_Shape
+): TopoDS_Shape | null {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'tryLocalizedBooleanFuse',
+      'BOOLEAN_PIPELINE',
+      'localizedBooleanFuse',
+      () => tryLocalizedBooleanFuseImpl(oc, baseShape, toolShape),
+      { inputShapes: [baseShape, toolShape] }
+    );
+  }
+  return tryLocalizedBooleanFuseImpl(oc, baseShape, toolShape);
+}
+
+function tryLocalizedBooleanFuseImpl(
   oc: OpenCascadeInstance,
   baseShape: TopoDS_Shape,
   toolShape: TopoDS_Shape

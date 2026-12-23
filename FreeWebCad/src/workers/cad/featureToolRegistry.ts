@@ -14,6 +14,7 @@ import { OCCTScope, type DeferredTransaction, safeDeleteWasmObject } from './OCC
 import { makePrism, MakePrismParams } from './operations/makePrism';
 import { makeRevol, MakeRevolParams } from './operations/makeRevol';
 import { cloneShape, FeatureToolItem } from './operations/makeTransform';
+import { isKernelProfilerEnabled, tagToolShape } from './profiler';
 
 export type { FeatureToolItem };
 
@@ -135,6 +136,9 @@ export class FeatureToolRegistry {
       }
       tx.txAllocatedShapes.add(shape);
       this.registry.set(featureId, { op, shape });
+      if (isKernelProfilerEnabled()) {
+        tagToolShape(featureId, op, shape);
+      }
       return;
     }
 
@@ -142,6 +146,9 @@ export class FeatureToolRegistry {
       safeDeleteWasmObject(existing.shape, `FeatureToolRegistry.set("${featureId}")`);
     }
     this.registry.set(featureId, { op, shape });
+    if (isKernelProfilerEnabled()) {
+      tagToolShape(featureId, op, shape);
+    }
   }
 
   /**

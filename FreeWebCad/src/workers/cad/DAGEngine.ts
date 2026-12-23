@@ -82,6 +82,16 @@ import {
 } from './TNPEngine';
 import { beginEvolutionTransaction } from './tnpEvolutionHistory';
 import { encodeShapeForSandboxTransfer } from './operations/thickSolid/shellBinTransfer';
+import {
+  getKernelProfiler,
+  getOrAssignShapeIdentity,
+  installOCCTProfilerHooks,
+  isKernelProfilerEnabled,
+  profileFeature,
+  profileProcedure,
+  recordCacheEvent,
+  recordFeatureDependency,
+} from './profiler';
 
 export {
   extractPlaneFromSolidFace,
@@ -473,6 +483,20 @@ export class DAGEngine {
   }
 
   public recomputeDocument(doc: DocumentTree, oc: OpenCascadeInstance): TransferableMeshPayload[] {
+    if (isKernelProfilerEnabled()) {
+      installOCCTProfilerHooks(oc);
+      return profileProcedure(
+        'DAGEngine.recomputeDocument',
+        'DAG_RECOMPUTE',
+        'DAGEngine',
+        () => this.recomputeDocumentImpl(doc, oc),
+        { params: { docId: doc.id ?? null, bodyCount: doc.bodies?.length ?? 0 } }
+      );
+    }
+    return this.recomputeDocumentImpl(doc, oc);
+  }
+
+  private recomputeDocumentImpl(doc: DocumentTree, oc: OpenCascadeInstance): TransferableMeshPayload[] {
     ensureCompoundConstructors(oc);
     this.resetStats();
     this.lastDocument = doc;
@@ -606,6 +630,18 @@ export class DAGEngine {
         if (feat.isSuppressed) {
           this.stats.skippedSuppressedCount++;
           featureStatuses[feat.id] = 'SUPPRESSED';
+          if (isKernelProfilerEnabled()) {
+            getKernelProfiler().recordInstantSpan({
+              layer: 'FEATURE',
+              operation: `${feat.type}:${feat.id}`,
+              opType: feat.type,
+              featureId: feat.id,
+              featureType: feat.type,
+              callerSource: 'DAGEngine.recomputeDocument',
+              status: 'SKIPPED',
+              cacheStatus: 'N/A',
+            });
+          }
           continue;
         }
 
@@ -623,6 +659,20 @@ export class DAGEngine {
           featureStatuses[feat.id] = 'PAUSED';
           pausedFeatureIds[feat.id] = pauseSourceId;
           blockedFeatureSources.set(feat.id, pauseSourceId);
+          if (isKernelProfilerEnabled()) {
+            getKernelProfiler().recordInstantSpan({
+              layer: 'FEATURE',
+              operation: `${feat.type}:${feat.id}`,
+              opType: feat.type,
+              featureId: feat.id,
+              featureType: feat.type,
+              callerSource: 'DAGEngine.recomputeDocument',
+              upstreamFeatureIds: upstreamDeps,
+              status: 'PAUSED',
+              cacheStatus: 'N/A',
+              params: { pauseSourceId },
+            });
+          }
           continue;
         }
         const upstreamRefFp = buildUpstreamRefFingerprint({
@@ -658,6 +708,33 @@ export class DAGEngine {
         if (isCached) {
           this.stats.cacheHitCount++;
           featureStatuses[feat.id] = 'SUCCESS';
+          if (isKernelProfilerEnabled()) {
+            recordCacheEvent('dagFeatureCache', true);
+            const profiler = getKernelProfiler();
+            const cachedSpanId = profiler.recordInstantSpan({
+              layer: 'FEATURE',
+              operation: `${feat.type}:${feat.id}`,
+              opType: feat.type,
+              featureId: feat.id,
+              featureType: feat.type,
+              callerSource: 'DAGEngine.recomputeDocument',
+              upstreamFeatureIds: upstreamDeps,
+              status: 'CACHE_HIT',
+              cacheStatus: 'HIT',
+            });
+            recordFeatureDependency({
+              featureId: feat.id,
+              featureType: feat.type,
+              stageSpanId: profiler.getCurrentStageSpanId(),
+              upstreamFeatureIds: upstreamDeps,
+              hasDirtyUpstream,
+              upstreamChanged,
+              fingerprintMatched: cachedFp === currentFp,
+              recomputed: false,
+              cacheHit: true,
+              spanId: cachedSpanId,
+            });
+          }
 
         if (feat.type === 'SKETCH') {
             const sk = feat as SketchFeature;
@@ -724,11 +801,39 @@ export class DAGEngine {
         }
 
         // 快取失效或上游變更，必須重算
+        const prevUpstreamChanged = upstreamChanged;
+        const fpMatchedBeforeRun = cachedFp === currentFp;
         upstreamChanged = true;
         this.stats.recomputedCount++;
+        if (isKernelProfilerEnabled()) {
+          recordCacheEvent('dagFeatureCache', false);
+        }
         const prevRecomputedFlag = this.recomputedThisRun.has(feat.id);
         this.recomputedThisRun.add(feat.id);
         this.recomputeTotals.set(feat.id, (this.recomputeTotals.get(feat.id) ?? 0) + 1);
+
+        const runFeatureRecompute = (featSpanId: number): void => {
+        if (isKernelProfilerEnabled() && featSpanId > 0) {
+          const profiler = getKernelProfiler();
+          recordFeatureDependency({
+            featureId: feat.id,
+            featureType: feat.type,
+            stageSpanId: profiler.getCurrentStageSpanId(),
+            upstreamFeatureIds: upstreamDeps,
+            hasDirtyUpstream,
+            upstreamChanged: prevUpstreamChanged,
+            fingerprintMatched: fpMatchedBeforeRun,
+            recomputed: true,
+            cacheHit: false,
+            spanId: featSpanId,
+          });
+          if (currentSolid && !currentSolid.IsNull()) {
+            const inRef = getOrAssignShapeIdentity(currentSolid);
+            if (inRef) {
+              profiler.annotateSpan(featSpanId, { inputShapes: [inRef] });
+            }
+          }
+        }
 
         // 特徵級延遲釋放交易快照：確保失敗時原子回滾識別碼、工具快取、指紋、演化歷史與形體指標
         const scope = new OCCTScope();
@@ -864,6 +969,15 @@ export class DAGEngine {
           if (isSolidFeature(feat)) {
             upstreamSolidFingerprint = finalFp;
           }
+          if (isKernelProfilerEnabled() && featSpanId > 0) {
+            const outShape = this.shapeRegistry.get(feat.id) ?? execRes.newSolid;
+            if (outShape) {
+              const outRef = getOrAssignShapeIdentity(outShape);
+              if (outRef) {
+                getKernelProfiler().annotateSpan(featSpanId, { outputShapes: [outRef] });
+              }
+            }
+          }
         } catch (featErr) {
           // 單特徵原子回滾防護 (P13-BOUND-03 + S1-6b)：依序回滾四項延遲釋放交易，絕不還原已釋放之 WASM 指標
           evoTx.rollback();
@@ -917,6 +1031,12 @@ export class DAGEngine {
             shapeTx.rollback();
           }
           scope.dispose();
+        }
+        };
+        if (isKernelProfilerEnabled()) {
+          profileFeature(feat.id, feat.type, upstreamDeps, runFeatureRecompute);
+        } else {
+          runFeatureRecompute(-1);
         }
       }
 
