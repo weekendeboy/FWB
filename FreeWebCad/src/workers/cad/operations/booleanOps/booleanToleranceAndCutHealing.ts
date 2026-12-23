@@ -17,6 +17,7 @@ import type { BooleanOperationType } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
 import { createProgressRange } from '../../occtCompat';
 import { captureActiveBuilderEvolution, TopoHistoryProvider } from '../../TNPEngine';
+import { isKernelProfilerEnabled, profileProcedure } from '../../profiler';
 import {
   assembleSolidsFromClosedShells,
   collectUniqueShellsFromShape,
@@ -50,6 +51,30 @@ export function trySimplifyBooleanOp(op: unknown): void {
  * 預設開啟 `SetSafeInputMode(true)` 防止就地修改輸入 `TShape`，並支援 `keepShapes` 保護關鍵子形體。
  */
 export function unifySameDomain(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  unifyEdgesOrOptions: boolean | UnifySameDomainOptions = true,
+  unifyFaces = true,
+  concatBSplines = false
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    const linTol =
+      typeof unifyEdgesOrOptions === 'object' && unifyEdgesOrOptions !== null
+        ? (unifyEdgesOrOptions.linearTolerance ?? 1e-4)
+        : 1e-4;
+    return profileProcedure(
+      'unifySameDomain',
+      'HEALING',
+      'booleanToleranceAndCutHealing',
+      () => unifySameDomainImpl(oc, shape, scope, unifyEdgesOrOptions, unifyFaces, concatBSplines),
+      { inputShapes: [shape], tolerance: linTol }
+    );
+  }
+  return unifySameDomainImpl(oc, shape, scope, unifyEdgesOrOptions, unifyFaces, concatBSplines);
+}
+
+function unifySameDomainImpl(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   scope: OCCTScope,
@@ -292,6 +317,28 @@ export function unifyBooleanShape(
   keepShapes?: TopoDS_Shape[],
   options?: UnifyBooleanShapeOptions
 ): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'unifyBooleanShape',
+      'HEALING',
+      'booleanToleranceAndCutHealing',
+      () => unifyBooleanShapeImpl(oc, rawShape, scope, keepShapes, options),
+      {
+        inputShapes: [rawShape],
+        params: { operation: options?.operation ?? null },
+      }
+    );
+  }
+  return unifyBooleanShapeImpl(oc, rawShape, scope, keepShapes, options);
+}
+
+function unifyBooleanShapeImpl(
+  oc: OpenCascadeInstance,
+  rawShape: TopoDS_Shape,
+  scope: OCCTScope,
+  keepShapes?: TopoDS_Shape[],
+  options?: UnifyBooleanShapeOptions
+): TopoDS_Shape {
   if (!rawShape || rawShape.IsNull()) {
     return rawShape;
   }
@@ -351,6 +398,23 @@ export function unifyBooleanShape(
 }
 
 export function runShapeFix(
+  oc: OpenCascadeInstance,
+  src: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape | null {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'runShapeFix',
+      'HEALING',
+      'booleanToleranceAndCutHealing',
+      () => runShapeFixImpl(oc, src, scope),
+      { inputShapes: [src] }
+    );
+  }
+  return runShapeFixImpl(oc, src, scope);
+}
+
+function runShapeFixImpl(
   oc: OpenCascadeInstance,
   src: TopoDS_Shape,
   scope: OCCTScope
@@ -593,6 +657,25 @@ export function unifySameDomainKeepingPinchedCylinderSeams(
   outScope: OCCTScope,
   referenceVol: number
 ): TopoDS_Shape | null {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'unifySameDomainKeepingPinchedCylinderSeams',
+      'HEALING',
+      'booleanToleranceAndCutHealing',
+      () => unifySameDomainKeepingPinchedCylinderSeamsImpl(oc, rawShape, invalidUnified, outScope, referenceVol),
+      { inputShapes: [rawShape, invalidUnified] }
+    );
+  }
+  return unifySameDomainKeepingPinchedCylinderSeamsImpl(oc, rawShape, invalidUnified, outScope, referenceVol);
+}
+
+function unifySameDomainKeepingPinchedCylinderSeamsImpl(
+  oc: OpenCascadeInstance,
+  rawShape: TopoDS_Shape,
+  invalidUnified: TopoDS_Shape,
+  outScope: OCCTScope,
+  referenceVol: number
+): TopoDS_Shape | null {
   if (!rawShape || rawShape.IsNull() || !invalidUnified || invalidUnified.IsNull()) {
     return null;
   }
@@ -761,6 +844,26 @@ export function unifySameDomainKeepingPinchedCylinderSeams(
  * 自動回退 preSimplifyRaw、ShapeFix_Shape_2 或逐面複製縫合重建為合法正向實體。
  */
 export function healInvalidBooleanCut(
+  oc: OpenCascadeInstance,
+  candidate: TopoDS_Shape,
+  preSimplifyRaw: TopoDS_Shape,
+  rawShape: TopoDS_Shape,
+  baseVol: number,
+  scope: OCCTScope
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'healInvalidBooleanCut',
+      'HEALING',
+      'booleanToleranceAndCutHealing',
+      () => healInvalidBooleanCutImpl(oc, candidate, preSimplifyRaw, rawShape, baseVol, scope),
+      { inputShapes: [candidate] }
+    );
+  }
+  return healInvalidBooleanCutImpl(oc, candidate, preSimplifyRaw, rawShape, baseVol, scope);
+}
+
+function healInvalidBooleanCutImpl(
   oc: OpenCascadeInstance,
   candidate: TopoDS_Shape,
   preSimplifyRaw: TopoDS_Shape,
@@ -988,6 +1091,25 @@ export function sanitizeInflatedBooleanTolerances(
   scope: OCCTScope,
   options?: SanitizeToleranceOptions
 ): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'sanitizeInflatedBooleanTolerances',
+      'HEALING',
+      'booleanToleranceAndCutHealing',
+      () => sanitizeInflatedBooleanTolerancesImpl(oc, resultShape, inputShapes, scope, options),
+      { inputShapes: [resultShape] }
+    );
+  }
+  return sanitizeInflatedBooleanTolerancesImpl(oc, resultShape, inputShapes, scope, options);
+}
+
+function sanitizeInflatedBooleanTolerancesImpl(
+  oc: OpenCascadeInstance,
+  resultShape: TopoDS_Shape,
+  inputShapes: TopoDS_Shape[],
+  scope: OCCTScope,
+  options?: SanitizeToleranceOptions
+): TopoDS_Shape {
   void scope;
   if (
     !resultShape ||
@@ -1088,6 +1210,23 @@ export function sanitizeInflatedBooleanTolerances(
  * 避免 OCCT BOPAlgo 將小型相交特徵靜默吞併或發生體積潰縮。
  */
 export function normalizeInputIfBloated(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'normalizeInputIfBloated',
+      'HEALING',
+      'booleanToleranceAndCutHealing',
+      () => normalizeInputIfBloatedImpl(oc, shape, scope),
+      { inputShapes: [shape] }
+    );
+  }
+  return normalizeInputIfBloatedImpl(oc, shape, scope);
+}
+
+function normalizeInputIfBloatedImpl(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   scope: OCCTScope

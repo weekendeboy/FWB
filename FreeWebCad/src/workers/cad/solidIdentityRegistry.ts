@@ -14,6 +14,7 @@ import {
 } from './OCCTScope';
 import { extractSolidsFromShape } from './operations/booleanOps';
 import { cloneShape, combineShapesIntoCompound } from './operations/makeTransform';
+import { isKernelProfilerEnabled, tagSolidIdentityShape } from './profiler';
 
 /** 單一持久化實體之內部註冊記錄（持有獨立 BRepBuilderAPI_Copy_2 拓撲副本所有權） */
 export interface SolidIdentityRecord {
@@ -230,6 +231,9 @@ export class SolidIdentityRegistry {
     }
 
     solidMap.set(record.solidKey, record);
+    if (isKernelProfilerEnabled()) {
+      tagSolidIdentityShape(bodyId, record.solidKey, record.solid);
+    }
 
     const absMap = this.bodyAbsorptions.get(bodyId);
     if (absMap && absMap.has(record.solidKey)) {

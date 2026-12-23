@@ -17,6 +17,7 @@ import type {
   TopoDS_Shape,
 } from '../../../types/occ';
 import { OCCTScope } from '../OCCTScope';
+import { isKernelProfilerEnabled, profileProcedure, tagExtractedSubSolid } from '../profiler';
 
 const SHAPE_HASH_BOUND = 1_000_003;
 export const DEFAULT_MIN_POSITIVE_VOLUME_MM3 = 1e-9;
@@ -306,7 +307,13 @@ function collectUniqueSubShapes(
     }
     exp.Next();
   }
-  return table.entries.map((entry) => entry.shape);
+  const result = table.entries.map((entry) => entry.shape);
+  if (isKernelProfilerEnabled() && shapeType === oc.TopAbs_ShapeEnum.TopAbs_SOLID) {
+    for (let i = 0; i < result.length; i++) {
+      tagExtractedSubSolid(shape, result[i], i);
+    }
+  }
+  return result;
 }
 
 function emptyEdgeSummary(): EdgeTopologySummary {
@@ -646,6 +653,30 @@ export function validateSolidTopology(
   scope: OCCTScope,
   options?: ValidateSolidOptions
 ): SolidTopologyValidation {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'validateSolidTopology',
+      'VALIDATION',
+      'geometryValidation',
+      () => validateSolidTopologyImpl(oc, solid, scope, options),
+      {
+        inputShapes: [solid],
+        params: {
+          solidIndex: options?.solidIndex ?? 0,
+          knownBrepValid: options?.knownBrepValid ?? false,
+        },
+      }
+    );
+  }
+  return validateSolidTopologyImpl(oc, solid, scope, options);
+}
+
+function validateSolidTopologyImpl(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  scope: OCCTScope,
+  options?: ValidateSolidOptions
+): SolidTopologyValidation {
   void scope;
   const solidIndex = options?.solidIndex ?? 0;
   const allowMultipleShellsPerSolid = options?.allowMultipleShellsPerSolid ?? true;
@@ -739,6 +770,26 @@ export function validateSolidTopology(
  * 檢查多實體集合中是否存在跨實體共用之非退化邊或頂點（零厚度接觸：外切圓柱、共點方塊、共邊方塊）。
  */
 export function detectCrossSolidContact(
+  oc: OpenCascadeInstance,
+  solids: ReadonlyArray<TopoDS_Shape>,
+  scope: OCCTScope
+): CrossSolidContactReport {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'detectCrossSolidContact',
+      'VALIDATION',
+      'geometryValidation',
+      () => detectCrossSolidContactImpl(oc, solids, scope),
+      {
+        inputShapes: [...solids],
+        params: { solidCount: solids.length },
+      }
+    );
+  }
+  return detectCrossSolidContactImpl(oc, solids, scope);
+}
+
+function detectCrossSolidContactImpl(
   oc: OpenCascadeInstance,
   solids: ReadonlyArray<TopoDS_Shape>,
   scope: OCCTScope
@@ -870,6 +921,32 @@ function matchesSolidCountExpectation(
  * 統一幾何與拓撲驗證入口：依據 `GeometryValidationIntent` 驗證任意 OCCT 形體並回傳結構化報告。
  */
 export function validateGeometry(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape | null | undefined,
+  scope: OCCTScope,
+  intent?: GeometryValidationIntent
+): GeometryValidationReport {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'validateGeometry',
+      'VALIDATION',
+      'geometryValidation',
+      () => validateGeometryImpl(oc, shape, scope, intent),
+      {
+        ...(shape ? { inputShapes: [shape] } : {}),
+        params: {
+          expectedKind: intent?.expectedKind ?? 'SOLID',
+          operation: intent?.operation ?? 'GENERAL',
+          allowEmpty: intent?.allowEmpty ?? false,
+          forbidCrossSolidContact: intent?.forbidCrossSolidContact ?? true,
+        },
+      }
+    );
+  }
+  return validateGeometryImpl(oc, shape, scope, intent);
+}
+
+function validateGeometryImpl(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape | null | undefined,
   scope: OCCTScope,

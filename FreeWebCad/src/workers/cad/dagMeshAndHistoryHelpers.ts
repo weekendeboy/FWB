@@ -49,6 +49,7 @@ import {
 } from './operations/tesselate';
 import { SolidIdentityRegistry, registerStandaloneSolids, syncRegistryFromCompoundFallback } from './solidScopeEngine';
 import type { FeatureToolItem } from './operations/makeTransform';
+import { isKernelProfilerEnabled, profileProcedure, recordCacheEvent } from './profiler';
 
 export interface TipMeshCacheEntry {
   tipFeatureId: string;
@@ -111,6 +112,7 @@ export function replayCachedSolidBloodline(
   if (!cachedShape || isDeletableDeleted(cachedShape) || cachedShape.IsNull()) {
     return;
   }
+  const runReplay = (): void => {
   const replayScope = new OCCTScope();
   try {
     const isStandaloneMergeFalse =
@@ -139,9 +141,41 @@ export function replayCachedSolidBloodline(
   } finally {
     replayScope.dispose();
   }
+  };
+  if (isKernelProfilerEnabled()) {
+    profileProcedure('replayCachedSolidBloodline', 'BLOODLINE', 'dagMeshAndHistoryHelpers', runReplay, {
+      inputShapes: [cachedShape],
+      params: { featureId: feat.id, featureType: feat.type },
+    });
+    return;
+  }
+  runReplay();
 }
 
 export function tesselateBodyOutputs(params: {
+  oc: OpenCascadeInstance;
+  bodyId: string;
+  lastSolidId: string | null;
+  bodyHasFailedFeature: boolean;
+  effectiveFeatures: FeatureNode[];
+  featureStatuses: Record<string, DAGFeatureStatus>;
+  shapeRegistry: ShapeRegistry;
+  solidRegistry: SolidIdentityRegistry;
+  featureFingerprints: Map<string, string>;
+  tipMeshCache: Map<string, TipMeshCacheEntry>;
+  payloads: TransferableMeshPayload[];
+  onMeshCacheHit: () => void;
+}): void {
+  if (isKernelProfilerEnabled()) {
+    profileProcedure('tesselateBodyOutputs', 'TESSELLATION', 'dagMeshAndHistoryHelpers', () => {
+      tesselateBodyOutputsInner(params);
+    }, { params: { bodyId: params.bodyId, lastSolidId: params.lastSolidId } });
+    return;
+  }
+  tesselateBodyOutputsInner(params);
+}
+
+function tesselateBodyOutputsInner(params: {
   oc: OpenCascadeInstance;
   bodyId: string;
   lastSolidId: string | null;
@@ -183,9 +217,11 @@ export function tesselateBodyOutputs(params: {
               cachedTip.payload.facePositions.buffer.byteLength > 0;
 
             if (isTipMeshCacheHit && cachedTip) {
+              recordCacheEvent('tipMeshCache', true);
               onMeshCacheHit();
               payloads.push(cloneMeshPayload(cachedTip.payload));
             } else {
+              recordCacheEvent('tipMeshCache', false);
               const mesh = tesselateShape(oc, tipShape, lastSolidId, {
                 quality: 'QUALITY',
                 solidMetadata: bodySolids.map((rec) => ({

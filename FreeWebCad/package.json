@@ -10,6 +10,8 @@
     "test": "vitest run",
     "test:occt": "vitest run --config vitest.occt.config.ts",
     "test:occt:stress": "vitest run --config vitest.occt.stress.config.ts",
+    "profile:occt": "vitest run --config vitest.occt.profile.config.ts",
+    "profile:aggregate": "node scripts/aggregate-profiles.mjs",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:report": "playwright show-report",

@@ -24,6 +24,7 @@ import {
   TopoDS_Shape,
 } from '../../types/occ';
 import { Deletable, OCCTScope } from './OCCTScope';
+import { installOCCTProfilerHooks, isKernelProfilerEnabled } from './profiler';
 
 type ProgressArg = Message_ProgressRange | Handle_Message_ProgressIndicator;
 
@@ -697,4 +698,8 @@ export function installOCCT76CompatLayer(oc: OpenCascadeInstance): void {
     args[7],
     range,
   ]);
+
+  if (isKernelProfilerEnabled()) {
+    installOCCTProfilerHooks(oc);
+  }
 }

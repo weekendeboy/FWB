@@ -26,6 +26,7 @@ import {
   type GeometryValidationIntent,
   type GeometryValidationReport,
 } from '../geometryValidation';
+import { isKernelProfilerEnabled, profileProcedure } from '../../profiler';
 import {
   type BooleanGlueMode,
   type OCCTHistoryProvider,
@@ -246,6 +247,27 @@ export function precomputeCutCoverageContext(
   toolShapes: TopoDS_Shape[],
   scope: OCCTScope
 ): PrecomputedCutCoverageContext {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'precomputeCutCoverageContext',
+      'COVERAGE',
+      'booleanBatchExecutor',
+      () => precomputeCutCoverageContextImpl(oc, baseShape, toolShapes, scope),
+      {
+        inputShapes: [baseShape, ...toolShapes],
+        params: { toolCount: toolShapes.length },
+      }
+    );
+  }
+  return precomputeCutCoverageContextImpl(oc, baseShape, toolShapes, scope);
+}
+
+function precomputeCutCoverageContextImpl(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  toolShapes: TopoDS_Shape[],
+  scope: OCCTScope
+): PrecomputedCutCoverageContext {
   void scope;
   const localScope = new OCCTScope();
   try {
@@ -320,6 +342,32 @@ export function precomputeCutCoverageContext(
  * - 彼此重疊工具組：改採聯集覆蓋驗證（每個應生效工具之殘留交集趨近 0，且總減量落於聯集合理範圍內）。
  */
 export function verifyBatchCutCoverage(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  toolShapes: TopoDS_Shape[],
+  candidateResult: TopoDS_Shape,
+  scope: OCCTScope,
+  options?: {
+    precomputed?: PrecomputedCutCoverageContext;
+    knownResultVolumeMm3?: number;
+  }
+): BatchCutCoverageReport {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'verifyBatchCutCoverage',
+      'COVERAGE',
+      'booleanBatchExecutor',
+      () => verifyBatchCutCoverageImpl(oc, baseShape, toolShapes, candidateResult, scope, options),
+      {
+        inputShapes: [baseShape, ...toolShapes, candidateResult],
+        params: { toolCount: toolShapes.length, hasPrecomputed: Boolean(options?.precomputed) },
+      }
+    );
+  }
+  return verifyBatchCutCoverageImpl(oc, baseShape, toolShapes, candidateResult, scope, options);
+}
+
+function verifyBatchCutCoverageImpl(
   oc: OpenCascadeInstance,
   baseShape: TopoDS_Shape,
   toolShapes: TopoDS_Shape[],
@@ -745,6 +793,36 @@ export function batchBooleanShapes(
   scope: OCCTScope,
   options?: BooleanOpOptions
 ): BatchBooleanResult {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'batchBooleanShapes',
+      'BOOLEAN_PIPELINE',
+      'booleanBatchExecutor',
+      () => batchBooleanShapesImpl(oc, baseShape, toolShapes, operation, simplify, scope, options),
+      {
+        inputShapes: [baseShape, ...toolShapes],
+        params: {
+          operation,
+          simplify,
+          toolCount: toolShapes.length,
+          glueMode: options?.glueMode ?? 'OFF',
+        },
+        tolerance: options?.fuzzyValue ?? null,
+      }
+    );
+  }
+  return batchBooleanShapesImpl(oc, baseShape, toolShapes, operation, simplify, scope, options);
+}
+
+function batchBooleanShapesImpl(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  toolShapes: TopoDS_Shape[],
+  operation: BooleanOperationType,
+  simplify: boolean,
+  scope: OCCTScope,
+  options?: BooleanOpOptions
+): BatchBooleanResult {
   void scope;
   if (!baseShape || baseShape.IsNull()) {
     throw new Error('batchBooleanShapes: 基底實體 (baseShape) 為空');
@@ -1102,6 +1180,30 @@ export function batchBooleanShapes(
  * 且批次與逐件路徑皆受 `validateGeometry` 與 `verifyBatchCutCoverage` 保護。
  */
 export function multiBooleanShapes(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  toolShapes: TopoDS_Shape[],
+  operation: BooleanOperationType,
+  simplify: boolean,
+  scope: OCCTScope,
+  options?: BooleanOpOptions
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'multiBooleanShapes',
+      'BOOLEAN_PIPELINE',
+      'booleanBatchExecutor',
+      () => multiBooleanShapesImpl(oc, baseShape, toolShapes, operation, simplify, scope, options),
+      {
+        inputShapes: [baseShape, ...toolShapes],
+        params: { operation, simplify, toolCount: toolShapes.length },
+      }
+    );
+  }
+  return multiBooleanShapesImpl(oc, baseShape, toolShapes, operation, simplify, scope, options);
+}
+
+function multiBooleanShapesImpl(
   oc: OpenCascadeInstance,
   baseShape: TopoDS_Shape,
   toolShapes: TopoDS_Shape[],

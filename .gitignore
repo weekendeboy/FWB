@@ -28,3 +28,6 @@ test.ipynb
 *.bak
 .DS_Store
 Thumbs.db
+
+# Large raw kernel profile JSON traces (keep Markdown summaries tracked)
+FreeWebCad/reports/profiles/*.json

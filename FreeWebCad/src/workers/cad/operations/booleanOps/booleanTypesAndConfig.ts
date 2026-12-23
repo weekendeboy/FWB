@@ -16,6 +16,7 @@ import {
   validateSolidTopology,
   type GeometryValidationReport,
 } from '../geometryValidation';
+import { isKernelProfilerEnabled, profileProcedure, tagExtractedSubSolid } from '../../profiler';
 
 export type BooleanGlueMode = 'OFF' | 'NONE' | 'SHIFT' | 'FULL' | 'COINCIDENT';
 export type OCCTHistoryProvider = TopoHistoryProvider;
@@ -474,6 +475,30 @@ export function checkGluePrecondition(
   scope: OCCTScope,
   contactToleranceMm = 1e-4
 ): GluePreconditionReport {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'checkGluePrecondition',
+      'VALIDATION',
+      'booleanTypesAndConfig',
+      () => checkGluePreconditionImpl(oc, baseShape, toolShapes, requestedGlue, scope, contactToleranceMm),
+      {
+        inputShapes: [baseShape, ...toolShapes],
+        params: { requestedGlue, toolCount: toolShapes.length },
+        tolerance: contactToleranceMm,
+      }
+    );
+  }
+  return checkGluePreconditionImpl(oc, baseShape, toolShapes, requestedGlue, scope, contactToleranceMm);
+}
+
+function checkGluePreconditionImpl(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  toolShapes: ReadonlyArray<TopoDS_Shape>,
+  requestedGlue: BooleanGlueMode,
+  scope: OCCTScope,
+  contactToleranceMm = 1e-4
+): GluePreconditionReport {
   void scope;
   const normalized = normalizeGlueMode(requestedGlue);
   if (normalized === 'OFF') {
@@ -626,6 +651,9 @@ export function extractSolidsFromShape(
         typeof existing.IsSame === 'function' ? existing.IsSame(cur) : existing === cur
       );
       if (!dup) {
+        if (isKernelProfilerEnabled()) {
+          tagExtractedSubSolid(shape, cur, solids.length);
+        }
         solids.push(cur);
       }
     }
@@ -853,6 +881,24 @@ export function computeSafeBooleanFuzzyCeiling(
   toolShape: TopoDS_Shape,
   scope: OCCTScope
 ): SafeBooleanFuzzyCeilingReport {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'computeSafeBooleanFuzzyCeiling',
+      'VALIDATION',
+      'booleanTypesAndConfig',
+      () => computeSafeBooleanFuzzyCeilingImpl(oc, baseShape, toolShape, scope),
+      { inputShapes: [baseShape, toolShape] }
+    );
+  }
+  return computeSafeBooleanFuzzyCeilingImpl(oc, baseShape, toolShape, scope);
+}
+
+function computeSafeBooleanFuzzyCeilingImpl(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  toolShape: TopoDS_Shape,
+  scope: OCCTScope
+): SafeBooleanFuzzyCeilingReport {
   void scope;
   const ladderCap = BOOLEAN_FUZZY_RETRY_LADDER[BOOLEAN_FUZZY_RETRY_LADDER.length - 1];
   const innerScope = new OCCTScope();
@@ -1025,6 +1071,25 @@ function measureMaxFaceArea(
  *   或「體積 <= 1e-9 / 最小軸跨距或等價薄片厚度 (vol / maxFaceArea) < 1e-4 mm」時才濾除。
  */
 export function filterDegenerateSliverSolids(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  minAbsVolume = 1e-3,
+  protectedInputShapes?: TopoDS_Shape[]
+): TopoDS_Shape {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'filterDegenerateSliverSolids',
+      'HEALING',
+      'booleanTypesAndConfig',
+      () => filterDegenerateSliverSolidsImpl(oc, shape, scope, minAbsVolume, protectedInputShapes),
+      { inputShapes: [shape], tolerance: minAbsVolume }
+    );
+  }
+  return filterDegenerateSliverSolidsImpl(oc, shape, scope, minAbsVolume, protectedInputShapes);
+}
+
+function filterDegenerateSliverSolidsImpl(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   scope: OCCTScope,

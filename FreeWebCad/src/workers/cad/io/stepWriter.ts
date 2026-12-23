@@ -13,6 +13,7 @@ import { OCCTScope } from '../OCCTScope';
 import { createProgressRange } from '../occtCompat';
 import { shapeRegistry } from '../ShapeRegistry';
 import { allocateShortMemfsPath } from './memfsTempPath';
+import { isKernelProfilerEnabled, profileProcedure } from '../profiler';
 
 function extractReturnCode(raw: unknown): number | undefined {
   if (typeof raw === 'number') return raw;
@@ -35,6 +36,25 @@ function isStepRetDone(oc: OpenCascadeInstance, status: unknown): boolean {
 }
 
 export function exportStepFromShapes(
+  oc: OpenCascadeInstance,
+  shapes: TopoDS_Shape[]
+): Uint8Array {
+  if (isKernelProfilerEnabled()) {
+    return profileProcedure(
+      'exportStepFromShapes',
+      'STEP_EXPORT',
+      'stepWriter',
+      () => exportStepFromShapesImpl(oc, shapes),
+      {
+        inputShapes: shapes,
+        params: { shapeCount: shapes.length },
+      }
+    );
+  }
+  return exportStepFromShapesImpl(oc, shapes);
+}
+
+function exportStepFromShapesImpl(
   oc: OpenCascadeInstance,
   shapes: TopoDS_Shape[]
 ): Uint8Array {
