@@ -324,16 +324,202 @@ export function installOCCT76CompatLayer(oc: OpenCascadeInstance): void {
   }
 
   // 4. BRepCheck_Analyzer(shape, geomControls = true, isParallel = false)
+  //    OCCT 7.6.2 Embind 之 BRepCheck_Analyzer 綁定了空解構器 (no-op rawDestructor)，
+  //    每次 new + delete 會永久洩漏整個 BRepCheck_DataMapOfShapeResult（單體 56~133 KB）。
+  //    改以每實例池化重用並透過 Init(s, gc, isParallel) 觸發 C++ 端 myMap.Clear()，將單次洩漏降至 0。
   const bcheck = ocRecord.BRepCheck_Analyzer as CtorFunction | undefined;
   if (typeof bcheck === 'function') {
+    interface NativeBRepCheckAnalyzer {
+      Init(shape: unknown, geomControls: boolean, isParallel: boolean): void;
+      IsValid_1(shape: unknown): boolean;
+      IsValid_2(): boolean;
+      Result(shape: unknown): unknown;
+      delete(): void;
+    }
+    const pool: NativeBRepCheckAnalyzer[] = [];
+    const sampleProto = bcheck.prototype as DynamicRecord | undefined;
+    const canPool = Boolean(
+      sampleProto &&
+        typeof sampleProto.Init === 'function' &&
+        typeof sampleProto.IsValid_1 === 'function' &&
+        typeof sampleProto.IsValid_2 === 'function'
+    );
     ocRecord.BRepCheck_Analyzer = new Proxy(bcheck, {
       construct(target, argList, newTarget) {
         const s = argList[0];
-        const gc = argList.length >= 2 ? argList[1] : true;
-        const parallel = argList.length >= 3 ? argList[2] : false;
-        return Reflect.construct(target, [s, gc, parallel], newTarget);
+        const gc = argList.length >= 2 ? Boolean(argList[1]) : true;
+        const parallel = argList.length >= 3 ? Boolean(argList[2]) : false;
+        if (!canPool) {
+          return Reflect.construct(target, [s, gc, parallel], newTarget);
+        }
+        let inst: NativeBRepCheckAnalyzer | undefined;
+        while (pool.length > 0 && !inst) {
+          const candidate = pool.pop()!;
+          try {
+            candidate.Init(s, gc, parallel);
+            inst = candidate;
+          } catch {
+            // 丟棄可能處於異常狀態的池化實例，交由下方重新建構以拋出精確原始例外
+          }
+        }
+        if (!inst) {
+          inst = Reflect.construct(target, [s, gc, parallel], newTarget) as NativeBRepCheckAnalyzer;
+        }
+        const activeInst = inst;
+        let released = false;
+        return {
+          Init(ns: unknown, ngc?: boolean, npar?: boolean): void {
+            activeInst.Init(ns, ngc !== undefined ? Boolean(ngc) : true, Boolean(npar));
+          },
+          IsValid_1(ns: unknown): boolean {
+            return activeInst.IsValid_1(ns);
+          },
+          IsValid_2(): boolean {
+            return activeInst.IsValid_2();
+          },
+          Result(ns: unknown): unknown {
+            return activeInst.Result(ns);
+          },
+          isDeleted(): boolean {
+            return released;
+          },
+          delete(): void {
+            if (released) return;
+            released = true;
+            pool.push(activeInst);
+          },
+        };
       },
     });
+  }
+
+  // 4b. 偵測並修復 OCCT 7.6.2 Embind 之空解構器 (no-op rawDestructor) 洩漏：
+  //     - TopoDS_Shape 及其全部子類別（Solid/Shell/Face/Wire/Edge/Vertex/Compound）：
+  //       在最後一個 JS handle 銷毀時補呼叫 Nullify()（釋放 Handle<TopoDS_TShape>）與 _free(ptr)（歸還 16B 外殼）。
+  //     - 嚴格白名單內之無堆積持有 POD/值型別（gp_*、Poly_Triangle、Bnd_Box、BRep_Builder、ShapeFix_ShapeTolerance）：
+  //       在 rawDestructor 與動態偵測之空解構器完全一致時，於 Embind 清理後補呼叫 _free(ptr)。
+  const freeFn = ocRecord._free as ((ptr: number) => void) | undefined;
+  const shapeCtor = ocRecord.TopoDS_Shape as CtorFunction | undefined;
+  if (typeof freeFn === 'function' && typeof shapeCtor === 'function') {
+    interface EmbindHandle {
+      ptr: number;
+      smartPtr?: unknown;
+      count?: { value: number };
+      ptrType?: {
+        registeredClass?: {
+          name?: string;
+          rawDestructor?: (...args: unknown[]) => unknown;
+        };
+      };
+    }
+    interface EmbindObject extends DynamicRecord {
+      $$?: EmbindHandle;
+      Nullify?: () => void;
+      isDeleted?: () => boolean;
+      delete?: () => unknown;
+    }
+
+    try {
+      const p1Obj = Reflect.construct(shapeCtor, []) as EmbindObject;
+      const p1Handle = p1Obj.$$;
+      const noopDtor = p1Handle?.ptrType?.registeredClass?.rawDestructor;
+      const p1Ptr = p1Handle?.ptr ?? 0;
+      p1Obj.delete?.();
+
+      const p2Obj = Reflect.construct(shapeCtor, []) as EmbindObject;
+      const p2Ptr = p2Obj.$$?.ptr ?? 0;
+      p2Obj.delete?.();
+
+      const isNoopDtor = Boolean(noopDtor && p1Ptr > 0 && p2Ptr > 0 && p1Ptr !== p2Ptr);
+      if (isNoopDtor) {
+        if (p1Ptr > 0) freeFn(p1Ptr);
+        if (p2Ptr > 0 && p2Ptr !== p1Ptr) freeFn(p2Ptr);
+      }
+
+      if (isNoopDtor && noopDtor) {
+        const shapeProto = shapeCtor.prototype as EmbindObject | undefined;
+        const baseProto = shapeProto ? (Object.getPrototypeOf(shapeProto) as EmbindObject | null) : null;
+        const origDelete = baseProto?.delete as ((this: EmbindObject) => unknown) | undefined;
+
+        if (shapeProto && baseProto && typeof origDelete === 'function') {
+          const TRIVIAL_POD_NOOP_CLASSES = new Set<string>([
+            'gp_Pnt',
+            'gp_Pnt2d',
+            'gp_Vec',
+            'gp_Vec2d',
+            'gp_Dir',
+            'gp_Dir2d',
+            'gp_XYZ',
+            'gp_XY',
+            'gp_Ax1',
+            'gp_Ax2',
+            'gp_Ax3',
+            'gp_Ax2d',
+            'gp_Ax22d',
+            'gp_Trsf',
+            'gp_Trsf2d',
+            'gp_GTrsf',
+            'gp_Pln',
+            'gp_Lin',
+            'gp_Circ',
+            'gp_Elips',
+            'gp_Quaternion',
+            'gp_Mat',
+            'gp_Mat2d',
+            'Poly_Triangle',
+            'Bnd_Box',
+            'BRep_Builder',
+            'ShapeFix_ShapeTolerance',
+          ]);
+
+          shapeProto.delete = function (this: EmbindObject): unknown {
+            const h = this.$$;
+            const shouldManualFree = Boolean(
+              h &&
+                !h.smartPtr &&
+                h.count?.value === 1 &&
+                h.ptr > 0 &&
+                h.ptrType?.registeredClass?.rawDestructor === noopDtor
+            );
+            const ptr = shouldManualFree && h ? h.ptr : 0;
+            if (shouldManualFree && typeof this.Nullify === 'function') {
+              try {
+                this.Nullify();
+              } catch {
+                // 若底層指標異常仍繼續執行 origDelete
+              }
+            }
+            const res = origDelete.call(this);
+            if (shouldManualFree && ptr > 0) {
+              freeFn(ptr);
+            }
+            return res;
+          };
+
+          baseProto.delete = function (this: EmbindObject): unknown {
+            const h = this.$$;
+            const rc = h?.ptrType?.registeredClass;
+            const shouldManualFree = Boolean(
+              h &&
+                !h.smartPtr &&
+                h.count?.value === 1 &&
+                h.ptr > 0 &&
+                rc?.rawDestructor === noopDtor &&
+                rc?.name &&
+                TRIVIAL_POD_NOOP_CLASSES.has(rc.name)
+            );
+            const ptr = shouldManualFree && h ? h.ptr : 0;
+            const res = origDelete.call(this);
+            if (shouldManualFree && ptr > 0) {
+              freeFn(ptr);
+            }
+            return res;
+          };
+        }
+      }
+    } catch {
+      // 動態偵測失敗時維持原始 Embind delete 行為，不影響功能正確性
+    }
   }
 
   // 5. 建構子尾端 Message_ProgressRange 相容

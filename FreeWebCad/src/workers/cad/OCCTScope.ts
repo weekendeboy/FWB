@@ -12,6 +12,58 @@ export interface Deletable {
   isDeleted?: boolean | (() => boolean);
 }
 
+/** 延遲釋放交易控制代碼（commit 時交換所有權並釋放舊實例，rollback 時還原並釋放交易期新實例） */
+export interface DeferredTransaction {
+  commit(): void;
+  rollback(): void;
+}
+
+/**
+ * 統一判斷 Embind / 模擬 Deletable 物件是否已刪除
+ */
+export function isDeletableDeleted(obj: Deletable | undefined | null): boolean {
+  if (!obj) return true;
+  try {
+    if (typeof obj.isDeleted === 'function') {
+      return Boolean(obj.isDeleted());
+    }
+    return Boolean(obj.isDeleted);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * 安全釋放 WASM C++ 實例：防空指標、防重複 .delete()、捕捉解構例外不中斷後續清理
+ * @returns 若此次實際呼叫了 obj.delete() 回傳 true，否則 false
+ */
+export function safeDeleteWasmObject(
+  obj: Deletable | undefined | null,
+  contextLabel?: string
+): boolean {
+  if (!obj || typeof obj.delete !== 'function') {
+    return false;
+  }
+  try {
+    if (isDeletableDeleted(obj)) {
+      return false;
+    }
+    obj.delete();
+    if (typeof obj.isDeleted !== 'function') {
+      obj.isDeleted = true;
+    }
+    return true;
+  } catch (err) {
+    console.warn(
+      contextLabel
+        ? `${contextLabel}: failed to dispose WASM object:`
+        : 'safeDeleteWasmObject error encountered:',
+      err
+    );
+    return false;
+  }
+}
+
 export class OCCTScope {
   private tracker: Set<Deletable> = new Set<Deletable>();
   private disposeListeners: Array<() => void> = [];
@@ -57,12 +109,38 @@ export class OCCTScope {
   }
 
   /**
+   * 檢查指定物件是否目前由本 Scope 追蹤
+   */
+  public hasTracked(obj: Deletable): boolean {
+    return this.tracker.has(obj);
+  }
+
+  /**
    * 從管家追蹤池中解除登記（例如運算產生之最終 Shape 需交予 ShapeRegistry 快取，不在此處銷毀）
    * @param obj 欲解除追蹤的物件
    * @returns 原物件
    */
   public untrack<T extends Deletable>(obj: T): T {
     this.tracker.delete(obj);
+    return obj;
+  }
+
+  /**
+   * 建立獨立暫存子 Scope，供單次布林/重建嘗試隔離暫存物件；
+   * 呼叫端於 try...finally 自行呼叫 child.dispose()，成功時透過 transferOwnership 移交最終形體。
+   */
+  public createChildScope(): OCCTScope {
+    return new OCCTScope();
+  }
+
+  /**
+   * 將指定物件所有權從目前 Scope 移出；若指定 targetScope，則登記至目標 Scope 由其接管釋放。
+   */
+  public transferOwnership<T extends Deletable>(obj: T, targetScope?: OCCTScope): T {
+    this.tracker.delete(obj);
+    if (targetScope && targetScope !== this) {
+      targetScope.track(obj);
+    }
     return obj;
   }
 
@@ -88,23 +166,7 @@ export class OCCTScope {
     const items = Array.from(this.tracker);
     this.tracker.clear();
     for (let i = items.length - 1; i >= 0; i--) {
-      const item = items[i];
-      try {
-        if (item && typeof item.delete === 'function') {
-          const alreadyDeleted =
-            typeof item.isDeleted === 'function'
-              ? item.isDeleted()
-              : Boolean(item.isDeleted);
-          if (!alreadyDeleted) {
-            item.delete();
-            if (typeof item.isDeleted !== 'function') {
-              item.isDeleted = true;
-            }
-          }
-        }
-      } catch (err) {
-        console.warn('OCCTScope.dispose error encountered:', err);
-      }
+      safeDeleteWasmObject(items[i], 'OCCTScope.dispose');
     }
   }
 

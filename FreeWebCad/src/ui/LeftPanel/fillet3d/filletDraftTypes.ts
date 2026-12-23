@@ -69,6 +69,23 @@ export function buildSetbackDraftsFromFeature(
   }));
 }
 
+export function buildVariableDraftsFromFeature(
+  feature: FilletFeature | undefined
+): VariableSpecDraft[] {
+  if (!feature?.variableSpecs?.length) return [];
+  return feature.variableSpecs.map((spec, idx) => ({
+    edgeRef: spec.edgeRef,
+    startRadiusExpr: String(spec.startRadius),
+    endRadiusExpr: String(spec.endRadius),
+    controlPoints: (spec.controlPoints ?? []).map((cp, cpIdx) => ({
+      id: `cp-${feature.id}-${idx}-${cpIdx}`,
+      uExpr: String(cp.u),
+      radiusExpr: String(cp.radius),
+    })),
+    transitionMode: spec.transitionMode ?? 'SMOOTH',
+  }));
+}
+
 
 
 

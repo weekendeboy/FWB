@@ -79,10 +79,10 @@ export interface DAGRepairedFeatureUpdate {
   targetSolidKeys?: string[];
 }
 
-export type DAGFeatureStatus = 'SUCCESS' | 'FAILED' | 'SUPPRESSED' | 'ROLLED_BACK';
+export type DAGFeatureStatus = 'SUCCESS' | 'FAILED' | 'SUPPRESSED' | 'ROLLED_BACK' | 'PAUSED';
 
 /**
- * DAG 增量重算完成後之元資料 (含最新實體 Tip ID、TNP 修復特徵清單與特徵級失敗狀態)
+ * DAG 增量重算完成後之元資料 (含最新實體 Tip ID、TNP 修復特徵清單、重算版本與暫停/失敗狀態)
  */
 export interface DAGRecomputeMetadata {
   bodyId: string;
@@ -90,6 +90,9 @@ export interface DAGRecomputeMetadata {
   repairedFeatures: DAGRepairedFeatureUpdate[];
   featureErrors?: Record<string, string>;
   featureStatuses?: Record<string, DAGFeatureStatus>;
+  pausedFeatureIds?: Record<string, string>;
+  recomputeVersion?: number;
+  isGeometryStale?: boolean;
   bodyTips?: Record<string, string | null>;
   solidCatalog?: Record<string, SolidCatalogEntry[]>;
   evaluatedDatumLines?: Record<string, EvaluatedDatumLinePose>;

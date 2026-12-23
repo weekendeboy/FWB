@@ -9,6 +9,7 @@ import type {
 import type { TopoSubShapeRef } from '../../../types/tnp';
 import type { TransferableMeshPayload } from '../../../types/worker-rpc';
 import { workerPool } from '../../../workers/workerPool';
+import { validateFilletSpecGuard } from '../components/setbackUiUtils';
 
 export interface UseFilletPreviewEffectParams {
   document: ReturnType<typeof useCadStore.getState>['document'];
@@ -17,6 +18,7 @@ export interface UseFilletPreviewEffectParams {
   parsedRadius: number;
   parsedVariableSpecs: { specs: VariableFilletEdgeSpec[]; validationError: string | null };
   parsedSetbackSpecs: { specs: SetbackVertexSpec[]; validationError: string | null };
+  edgeLengths?: Record<string, number>;
   tangentPropagation: boolean;
   editingFeatureId?: string | null;
   editingFeature: FilletFeature | undefined;
@@ -32,6 +34,7 @@ export function useFilletPreviewEffect({
   parsedRadius,
   parsedVariableSpecs,
   parsedSetbackSpecs,
+  edgeLengths,
   tangentPropagation,
   editingFeatureId,
   editingFeature,
@@ -64,6 +67,22 @@ export function useFilletPreviewEffect({
         setErrorMessage(null);
         return;
       }
+    }
+
+    const guardResult = validateFilletSpecGuard({
+      mode: filletMode,
+      radius:
+        filletMode === 'VARIABLE'
+          ? parsedVariableSpecs.specs[0]?.startRadius
+          : parsedRadius,
+      variableSpecs: filletMode === 'VARIABLE' ? parsedVariableSpecs.specs : undefined,
+      setbackVertices: parsedSetbackSpecs.specs,
+      edgeLengths,
+    });
+    if (!guardResult.valid) {
+      setPreviewMeshPayload(null);
+      setErrorMessage(guardResult.message ?? '圓角參數不合法或包含尚未支援的組合。');
+      return;
     }
 
     if (parsedSetbackSpecs.validationError) {

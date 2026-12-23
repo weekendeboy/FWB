@@ -245,7 +245,7 @@ function rebuildPure3dEdge(
           )
         );
         while (vExp.More()) {
-          const v = scope.track(oc.TopoDS.Vertex_1(vExp.Current()));
+          const v = scope.track(oc.TopoDS.Vertex_1(scope.track(vExp.Current())));
           try {
             builder.UpdateVertex_2(v, targetTol);
           } catch {
@@ -257,7 +257,7 @@ function rebuildPure3dEdge(
     }
 
     if (getIsFaceReversed(oc, edge) && typeof cleanEdge.Reversed === 'function') {
-      cleanEdge = scope.track(oc.TopoDS.Edge_1(cleanEdge.Reversed()));
+      cleanEdge = scope.track(oc.TopoDS.Edge_1(scope.track(cleanEdge.Reversed())));
     }
     return cleanEdge;
   } catch {
@@ -286,7 +286,7 @@ function buildCleanWireFromNonDegenerateEdges(
     )
   );
   while (eExp.More()) {
-    const edge = scope.track(oc.TopoDS.Edge_1(eExp.Current()));
+    const edge = scope.track(oc.TopoDS.Edge_1(scope.track(eExp.Current())));
     const isDegen =
       typeof oc.BRep_Tool?.Degenerated === 'function'
         ? oc.BRep_Tool.Degenerated(edge)
@@ -750,7 +750,7 @@ function recoverNullFaceTriangulation(
         )
       );
       while (wExp.More()) {
-        wires.push(scope.track(oc.TopoDS.Wire_1(wExp.Current())));
+        wires.push(scope.track(oc.TopoDS.Wire_1(scope.track(wExp.Current()))));
         wExp.Next();
       }
 
@@ -856,7 +856,7 @@ function recoverNullFaceTriangulation(
               )
             );
             if (exp.More()) {
-              const fixedFace = scope.track(oc.TopoDS.Face_1(exp.Current()));
+              const fixedFace = scope.track(oc.TopoDS.Face_1(scope.track(exp.Current())));
               copyFaceOrientation(origFace, fixedFace);
               const res = tryMeshSingleFace(fixedFace, baseLinDeflection, baseAngDeflection);
               if (res) return res;

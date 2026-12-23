@@ -19,7 +19,16 @@ import { OpenCascadeInstance, TopoDS_Shape, gp_Trsf } from '../../../types/occ';
 import { Vector3D } from '../../../types/math';
 import { OCCTScope } from '../OCCTScope';
 import { createBRepBuilder, createTopoDSCompound } from '../occtCompat';
-import { fuseShapes, cutShapes, unifySameDomain } from './booleanOps';
+import {
+  fuseShapes,
+  cutShapes,
+  unifySameDomain,
+  precomputeCutCoverageContext,
+  verifyBatchCutCoverage,
+  type PrecomputedCutCoverageContext,
+} from './booleanOps';
+import { validateGeometry, type GeometryValidationReport } from './geometryValidation';
+import { areAllNonManifoldEdgesBalanced } from './booleanOps/booleanCoreExecutor';
 
 export interface FeatureToolItem {
   op: 'FUSE' | 'CUT';
@@ -222,6 +231,80 @@ function extractSolidsFromShape(
   return solids;
 }
 
+/**
+ * 中小型 CUT 陣列採逐工具精確覆蓋驗證 (`verifyBatchCutCoverage`) 之實例數量上限；
+ * 超過此上限之超大型陣列（例如 100 次滾花環狀陣列）改採 `validateGeometry` + 整體正體積減量守衛，
+ * 避免對每一實例執行獨立 `COMMON` 造成嚴重效能退化。
+ */
+const MAX_EXACT_CUT_COVERAGE_INSTANCES = 24;
+
+function measureShapeVolume(oc: OpenCascadeInstance, shape: TopoDS_Shape): number {
+  if (
+    !shape ||
+    shape.IsNull() ||
+    !oc.BRepGProp ||
+    typeof oc.BRepGProp.VolumeProperties_1 !== 'function'
+  ) {
+    return 0;
+  }
+  const localScope = new OCCTScope();
+  try {
+    const props = localScope.track(new oc.GProp_GProps_1());
+    try {
+      oc.BRepGProp.VolumeProperties_1(shape, props, false, false, false);
+    } catch {
+      oc.BRepGProp.VolumeProperties_1(shape, props, false, false);
+    }
+    const mass = props.Mass();
+    return Number.isFinite(mass) ? Math.abs(mass) : 0;
+  } catch {
+    return 0;
+  } finally {
+    localScope.dispose();
+  }
+}
+
+function validatePatternGeometry(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  operation: 'FUSE' | 'CUT'
+): GeometryValidationReport {
+  const checkScope = new OCCTScope();
+  try {
+    return validateGeometry(oc, shape, checkScope, {
+      expectedKind: 'MULTI_SOLID',
+      operation,
+      forbidCrossSolidContact: true,
+      allowMultipleShellsPerSolid: true,
+      allowEmpty: false,
+    });
+  } finally {
+    checkScope.dispose();
+  }
+}
+
+function hasZeroThicknessValidationReason(validation: GeometryValidationReport): boolean {
+  if (validation.crossSolidContact.hasZeroThicknessContact) return true;
+  return validation.reasons.some(
+    (r) =>
+      r === 'CROSS_SOLID_SHARED_EDGE' ||
+      r === 'CROSS_SOLID_SHARED_VERTEX' ||
+      r === 'NON_MANIFOLD_EDGE' ||
+      r === 'PINCH_VERTEX'
+  );
+}
+
+function isZeroThicknessRejectionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('zero-thickness') ||
+    msg.includes('CROSS_SOLID_SHARED_EDGE') ||
+    msg.includes('CROSS_SOLID_SHARED_VERTEX') ||
+    msg.includes('NON_MANIFOLD_EDGE') ||
+    msg.includes('PINCH_VERTEX')
+  );
+}
+
 function fuseWithCompoundFallback(
   oc: OpenCascadeInstance,
   base: TopoDS_Shape,
@@ -231,6 +314,10 @@ function fuseWithCompoundFallback(
   try {
     return fuseShapes(oc, base, tool, scope);
   } catch (err) {
+    // 若單體 fuseShapes 已因零厚度非流形接觸（INVALID）拒絕，保留明確錯誤訊號絕不拆解繞過
+    if (isZeroThicknessRejectionError(err)) {
+      throw err;
+    }
     const baseType = getShapeTypeNumeric(base);
     const compType = getCompoundEnumNumeric(oc);
     if (compType !== undefined && baseType === compType) {
@@ -241,12 +328,26 @@ function fuseWithCompoundFallback(
         for (const sub of subSolids) {
           try {
             acc = scope.track(fuseShapes(oc, acc, sub, scope));
-          } catch {
+          } catch (subErr) {
+            if (isZeroThicknessRejectionError(subErr)) {
+              throw subErr;
+            }
             leftover.push(sub);
           }
         }
         if (leftover.length > 0) {
-          return combineShapesIntoCompound(oc, [acc, ...leftover], scope);
+          const fallbackComp = combineShapesIntoCompound(oc, [acc, ...leftover], scope);
+          const fallbackVal = validatePatternGeometry(oc, fallbackComp, 'FUSE');
+          if (!fallbackVal.valid) {
+            scope.track(fallbackComp);
+            if (hasZeroThicknessValidationReason(fallbackVal)) {
+              throw new Error(
+                `fuseWithCompoundFallback rejected [INVALID]: zero-thickness non-manifold contact (${fallbackVal.reasons.join(', ')})`
+              );
+            }
+            throw err;
+          }
+          return fallbackComp;
         }
         if (acc !== tool) {
           scope.untrack(acc);
@@ -269,6 +370,7 @@ function applyPatternTransforms(
   mergeSolids: boolean,
   scope: OCCTScope
 ): TopoDS_Shape {
+  void scope;
   if (transforms.length === 0) {
     return baseShape;
   }
@@ -277,100 +379,204 @@ function applyPatternTransforms(
   const effectiveTools: FeatureToolItem[] =
     validTools.length > 0 ? validTools : [{ op: 'FUSE', shape: baseShape }];
 
-  let accShape: TopoDS_Shape = baseShape;
+  const opScope = new OCCTScope();
+  try {
+    let accShape: TopoDS_Shape = baseShape;
 
-  for (const tool of effectiveTools) {
-    const instShapes: TopoDS_Shape[] = [];
-    for (const trsf of transforms) {
-      const xform = scope.track(new oc.BRepBuilderAPI_Transform_2(tool.shape, trsf, true));
-      const instShape = scope.track(xform.Shape());
-      if (instShape && !instShape.IsNull()) {
-        instShapes.push(instShape);
+    for (const tool of effectiveTools) {
+      const instShapes: TopoDS_Shape[] = [];
+      for (const trsf of transforms) {
+        const xform = opScope.track(new oc.BRepBuilderAPI_Transform_2(tool.shape, trsf, true));
+        const instShape = opScope.track(xform.Shape());
+        if (instShape && !instShape.IsNull()) {
+          instShapes.push(instShape);
+        }
+      }
+
+      if (instShapes.length === 0) continue;
+
+      if (tool.op === 'CUT') {
+        const beforeCutShape = accShape;
+        let cutDone = false;
+        let batchCutError: string | null = null;
+        const useExactCoverage =
+          instShapes.length > 1 && instShapes.length <= MAX_EXACT_CUT_COVERAGE_INSTANCES;
+        const cutCoverageCtx: PrecomputedCutCoverageContext | null = useExactCoverage
+          ? precomputeCutCoverageContext(oc, beforeCutShape, instShapes, opScope)
+          : null;
+        const beforeCutVol =
+          instShapes.length > MAX_EXACT_CUT_COVERAGE_INSTANCES
+            ? measureShapeVolume(oc, beforeCutShape)
+            : (cutCoverageCtx?.baseVolumeMm3 ?? 0);
+
+        if (instShapes.length > 1) {
+          try {
+            const batchComp = opScope.track(combineShapesIntoCompound(oc, instShapes, opScope));
+            const batchCut = opScope.track(cutShapes(oc, beforeCutShape, batchComp, opScope));
+            if (batchCut && !batchCut.IsNull()) {
+              const batchVal = validatePatternGeometry(oc, batchCut, 'CUT');
+              if (!batchVal.valid) {
+                batchCutError = `validateGeometry failed: [${batchVal.reasons.join(', ')}]`;
+              } else if (cutCoverageCtx) {
+                const coverage = verifyBatchCutCoverage(
+                  oc,
+                  beforeCutShape,
+                  instShapes,
+                  batchCut,
+                  opScope,
+                  { precomputed: cutCoverageCtx }
+                );
+                if (coverage.ok) {
+                  accShape = batchCut;
+                  cutDone = true;
+                } else {
+                  batchCutError = coverage.reason;
+                }
+              } else {
+                // 超大型陣列 (> 24)：以拓撲合法性 + 整體正體積減量守衛把關，避免 N 次獨立 COMMON 拖慢效能
+                const minPositiveLoss = Math.max(1e-6, beforeCutVol * 1e-9);
+                const hasPositiveVolumeLoss =
+                  beforeCutVol <= 1e-6 || batchVal.totalVolume < beforeCutVol - minPositiveLoss;
+                if (hasPositiveVolumeLoss) {
+                  accShape = batchCut;
+                  cutDone = true;
+                } else {
+                  batchCutError = `large pattern CUT showed no positive volume loss (${beforeCutVol.toFixed(4)} -> ${batchVal.totalVolume.toFixed(4)} mm³)`;
+                }
+              }
+            }
+          } catch (err) {
+            // 複合工具布林失敗或漏切時自動退避為逐實例相減
+            batchCutError = err instanceof Error ? err.message : String(err);
+          }
+        }
+        if (!cutDone) {
+          let seqAcc = beforeCutShape;
+          for (let idx = 0; idx < instShapes.length; idx++) {
+            const nextShape = opScope.track(cutShapes(oc, seqAcc, instShapes[idx], opScope));
+            if (!nextShape || nextShape.IsNull()) {
+              throw new Error(`makeTransform: Boolean cut produced a null shape at instance ${idx}.`);
+            }
+            seqAcc = nextShape;
+          }
+          const unifiedCut = unifySameDomain(oc, seqAcc, opScope, true, true, false);
+          if (unifiedCut !== seqAcc && unifiedCut && !unifiedCut.IsNull()) {
+            opScope.track(unifiedCut);
+            if (validatePatternGeometry(oc, unifiedCut, 'CUT').valid) {
+              seqAcc = unifiedCut;
+            }
+          }
+          const seqVal = validatePatternGeometry(oc, seqAcc, 'CUT');
+          if (!seqVal.valid) {
+            throw new Error(
+              `makeTransform: Pattern CUT sequential validation failed [INVALID]: [${seqVal.reasons.join(', ')}]` +
+                (batchCutError ? ` (after batch fallback: ${batchCutError})` : '')
+            );
+          }
+          if (cutCoverageCtx) {
+            const seqCoverage = verifyBatchCutCoverage(
+              oc,
+              beforeCutShape,
+              instShapes,
+              seqAcc,
+              opScope,
+              { precomputed: cutCoverageCtx }
+            );
+            if (!seqCoverage.ok) {
+              throw new Error(
+                `makeTransform: Pattern CUT sequential coverage verification failed: ${seqCoverage.reason}` +
+                  (batchCutError ? ` (after batch fallback: ${batchCutError})` : '')
+              );
+            }
+          }
+          accShape = seqAcc;
+        }
+      } else if (!mergeSolids) {
+        const nextComp = opScope.track(
+          combineShapesIntoCompound(oc, [accShape, ...instShapes], opScope)
+        );
+        if (!nextComp || nextComp.IsNull()) {
+          throw new Error('makeTransform: Compound assembly produced a null shape.');
+        }
+        accShape = nextComp;
+      } else {
+        const beforeFuseShape = accShape;
+        let fuseDone = false;
+        // 當實體數量 > 6 時先嘗試一次化合物批次聯集；中小型陣列 (<= 6) 直接依序聯集，
+        // 避免相鄰實例在 batchComp 內彼此共面接觸違反 BRepAlgoAPI 引數不相交前提而遺留重複接縫面。
+        if (instShapes.length > 6) {
+          try {
+            const baseSolidCount = Math.max(
+              1,
+              extractSolidsFromShape(oc, beforeFuseShape, opScope).length
+            );
+            const batchComp = opScope.track(combineShapesIntoCompound(oc, instShapes, opScope));
+            const batchFuse = opScope.track(
+              fuseWithCompoundFallback(oc, beforeFuseShape, batchComp, opScope)
+            );
+            if (
+              batchFuse &&
+              !batchFuse.IsNull() &&
+              extractSolidsFromShape(oc, batchFuse, opScope).length <= baseSolidCount
+            ) {
+              const batchVal = validatePatternGeometry(oc, batchFuse, 'FUSE');
+              if (batchVal.valid) {
+                accShape = batchFuse;
+                fuseDone = true;
+              }
+            }
+          } catch {
+            // 複合工具聯集失敗時退避為逐實例聯集；若為真正零厚度接觸，逐實例路徑將精確拒絕並拋錯
+          }
+        }
+        if (!fuseDone) {
+          let seqAcc = beforeFuseShape;
+          for (let idx = 0; idx < instShapes.length; idx++) {
+            const nextShape = opScope.track(
+              fuseWithCompoundFallback(oc, seqAcc, instShapes[idx], opScope)
+            );
+            if (!nextShape || nextShape.IsNull()) {
+              throw new Error(`makeTransform: Boolean fuse produced a null shape at instance ${idx}.`);
+            }
+            seqAcc = nextShape;
+          }
+          const unifiedFuse = unifySameDomain(oc, seqAcc, opScope, true, true, false);
+          if (unifiedFuse !== seqAcc && unifiedFuse && !unifiedFuse.IsNull()) {
+            opScope.track(unifiedFuse);
+            if (validatePatternGeometry(oc, unifiedFuse, 'FUSE').valid) {
+              seqAcc = unifiedFuse;
+            }
+          }
+          const finalVal = validatePatternGeometry(oc, seqAcc, 'FUSE');
+          const allowBalancedAxialCrease =
+            finalVal.reasons.length === 1 &&
+            finalVal.reasons[0] === 'NON_MANIFOLD_EDGE' &&
+            finalVal.brepValid &&
+            finalVal.solidCount === 1 &&
+            !finalVal.crossSolidContact.hasZeroThicknessContact &&
+            finalVal.edgeSummary.openEdges === 0 &&
+            finalVal.edgeSummary.sameOrientationEdges === 0 &&
+            finalVal.vertexSummary.pinchVertices === 0 &&
+            areAllNonManifoldEdgesBalanced(oc, seqAcc, opScope);
+          if (!finalVal.valid && !allowBalancedAxialCrease) {
+            throw new Error(
+              `makeTransform: Pattern FUSE validation failed [INVALID]: [${finalVal.reasons.join(', ')}]`
+            );
+          }
+          accShape = seqAcc;
+        }
       }
     }
 
-    if (instShapes.length === 0) continue;
-
-    if (tool.op === 'CUT') {
-      let cutDone = false;
-      if (instShapes.length > 1) {
-        try {
-          const batchComp = scope.track(combineShapesIntoCompound(oc, instShapes, scope));
-          const batchCut = scope.track(cutShapes(oc, accShape, batchComp, scope));
-          if (batchCut && !batchCut.IsNull()) {
-            accShape = batchCut;
-            cutDone = true;
-          }
-        } catch {
-          // 複合工具布林失敗時自動退避為逐實例相減
-        }
-      }
-      if (!cutDone) {
-        for (let idx = 0; idx < instShapes.length; idx++) {
-          const nextShape = scope.track(cutShapes(oc, accShape, instShapes[idx], scope));
-          if (!nextShape || nextShape.IsNull()) {
-            throw new Error(`makeTransform: Boolean cut produced a null shape at instance ${idx}.`);
-          }
-          accShape = nextShape;
-        }
-        const unifiedCut = unifySameDomain(oc, accShape, scope, true, true, false);
-        if (unifiedCut !== accShape && unifiedCut && !unifiedCut.IsNull()) {
-          accShape = scope.track(unifiedCut);
-        }
-      }
-    } else if (!mergeSolids) {
-      const nextComp = scope.track(
-        combineShapesIntoCompound(oc, [accShape, ...instShapes], scope)
-      );
-      if (!nextComp || nextComp.IsNull()) {
-        throw new Error('makeTransform: Compound assembly produced a null shape.');
-      }
-      accShape = nextComp;
-    } else {
-      let fuseDone = false;
-      // 當實體數量 > 6 時先嘗試一次化合物批次聯集；中小型陣列 (<= 6) 直接依序聯集，
-      // 避免相鄰實例在 batchComp 內彼此共面接觸違反 BRepAlgoAPI 引數不相交前提而遺留重複接縫面。
-      if (instShapes.length > 6) {
-        try {
-          const baseSolidCount = Math.max(1, extractSolidsFromShape(oc, accShape, scope).length);
-          const batchComp = scope.track(combineShapesIntoCompound(oc, instShapes, scope));
-          const batchFuse = scope.track(fuseWithCompoundFallback(oc, accShape, batchComp, scope));
-          if (
-            batchFuse &&
-            !batchFuse.IsNull() &&
-            extractSolidsFromShape(oc, batchFuse, scope).length <= baseSolidCount
-          ) {
-            accShape = batchFuse;
-            fuseDone = true;
-          }
-        } catch {
-          // 複合工具聯集失敗時自動退避為逐實例聯集
-        }
-      }
-      if (!fuseDone) {
-        for (let idx = 0; idx < instShapes.length; idx++) {
-          const nextShape = scope.track(
-            fuseWithCompoundFallback(oc, accShape, instShapes[idx], scope)
-          );
-          if (!nextShape || nextShape.IsNull()) {
-            throw new Error(`makeTransform: Boolean fuse produced a null shape at instance ${idx}.`);
-          }
-          accShape = nextShape;
-        }
-        const unifiedFuse = unifySameDomain(oc, accShape, scope, true, true, false);
-        if (unifiedFuse !== accShape && unifiedFuse && !unifiedFuse.IsNull()) {
-          accShape = scope.track(unifiedFuse);
-        }
-      }
+    // 僅將最終結果形體從臨時 opScope 解除追蹤，所有中間過程形體皆於 finally 立即釋放
+    if (accShape !== baseShape) {
+      opScope.untrack(accShape);
     }
-  }
 
-  // 僅將最終結果形體從臨時 scope 解除追蹤，所有中間過程形體皆由 scope.dispose() 釋放
-  if (accShape !== baseShape) {
-    scope.untrack(accShape);
+    return accShape;
+  } finally {
+    opScope.dispose();
   }
-
-  return accShape;
 }
 
 /**

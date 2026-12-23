@@ -403,7 +403,7 @@ describe('Task 3.14 維度五「極端邊界」Chaos Fuzzing 與記憶體零洩�
             },
             scope
           );
-        }).toThrow(/strictly positive/i);
+        }).toThrow(/INVALID_NON_POSITIVE_VALUE|大於 0|strictly positive/i);
 
         // 超大半徑 5000mm 在 10mm 立方體上運算必須拋出受控異常，嚴禁 WASM 崩潰
         expect(() => {

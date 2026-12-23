@@ -42,7 +42,7 @@ import {
   EvaluatedCoordSystemPose,
 } from '../../types/worker-rpc';
 import { ShapeRegistry } from './ShapeRegistry';
-import { OCCTScope } from './OCCTScope';
+import { OCCTScope, isDeletableDeleted } from './OCCTScope';
 import {
   tesselateShape,
   cleanShapeTriangulation,
@@ -108,6 +108,9 @@ export function replayCachedSolidBloodline(
   solidRegistry: SolidIdentityRegistry,
   getFeatureTool: (id: string) => FeatureToolItem | undefined
 ): void {
+  if (!cachedShape || isDeletableDeleted(cachedShape) || cachedShape.IsNull()) {
+    return;
+  }
   const replayScope = new OCCTScope();
   try {
     const isStandaloneMergeFalse =
@@ -125,7 +128,7 @@ export function replayCachedSolidBloodline(
       registerStandaloneSolids(oc, bodyId, feat.id, feat.name, cachedShape, solidRegistry, replayScope);
     } else if (isStandaloneMergeFalse) {
       const tool = getFeatureTool(feat.id);
-      if (tool && tool.op === 'FUSE' && tool.shape && !tool.shape.IsNull()) {
+      if (tool && tool.op === 'FUSE' && tool.shape && !isDeletableDeleted(tool.shape) && !tool.shape.IsNull()) {
         registerStandaloneSolids(oc, bodyId, feat.id, feat.name, tool.shape, solidRegistry, replayScope);
       } else {
         syncRegistryFromCompoundFallback(oc, bodyId, feat.id, feat.name, cachedShape, solidRegistry, replayScope);
@@ -157,10 +160,10 @@ export function tesselateBodyOutputs(params: {
     shapeRegistry, solidRegistry, featureFingerprints, tipMeshCache, payloads, onMeshCacheHit,
   } = params;
   const body = { id: bodyId };
-      // 5. 網格化輸出（Tip 未變更直接命中快取跳過 tesselateShape；變更時切換 QUALITY 自適應偏差）
+      // 5. 網格化輸出（Tip 未變更直接命中快取跳過 tesselateShape；失敗回滾狀態不寫入最新健康快取）
       if (lastSolidId) {
         const tipShape = shapeRegistry.get(lastSolidId);
-        if (tipShape && !tipShape.IsNull()) {
+        if (tipShape && !isDeletableDeleted(tipShape) && !tipShape.IsNull()) {
           try {
             const bodySolids = solidRegistry.getBodySolids(body.id);
             const solidKeysSig = bodySolids
@@ -175,6 +178,7 @@ export function tesselateBodyOutputs(params: {
               cachedTip.tipFeatureId === lastSolidId &&
               cachedTip.tipFingerprint === tipFp &&
               cachedTip.tipShapeRef === tipShape &&
+              !isDeletableDeleted(cachedTip.tipShapeRef) &&
               cachedTip.solidKeysSig === solidKeysSig &&
               cachedTip.payload.facePositions.buffer.byteLength > 0;
 
@@ -192,18 +196,26 @@ export function tesselateBodyOutputs(params: {
                 })),
               });
               mesh.bodyKind = 'SOLID';
-              tipMeshCache.set(body.id, {
-                tipFeatureId: lastSolidId,
-                tipFingerprint: tipFp,
-                tipShapeRef: tipShape,
-                solidKeysSig,
-                payload: cloneMeshPayload(mesh),
-              });
+              if (bodyHasFailedFeature) {
+                // 本體含失敗特徵時僅輸出回滾後健康實體網格，絕不標記為最新成功 tipMeshCache
+                tipMeshCache.delete(body.id);
+              } else {
+                tipMeshCache.set(body.id, {
+                  tipFeatureId: lastSolidId,
+                  tipFingerprint: tipFp,
+                  tipShapeRef: tipShape,
+                  solidKeysSig,
+                  payload: cloneMeshPayload(mesh),
+                });
+              }
               payloads.push(mesh);
             }
           } catch (meshErr) {
+            tipMeshCache.delete(body.id);
             console.warn(`DAGEngine: failed to tesselate tip solid ${lastSolidId}:`, meshErr);
           }
+        } else {
+          tipMeshCache.delete(body.id);
         }
       } else {
         tipMeshCache.delete(body.id);
@@ -246,7 +258,7 @@ export function tesselateBodyOutputs(params: {
           !consumedSurfaceIds.has(feat.id)
         ) {
           const surfShape = shapeRegistry.get(feat.id);
-          if (surfShape && !surfShape.IsNull()) {
+          if (surfShape && !isDeletableDeleted(surfShape) && !surfShape.IsNull()) {
             try {
               const mesh = tesselateShape(oc, surfShape, feat.id);
               mesh.bodyKind = 'SURFACE';
@@ -262,7 +274,7 @@ export function tesselateBodyOutputs(params: {
       for (const feat of effectiveFeatures) {
         if (isReferenceCurveFeature(feat) && feat.isVisible && !feat.isSuppressed) {
           const curveShape = shapeRegistry.get(feat.id);
-          if (curveShape && !curveShape.IsNull()) {
+          if (curveShape && !isDeletableDeleted(curveShape) && !curveShape.IsNull()) {
             try {
               const mesh = tesselateShape(oc, curveShape, feat.id);
               mesh.bodyKind = 'CURVE';
@@ -278,7 +290,7 @@ export function tesselateBodyOutputs(params: {
       for (const feat of effectiveFeatures) {
         if (feat.type === 'SKETCH' && feat.isVisible && !feat.isSuppressed) {
           const skShape = shapeRegistry.get(feat.id);
-          if (skShape && !skShape.IsNull()) {
+          if (skShape && !isDeletableDeleted(skShape) && !skShape.IsNull()) {
             try {
               const mesh = tesselateShape(oc, skShape, feat.id);
               payloads.push(mesh);
@@ -306,19 +318,19 @@ export function cleanInactiveHistoryTriangulations(
       if (tId) {
         activeTipIds.add(tId);
         const tShape = shapeRegistry.get(tId);
-        if (tShape && !tShape.IsNull()) {
+        if (tShape && !isDeletableDeleted(tShape) && !tShape.IsNull()) {
           activeProtectedShapes.push(tShape);
         }
       }
       for (const rec of solidRegistry.getBodySolids(body.id)) {
-        if (rec.solid && !rec.solid.IsNull()) {
+        if (rec.solid && !isDeletableDeleted(rec.solid) && !rec.solid.IsNull()) {
           activeProtectedShapes.push(rec.solid);
         }
       }
       for (const feat of body.features) {
         if (feat.isVisible !== false && !feat.isSuppressed && (isSurfaceFeature(feat) || isReferenceCurveFeature(feat) || feat.type === 'SKETCH')) {
           const s = shapeRegistry.get(feat.id);
-          if (s && !s.IsNull()) {
+          if (s && !isDeletableDeleted(s) && !s.IsNull()) {
             activeProtectedShapes.push(s);
           }
         }
@@ -334,7 +346,7 @@ export function cleanInactiveHistoryTriangulations(
             continue;
           }
           const histShape = shapeRegistry.get(feat.id);
-          if (histShape && !histShape.IsNull()) {
+          if (histShape && !isDeletableDeleted(histShape) && !histShape.IsNull()) {
             const cleanRes = cleanShapeTriangulation(
               oc,
               histShape,

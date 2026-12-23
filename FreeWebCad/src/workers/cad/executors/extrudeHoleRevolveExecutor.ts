@@ -42,18 +42,12 @@ import {
 } from '../operations/makeSurfaceOps';
 import {
   cloneShape,
-  combineShapesIntoCompound,
 } from '../operations/makeTransform';
-import {
-  fuseShapes,
-  cutShapes,
-} from '../operations/booleanOps';
+import { validateGeometry } from '../operations/geometryValidation';
 import {
   requireMatchingSubShape,
 } from '../TNPEngine';
 import {
-  executeScopedBoolean,
-  registerStandaloneSolids,
   syncRegistryFromCompoundFallback,
 } from '../solidScopeEngine';
 import {
@@ -324,56 +318,24 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
         scope,
       });
 
-      // 儲存獨立工具體副本 (FUSE)
+      const { resultSolid, redirectedTargetKeys } = applyScopedSolidBoolean({
+        oc,
+        featureId: pad.id,
+        featureName: pad.name,
+        operation: 'FUSE',
+        toolShape: toolPrism,
+        currentSolid,
+        mergeSolids: pad.mergeSolids !== false,
+        scopeConfig: pad,
+        bodyId,
+        solidRegistry,
+        scope,
+      });
+
+      // 儲存獨立工具體副本 (FUSE) — 僅於布林成功後登記，避免失敗特徵污染工具表
       const toolCopy = cloneShape(oc, toolPrism, scope);
       setFeatureTool(pad.id, 'FUSE', toolCopy);
 
-      let resultSolid: TopoDS_Shape;
-      let redirectedTargetKeys: string[] | undefined;
-      if (solidRegistry && bodyId) {
-        if (!currentSolid || currentSolid.IsNull()) {
-          registerStandaloneSolids(oc, bodyId, pad.id, pad.name, toolPrism, solidRegistry, scope);
-          resultSolid = toolPrism;
-        } else if (pad.mergeSolids === false) {
-          registerStandaloneSolids(oc, bodyId, pad.id, pad.name, toolPrism, solidRegistry, scope);
-          resultSolid = combineShapesIntoCompound(oc, [currentSolid, toolPrism], scope);
-        } else if (canBypassScopedBooleanForSingleSolid(pad, solidRegistry, bodyId)) {
-          resultSolid = fuseShapes(oc, currentSolid, toolPrism, scope);
-          syncRegistryFromCompoundFallback(
-            oc,
-            bodyId,
-            pad.id,
-            pad.name,
-            resultSolid,
-            solidRegistry,
-            scope
-          );
-        } else {
-          const scopedRes = executeScopedBoolean({
-            oc,
-            bodyId,
-            featureId: pad.id,
-            featureName: pad.name,
-            operation: 'FUSE',
-            toolShape: toolPrism,
-            scopeConfig: pad,
-            registry: solidRegistry,
-            scope,
-          });
-          resultSolid = scopedRes.resultShape;
-          redirectedTargetKeys = scopedRes.redirectedTargetKeys;
-        }
-      } else if (currentSolid && !currentSolid.IsNull()) {
-        if (pad.mergeSolids === false) {
-          resultSolid = combineShapesIntoCompound(oc, [currentSolid, toolPrism], scope);
-        } else {
-          resultSolid = fuseShapes(oc, currentSolid, toolPrism, scope);
-        }
-      } else {
-        resultSolid = toolPrism;
-      }
-
-      scope.untrack(resultSolid);
       shapeRegistry.set(pad.id, resultSolid);
       return {
         newSolid: resultSolid,
@@ -432,43 +394,23 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
         scope,
       });
 
-      // 儲存獨立工具體副本 (CUT)
+      const { resultSolid, redirectedTargetKeys } = applyScopedSolidBoolean({
+        oc,
+        featureId: pocket.id,
+        featureName: pocket.name,
+        operation: 'CUT',
+        toolShape: toolPrism,
+        currentSolid,
+        scopeConfig: pocket,
+        bodyId,
+        solidRegistry,
+        scope,
+      });
+
+      // 儲存獨立工具體副本 (CUT) — 僅於布林成功後登記，避免失敗特徵污染工具表
       const toolCopy = cloneShape(oc, toolPrism, scope);
       setFeatureTool(pocket.id, 'CUT', toolCopy);
 
-      let resultSolid: TopoDS_Shape;
-      let redirectedTargetKeys: string[] | undefined;
-      if (solidRegistry && bodyId) {
-        if (canBypassScopedBooleanForSingleSolid(pocket, solidRegistry, bodyId)) {
-          resultSolid = cutShapes(oc, currentSolid, toolPrism, scope);
-          syncRegistryFromCompoundFallback(
-            oc,
-            bodyId,
-            pocket.id,
-            pocket.name,
-            resultSolid,
-            solidRegistry,
-            scope
-          );
-        } else {
-          const scopedRes = executeScopedBoolean({
-            oc,
-            bodyId,
-            featureId: pocket.id,
-            featureName: pocket.name,
-            operation: 'CUT',
-            toolShape: toolPrism,
-            scopeConfig: pocket,
-            registry: solidRegistry,
-            scope,
-          });
-          resultSolid = scopedRes.resultShape;
-          redirectedTargetKeys = scopedRes.redirectedTargetKeys;
-        }
-      } else {
-        resultSolid = cutShapes(oc, currentSolid, toolPrism, scope);
-      }
-      scope.untrack(resultSolid);
       shapeRegistry.set(pocket.id, resultSolid);
       return {
         newSolid: resultSolid,
@@ -491,7 +433,11 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
         throw new Error(`HOLE ${hole.id}: No base solid to cut hole from`);
       }
 
-      if (solidRegistry && bodyId && hole.scopeMode !== undefined) {
+      if (
+        solidRegistry &&
+        bodyId &&
+        (hole.scopeMode !== undefined || !canBypassScopedBooleanForSingleSolid(hole, solidRegistry, bodyId))
+      ) {
         const toolRaw = makeHoleToolShape(
           oc,
           {
@@ -508,8 +454,6 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
           );
         }
         const toolShape = scope.track(toolRaw);
-        const toolCopy = cloneShape(oc, toolShape, scope);
-        setFeatureTool(hole.id, 'CUT', toolCopy);
 
         const { resultSolid, redirectedTargetKeys } = applyScopedSolidBoolean({
           oc,
@@ -523,6 +467,9 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
           solidRegistry,
           scope,
         });
+
+        const toolCopy = cloneShape(oc, toolShape, scope);
+        setFeatureTool(hole.id, 'CUT', toolCopy);
 
         shapeRegistry.set(hole.id, resultSolid);
         return {
@@ -544,6 +491,24 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
         },
         scope
       );
+
+      const holeCheckScope = new OCCTScope();
+      try {
+        const holeVal = validateGeometry(oc, resultSolid, holeCheckScope, {
+          expectedKind: 'MULTI_SOLID',
+          operation: 'CUT',
+          allowEmpty: false,
+          forbidCrossSolidContact: true,
+          allowMultipleShellsPerSolid: true,
+        });
+        if (!holeVal.valid) {
+          throw new Error(
+            `HOLE ${hole.id}: 鑽孔結果幾何驗證失敗（${holeVal.reasons.join(', ') || 'INVALID'}）`
+          );
+        }
+      } finally {
+        holeCheckScope.dispose();
+      }
 
       // 儲存獨立工具體副本 (CUT) 供後續線性/環狀陣列與鏡射複製孔特徵
       const toolCopy = cloneShape(oc, toolShape, scope);
@@ -606,10 +571,6 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
         )
       );
 
-      // 儲存獨立工具體副本 (FUSE)
-      const toolCopy = cloneShape(oc, toolRevol, scope);
-      setFeatureTool(rev.id, 'FUSE', toolCopy);
-
       const { resultSolid, redirectedTargetKeys } = applyScopedSolidBoolean({
         oc,
         featureId: rev.id,
@@ -623,6 +584,10 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
         solidRegistry,
         scope,
       });
+
+      // 儲存獨立工具體副本 (FUSE)
+      const toolCopy = cloneShape(oc, toolRevol, scope);
+      setFeatureTool(rev.id, 'FUSE', toolCopy);
 
       shapeRegistry.set(rev.id, resultSolid);
       return {
@@ -678,10 +643,6 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
         )
       );
 
-      // 儲存獨立工具體副本 (CUT)
-      const toolCopy = cloneShape(oc, toolGroove, scope);
-      setFeatureTool(grv.id, 'CUT', toolCopy);
-
       const { resultSolid, redirectedTargetKeys } = applyScopedSolidBoolean({
         oc,
         featureId: grv.id,
@@ -694,6 +655,10 @@ export function executeExtrudeHoleRevolveFeature(ctx: FeatureExecutionContext): 
         solidRegistry,
         scope,
       });
+
+      // 儲存獨立工具體副本 (CUT)
+      const toolCopy = cloneShape(oc, toolGroove, scope);
+      setFeatureTool(grv.id, 'CUT', toolCopy);
 
       shapeRegistry.set(grv.id, resultSolid);
       return {

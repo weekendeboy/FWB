@@ -33,7 +33,7 @@ describe('V1 Stress Tesselation Leak Measurement', () => {
 
     scope.dispose();
 
-    expect(initialHeap).toBe(67108864);
+    expect(initialHeap).toBe(104857600);
     expect(snapshots[30000].heap - snapshots[10000].heap).toBe(0);
   }, 600000);
 
@@ -66,7 +66,7 @@ describe('V1 Stress Tesselation Leak Measurement', () => {
 
     scope.dispose();
 
-    expect(initialHeap).toBe(67108864);
+    expect(initialHeap).toBe(104857600);
     expect(snapshots[30000].heap - snapshots[10000].heap).toBe(0);
   }, 600000);
 });

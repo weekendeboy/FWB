@@ -58,6 +58,7 @@ import {
 } from './makeProjectedCurve';
 import { buildPlaneEnvelopeFace } from './makeSurfaceOps';
 import { fuseShapes, cutShapes } from './booleanOps';
+import { validateGeometry } from './geometryValidation';
 import {
   cloneShape,
   combineShapesIntoCompound,
@@ -76,6 +77,31 @@ import {
 } from './sweepPathSpineBuilder';
 
 export { type MakeSweepParams, type MakeSweepToolResult, type MakeSweepResult, buildPathSpineWire };
+
+function assertValidSweepToolSolid(
+  oc: OpenCascadeInstance,
+  toolShape: TopoDS_Shape,
+  label: string
+): void {
+  const checkScope = new OCCTScope();
+  try {
+    const report = validateGeometry(oc, toolShape, checkScope, {
+      expectedKind: 'MULTI_SOLID',
+      operation: 'GENERAL',
+      forbidCrossSolidContact: true,
+      allowMultipleShellsPerSolid: true,
+    });
+    if (!report.valid) {
+      const reasonText =
+        report.reasons.length > 0 ? report.reasons.join(', ') : 'UNKNOWN_TOPOLOGY_ERROR';
+      throw new Error(
+        `${label} 掃掠實體拓撲驗證失敗 [${reasonText}]（solidCount=${report.solidCount}, brepValid=${report.brepValid}, totalVolume=${report.totalVolume.toFixed(6)} mm³）。`
+      );
+    }
+  } finally {
+    checkScope.dispose();
+  }
+}
 
 function runPipeShellAttempt(
   oc: OpenCascadeInstance,
@@ -555,6 +581,12 @@ export function makeSweepToolShape(
         spineResult.hasSharpCorner,
         internalScope
       );
+      try {
+        assertValidSweepToolSolid(oc, toolShape, `掃掠「${sweep.name}」`);
+      } catch (err) {
+        internalScope.track(toolShape);
+        throw err;
+      }
       return { toolShape, repairedPathEdgeRefs };
     }
 
@@ -590,6 +622,12 @@ export function makeSweepToolShape(
       }
     }
 
+    try {
+      assertValidSweepToolSolid(oc, combined, `掃掠「${sweep.name}」`);
+    } catch (err) {
+      internalScope.track(combined);
+      throw err;
+    }
     return { toolShape: combined, repairedPathEdgeRefs };
   } finally {
     internalScope.dispose();

@@ -88,6 +88,10 @@ export function executeSweepLoftFeature(ctx: FeatureExecutionContext): FeatureEx
           scope,
         });
 
+        if (!resultSolid || resultSolid.IsNull()) {
+          throw new Error(`路徑掃掠「${sw.name}」未能產生有效的 3D 實體。`);
+        }
+
         shapeRegistry.set(sw.id, resultSolid);
         const repairedSw: DAGRepairedFeatureUpdate | undefined =
           redirectedTargetKeys || repairedPathEdgeRefs

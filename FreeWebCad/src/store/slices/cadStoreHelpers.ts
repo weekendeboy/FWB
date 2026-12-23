@@ -4,7 +4,8 @@ import { type FeatureNode, type SolidCatalogEntry, isSolidFeature } from '../../
 import type { SketchEntity, SketchConstraint, ContourRegion } from '../../types/sketch';
 import type { TopoSubShapeRef } from '../../types/tnp';
 import type { SelectionMode } from '../../types/viewport';
-import type { TransferableMeshPayload } from '../../types/worker-rpc';
+import type { SupportedFormat } from '../../types/io';
+import type { DAGFeatureStatus, TransferableMeshPayload } from '../../types/worker-rpc';
 import { getDefaultDatumPlanes } from '../../utils/datumPlanes';
 import { workerPool } from '../../workers/workerPool';
 
@@ -54,6 +55,11 @@ export interface CadState {
   meshPayloads: TransferableMeshPayload[];
   previewMeshPayload: TransferableMeshPayload | null;
   featureErrors: Record<string, string>;
+  featureStatuses: Record<string, DAGFeatureStatus>;
+  pausedFeatureIds: Record<string, string>;
+  featureRecoveryHints: Record<string, string>;
+  recomputeVersion: number;
+  isGeometryStale: boolean;
   solidCatalog: Record<string, SolidCatalogEntry[]>;
   highlightedSolidKey: string | null;
   isPickingScopeSolid: boolean;
@@ -70,6 +76,59 @@ export interface CadState {
   rollbackIndex: number; // -1 means at the bottom (all features active)
   isRecomputing: boolean;
   statusMessage?: string;
+}
+
+export function formatFeatureRecoveryHint(errorMessage: string): string {
+  const msg = errorMessage.toLowerCase();
+  if (
+    msg.includes('zero-thickness') ||
+    msg.includes('cross_solid_shared_edge') ||
+    msg.includes('cross_solid_shared_vertex') ||
+    msg.includes('non_manifold_edge') ||
+    msg.includes('pinch_vertex')
+  ) {
+    return '檢查交集、調整重疊量或取消合併實體（變更合併方式）。';
+  }
+  if (
+    msg.includes('safe fuzzy ceiling') ||
+    msg.includes('inter_shape_gap') ||
+    msg.includes('min_feature_size')
+  ) {
+    return '縮小公差、檢查微間隙或調整保護特徵尺寸。';
+  }
+  if (
+    msg.includes('expected_cut_no_volume_loss') ||
+    msg.includes('indeterminate') ||
+    msg.includes('missing cut tools') ||
+    msg.includes('legal_full_cut') ||
+    errorMessage.includes('完全切除')
+  ) {
+    return '檢查除料方向、切穿深度、草圖輪廓位置與目標實體範圍（targetSolidKeys）。';
+  }
+  return '檢查該特徵的幾何參數、目標實體範圍或上游參考，修正後重新計算。';
+}
+
+export function canExportFormatInCurrentState(
+  format: SupportedFormat,
+  state: { isGeometryStale: boolean; isRecomputing: boolean }
+): { allowed: boolean; reason: string | null } {
+  const isSolidExchangeFormat = format === 'STEP' || format === 'STL';
+  if (!isSolidExchangeFormat) {
+    return { allowed: true, reason: null };
+  }
+  if (state.isRecomputing) {
+    return {
+      allowed: false,
+      reason: '模型正在重新計算中，暫時禁止匯出 STEP / STL，請等待重算完成。',
+    };
+  }
+  if (state.isGeometryStale) {
+    return {
+      allowed: false,
+      reason: '當前顯示為回滾後的過期幾何（尚有未修正的失敗特徵），已禁止匯出 STEP / STL；您仍可匯出 .wcad / .dxf / .svg 保留工作進度。',
+    };
+  }
+  return { allowed: true, reason: null };
 }
 
 export interface CadActions {

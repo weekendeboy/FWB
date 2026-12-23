@@ -95,6 +95,14 @@ export interface SweepCurvatureCheckResult {
   message?: string;
 }
 
+export type SweepCheckStatus = 'PASSED' | 'FAILED' | 'INCOMPLETE';
+
+export type SweepSelfIntersectionCheckStatus =
+  | 'PASSED'
+  | 'FAILED'
+  | 'INCOMPLETE'
+  | 'SKIPPED';
+
 /** 掃出後開殼幾何品質報告 */
 export interface SurfaceSweepQualityReport {
   isValid: boolean;
@@ -104,6 +112,10 @@ export interface SurfaceSweepQualityReport {
   totalArea: number;
   selfIntersectionDetected: boolean;
   warnings: string[];
+  checkStatus: SweepCheckStatus;
+  selfIntersectionCheckStatus: SweepSelfIntersectionCheckStatus;
+  checkError?: string;
+  failureReason?: string;
 }
 
 /** 單一輪廓輸入 */

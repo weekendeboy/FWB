@@ -22,7 +22,23 @@ import { parseMathExpression } from '../../../utils/mathExpressionParser';
 import type { FilletController } from './useFillet3DController';
 
 export const FilletSetbackSection: React.FC<{ ctrl: FilletController }> = ({ ctrl }) => {
-  const { setbackDrafts, handleToggleSetbackVertexPicking, isPickingSetbackVertex, handleRemoveSetbackVertex, parsedSetbackSpecs, variableMap, updateSetbackDraft } = ctrl;
+  const {
+    setbackDrafts,
+    handleToggleSetbackVertexPicking,
+    isPickingSetbackVertex,
+    handleRemoveSetbackVertex,
+    parsedSetbackSpecs,
+    variableMap,
+    updateSetbackDraft,
+    hasTrueVariableRadius,
+    guardResult,
+  } = ctrl;
+  const setbackGuardError =
+    !guardResult.valid &&
+    guardResult.code !== 'UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK' &&
+    guardResult.code !== 'INVALID_CONTROL_POINT_STATIONS'
+      ? guardResult.message
+      : null;
   return (
     <>
         {/* 縮進頂點（Setback Vertices）*/}
@@ -37,20 +53,38 @@ export const FilletSetbackSection: React.FC<{ ctrl: FilletController }> = ({ ctr
             </span>
           </div>
 
+          {hasTrueVariableRadius && (
+            <div
+              data-testid="setback-unsupported-variable-notice"
+              className="p-2 rounded bg-rose-950/60 border border-rose-500/50 text-[10px] text-rose-200 leading-relaxed"
+            >
+              同邊變半徑與退縮接角組合尚未啟用（每邊固定常數半徑仍可搭配退縮接角）。
+            </div>
+          )}
+
           <button
             type="button"
             data-testid="fillet-setback-vertex-pick-toggle"
+            disabled={hasTrueVariableRadius}
             onClick={handleToggleSetbackVertexPicking}
             className={`w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded border text-[11px] transition-colors ${
-              isPickingSetbackVertex
+              hasTrueVariableRadius
+                ? 'bg-slate-900/60 border-slate-700 text-slate-500 cursor-not-allowed opacity-60'
+                : isPickingSetbackVertex
                 ? 'bg-amber-950/60 border-amber-400 text-amber-200'
                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-750'
             }`}
-            title="啟用頂點選取以指定縮進頂點（保留已選圓角邊線）"
+            title={
+              hasTrueVariableRadius
+                ? '同邊變半徑與退縮接角組合尚未啟用'
+                : '啟用頂點選取以指定縮進頂點（保留已選圓角邊線）'
+            }
           >
             <Crosshair className="w-3.5 h-3.5 text-amber-400" />
             <span>
-              {isPickingSetbackVertex
+              {hasTrueVariableRadius
+                ? '同邊變半徑尚未支援退縮頂點'
+                : isPickingSetbackVertex
                 ? '點選縮進頂點模式中 (點擊切回選邊)'
                 : '點選縮進頂點 (Vertex)'}
             </span>
@@ -235,6 +269,15 @@ export const FilletSetbackSection: React.FC<{ ctrl: FilletController }> = ({ ctr
                   </label>
                 </div>
               ))}
+            </div>
+          )}
+
+          {setbackGuardError && (
+            <div
+              data-testid="setback-validation-error"
+              className="p-2 rounded bg-rose-950/60 border border-rose-500/50 text-[10px] text-rose-200"
+            >
+              {setbackGuardError}
             </div>
           )}
 

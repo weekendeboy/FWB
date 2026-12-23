@@ -13,8 +13,10 @@ import React, { useState, useEffect } from 'react';
 import { Download, X, Layers, Box, CheckCircle2, Sliders, AlertCircle, FileCode } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useCadStore } from '../../store/useCadStore';
+import { canExportFormatInCurrentState } from '../../store/slices/cadStoreHelpers';
 import { useSketchStore } from '../../store/useSketchStore';
 import { workerPool } from '../../workers/workerPool';
+import { validateBinaryStlBuffer } from '../../workers/cad/io/stlValidation';
 import { WCADWriter } from '../../io/wcad/WCADWriter';
 import { DxfWriter } from '../../io/dxf/DxfWriter';
 import { SvgWriter } from '../../io/svg/SvgWriter';
@@ -28,7 +30,14 @@ export function serializeDocumentToWcad(document: DocumentTree): Uint8Array {
 
 export const ExportDialog: React.FC = () => {
   const { activeDialog, closeDialog, setStatusMessage } = useUIStore();
-  const { document } = useCadStore();
+  const {
+    document,
+    featureErrors,
+    pausedFeatureIds,
+    featureRecoveryHints,
+    isGeometryStale,
+    isRecomputing,
+  } = useCadStore();
   const { entities: sketchEntities } = useSketchStore();
 
   const [selectedFormat, setSelectedFormat] = useState<SupportedFormat>('STEP');
@@ -62,9 +71,32 @@ export const ExportDialog: React.FC = () => {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const exportGuard = canExportFormatInCurrentState(selectedFormat, {
+    isGeometryStale,
+    isRecomputing,
+  });
+  const failedEntries = Object.entries(featureErrors);
+  const pausedCount = Object.keys(pausedFeatureIds).length;
+  const resolveFeatureName = (featId: string): string => {
+    if (!document) return featId;
+    for (const body of document.bodies) {
+      const found = body.features.find((f) => f.id === featId);
+      if (found) return found.name;
+    }
+    return featId;
+  };
+
   const handleExport = async () => {
     if (!document) {
       setErrorMsg('當前無有效開啟的文件模型');
+      return;
+    }
+    const guard = canExportFormatInCurrentState(selectedFormat, {
+      isGeometryStale,
+      isRecomputing,
+    });
+    if (!guard.allowed) {
+      setErrorMsg(guard.reason ?? '目前狀態禁止匯出此格式');
       return;
     }
 
@@ -91,8 +123,16 @@ export const ExportDialog: React.FC = () => {
         const cadWorker = workerPool.getCADWorker();
         const stlBuffer = await cadWorker.exportSTL(document, linearDeflection);
 
-        if (!stlBuffer || stlBuffer.byteLength === 0) {
-          throw new Error('STL 網格匯出失敗，產出資料長度為 0');
+        if (!stlBuffer || stlBuffer.byteLength <= 84) {
+          throw new Error('STL 網格匯出失敗：產出資料為空或僅含 84-byte 空標頭（無有效實體三角形）');
+        }
+        const stlValidation = validateBinaryStlBuffer(stlBuffer, {
+          requirePositiveVolume: true,
+        });
+        if (!stlValidation.valid) {
+          throw new Error(
+            `STL 網格匯出驗證失敗：${stlValidation.reason ?? '二進位內容無效'}`
+          );
         }
 
         const blob = new Blob([stlBuffer], { type: 'model/stl' });
@@ -214,6 +254,48 @@ export const ExportDialog: React.FC = () => {
 
         {/* 內容區塊 */}
         <div className="p-5 flex flex-col gap-4">
+          {/* 過期幾何或重算中警示 */}
+          {(isGeometryStale || isRecomputing) && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 p-3 bg-amber-950/60 border border-amber-600/70 rounded-lg text-amber-100 text-xs"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+              <div className="flex flex-col gap-1 min-w-0">
+                <div className="font-semibold text-amber-300">
+                  {isRecomputing
+                    ? '模型重算中，已暫停匯出 STEP / STL'
+                    : '模型包含未修正的失敗特徵（顯示為回滾後的過期幾何）'}
+                </div>
+                {!isRecomputing && failedEntries.length > 0 && (
+                  <ul className="space-y-1 text-[11px] text-amber-100/90">
+                    {failedEntries.slice(0, 3).map(([featId, msg]) => (
+                      <li key={featId} className="break-words">
+                        <span className="font-medium text-amber-200">
+                          {resolveFeatureName(featId)}
+                        </span>
+                        ：{msg}
+                        {featureRecoveryHints[featId] && (
+                          <div className="text-amber-300/90">
+                            建議：{featureRecoveryHints[featId]}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {!isRecomputing && pausedCount > 0 && (
+                  <div className="text-[11px] text-amber-200/90">
+                    另有 {pausedCount} 個相依特徵已暫停重算。
+                  </div>
+                )}
+                <div className="text-[11px] text-amber-200/80">
+                  目前仍允許匯出 .wcad / .dxf / .svg 保留工作進度。
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* 檔名輸入 */}
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
@@ -234,33 +316,51 @@ export const ExportDialog: React.FC = () => {
               選擇匯出檔案格式 (Export Format)
             </label>
             <div className="grid grid-cols-1 gap-2">
-              {formats.map((fmt) => (
-                <button
-                  key={fmt.id}
-                  type="button"
-                  onClick={() => setSelectedFormat(fmt.id)}
-                  className={`flex items-start gap-3 p-2.5 rounded-lg border text-left transition-colors ${
-                    selectedFormat === fmt.id
-                      ? 'border-blue-500 bg-blue-500/10 text-white'
-                      : 'border-slate-700 bg-slate-850 hover:bg-slate-750 text-slate-300'
-                  }`}
-                >
-                  <div className="p-1 rounded bg-slate-800 border border-slate-700 shrink-0 mt-0.5">
-                    {fmt.id === 'STEP' && <Box className="w-4 h-4 text-blue-400" />}
-                    {fmt.id === 'STL' && <Layers className="w-4 h-4 text-amber-400" />}
-                    {fmt.id === 'WCAD' && <Download className="w-4 h-4 text-purple-400" />}
-                    {fmt.id === 'DXF' && <Sliders className="w-4 h-4 text-emerald-400" />}
-                    {fmt.id === 'SVG' && <FileCode className="w-4 h-4 text-teal-400" />}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-xs font-semibold">{fmt.label}</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">{fmt.desc}</div>
-                  </div>
-                  {selectedFormat === fmt.id && (
-                    <CheckCircle2 className="w-4 h-4 text-blue-400 shrink-0 self-center" />
-                  )}
-                </button>
-              ))}
+              {formats.map((fmt) => {
+                const fmtGuard = canExportFormatInCurrentState(fmt.id, {
+                  isGeometryStale,
+                  isRecomputing,
+                });
+                return (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedFormat(fmt.id);
+                      setErrorMsg(null);
+                    }}
+                    className={`flex items-start gap-3 p-2.5 rounded-lg border text-left transition-colors ${
+                      selectedFormat === fmt.id
+                        ? fmtGuard.allowed
+                          ? 'border-blue-500 bg-blue-500/10 text-white'
+                          : 'border-amber-500/80 bg-amber-950/30 text-amber-100'
+                        : 'border-slate-700 bg-slate-850 hover:bg-slate-750 text-slate-300'
+                    }`}
+                  >
+                    <div className="p-1 rounded bg-slate-800 border border-slate-700 shrink-0 mt-0.5">
+                      {fmt.id === 'STEP' && <Box className="w-4 h-4 text-blue-400" />}
+                      {fmt.id === 'STL' && <Layers className="w-4 h-4 text-amber-400" />}
+                      {fmt.id === 'WCAD' && <Download className="w-4 h-4 text-purple-400" />}
+                      {fmt.id === 'DXF' && <Sliders className="w-4 h-4 text-emerald-400" />}
+                      {fmt.id === 'SVG' && <FileCode className="w-4 h-4 text-teal-400" />}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">{fmt.label}</span>
+                        {!fmtGuard.allowed && (
+                          <span className="text-[10px] font-medium text-amber-300 shrink-0">
+                            {isRecomputing ? '重算中停用' : '幾何過期已停用'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">{fmt.desc}</div>
+                    </div>
+                    {selectedFormat === fmt.id && fmtGuard.allowed && (
+                      <CheckCircle2 className="w-4 h-4 text-blue-400 shrink-0 self-center" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -309,12 +409,22 @@ export const ExportDialog: React.FC = () => {
           </button>
           <button
             type="button"
-            disabled={isExporting}
+            disabled={isExporting || !exportGuard.allowed}
             onClick={handleExport}
-            className="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 shadow-md shadow-blue-900/30 transition-colors"
+            className={`flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-medium text-white transition-colors ${
+              isExporting || !exportGuard.allowed
+                ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
+                : 'bg-blue-600 hover:bg-blue-500 shadow-md shadow-blue-900/30'
+            }`}
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{isExporting ? '匯出運算中...' : '確認匯出 (Export)'}</span>
+            <span>
+              {isExporting
+                ? '匯出運算中...'
+                : !exportGuard.allowed
+                  ? '目前不可匯出此格式'
+                  : '確認匯出 (Export)'}
+            </span>
           </button>
         </div>
       </div>

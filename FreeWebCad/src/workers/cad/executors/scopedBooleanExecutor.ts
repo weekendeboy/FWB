@@ -20,11 +20,12 @@ import {
   combineShapesIntoCompound,
 } from '../operations/makeTransform';
 import {
-  fuseShapes,
-  cutShapes,
-  multiBooleanShapes,
+  batchBooleanShapes,
+  classifySingleBooleanOutcome,
+  executeClassifiedBooleanOp,
   extractSolidsFromShape,
 } from '../operations/booleanOps';
+import { validateGeometry } from '../operations/geometryValidation';
 import {
   SolidIdentityRegistry,
   SolidIdentityRecord,
@@ -174,7 +175,34 @@ export function resolveFeatureStandaloneSolids(
             (s) => !prevSolids.some((ps) => areSolidsMatching(oc, s, ps, scope, massCache))
           );
           if (addedSolids.length > 0) {
-            return addedSolids;
+            const feat = allFeatures[featIdx];
+            const isUnmergedPattern =
+              (feat.type === 'CIRCULAR_PATTERN' ||
+                feat.type === 'LINEAR_PATTERN' ||
+                feat.type === 'MIRRORED') &&
+              feat.mergeSolids === false &&
+              Array.isArray(feat.sourceFeatureIds) &&
+              feat.sourceFeatureIds.length > 0;
+            if (!isUnmergedPattern) {
+              return addedSolids;
+            }
+            const combined: TopoDS_Shape[] = [...addedSolids];
+            for (const srcId of feat.sourceFeatureIds) {
+              const srcTool = getFeatureTool(srcId);
+              if (!srcTool || srcTool.op !== 'FUSE' || !srcTool.shape || srcTool.shape.IsNull()) {
+                continue;
+              }
+              const srcSolids = extractSolidsFromShape(oc, srcTool.shape, scope);
+              for (const rs of regSolids) {
+                if (
+                  srcSolids.some((ss) => areSolidsMatching(oc, rs, ss, scope, massCache)) &&
+                  !combined.some((cs) => areSolidsMatching(oc, rs, cs, scope, massCache))
+                ) {
+                  combined.push(rs);
+                }
+              }
+            }
+            return combined;
           }
         }
         break;
@@ -281,14 +309,65 @@ export function executeMultiBodyBooleanFeature(
       : scope.track(combineShapesIntoCompound(oc, targetSolids, scope));
 
   const simplify = bf.simplifyResult !== false;
-  const boolOut = multiBooleanShapes(
-    oc,
-    targetBaseShape,
-    toolSolids,
-    bf.operation,
-    simplify,
-    scope
-  );
+  let boolOut: TopoDS_Shape;
+
+  if (toolSolids.length === 1) {
+    const report = executeClassifiedBooleanOp(
+      oc,
+      bf.operation,
+      targetBaseShape,
+      toolSolids[0],
+      scope,
+      {
+        simplify,
+        forbidCrossSolidContact: true,
+        allowFullCut: false,
+      }
+    );
+
+    if (bf.operation === 'COMMON') {
+      if (report.status !== 'VALID_CHANGE' || !report.shape || report.shape.IsNull()) {
+        if (report.shape) {
+          scope.track(report.shape);
+        }
+        throw new Error(`BOOLEAN COMMON (${bf.id}) 失敗 [${report.status}]：${report.reason}`);
+      }
+      boolOut = report.shape;
+    } else if (bf.operation === 'FUSE') {
+      if (report.status !== 'VALID_CHANGE' || !report.shape || report.shape.IsNull()) {
+        if (report.shape) {
+          scope.track(report.shape);
+        }
+        throw new Error(`BOOLEAN FUSE (${bf.id}) 失敗 [${report.status}]：${report.reason}`);
+      }
+      boolOut = report.shape;
+    } else {
+      // CUT：接受 VALID_CHANGE；證實無交集 (PROVEN_NO_INTERSECTION) 保留原目標不誤刪；
+      // INDETERMINATE / EXPECTED_CUT_NO_VOLUME_LOSS / INVALID 一律拒絕提交
+      if (
+        (report.status !== 'VALID_CHANGE' && report.status !== 'PROVEN_NO_INTERSECTION') ||
+        !report.shape ||
+        report.shape.IsNull()
+      ) {
+        if (report.shape) {
+          scope.track(report.shape);
+        }
+        throw new Error(`BOOLEAN CUT (${bf.id}) 失敗 [${report.status}]：${report.reason}`);
+      }
+      boolOut = report.shape;
+    }
+  } else {
+    const batchRes = batchBooleanShapes(
+      oc,
+      targetBaseShape,
+      toolSolids,
+      bf.operation,
+      simplify,
+      scope,
+      { useBatch: true }
+    );
+    boolOut = batchRes.shape;
+  }
 
   if (uninvolvedSolids.length > 0) {
     scope.track(boolOut);
@@ -358,14 +437,103 @@ export function canBypassScopedBooleanForSingleSolid(
   solidRegistry: SolidIdentityRegistry,
   bodyId: string
 ): boolean {
+  if (solidRegistry.getBodySolids(bodyId).length > 1) {
+    return false;
+  }
   const mode = scopeConfig?.scopeMode;
-  if (mode === undefined) {
-    return true;
+  return mode === undefined || mode === 'ALL_BODIES' || mode === 'AUTO_SELECTED';
+}
+
+function validateSolidShapeOrThrow(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  operation: 'FUSE' | 'CUT',
+  featureId: string,
+  label: string
+): void {
+  const checkScope = new OCCTScope();
+  try {
+    const val = validateGeometry(oc, shape, checkScope, {
+      expectedKind: 'MULTI_SOLID',
+      operation,
+      allowEmpty: false,
+      forbidCrossSolidContact: true,
+      allowMultipleShellsPerSolid: true,
+    });
+    if (!val.valid) {
+      throw new Error(
+        `${label} (${featureId}) 幾何驗證失敗：${val.reasons.join(', ') || 'INVALID'}`
+      );
+    }
+  } finally {
+    checkScope.dispose();
   }
-  if (mode === 'ALL_BODIES' || mode === 'AUTO_SELECTED') {
-    return solidRegistry.getBodySolids(bodyId).length <= 1;
+}
+
+function executeVerifiedSingleSolidBoolean(
+  oc: OpenCascadeInstance,
+  operation: 'FUSE' | 'CUT',
+  baseSolid: TopoDS_Shape,
+  toolShape: TopoDS_Shape,
+  featureId: string,
+  scope: OCCTScope,
+  cutShapeFn?: (
+    oc: OpenCascadeInstance,
+    baseShape: TopoDS_Shape,
+    toolShape: TopoDS_Shape,
+    scope: OCCTScope
+  ) => TopoDS_Shape
+): TopoDS_Shape {
+  if (operation === 'CUT') {
+    if (cutShapeFn) {
+      const rawCut = cutShapeFn(oc, baseSolid, toolShape, scope);
+      const report = classifySingleBooleanOutcome(oc, 'CUT', baseSolid, toolShape, rawCut, scope, {
+        allowFullCut: false,
+        forbidCrossSolidContact: true,
+      });
+      if (
+        (report.status !== 'VALID_CHANGE' && report.status !== 'PROVEN_NO_INTERSECTION') ||
+        !rawCut ||
+        rawCut.IsNull() ||
+        extractSolidsFromShape(oc, rawCut, scope).length === 0
+      ) {
+        if (rawCut) {
+          scope.track(rawCut);
+        }
+        throw new Error(`特徵 ${featureId} 除料失敗 [${report.status}]：${report.reason}`);
+      }
+      return rawCut;
+    }
+
+    const report = executeClassifiedBooleanOp(oc, 'CUT', baseSolid, toolShape, scope, {
+      simplify: true,
+      allowFullCut: false,
+      forbidCrossSolidContact: true,
+    });
+    if (
+      (report.status !== 'VALID_CHANGE' && report.status !== 'PROVEN_NO_INTERSECTION') ||
+      !report.shape ||
+      report.shape.IsNull()
+    ) {
+      if (report.shape) {
+        scope.track(report.shape);
+      }
+      throw new Error(`特徵 ${featureId} 除料失敗 [${report.status}]：${report.reason}`);
+    }
+    return report.shape;
   }
-  return false;
+
+  const report = executeClassifiedBooleanOp(oc, 'FUSE', baseSolid, toolShape, scope, {
+    simplify: true,
+    forbidCrossSolidContact: true,
+  });
+  if (report.status !== 'VALID_CHANGE' || !report.shape || report.shape.IsNull()) {
+    if (report.shape) {
+      scope.track(report.shape);
+    }
+    throw new Error(`特徵 ${featureId} 融合失敗 [${report.status}]：${report.reason}`);
+  }
+  return report.shape;
 }
 
 /**
@@ -385,6 +553,7 @@ export function applyScopedSolidBoolean(params: {
   bodyId?: string;
   solidRegistry?: SolidIdentityRegistry;
   scope: OCCTScope;
+  allowFullCutRemoval?: boolean;
   cutShapeFn?: (
     oc: OpenCascadeInstance,
     baseShape: TopoDS_Shape,
@@ -404,6 +573,7 @@ export function applyScopedSolidBoolean(params: {
     bodyId,
     solidRegistry,
     scope,
+    allowFullCutRemoval,
     cutShapeFn,
   } = params;
 
@@ -412,13 +582,16 @@ export function applyScopedSolidBoolean(params: {
       if (operation === 'CUT') {
         throw new Error(`特徵 ${featureId}: No base solid to cut from`);
       }
+      validateSolidShapeOrThrow(oc, toolShape, 'FUSE', featureId, '獨立增料工具');
       registerStandaloneSolids(oc, bodyId, featureId, featureName, toolShape, solidRegistry, scope);
       return { resultSolid: cloneShape(oc, toolShape, scope) };
     }
 
     if (operation === 'FUSE' && mergeSolids === false) {
+      validateSolidShapeOrThrow(oc, toolShape, 'FUSE', featureId, '獨立增料工具');
+      const combined = combineShapesIntoCompound(oc, [currentSolid, toolShape], scope);
       registerStandaloneSolids(oc, bodyId, featureId, featureName, toolShape, solidRegistry, scope);
-      return { resultSolid: combineShapesIntoCompound(oc, [currentSolid, toolShape], scope) };
+      return { resultSolid: combined };
     }
 
     if (!canBypassScopedBooleanForSingleSolid(scopeConfig, solidRegistry, bodyId)) {
@@ -432,6 +605,7 @@ export function applyScopedSolidBoolean(params: {
         scopeConfig,
         registry: solidRegistry,
         scope,
+        allowFullCutRemoval,
         cutShapeFn,
       });
       return {
@@ -440,12 +614,15 @@ export function applyScopedSolidBoolean(params: {
       };
     }
 
-    const resultSolid =
-      operation === 'CUT'
-        ? cutShapeFn
-          ? cutShapeFn(oc, currentSolid, toolShape, scope)
-          : cutShapes(oc, currentSolid, toolShape, scope)
-        : fuseShapes(oc, currentSolid, toolShape, scope);
+    const resultSolid = executeVerifiedSingleSolidBoolean(
+      oc,
+      operation,
+      currentSolid,
+      toolShape,
+      featureId,
+      scope,
+      cutShapeFn
+    );
     syncRegistryFromCompoundFallback(
       oc,
       bodyId,
@@ -463,17 +640,34 @@ export function applyScopedSolidBoolean(params: {
       throw new Error(`特徵 ${featureId}: No base solid to cut from`);
     }
     return {
-      resultSolid: cutShapeFn
-        ? cutShapeFn(oc, currentSolid, toolShape, scope)
-        : cutShapes(oc, currentSolid, toolShape, scope),
+      resultSolid: executeVerifiedSingleSolidBoolean(
+        oc,
+        'CUT',
+        currentSolid,
+        toolShape,
+        featureId,
+        scope,
+        cutShapeFn
+      ),
     };
   }
 
   if (currentSolid && !currentSolid.IsNull()) {
     if (mergeSolids === false) {
+      validateSolidShapeOrThrow(oc, toolShape, 'FUSE', featureId, '獨立增料工具');
       return { resultSolid: combineShapesIntoCompound(oc, [currentSolid, toolShape], scope) };
     }
-    return { resultSolid: fuseShapes(oc, currentSolid, toolShape, scope) };
+    return {
+      resultSolid: executeVerifiedSingleSolidBoolean(
+        oc,
+        'FUSE',
+        currentSolid,
+        toolShape,
+        featureId,
+        scope
+      ),
+    };
   }
+  validateSolidShapeOrThrow(oc, toolShape, 'FUSE', featureId, '獨立增料工具');
   return { resultSolid: cloneShape(oc, toolShape, scope) };
 }

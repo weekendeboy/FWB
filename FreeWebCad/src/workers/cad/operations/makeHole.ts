@@ -30,7 +30,13 @@ import {
 import { chooseOrthogonalVector } from '../../../utils/datumPlanes';
 import { validateHoleParameters } from '../../../utils/holeStandards';
 import { OCCTScope } from '../OCCTScope';
-import { cutShapes, fuseShapes } from './booleanOps';
+import {
+  batchBooleanShapes,
+  executeClassifiedBooleanOp,
+  extractSolidsFromShape,
+  fuseShapes,
+} from './booleanOps';
+import { validateGeometry } from './geometryValidation';
 import {
   combineShapesIntoCompound,
   ensureCompoundConstructors,
@@ -550,39 +556,77 @@ export function makeHole(
     );
   }
   const toolShape = scope.track(toolRaw);
+  const subSolids = extractSolidsFromShape(oc, toolShape, scope);
 
   let resultSolid: TopoDS_Shape;
-  try {
-    resultSolid = cutShapes(oc, baseShape, toolShape, scope);
-  } catch (compoundCutErr) {
-    // 若複合體一次差集失敗，依序提取子實體逐一執行布林切除
-    const subSolids: TopoDS_Shape[] = [];
-    const exp = scope.track(
-      new oc.TopExp_Explorer_2(
-        toolShape,
-        oc.TopAbs_ShapeEnum.TopAbs_SOLID,
-        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
-      )
-    );
-    while (exp.More()) {
-      const cur = scope.track(exp.Current());
-      if (cur && !cur.IsNull()) {
-        subSolids.push(cur);
+
+  if (subSolids.length >= 2) {
+    // 多孔位：統一經由 batchBooleanShapes(..., 'CUT') 取得批次加速＋逐孔覆蓋驗證＋失敗自動退回逐件重試
+    const batchRes = batchBooleanShapes(oc, baseShape, subSolids, 'CUT', true, scope, {
+      nonDestructive: true,
+      useBatch: true,
+    });
+    resultSolid = batchRes.shape;
+  } else {
+    // 單孔位：透過 executeClassifiedBooleanOp 強制驗證拓撲有效與實際體積減量，拒絕無警告卻回傳原形
+    const cutReport = executeClassifiedBooleanOp(oc, 'CUT', baseShape, toolShape, scope, {
+      simplify: true,
+      allowFullCut: false,
+      forbidCrossSolidContact: true,
+    });
+
+    const isAllowedStatus =
+      cutReport.status === 'VALID_CHANGE' || cutReport.status === 'PROVEN_NO_INTERSECTION';
+    if (!isAllowedStatus || !cutReport.shape || cutReport.shape.IsNull()) {
+      if (cutReport.shape && cutReport.shape !== baseShape) {
+        scope.track(cutReport.shape);
       }
-      exp.Next();
+      throw new Error(
+        `HOLE ${hole.id}: 單孔布林切除遭拒絕 [${cutReport.status}] — ${cutReport.reason}`
+      );
     }
-    if (subSolids.length <= 1) {
-      throw compoundCutErr;
-    }
-    let acc = baseShape;
-    for (let i = 0; i < subSolids.length; i++) {
-      const next = cutShapes(oc, acc, subSolids[i], scope);
-      if (i < subSolids.length - 1) {
-        scope.track(next);
+
+    // 確認單孔結果通過共用幾何驗證契約 (1.1) 且在 VALID_CHANGE 下具備實質體積減量
+    if (cutReport.status === 'VALID_CHANGE') {
+      const volLoss = cutReport.baseVolume - cutReport.resultVolume;
+      if (!(volLoss > 1e-6)) {
+        if (cutReport.shape !== baseShape) {
+          scope.track(cutReport.shape);
+        }
+        throw new Error(
+          `HOLE ${hole.id}: 單孔切除未產生有效體積減量 (base=${cutReport.baseVolume.toFixed(4)}, result=${cutReport.resultVolume.toFixed(4)})`
+        );
       }
-      acc = next;
+      const validation =
+        cutReport.validation ??
+        validateGeometry(oc, cutReport.shape, scope, {
+          expectedKind: 'MULTI_SOLID',
+          operation: 'CUT',
+          forbidCrossSolidContact: true,
+          allowMultipleShellsPerSolid: true,
+          allowEmpty: false,
+        });
+      if (!validation.valid) {
+        if (cutReport.shape !== baseShape) {
+          scope.track(cutReport.shape);
+        }
+        throw new Error(
+          `HOLE ${hole.id}: 單孔幾何拓撲驗證未通過 [${validation.reasons.join(', ')}]`
+        );
+      }
     }
-    resultSolid = acc;
+
+    if (cutReport.shape === baseShape && typeof oc.BRepBuilderAPI_Copy_2 === 'function') {
+      const copyScope = new OCCTScope();
+      try {
+        const copier = copyScope.track(new oc.BRepBuilderAPI_Copy_2(baseShape, true, false));
+        resultSolid = copier.Shape();
+      } finally {
+        copyScope.dispose();
+      }
+    } else {
+      resultSolid = cutReport.shape;
+    }
   }
 
   if (!resultSolid || resultSolid.IsNull()) {

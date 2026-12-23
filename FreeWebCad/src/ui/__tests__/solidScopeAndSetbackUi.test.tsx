@@ -41,7 +41,18 @@ import { FeatureScopeSection, buildFeatureScopeFields, getDefaultScopeMode } fro
 import {
   findIncidentEdgesForVertex,
   estimateMinimumSetbackDistance,
+  isTrueAlongEdgeVariableSpec,
+  hasTrueAlongEdgeVariableSpecs,
+  validateFilletSpecGuard,
 } from '../LeftPanel/components/setbackUiUtils';
+import {
+  buildSetbackDraftsFromFeature,
+  buildVariableDraftsFromFeature,
+} from '../LeftPanel/fillet3d/filletDraftTypes';
+import {
+  useFillet3DController,
+  type FilletController,
+} from '../LeftPanel/fillet3d/useFillet3DController';
 import { PadPropertyManager } from '../LeftPanel/PadPropertyManager';
 import { PocketPropertyManager } from '../LeftPanel/PocketPropertyManager';
 import { RevolvePropertyManager } from '../LeftPanel/RevolvePropertyManager';
@@ -527,7 +538,20 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
     expect(treeHtml).toContain('4500 mm³');
 
     const stepBuf = new Uint8Array([83, 84, 69, 80]).buffer;
-    const stlBuf = new Uint8Array(84 + 50).buffer;
+    // 構造含 1 個有效正體積三角形的 Binary STL（84 + 50 bytes），符合 S1-SL3 匯出驗證
+    const stlBuf = new ArrayBuffer(84 + 50);
+    const stlView = new DataView(stlBuf);
+    stlView.setUint32(80, 1, true);
+    stlView.setFloat32(84 + 8, 1, true); // normal (0, 0, 1)
+    stlView.setFloat32(84 + 12, 0, true);
+    stlView.setFloat32(84 + 16, 0, true);
+    stlView.setFloat32(84 + 20, 1, true); // v1 = (0, 0, 1)
+    stlView.setFloat32(84 + 24, 1, true);
+    stlView.setFloat32(84 + 28, 0, true);
+    stlView.setFloat32(84 + 32, 1, true); // v2 = (1, 0, 1)
+    stlView.setFloat32(84 + 36, 0, true);
+    stlView.setFloat32(84 + 40, 1, true);
+    stlView.setFloat32(84 + 44, 1, true); // v3 = (0, 1, 1) -> signedVolume = 1/6 > 0
     const exportStepMock = vi.fn().mockResolvedValue(stepBuf);
     const exportStlMock = vi.fn().mockResolvedValue(stlBuf);
     vi.spyOn(workerPool, 'getCADWorker').mockReturnValue({
@@ -590,5 +614,376 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
 
     expect(disposeGeomSpy.mock.calls.length).toBeGreaterThanOrEqual(8);
     expect(disposeMatSpy.mock.calls.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it('S1-SL1: isTrueAlongEdgeVariableSpec 精準區分「每邊固定常數半徑」與「同邊真變半徑」並放行 R3/R5/R8 退縮組合', () => {
+    const e0 = makeEdgeRef('pad-a', 0);
+    const e1 = makeEdgeRef('pad-a', 1);
+    const e2 = makeEdgeRef('pad-a', 2);
+    const v0 = makeVertexRef('pad-a', 0);
+
+    const perEdgeConstantSpecs = [
+      { edgeRef: e0, startRadius: 3, endRadius: 3 },
+      { edgeRef: e1, startRadius: 5, endRadius: 5 },
+      { edgeRef: e2, startRadius: 8, endRadius: 8 },
+    ];
+    for (const s of perEdgeConstantSpecs) {
+      expect(isTrueAlongEdgeVariableSpec(s)).toBe(false);
+    }
+    expect(hasTrueAlongEdgeVariableSpecs(perEdgeConstantSpecs)).toBe(false);
+
+    // 站點半徑與起終點完全相同仍屬於每邊固定半徑
+    expect(
+      isTrueAlongEdgeVariableSpec({
+        edgeRef: e0,
+        startRadius: 3,
+        endRadius: 3,
+        controlPoints: [{ u: 0.5, radius: 3 }],
+      })
+    ).toBe(false);
+
+    // 同邊起終點半徑不同 → 真變半徑
+    expect(
+      isTrueAlongEdgeVariableSpec({ edgeRef: e0, startRadius: 2, endRadius: 5 })
+    ).toBe(true);
+
+    // 同邊起終點相同但控制站點異值 → 真變半徑
+    expect(
+      isTrueAlongEdgeVariableSpec({
+        edgeRef: e0,
+        startRadius: 3,
+        endRadius: 3,
+        controlPoints: [{ u: 0.5, radius: 1.5 }],
+      })
+    ).toBe(true);
+
+    // 每邊固定不同常數半徑 (R3/R5/R8) + 退縮接角 → 合法放行
+    const setback = [
+      {
+        vertexRef: v0,
+        edgeDistances: [
+          { edgeRef: e0, setbackDistance: 12 },
+          { edgeRef: e1, setbackDistance: 12 },
+          { edgeRef: e2, setbackDistance: 12 },
+        ],
+      },
+    ];
+    expect(
+      validateFilletSpecGuard({
+        mode: 'VARIABLE',
+        radius: 3,
+        variableSpecs: perEdgeConstantSpecs,
+        setbackVertices: setback,
+      })
+    ).toEqual({ valid: true });
+
+    // 同邊真變半徑 (R2 -> R5) + 退縮接角 → 明確攔截
+    const blocked = validateFilletSpecGuard({
+      mode: 'VARIABLE',
+      radius: 2,
+      variableSpecs: [{ edgeRef: e0, startRadius: 2, endRadius: 5 }],
+      setbackVertices: [
+        {
+          vertexRef: v0,
+          edgeDistances: [{ edgeRef: e0, setbackDistance: 10 }],
+        },
+      ],
+    });
+    expect(blocked.valid).toBe(false);
+    expect(blocked.code).toBe('UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK');
+    expect(blocked.message).toContain('尚未啟用');
+
+    // 同邊起終點相同但控制站點異值 + 退縮接角 → 同樣攔截
+    const blockedByCp = validateFilletSpecGuard({
+      mode: 'VARIABLE',
+      radius: 3,
+      variableSpecs: [
+        {
+          edgeRef: e0,
+          startRadius: 3,
+          endRadius: 3,
+          controlPoints: [{ u: 0.5, radius: 1.5 }],
+        },
+      ],
+      setbackVertices: [
+        {
+          vertexRef: v0,
+          edgeDistances: [{ edgeRef: e0, setbackDistance: 10 }],
+        },
+      ],
+    });
+    expect(blockedByCp.valid).toBe(false);
+    expect(blockedByCp.code).toBe('UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK');
+  });
+
+  it('S1-SL1: validateFilletSpecGuard 精準攔截非正值、非有限值、重複/越界/亂序站點與兩端退縮重疊', () => {
+    const e0 = makeEdgeRef('pad-a', 0);
+    const v0 = makeVertexRef('pad-a', 0);
+    const v1 = makeVertexRef('pad-a', 1);
+
+    // 1. 非正值 / 非有限值
+    for (const badVal of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const rConst = validateFilletSpecGuard({ mode: 'CONSTANT', radius: badVal });
+      expect(rConst.valid).toBe(false);
+      expect(rConst.code).toBe('INVALID_NON_POSITIVE_VALUE');
+
+      const rStart = validateFilletSpecGuard({
+        mode: 'VARIABLE',
+        radius: 2,
+        variableSpecs: [{ edgeRef: e0, startRadius: badVal, endRadius: 2 }],
+      });
+      expect(rStart.valid).toBe(false);
+      expect(rStart.code).toBe('INVALID_NON_POSITIVE_VALUE');
+
+      const rEnd = validateFilletSpecGuard({
+        mode: 'VARIABLE',
+        radius: 2,
+        variableSpecs: [{ edgeRef: e0, startRadius: 2, endRadius: badVal }],
+      });
+      expect(rEnd.valid).toBe(false);
+      expect(rEnd.code).toBe('INVALID_NON_POSITIVE_VALUE');
+
+      const rCp = validateFilletSpecGuard({
+        mode: 'VARIABLE',
+        radius: 2,
+        variableSpecs: [
+          {
+            edgeRef: e0,
+            startRadius: 2,
+            endRadius: 3,
+            controlPoints: [{ u: 0.5, radius: badVal }],
+          },
+        ],
+      });
+      expect(rCp.valid).toBe(false);
+      expect(rCp.code).toBe('INVALID_NON_POSITIVE_VALUE');
+
+      const rSetback = validateFilletSpecGuard({
+        mode: 'CONSTANT',
+        radius: 2,
+        setbackVertices: [
+          { vertexRef: v0, edgeDistances: [{ edgeRef: e0, setbackDistance: badVal }] },
+        ],
+      });
+      expect(rSetback.valid).toBe(false);
+      expect(rSetback.code).toBe('INVALID_NON_POSITIVE_VALUE');
+    }
+
+    // 2. 控制站點 u 越界 / 重複 / 未嚴格遞增
+    const badStationCases = [
+      [{ u: 0, radius: 2 }],
+      [{ u: 1, radius: 2 }],
+      [{ u: -0.2, radius: 2 }],
+      [{ u: 1.1, radius: 2 }],
+      [
+        { u: 0.5, radius: 2 },
+        { u: 0.5, radius: 2.5 },
+      ],
+      [
+        { u: 0.5, radius: 2 },
+        { u: 0.5 + 1e-7, radius: 2.5 },
+      ],
+      [
+        { u: 0.7, radius: 2 },
+        { u: 0.3, radius: 2.5 },
+      ],
+    ];
+    for (const controlPoints of badStationCases) {
+      const res = validateFilletSpecGuard({
+        mode: 'VARIABLE',
+        radius: 2,
+        variableSpecs: [{ edgeRef: e0, startRadius: 2, endRadius: 3, controlPoints }],
+      });
+      expect(res.valid).toBe(false);
+      expect(res.code).toBe('INVALID_CONTROL_POINT_STATIONS');
+    }
+
+    // 3a. 同頂點對同邊重複設定
+    const dupRes = validateFilletSpecGuard({
+      mode: 'CONSTANT',
+      radius: 2,
+      setbackVertices: [
+        {
+          vertexRef: v0,
+          edgeDistances: [
+            { edgeRef: e0, setbackDistance: 4 },
+            { edgeRef: e0, setbackDistance: 5 },
+          ],
+        },
+      ],
+    });
+    expect(dupRes.valid).toBe(false);
+    expect(dupRes.code).toBe('SETBACK_OVERLAP_OR_DUPLICATE');
+
+    // 3b. 同邊兩端退縮距離和 >= edgeLength - 1e-4
+    const overlapRes = validateFilletSpecGuard({
+      mode: 'CONSTANT',
+      radius: 2,
+      setbackVertices: [
+        { vertexRef: v0, edgeDistances: [{ edgeRef: e0, setbackDistance: 12 }] },
+        { vertexRef: v1, edgeDistances: [{ edgeRef: e0, setbackDistance: 8 }] },
+      ],
+      edgeLengths: { [e0.persistentId]: 20 },
+    });
+    expect(overlapRes.valid).toBe(false);
+    expect(overlapRes.code).toBe('SETBACK_OVERLAP_OR_DUPLICATE');
+
+    // 3c. 同邊兩端退縮距離和 < edgeLength - 1e-4 → 合法放行（含 Map 形式 edgeLengths）
+    const okTwoEnds = validateFilletSpecGuard({
+      mode: 'CONSTANT',
+      radius: 2,
+      setbackVertices: [
+        { vertexRef: v0, edgeDistances: [{ edgeRef: e0, setbackDistance: 8 }] },
+        { vertexRef: v1, edgeDistances: [{ edgeRef: e0, setbackDistance: 8 }] },
+      ],
+      edgeLengths: new Map([[e0.persistentId, 20]]),
+    });
+    expect(okTwoEnds.valid).toBe(true);
+  });
+
+  it('S1-SL1: 載入含「真變半徑＋退縮」舊特徵時保留原始參數不降級，UI 提示並停用新增退縮與阻擋確認', async () => {
+    const e0 = makeEdgeRef('pad-a', 0);
+    const e1 = makeEdgeRef('pad-a', 1);
+    const e2 = makeEdgeRef('pad-a', 2);
+    const v0 = makeVertexRef('pad-a', 0);
+
+    const legacyUnsupportedFillet: FilletFeature = {
+      id: 'fillet-legacy-var-setback',
+      name: '舊版變半徑退縮圓角',
+      type: 'FILLET',
+      isVisible: true,
+      isSuppressed: false,
+      mode: 'VARIABLE',
+      radius: 2,
+      targetEdges: [e0],
+      variableSpecs: [
+        {
+          edgeRef: e0,
+          startRadius: 2,
+          endRadius: 5,
+          controlPoints: [{ u: 0.4, radius: 3.5 }],
+          transitionMode: 'LINEAR',
+        },
+      ],
+      setbackVertices: [
+        {
+          vertexRef: v0,
+          edgeDistances: [{ edgeRef: e0, setbackDistance: 10 }],
+          continuity: 'G2',
+          shoulderRatio: 0.64,
+          allowQuadFallback: false,
+        },
+      ],
+    };
+
+    const perEdgeConstSetbackFillet: FilletFeature = {
+      id: 'fillet-per-edge-const-setback',
+      name: '每邊定半徑退縮圓角',
+      type: 'FILLET',
+      isVisible: true,
+      isSuppressed: false,
+      mode: 'VARIABLE',
+      radius: 3,
+      targetEdges: [e0, e1, e2],
+      variableSpecs: [
+        { edgeRef: e0, startRadius: 3, endRadius: 3 },
+        { edgeRef: e1, startRadius: 5, endRadius: 5 },
+        { edgeRef: e2, startRadius: 8, endRadius: 8 },
+      ],
+      setbackVertices: [
+        {
+          vertexRef: v0,
+          edgeDistances: [
+            { edgeRef: e0, setbackDistance: 12 },
+            { edgeRef: e1, setbackDistance: 12 },
+            { edgeRef: e2, setbackDistance: 12 },
+          ],
+          continuity: 'G1',
+          shoulderRatio: 0.65,
+          allowQuadFallback: true,
+        },
+      ],
+    };
+
+    // 草稿回填函式完整保留原參數
+    const varDrafts = buildVariableDraftsFromFeature(legacyUnsupportedFillet);
+    expect(varDrafts).toHaveLength(1);
+    expect(varDrafts[0].startRadiusExpr).toBe('2');
+    expect(varDrafts[0].endRadiusExpr).toBe('5');
+    expect(varDrafts[0].transitionMode).toBe('LINEAR');
+    expect(varDrafts[0].controlPoints[0].uExpr).toBe('0.4');
+    expect(varDrafts[0].controlPoints[0].radiusExpr).toBe('3.5');
+
+    const sbDrafts = buildSetbackDraftsFromFeature(legacyUnsupportedFillet);
+    expect(sbDrafts).toHaveLength(1);
+    expect(sbDrafts[0].edgeDistances[0].distanceExpr).toBe('10');
+    expect(sbDrafts[0].continuity).toBe('G2');
+    expect(sbDrafts[0].shoulderRatio).toBe(0.64);
+    expect(sbDrafts[0].allowQuadFallback).toBe(false);
+
+    const doc = useCadStore.getState().document!;
+    doc.bodies[0].features.push(legacyUnsupportedFillet, perEdgeConstSetbackFillet);
+    useCadStore.setState({ document: { ...doc } });
+
+    const previewSpy = vi.spyOn(workerPool, 'scheduleFeaturePreview');
+    const updateSpy = vi.spyOn(useCadStore.getState(), 'updateFeature');
+    const recomputeSpy = vi.spyOn(useCadStore.getState(), 'recomputeDocument');
+
+    // A) 舊檔含真變半徑＋退縮：提示錯誤、停用新增退縮頂點、保留原始數值、確認受阻
+    useUIStore.getState().openPropertyManager({
+      title: '圓角',
+      featureType: 'FILLET',
+      editingFeatureId: legacyUnsupportedFillet.id,
+    });
+    const legacyHtml = renderToStaticMarkup(<Fillet3DPropertyManager />).replace(
+      /<!-- -->/g,
+      ''
+    );
+    expect(legacyHtml).toContain('data-testid="setback-unsupported-variable-notice"');
+    expect(legacyHtml).toContain('同邊變半徑與退縮接角組合尚未啟用');
+    expect(legacyHtml).toMatch(/data-testid="fillet-setback-vertex-pick-toggle"[^>]*disabled/);
+    expect(legacyHtml).toContain('value="10"');
+
+    let capturedCtrl: FilletController | null = null;
+    const CaptureCtrl: React.FC = () => {
+      capturedCtrl = useFillet3DController();
+      return null;
+    };
+    renderToStaticMarkup(<CaptureCtrl />);
+    expect(capturedCtrl).not.toBeNull();
+    const ctrl = capturedCtrl!;
+    expect(ctrl.hasTrueVariableRadius).toBe(true);
+    expect(ctrl.guardResult.valid).toBe(false);
+    expect(ctrl.guardResult.code).toBe('UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK');
+    expect(ctrl.isConfirmDisabled).toBe(true);
+    expect(ctrl.focusedDraft?.startRadiusExpr).toBe('2');
+    expect(ctrl.focusedDraft?.endRadiusExpr).toBe('5');
+    expect(ctrl.setbackDrafts[0]?.edgeDistances[0]?.distanceExpr).toBe('10');
+
+    // 確認提交受阻且不送預覽、不覆寫原始特徵為固定半徑
+    await ctrl.handleConfirm();
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(recomputeSpy).not.toHaveBeenCalled();
+    expect(previewSpy).not.toHaveBeenCalled();
+    const storedAfter = useCadStore
+      .getState()
+      .document!.bodies[0].features.find((f) => f.id === legacyUnsupportedFillet.id) as FilletFeature;
+    expect(storedAfter.mode).toBe('VARIABLE');
+    expect(storedAfter.variableSpecs?.[0].startRadius).toBe(2);
+    expect(storedAfter.variableSpecs?.[0].endRadius).toBe(5);
+    expect(storedAfter.setbackVertices?.[0].edgeDistances[0].setbackDistance).toBe(10);
+
+    // B) 每邊固定常數半徑 (R3/R5/R8) + 退縮接角：不得出現不支援警告，且允許繼續使用退縮
+    useUIStore.getState().openPropertyManager({
+      title: '圓角',
+      featureType: 'FILLET',
+      editingFeatureId: perEdgeConstSetbackFillet.id,
+    });
+    const perEdgeHtml = renderToStaticMarkup(<Fillet3DPropertyManager />).replace(
+      /<!-- -->/g,
+      ''
+    );
+    expect(perEdgeHtml).not.toContain('data-testid="setback-unsupported-variable-notice"');
+    expect(perEdgeHtml).not.toMatch(/data-testid="fillet-setback-vertex-pick-toggle"[^>]*disabled/);
   });
 });

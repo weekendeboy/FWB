@@ -5,8 +5,15 @@
 
 import {
   OpenCascadeInstance,
+  TopoDS_Edge,
+  TopoDS_Face,
   TopoDS_Shape,
+  TopoDS_Wire,
+  gp_Ax1,
+  gp_Dir,
+  gp_Pnt,
 } from '../../../../types/occ';
+import type { BooleanOperationType } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
 import { createProgressRange } from '../../occtCompat';
 import { captureActiveBuilderEvolution, TopoHistoryProvider } from '../../TNPEngine';
@@ -92,10 +99,11 @@ export function unifySameDomain(
       const localScope = new OCCTScope();
       try {
         // OCCT 7.6+ ShapeUpgrade_UnifySameDomain 在較寬鬆公差下偶會改寫輸入形體，
-        // 於有 BRepBuilderAPI_Copy_2 時先複製輸入再執行，確保失敗可無損回退。
+        // 於有 BRepBuilderAPI_Copy_2 時先以 copyGeom=false 複製拓撲 TShape 再執行，
+        // 既避免改寫原輸入拓撲，又保留共享之不可變 Handle_Geom_Surface 指標以利旋轉面同域合併。
         let inputCopy = shape;
         if (safeInputMode && typeof oc.BRepBuilderAPI_Copy_2 === 'function') {
-          const copyMaker = localScope.track(new oc.BRepBuilderAPI_Copy_2(shape, true, false));
+          const copyMaker = localScope.track(new oc.BRepBuilderAPI_Copy_2(shape, false, false));
           inputCopy = localScope.track(copyMaker.Shape());
         }
 
@@ -218,42 +226,71 @@ export function countFaces(
   return count;
 }
 
+const EDGE_DEDUP_HASH_BOUND = 1_000_003;
+
 function countUniqueEdges(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape
 ): number {
   if (!shape || shape.IsNull()) return 0;
-  const rec = oc as unknown as {
-    TopExp?: { MapShapes_1?: (s: TopoDS_Shape, t: unknown, m: unknown) => void };
-    TopTools_IndexedMapOfShape_1?: new () => { Extent(): number; delete?(): void };
-  };
-  if (
-    typeof rec.TopExp?.MapShapes_1 === 'function' &&
-    typeof rec.TopTools_IndexedMapOfShape_1 === 'function'
-  ) {
-    const map = new rec.TopTools_IndexedMapOfShape_1();
-    try {
-      rec.TopExp.MapShapes_1(shape, oc.TopAbs_ShapeEnum.TopAbs_EDGE, map);
-      return map.Extent();
-    } finally {
-      map.delete?.();
+  const localScope = new OCCTScope();
+  try {
+    const buckets = new Map<number, TopoDS_Shape[]>();
+    let count = 0;
+    const exp = localScope.track(
+      new oc.TopExp_Explorer_2(
+        shape,
+        oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (exp.More()) {
+      const edge = localScope.track(exp.Current());
+      if (edge && !edge.IsNull()) {
+        const h = typeof edge.HashCode === 'function' ? edge.HashCode(EDGE_DEDUP_HASH_BOUND) : 0;
+        let bucket = buckets.get(h);
+        if (!bucket) {
+          bucket = [];
+          buckets.set(h, bucket);
+        }
+        const dup = bucket.some((existing) =>
+          typeof existing.IsSame === 'function' ? existing.IsSame(edge) : existing === edge
+        );
+        if (!dup) {
+          bucket.push(edge);
+          count++;
+        }
+      }
+      exp.Next();
     }
+    return count;
+  } finally {
+    localScope.dispose();
   }
-  return 0;
+}
+
+export interface UnifyBooleanShapeOptions {
+  /** 來源布林運算語意；當為 'FUSE' 且未顯式允許時，跳過第二步 concatBSplines 邊線合併修補以保護後續薄殼化 */
+  operation?: BooleanOperationType;
+  /** 是否顯式允許第二步 C1 BSpline 邊線合併修補（預設：FUSE 為 false，CUT 或未指定為 true） */
+  allowBSplineEdgeConcat?: boolean;
 }
 
 /**
- * 布林運算標準同域簡化管道：
+ * 布林運算標準同域簡化管道 (Sprint 1 — S1-3)：
  * 1. 先以 `concatBSplines=false` 執行同域面與一般共線邊統一；
- * 2. 若面數 <= 120，再以 `unifyFaces=false, concatBSplines=true` 嘗試合併
- *    被 2 價頂點拆散的 C1 連續 BSpline 邊線，僅在面數不變、唯一邊數嚴格減少
+ * 2. 對於 `FUSE`（且未顯式設定 `allowBSplineEdgeConcat: true`），跳過第二步 `concatBSplines=true`
+ *    以避免改寫圓角/自由曲面邊界參數化、破壞後續 `makeThickSolid`（Shell）穩定性；
+ * 3. 對於 `CUT`（或向下相容未指定 `operation`）且面數 <= 120，以 `unifyFaces=false, concatBSplines=true`
+ *    嘗試合併被 2 價頂點拆散的 C1 連續 BSpline 邊線，僅在面數不變、唯一邊數嚴格減少
  *    且通過 BRepCheck 與體積守衛時採用並寫入演化歷史。
  */
 export function unifyBooleanShape(
   oc: OpenCascadeInstance,
   rawShape: TopoDS_Shape,
   scope: OCCTScope,
-  keepShapes?: TopoDS_Shape[]
+  keepShapes?: TopoDS_Shape[],
+  options?: UnifyBooleanShapeOptions
 ): TopoDS_Shape {
   if (!rawShape || rawShape.IsNull()) {
     return rawShape;
@@ -270,6 +307,14 @@ export function unifyBooleanShape(
     safeInputMode: true,
     keepShapes,
   });
+
+  const shouldAttemptBSplineConcat =
+    options?.allowBSplineEdgeConcat !== undefined
+      ? options.allowBSplineEdgeConcat
+      : options?.operation !== 'FUSE';
+  if (!shouldAttemptBSplineConcat) {
+    return unified;
+  }
 
   const beforeFaces = countFaces(oc, unified, scope);
   const beforeEdges = countUniqueEdges(oc, unified);
@@ -325,6 +370,390 @@ export function runShapeFix(
     // 忽略 ShapeFix 例外，交由後續縫合路徑處理
   }
   return null;
+}
+
+interface OrientedTopoShape {
+  Orientation_1?(): number | { value?: number };
+}
+
+interface BRepCheckAnalyzerExt {
+  IsValid_1?(shape: TopoDS_Shape): boolean;
+  IsValid_2?(): boolean;
+}
+
+interface CylinderAdaptorExt {
+  GetType(): number | { value?: number };
+  Cylinder(): {
+    Location(): gp_Pnt;
+    Axis(): gp_Ax1 & { Direction(): gp_Dir };
+    Radius(): number;
+    delete(): void;
+  };
+}
+
+interface CylinderSpec {
+  lx: number;
+  ly: number;
+  lz: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  radius: number;
+}
+
+interface DirectedEdgeEntry {
+  startV: TopoDS_Shape;
+  endV: TopoDS_Shape;
+}
+
+function readTopoEnumVal(v: unknown): number {
+  if (typeof v === 'number') return v;
+  if (v && typeof v === 'object' && 'value' in v) {
+    const inner = (v as { value?: unknown }).value;
+    if (typeof inner === 'number') return inner;
+  }
+  return -1;
+}
+
+function isSameTopoShape(a: TopoDS_Shape, b: TopoDS_Shape): boolean {
+  return typeof a.IsSame === 'function' ? a.IsSame(b) : a === b;
+}
+
+function getEdgeDirectedEndpoints(
+  oc: OpenCascadeInstance,
+  edge: TopoDS_Edge,
+  scope: OCCTScope
+): DirectedEdgeEntry | null {
+  const fwdEnum = readTopoEnumVal(oc.TopAbs_Orientation?.TopAbs_FORWARD);
+  const revEnum = readTopoEnumVal(oc.TopAbs_Orientation?.TopAbs_REVERSED);
+  let startV: TopoDS_Shape | null = null;
+  let endV: TopoDS_Shape | null = null;
+
+  const ve = scope.track(
+    new oc.TopExp_Explorer_2(
+      edge,
+      oc.TopAbs_ShapeEnum.TopAbs_VERTEX,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (ve.More()) {
+    const v = scope.track(ve.Current());
+    const ori = readTopoEnumVal((v as unknown as OrientedTopoShape).Orientation_1?.());
+    if (ori === fwdEnum && !startV) {
+      startV = v;
+    } else if (ori === revEnum && !endV) {
+      endV = v;
+    }
+    ve.Next();
+  }
+  if (!startV || !endV) {
+    return null;
+  }
+  return { startV, endV };
+}
+
+function readCylinderSpec(
+  oc: OpenCascadeInstance,
+  face: TopoDS_Face,
+  cylTypeVal: number,
+  scope: OCCTScope
+): CylinderSpec | null {
+  const ad = scope.track(
+    new oc.BRepAdaptor_Surface_2(face, true)
+  ) as unknown as CylinderAdaptorExt;
+  if (readTopoEnumVal(ad.GetType()) !== cylTypeVal) {
+    return null;
+  }
+  const cyl = scope.track(ad.Cylinder());
+  const loc = scope.track(cyl.Location());
+  const axis = scope.track(cyl.Axis());
+  const dir = scope.track(axis.Direction());
+  const dx = dir.X();
+  const dy = dir.Y();
+  const dz = dir.Z();
+  const dLen = Math.hypot(dx, dy, dz);
+  if (!(dLen > 1e-9)) return null;
+  return {
+    lx: loc.X(),
+    ly: loc.Y(),
+    lz: loc.Z(),
+    dx: dx / dLen,
+    dy: dy / dLen,
+    dz: dz / dLen,
+    radius: cyl.Radius(),
+  };
+}
+
+function matchesCylinderSpec(a: CylinderSpec, b: CylinderSpec): boolean {
+  const radiusTol = Math.max(1e-5, Math.max(a.radius, b.radius) * 1e-6);
+  if (Math.abs(a.radius - b.radius) > radiusTol) return false;
+  const dot = Math.abs(a.dx * b.dx + a.dy * b.dy + a.dz * b.dz);
+  if (dot < 1 - 1e-7) return false;
+  const vx = a.lx - b.lx;
+  const vy = a.ly - b.ly;
+  const vz = a.lz - b.lz;
+  const proj = vx * b.dx + vy * b.dy + vz * b.dz;
+  const perp = Math.hypot(vx - proj * b.dx, vy - proj * b.dy, vz - proj * b.dz);
+  return perp <= 1e-4;
+}
+
+function isPinchedPeriodicCylinderFace(
+  oc: OpenCascadeInstance,
+  face: TopoDS_Face,
+  scope: OCCTScope
+): boolean {
+  const wires: TopoDS_Wire[] = [];
+  const wExp = scope.track(
+    new oc.TopExp_Explorer_2(
+      face,
+      oc.TopAbs_ShapeEnum.TopAbs_WIRE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (wExp.More()) {
+    wires.push(scope.track(oc.TopoDS.Wire_1(scope.track(wExp.Current()))));
+    wExp.Next();
+  }
+  if (wires.length !== 1) return false;
+
+  const wireEdges: TopoDS_Edge[] = [];
+  const eExp = scope.track(
+    new oc.TopExp_Explorer_2(
+      wires[0],
+      oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (eExp.More()) {
+    wireEdges.push(scope.track(oc.TopoDS.Edge_1(scope.track(eExp.Current()))));
+    eExp.Next();
+  }
+  if (wireEdges.length < 5) return false;
+
+  const seamIndices = new Set<number>();
+  for (let i = 0; i < wireEdges.length; i++) {
+    let dupCount = 0;
+    for (let j = 0; j < wireEdges.length; j++) {
+      if (isSameTopoShape(wireEdges[i], wireEdges[j])) {
+        dupCount++;
+      }
+    }
+    const isClosedOnFace =
+      typeof oc.BRep_Tool.IsClosed_2 === 'function'
+        ? oc.BRep_Tool.IsClosed_2(wireEdges[i], face)
+        : false;
+    if (dupCount === 2 && isClosedOnFace) {
+      seamIndices.add(i);
+    }
+  }
+  if (seamIndices.size !== 2) return false;
+
+  const nonSeamEntries: DirectedEdgeEntry[] = [];
+  for (let i = 0; i < wireEdges.length; i++) {
+    if (seamIndices.has(i)) continue;
+    const eps = getEdgeDirectedEndpoints(oc, wireEdges[i], scope);
+    if (!eps) return false;
+    nonSeamEntries.push(eps);
+  }
+  if (nonSeamEntries.length < 3) return false;
+
+  const vertexDegs: Array<{ vertex: TopoDS_Shape; inDeg: number; outDeg: number }> = [];
+  const addDeg = (v: TopoDS_Shape, isOut: boolean): void => {
+    let rec = vertexDegs.find((item) => isSameTopoShape(item.vertex, v));
+    if (!rec) {
+      rec = { vertex: v, inDeg: 0, outDeg: 0 };
+      vertexDegs.push(rec);
+    }
+    if (isOut) rec.outDeg++;
+    else rec.inDeg++;
+  };
+  for (const entry of nonSeamEntries) {
+    addDeg(entry.startV, true);
+    addDeg(entry.endV, false);
+  }
+  const pinchCount = vertexDegs.filter((d) => d.inDeg === 2 && d.outDeg === 2).length;
+  const allOthersSimple = vertexDegs.every(
+    (d) => (d.inDeg === 2 && d.outDeg === 2) || (d.inDeg === 1 && d.outDeg === 1)
+  );
+  return pinchCount === 1 && allOthersSimple;
+}
+
+/**
+ * 當 `ShapeUpgrade_UnifySameDomain` 合併同軸週期圓柱半面時，若因端點切觸產生
+ * 「單一 Wire + 接縫邊 + 4 價切點」之無效拓撲 (`BRepCheck_Analyzer(true) === false`)，
+ * 改於 `rawShape` 之 `copyGeom=false` 複本上找出對應同軸圓柱半面間的非接縫共享邊，
+ * 以 OCCT 原生 `unifier.KeepShape(sharedEdge)` 保留該分裂邊並重新執行同域合併，
+ * 讓其餘共面/共線區域照常合併同時保持圓柱面拓撲 100% 合法。
+ * 僅於候選形體通過 `BRepCheck_Analyzer(true) === true`、面數嚴格減少且體積守恆時回傳。
+ */
+export function unifySameDomainKeepingPinchedCylinderSeams(
+  oc: OpenCascadeInstance,
+  rawShape: TopoDS_Shape,
+  invalidUnified: TopoDS_Shape,
+  outScope: OCCTScope,
+  referenceVol: number
+): TopoDS_Shape | null {
+  if (!rawShape || rawShape.IsNull() || !invalidUnified || invalidUnified.IsNull()) {
+    return null;
+  }
+  if (
+    typeof oc.BRepBuilderAPI_Copy_2 !== 'function' ||
+    typeof oc.BRepCheck_Analyzer !== 'function'
+  ) {
+    return null;
+  }
+  const ocRecord = oc as unknown as Record<string, unknown>;
+  const UnifierCtor = (ocRecord.ShapeUpgrade_UnifySameDomain_2 ??
+    ocRecord.ShapeUpgrade_UnifySameDomain_1) as UnifySameDomainCtor | undefined;
+  if (typeof UnifierCtor !== 'function') {
+    return null;
+  }
+
+  const workScope = new OCCTScope();
+  try {
+    const cylTypeVal = readTopoEnumVal(oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder ?? 1);
+    const uniChk = workScope.track(
+      new oc.BRepCheck_Analyzer(invalidUnified, true)
+    ) as unknown as BRepCheckAnalyzerExt;
+    if (uniChk.IsValid_2?.()) {
+      return null;
+    }
+
+    // 1. 收集 invalidUnified 中出現「單線圈接縫 + 4 價切點」之無效圓柱面幾何規格
+    const pinchedSpecs: CylinderSpec[] = [];
+    const uExp = workScope.track(
+      new oc.TopExp_Explorer_2(
+        invalidUnified,
+        oc.TopAbs_ShapeEnum.TopAbs_FACE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (uExp.More()) {
+      const fShape = workScope.track(uExp.Current());
+      if (uniChk.IsValid_1 && !uniChk.IsValid_1(fShape)) {
+        const face = workScope.track(oc.TopoDS.Face_1(fShape));
+        const spec = readCylinderSpec(oc, face, cylTypeVal, workScope);
+        if (spec && isPinchedPeriodicCylinderFace(oc, face, workScope)) {
+          if (!pinchedSpecs.some((existing) => matchesCylinderSpec(existing, spec))) {
+            pinchedSpecs.push(spec);
+          }
+        }
+      }
+      uExp.Next();
+    }
+    if (pinchedSpecs.length === 0) {
+      return null;
+    }
+
+    // 2. 建立 copyGeom=false 複本（保留共享表面指標與無損原始拓撲），找出匹配圓柱半面間的非接縫共享邊
+    const copyMaker = workScope.track(new oc.BRepBuilderAPI_Copy_2(rawShape, false, false));
+    if (!copyMaker.IsDone()) return null;
+    const inputCopy = workScope.track(copyMaker.Shape());
+    if (!inputCopy || inputCopy.IsNull()) return null;
+
+    const rawFaceCount = countFaces(oc, inputCopy, workScope);
+    const matchingFaces: Array<{ face: TopoDS_Face; spec: CylinderSpec }> = [];
+    const rExp = workScope.track(
+      new oc.TopExp_Explorer_2(
+        inputCopy,
+        oc.TopAbs_ShapeEnum.TopAbs_FACE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (rExp.More()) {
+      const face = workScope.track(oc.TopoDS.Face_1(workScope.track(rExp.Current())));
+      const spec = readCylinderSpec(oc, face, cylTypeVal, workScope);
+      if (spec && pinchedSpecs.some((ps) => matchesCylinderSpec(spec, ps))) {
+        matchingFaces.push({ face, spec });
+      }
+      rExp.Next();
+    }
+    if (matchingFaces.length < 2) {
+      return null;
+    }
+
+    const keepEdges: TopoDS_Edge[] = [];
+    for (let i = 0; i < matchingFaces.length; i++) {
+      for (let j = i + 1; j < matchingFaces.length; j++) {
+        if (!matchesCylinderSpec(matchingFaces[i].spec, matchingFaces[j].spec)) continue;
+        const e0Exp = workScope.track(
+          new oc.TopExp_Explorer_2(
+            matchingFaces[i].face,
+            oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        while (e0Exp.More()) {
+          const ed0 = workScope.track(oc.TopoDS.Edge_1(workScope.track(e0Exp.Current())));
+          const e1Exp = workScope.track(
+            new oc.TopExp_Explorer_2(
+              matchingFaces[j].face,
+              oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+              oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+            )
+          );
+          while (e1Exp.More()) {
+            const ed1 = workScope.track(oc.TopoDS.Edge_1(workScope.track(e1Exp.Current())));
+            if (
+              isSameTopoShape(ed0, ed1) &&
+              !keepEdges.some((existing) => isSameTopoShape(existing, ed0))
+            ) {
+              keepEdges.push(ed0);
+            }
+            e1Exp.Next();
+          }
+          e0Exp.Next();
+        }
+      }
+    }
+    if (keepEdges.length === 0) {
+      return null;
+    }
+
+    // 3. 重新執行 UnifySameDomain 並透過 KeepShape 保護該分裂邊
+    const unifier = workScope.track(new UnifierCtor(inputCopy, true, true, false));
+    if (typeof unifier.KeepShape !== 'function') {
+      return null;
+    }
+    unifier.SetSafeInputMode?.(true);
+    unifier.SetLinearTolerance?.(1e-4);
+    unifier.SetAngularTolerance?.(1e-4);
+    for (const ke of keepEdges) {
+      unifier.KeepShape(ke);
+    }
+    unifier.Build?.();
+    if (typeof unifier.Shape !== 'function') {
+      return null;
+    }
+    const candidate = workScope.track(unifier.Shape());
+    if (!candidate || candidate.IsNull()) {
+      return null;
+    }
+
+    const outFaces = countFaces(oc, candidate, workScope);
+    if (outFaces <= 0 || outFaces >= rawFaceCount) {
+      return null;
+    }
+    const volTol = Math.max(1e-2, Math.abs(referenceVol) * 1e-3);
+    const outVol = measureSolidVolume(oc, candidate, workScope);
+    if (!Number.isFinite(outVol) || Math.abs(outVol - referenceVol) > volTol) {
+      return null;
+    }
+    const candChk = workScope.track(
+      new oc.BRepCheck_Analyzer(candidate, true)
+    ) as unknown as BRepCheckAnalyzerExt;
+    if (!candChk.IsValid_2?.()) {
+      return null;
+    }
+
+    workScope.untrack(candidate);
+    outScope.track(candidate);
+    return candidate;
+  } catch {
+    return null;
+  } finally {
+    workScope.dispose();
+  }
 }
 
 /**
@@ -570,6 +999,9 @@ export function sanitizeInflatedBooleanTolerances(
   }
 
   const maxOutTol = measureMaxVertexEdgeTolerance(oc, resultShape);
+  if (options?.forceTriggerThreshold === undefined && maxOutTol <= 0.05) {
+    return resultShape;
+  }
   const maxInputTol = inputShapes.reduce(
     (maxVal, s) => (s && !s.IsNull() ? Math.max(maxVal, measureMaxVertexEdgeTolerance(oc, s)) : maxVal),
     0

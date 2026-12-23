@@ -12,9 +12,18 @@ import { TransferableMeshPayload } from '../../../types/worker-rpc';
 import { DocumentTree } from '../../../types/document';
 import { shapeRegistry } from '../ShapeRegistry';
 import { tesselateShape } from '../operations/tesselate';
+import { hasExportableSolid, validateBinaryStlBuffer } from './stlValidation';
+
+export interface ExportStlFromDocOptions {
+  /** 文件目前幾何是否因重算失敗而處於陳舊狀態 */
+  isGeometryStale?: boolean;
+  /** 是否要求至少存在可匯出封閉實體（預設 true） */
+  requireSolid?: boolean;
+}
 
 /**
  * 從 TransferableMeshPayload 陣列直接序列化為標準二進位 STL 緩衝區
+ * （保留既有契約：空 payload 仍回傳 84-byte 標頭以向下相容 stlWriter.test.ts）
  */
 export function writeBinaryStlFromPayloads(payloads: TransferableMeshPayload[]): ArrayBuffer {
   // 1. 計算所有三角網格總面數
@@ -119,14 +128,21 @@ export function writeBinaryStlFromPayloads(payloads: TransferableMeshPayload[]):
 }
 
 /**
- * 依據 DocumentTree DAG 與指定細分精度匯出二進位 STL
+ * 依據 DocumentTree DAG 與指定細分精度匯出二進位 STL（含 S1-SL3 止損防護）
  */
 export function exportStlFromDoc(
   oc: OpenCascadeInstance,
   doc: DocumentTree,
-  linearDeflection: number = 0.1
+  linearDeflection: number = 0.1,
+  options?: ExportStlFromDocOptions
 ): ArrayBuffer {
+  if (options?.isGeometryStale === true) {
+    throw new Error('模型特徵樹存在錯誤或幾何已陳舊（stale），禁止匯出 STL');
+  }
+
+  const requireSolid = options?.requireSolid !== false;
   const payloads: TransferableMeshPayload[] = [];
+  let sawNonSolidShape = false;
   const tessOpts =
     Number.isFinite(linearDeflection) && linearDeflection > 0
       ? { linearDeflection }
@@ -136,6 +152,10 @@ export function exportStlFromDoc(
     if (body.tipFeatureId) {
       const shape = shapeRegistry.get(body.tipFeatureId);
       if (shape && (typeof shape.IsNull !== 'function' || !shape.IsNull())) {
+        if (requireSolid && !hasExportableSolid(oc, shape)) {
+          sawNonSolidShape = true;
+          continue;
+        }
         const payload = tesselateShape(oc, shape, body.tipFeatureId, tessOpts);
         payloads.push(payload);
         continue;
@@ -146,6 +166,10 @@ export function exportStlFromDoc(
       const feat = body.features[i];
       const shape = shapeRegistry.get(feat.id);
       if (shape && (typeof shape.IsNull !== 'function' || !shape.IsNull())) {
+        if (requireSolid && !hasExportableSolid(oc, shape)) {
+          sawNonSolidShape = true;
+          break;
+        }
         const payload = tesselateShape(oc, shape, feat.id, tessOpts);
         payloads.push(payload);
         break;
@@ -153,5 +177,26 @@ export function exportStlFromDoc(
     }
   }
 
-  return writeBinaryStlFromPayloads(payloads);
+  if (payloads.length === 0) {
+    if (sawNonSolidShape) {
+      throw new Error(
+        '未找到可製造封閉實體（模型僅包含開曲面、草圖或無 TopAbs_SOLID 形體），拒絕匯出 84-byte 空 STL'
+      );
+    }
+    throw new Error(
+      '未找到任何可匯出的有效 3D 實體形體（模型為空或尚未產生實體），拒絕匯出 84-byte 空 STL'
+    );
+  }
+
+  const buffer = writeBinaryStlFromPayloads(payloads);
+  const validation = validateBinaryStlBuffer(buffer, {
+    requirePositiveVolume: requireSolid,
+  });
+  if (!validation.valid) {
+    throw new Error(
+      `STL 匯出驗證失敗：${validation.reason ?? '二進位內容無效'}`
+    );
+  }
+
+  return buffer;
 }

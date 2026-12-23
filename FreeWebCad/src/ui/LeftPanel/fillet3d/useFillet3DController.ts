@@ -19,6 +19,7 @@ import { useCadStore } from '../../../store/useCadStore';
 import {
   FilletFeature,
   FilletMode,
+  FilletSpecGuardResult,
   VariableFilletEdgeSpec,
 } from '../../../types/features';
 import { TopoSubShapeRef } from '../../../types/tnp';
@@ -30,13 +31,16 @@ import {
 import {
   estimateMinimumSetbackDistance,
   findIncidentEdgesForVertex,
+  hasTrueAlongEdgeVariableSpecs,
   IncidentEdgeCandidate,
+  validateFilletSpecGuard,
 } from '../components/setbackUiUtils';
 import {
   ControlPointDraft,
   VariableSpecDraft,
   SetbackVertexDraft,
   buildSetbackDraftsFromFeature,
+  buildVariableDraftsFromFeature,
   evaluateSetbackSpecs,
 } from './filletDraftTypes';
 import { useFilletPreviewEffect } from './useFilletPreviewEffect';
@@ -89,11 +93,15 @@ export function useFillet3DController() {
   const [tangentPropagation, setTangentPropagation] = useState<boolean>(
     () => editingFeature?.tangentPropagation ?? true
   );
-  const [variableDrafts, setVariableDrafts] = useState<VariableSpecDraft[]>([]);
+  const [variableDrafts, setVariableDrafts] = useState<VariableSpecDraft[]>(() =>
+    buildVariableDraftsFromFeature(editingFeature)
+  );
   const [setbackDrafts, setSetbackDrafts] = useState<SetbackVertexDraft[]>(() =>
     buildSetbackDraftsFromFeature(editingFeature)
   );
-  const [focusedEdgeId, setFocusedEdgeId] = useState<string | undefined>(undefined);
+  const [focusedEdgeId, setFocusedEdgeId] = useState<string | undefined>(
+    () => editingFeature?.variableSpecs?.[0]?.edgeRef.persistentId
+  );
   const [focusedStationIndex, setFocusedStationIndex] = useState<number | undefined>(undefined);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -117,17 +125,7 @@ export function useFillet3DController() {
       const restoredVertices = restoredSetbackDrafts.map((sv) => sv.vertexRef);
 
       if (editingFeature.variableSpecs && editingFeature.variableSpecs.length > 0) {
-        const drafts: VariableSpecDraft[] = editingFeature.variableSpecs.map((spec, idx) => ({
-          edgeRef: spec.edgeRef,
-          startRadiusExpr: String(spec.startRadius),
-          endRadiusExpr: String(spec.endRadius),
-          controlPoints: (spec.controlPoints ?? []).map((cp, cpIdx) => ({
-            id: `cp-${idx}-${cpIdx}-${Date.now()}`,
-            uExpr: String(cp.u),
-            radiusExpr: String(cp.radius),
-          })),
-          transitionMode: spec.transitionMode ?? 'SMOOTH',
-        }));
+        const drafts = buildVariableDraftsFromFeature(editingFeature);
         setVariableDrafts(drafts);
         setFocusedEdgeId(drafts[0]?.edgeRef.persistentId);
         const refs = editingFeature.variableSpecs.map((s) => s.edgeRef);
@@ -276,7 +274,6 @@ export function useFillet3DController() {
         cps.push({ u: uRes.value, radius: cpRRes.value });
       }
 
-      cps.sort((a, b) => a.u - b.u);
       specs.push({
         edgeRef: d.edgeRef,
         startRadius: r1Res.value,
@@ -371,6 +368,90 @@ export function useFillet3DController() {
     () => evaluateSetbackSpecs(setbackDrafts, vertexIncidentCandidates, getEdgeRadius, variableMap),
     [setbackDrafts, vertexIncidentCandidates, getEdgeRadius, variableMap]
   );
+
+  const hasTrueVariableRadius = useMemo(
+    () =>
+      filletMode === 'VARIABLE' &&
+      hasTrueAlongEdgeVariableSpecs(parsedVariableSpecs.specs),
+    [filletMode, parsedVariableSpecs.specs]
+  );
+
+  const setbackEdgeLengths = useMemo(() => {
+    const lengths: Record<string, number> = {};
+    for (const candidates of vertexIncidentCandidates.values()) {
+      for (const cand of candidates) {
+        if (cand.edgeLength > 0) {
+          lengths[cand.edgeRef.persistentId] = cand.edgeLength;
+          if (cand.edgeRef.sourceFeatureId) {
+            lengths[`${cand.edgeRef.sourceFeatureId}:${cand.edgeRef.localIndex}`] =
+              cand.edgeLength;
+          }
+        }
+      }
+    }
+    return lengths;
+  }, [vertexIncidentCandidates]);
+
+  const guardResult = useMemo((): FilletSpecGuardResult => {
+    if (filletMode === 'VARIABLE') {
+      return validateFilletSpecGuard({
+        mode: 'VARIABLE',
+        radius: parsedVariableSpecs.specs[0]?.startRadius,
+        variableSpecs: parsedVariableSpecs.specs,
+        setbackVertices:
+          parsedSetbackSpecs.specs.length > 0
+            ? parsedSetbackSpecs.specs
+            : setbackDrafts.length > 0 && hasTrueVariableRadius
+              ? setbackDrafts.map((sv) => ({
+                  vertexRef: sv.vertexRef,
+                  edgeDistances: [],
+                  continuity: sv.continuity,
+                  shoulderRatio: sv.shoulderRatio,
+                  allowQuadFallback: sv.allowQuadFallback,
+                }))
+              : undefined,
+        edgeLengths: setbackEdgeLengths,
+      });
+    }
+    return validateFilletSpecGuard({
+      mode: 'CONSTANT',
+      radius: parsedRadius > 0 ? parsedRadius : undefined,
+      setbackVertices: parsedSetbackSpecs.specs,
+      edgeLengths: setbackEdgeLengths,
+    });
+  }, [
+    filletMode,
+    parsedRadius,
+    parsedVariableSpecs.specs,
+    parsedSetbackSpecs.specs,
+    setbackDrafts,
+    hasTrueVariableRadius,
+    setbackEdgeLengths,
+  ]);
+
+  const blockingValidationError = useMemo((): string | null => {
+    if (filletMode === 'VARIABLE' && parsedVariableSpecs.validationError) {
+      return parsedVariableSpecs.validationError;
+    }
+    if (!guardResult.valid) {
+      return guardResult.message ?? '圓角參數不合法或包含尚未支援的組合。';
+    }
+    if (parsedSetbackSpecs.validationError) {
+      return parsedSetbackSpecs.validationError;
+    }
+    return null;
+  }, [
+    filletMode,
+    parsedVariableSpecs.validationError,
+    guardResult,
+    parsedSetbackSpecs.validationError,
+  ]);
+
+  const isConfirmDisabled =
+    targetEdges.length === 0 ||
+    (filletMode === 'CONSTANT' && parsedRadius <= 0) ||
+    (filletMode === 'VARIABLE' && parsedVariableSpecs.specs.length === 0) ||
+    blockingValidationError !== null;
 
   // 4.5 同步 3D 視埠站點標記覆蓋層
   useEffect(() => {
@@ -468,6 +549,11 @@ export function useFillet3DController() {
 
   // 切換「選取縮進頂點 (VERTEX)」模式（保留既有 EDGE 選取）
   const handleToggleSetbackVertexPicking = () => {
+    if (hasTrueVariableRadius) {
+      setIsPickingSetbackVertex(false);
+      setStatusMessage('同邊變半徑與退縮接角組合尚未啟用，無法新增退縮頂點');
+      return;
+    }
     const next = !isPickingSetbackVertex;
     setIsPickingSetbackVertex(next);
     if (next) {
@@ -562,6 +648,7 @@ export function useFillet3DController() {
     parsedRadius,
     parsedVariableSpecs,
     parsedSetbackSpecs,
+    edgeLengths: setbackEdgeLengths,
     tangentPropagation,
     editingFeatureId,
     editingFeature,
@@ -595,6 +682,12 @@ export function useFillet3DController() {
         setStatusMessage('請先設定變化半徑圓角邊線參數');
         return;
       }
+    }
+
+    if (blockingValidationError) {
+      setErrorMessage(blockingValidationError);
+      setStatusMessage(blockingValidationError);
+      return;
     }
 
     if (parsedSetbackSpecs.validationError) {
@@ -755,6 +848,10 @@ export function useFillet3DController() {
     handleRemoveSetbackVertex,
     parsedSetbackSpecs,
     updateSetbackDraft,
-    errorMessage,
+    hasTrueVariableRadius,
+    guardResult,
+    blockingValidationError,
+    isConfirmDisabled,
+    errorMessage: blockingValidationError ?? errorMessage,
   };
 }

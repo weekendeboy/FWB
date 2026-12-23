@@ -17,15 +17,24 @@ import {
 } from '../../TNPEngine';
 import { tryLocalizedBooleanFuse } from '../localizedBooleanFuse';
 import {
+  validateGeometry,
+  type GeometryValidationReport,
+} from '../geometryValidation';
+import {
+  getNumericEnum,
+  type BooleanClassifyOptions,
+  type BooleanGlueMode,
   type BooleanOpOptions,
+  type BooleanOutcomeReport,
+  type SafeBooleanFuzzyCeilingReport,
   BOOLEAN_FUZZY_RETRY_LADDER,
+  computeSafeBooleanFuzzyCeiling,
   isPlanarOnlyShape,
   isGlueEnabled,
   createConfiguredBooleanOp,
   shouldFillBooleanHistory,
   runWithBooleanFillHistory,
-  isShapeTopologicallyValid,
-  isHealthyCutShape,
+  measureShapeAABB,
   measureSignedVolume,
   measureSolidVolume,
   filterDegenerateSliverSolids,
@@ -37,13 +46,14 @@ import {
   countFaces,
   healInvalidBooleanCut,
   normalizeInputIfBloated,
+  sanitizeInflatedBooleanTolerances,
+  runShapeFix,
+  unifySameDomainKeepingPinchedCylinderSeams,
 } from './booleanToleranceAndCutHealing';
 import {
   healDegenerateSliverFaces,
   stripStrayOpenInternalShells,
 } from './booleanSliverAndShellHealing';
-import { type BooleanGlueMode } from './booleanTypesAndConfig';
-import { sanitizeInflatedBooleanTolerances } from './booleanToleranceAndCutHealing';
 
 interface CutAttemptOutcome {
   shape: TopoDS_Shape | null;
@@ -51,6 +61,699 @@ interface CutAttemptOutcome {
   isDone: boolean;
   hasWarnings: boolean;
   signedVol: number;
+}
+
+interface IsolatedOverlapResult {
+  done: boolean;
+  volume: number;
+  aabbDisjoint: boolean;
+}
+
+interface FusePairCheckCache {
+  baseVolume?: number;
+  toolVolume?: number;
+  overlap?: IsolatedOverlapResult;
+}
+
+const CREASE_EDGE_HASH_BOUND = 1_000_003;
+
+function getEdgeOrientationNumeric(shape: TopoDS_Shape): number | undefined {
+  if (typeof shape.Orientation_1 === 'function') {
+    return getNumericEnum(shape.Orientation_1());
+  }
+  if (typeof shape.Orientation === 'function') {
+    const raw: unknown = shape.Orientation();
+    return getNumericEnum(raw);
+  }
+  return undefined;
+}
+
+/**
+ * 檢查單一實體內所有非流形邊是否皆為「偶數且正反向配對平衡」的跨相異面軸向折線邊
+ * （例如雙對角放樣星瓣共同融合於同一圓柱底座且有實質 3D 重疊體積時於中心軸形成的 4 面平衡共邊）。
+ * 若存在任何奇數度（T 形肋/內部片）、正反向失衡、或未配對輔助異常，立即回傳 false。
+ */
+export function areAllNonManifoldEdgesBalanced(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): boolean {
+  void scope;
+  const localScope = new OCCTScope();
+  try {
+    const forwardEnum = getNumericEnum(oc.TopAbs_Orientation.TopAbs_FORWARD) ?? 0;
+    const reversedEnum = getNumericEnum(oc.TopAbs_Orientation.TopAbs_REVERSED) ?? 1;
+    const internalEnum = getNumericEnum(oc.TopAbs_Orientation.TopAbs_INTERNAL) ?? 2;
+    const externalEnum = getNumericEnum(oc.TopAbs_Orientation.TopAbs_EXTERNAL) ?? 3;
+
+    const faces: TopoDS_Shape[] = [];
+    const faceBuckets = new Map<number, TopoDS_Shape[]>();
+    const faceExp = localScope.track(
+      new oc.TopExp_Explorer_2(
+        shape,
+        oc.TopAbs_ShapeEnum.TopAbs_FACE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (faceExp.More()) {
+      const f = localScope.track(faceExp.Current());
+      if (f && !f.IsNull()) {
+        const h = typeof f.HashCode === 'function' ? f.HashCode(CREASE_EDGE_HASH_BOUND) : 0;
+        let bucket = faceBuckets.get(h);
+        if (!bucket) {
+          bucket = [];
+          faceBuckets.set(h, bucket);
+        }
+        if (!bucket.some((existing) => (typeof existing.IsSame === 'function' ? existing.IsSame(f) : existing === f))) {
+          bucket.push(f);
+          faces.push(f);
+        }
+      }
+      faceExp.Next();
+    }
+
+    interface EdgeBalanceEntry {
+      edge: TopoDS_Shape;
+      forward: number;
+      reversed: number;
+      other: number;
+      incidentFaceIds: Set<number>;
+    }
+    const edgeBuckets = new Map<number, EdgeBalanceEntry[]>();
+    const allEdges: EdgeBalanceEntry[] = [];
+
+    for (let faceId = 0; faceId < faces.length; faceId++) {
+      const face = localScope.track(oc.TopoDS.Face_1(faces[faceId]));
+      const edgeExp = localScope.track(
+        new oc.TopExp_Explorer_2(
+          face,
+          oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (edgeExp.More()) {
+        const eRaw = localScope.track(edgeExp.Current());
+        if (!eRaw || eRaw.IsNull()) {
+          edgeExp.Next();
+          continue;
+        }
+        const edge = localScope.track(oc.TopoDS.Edge_1(eRaw));
+        if (typeof oc.BRep_Tool?.Degenerated === 'function' && oc.BRep_Tool.Degenerated(edge)) {
+          edgeExp.Next();
+          continue;
+        }
+        const ori = getEdgeOrientationNumeric(edge);
+        if (ori === internalEnum || ori === externalEnum) {
+          edgeExp.Next();
+          continue;
+        }
+        const h = typeof edge.HashCode === 'function' ? edge.HashCode(CREASE_EDGE_HASH_BOUND) : 0;
+        let bucket = edgeBuckets.get(h);
+        if (!bucket) {
+          bucket = [];
+          edgeBuckets.set(h, bucket);
+        }
+        let rec = bucket.find((item) => (typeof item.edge.IsSame === 'function' ? item.edge.IsSame(edge) : item.edge === edge));
+        if (!rec) {
+          rec = { edge, forward: 0, reversed: 0, other: 0, incidentFaceIds: new Set<number>() };
+          bucket.push(rec);
+          allEdges.push(rec);
+        }
+        rec.incidentFaceIds.add(faceId);
+        if (ori === forwardEnum) rec.forward++;
+        else if (ori === reversedEnum) rec.reversed++;
+        else rec.other++;
+        edgeExp.Next();
+      }
+    }
+
+    let nonManifoldCount = 0;
+    for (const rec of allEdges) {
+      const total = rec.forward + rec.reversed + rec.other;
+      if (total <= 2) continue;
+      nonManifoldCount++;
+      if (
+        rec.other !== 0 ||
+        rec.forward < 2 ||
+        rec.forward !== rec.reversed ||
+        total % 2 !== 0 ||
+        rec.incidentFaceIds.size !== total
+      ) {
+        return false;
+      }
+    }
+    return nonManifoldCount > 0;
+  } finally {
+    localScope.dispose();
+  }
+}
+
+function isValidOverlappingSingleSolidAxialCreaseFuse(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  toolShape: TopoDS_Shape,
+  candidateShape: TopoDS_Shape,
+  validation: GeometryValidationReport,
+  baseVolume: number,
+  resultVolume: number,
+  scope: OCCTScope,
+  pairCache?: FusePairCheckCache
+): boolean {
+  if (
+    validation.reasons.length !== 1 ||
+    validation.reasons[0] !== 'NON_MANIFOLD_EDGE' ||
+    !validation.brepValid ||
+    validation.solidCount !== 1 ||
+    validation.crossSolidContact.hasZeroThicknessContact ||
+    validation.edgeSummary.openEdges !== 0 ||
+    validation.edgeSummary.sameOrientationEdges !== 0 ||
+    validation.vertexSummary.pinchVertices !== 0
+  ) {
+    return false;
+  }
+
+  // 先執行純拓撲偶數平衡共邊檢查，不通過時直接早退，避免無謂觸發昂貴之 BRepAlgoAPI_Common_3
+  if (!areAllNonManifoldEdgesBalanced(oc, candidateShape, scope)) {
+    return false;
+  }
+
+  const toolVolume =
+    pairCache?.toolVolume !== undefined
+      ? pairCache.toolVolume
+      : measureSolidVolume(oc, toolShape, scope);
+  if (pairCache && pairCache.toolVolume === undefined) {
+    pairCache.toolVolume = toolVolume;
+  }
+  if (!(baseVolume > 1e-6) || !(toolVolume > 1e-6) || !(resultVolume > 1e-6)) {
+    return false;
+  }
+
+  const overlap =
+    pairCache?.overlap ?? measureCommonOverlapVolumeIsolated(oc, baseShape, toolShape);
+  if (pairCache && !pairCache.overlap) {
+    pairCache.overlap = overlap;
+  }
+  if (!overlap.done || overlap.aabbDisjoint || !(overlap.volume > 1e-6)) {
+    return false;
+  }
+
+  // 當基底本身已含軸向折線共邊時，獨立 COMMON 可能只回傳部分交集體積；
+  // 以集合聯集嚴格上下界 max(|A|, |B|) <= |A ∪ B| <= |A| + |B| - |C_found| 驗證體積守恆
+  const volTol = Math.max(1e-4, (baseVolume + toolVolume) * 1e-3);
+  const minUnionVolume = Math.max(baseVolume, toolVolume) - volTol;
+  const maxUnionVolume = baseVolume + toolVolume - overlap.volume + volTol;
+  if (resultVolume < minUnionVolume || resultVolume > maxUnionVolume) {
+    return false;
+  }
+
+  return true;
+}
+
+function hasZeroThicknessReason(validation: GeometryValidationReport | null): boolean {
+  if (!validation) return false;
+  if (validation.crossSolidContact.hasZeroThicknessContact) return true;
+  return validation.reasons.some(
+    (r) =>
+      r === 'CROSS_SOLID_SHARED_EDGE' ||
+      r === 'CROSS_SOLID_SHARED_VERTEX' ||
+      r === 'NON_MANIFOLD_EDGE' ||
+      r === 'PINCH_VERTEX'
+  );
+}
+
+function isAcceptedOutcomeStatus(status: BooleanOutcomeReport['status']): boolean {
+  return (
+    status === 'VALID_CHANGE' ||
+    status === 'PROVEN_NO_INTERSECTION' ||
+    status === 'LEGAL_FULL_CUT'
+  );
+}
+
+function formatSafeFuzzyCeilingNote(ceiling: SafeBooleanFuzzyCeilingReport): string {
+  const factorDetail =
+    ceiling.limitingFactor === 'INTER_SHAPE_GAP' && ceiling.interShapeGapMm !== null
+      ? `INTER_SHAPE_GAP=${ceiling.interShapeGapMm.toFixed(6)}mm`
+      : ceiling.limitingFactor === 'MIN_FEATURE_SIZE' && ceiling.minProtectedFeatureSizeMm !== null
+        ? `MIN_FEATURE_SIZE=${ceiling.minProtectedFeatureSizeMm.toFixed(6)}mm`
+        : 'DEFAULT_LADDER_CAP';
+  return `safe fuzzy ceiling=${ceiling.maxSafeFuzzyMm.toExponential(3)}mm (${factorDetail})`;
+}
+
+function resolveClampedExplicitFuzzy(
+  oc: OpenCascadeInstance,
+  safeBase: TopoDS_Shape,
+  safeTool: TopoDS_Shape,
+  requestedFuzzy: number | undefined,
+  scope: OCCTScope
+): {
+  effectiveFuzzy: number | undefined;
+  wasClamped: boolean;
+  ceiling: SafeBooleanFuzzyCeilingReport | null;
+} {
+  if (requestedFuzzy === undefined || !Number.isFinite(requestedFuzzy) || requestedFuzzy <= 0) {
+    return { effectiveFuzzy: requestedFuzzy, wasClamped: false, ceiling: null };
+  }
+  const ceiling = computeSafeBooleanFuzzyCeiling(oc, safeBase, safeTool, scope);
+  if (requestedFuzzy > ceiling.maxSafeFuzzyMm) {
+    return {
+      effectiveFuzzy: ceiling.maxSafeFuzzyMm > 0 ? ceiling.maxSafeFuzzyMm : 0,
+      wasClamped: true,
+      ceiling,
+    };
+  }
+  return { effectiveFuzzy: requestedFuzzy, wasClamped: false, ceiling };
+}
+
+/**
+ * 在獨立暫存 OCCTScope 內以非破壞、關閉歷史的方式量測 `COMMON(baseShape, toolShape)` 之實際 3D 交集體積；
+ * 先行執行嚴格 3D AABB 分離快速路徑，避免無交集情況觸發額外 BOP 開銷。
+ * 所有中間 C++ 實例皆於 finally 中完整釋放，零 WASM 洩漏且不污染 TNP 演化歷史。
+ */
+function measureCommonOverlapVolumeIsolated(
+  oc: OpenCascadeInstance,
+  baseShape: TopoDS_Shape,
+  toolShape: TopoDS_Shape
+): IsolatedOverlapResult {
+  const innerScope = new OCCTScope();
+  try {
+    const baseBox = measureShapeAABB(oc, baseShape, innerScope);
+    const toolBox = measureShapeAABB(oc, toolShape, innerScope);
+    if (baseBox && toolBox) {
+      const eps = 1e-6;
+      const disjoint =
+        baseBox.maxX < toolBox.minX - eps ||
+        toolBox.maxX < baseBox.minX - eps ||
+        baseBox.maxY < toolBox.minY - eps ||
+        toolBox.maxY < baseBox.minY - eps ||
+        baseBox.maxZ < toolBox.minZ - eps ||
+        toolBox.maxZ < baseBox.minZ - eps;
+      if (disjoint) {
+        return { done: true, volume: 0, aabbDisjoint: true };
+      }
+    }
+
+    const mkCommon = createConfiguredBooleanOp(
+      oc,
+      'COMMON',
+      baseShape,
+      toolShape,
+      'OFF',
+      innerScope,
+      { fillHistory: false, nonDestructive: true }
+    );
+    if (!mkCommon.IsDone()) {
+      return { done: false, volume: 0, aabbDisjoint: false };
+    }
+    const commonShape = mkCommon.Shape();
+    if (!commonShape || commonShape.IsNull()) {
+      if (commonShape) {
+        innerScope.track(commonShape);
+      }
+      return { done: true, volume: 0, aabbDisjoint: false };
+    }
+    innerScope.track(commonShape);
+    if (countFaces(oc, commonShape, innerScope) === 0) {
+      return { done: true, volume: 0, aabbDisjoint: false };
+    }
+    const volume = measureSolidVolume(oc, commonShape, innerScope);
+    return { done: true, volume, aabbDisjoint: false };
+  } catch {
+    return { done: false, volume: 0, aabbDisjoint: false };
+  } finally {
+    innerScope.dispose();
+  }
+}
+
+/**
+ * 單次布林結果統一分類器 (Sprint 1 — S1-2)：
+ * 即使 OCCT `HasWarnings() === false`，仍一律執行 `validateGeometry` 與體積核對：
+ * - `FUSE`：攔截零厚度非流形接觸（外切圓柱、共點/共邊方塊）並合法保留整面貼合單體、重疊單體與完全分離多實體；
+ * - `CUT`：透過獨立 `COMMON(base, tool)` 嚴格區分 `VALID_CHANGE`、`LEGAL_FULL_CUT`、
+ *          `PROVEN_NO_INTERSECTION`、`EXPECTED_CUT_NO_VOLUME_LOSS`、`INVALID` 與 `INDETERMINATE`；
+ * - `COMMON`：區分 `VALID_CHANGE`、`PROVEN_NO_INTERSECTION`（空交集）與 `INVALID`。
+ *
+ * 本函式不接管 `baseShape`、`toolShape` 或 `candidateShape` 的生命週期；
+ * 所有檢驗期間產生的暫存 OCCT 物件一律於本地 `checkScope` 釋放。
+ */
+export function classifySingleBooleanOutcome(
+  oc: OpenCascadeInstance,
+  operation: BooleanOperationType,
+  baseShape: TopoDS_Shape,
+  toolShape: TopoDS_Shape,
+  candidateShape: TopoDS_Shape | null,
+  scope: OCCTScope,
+  options?: BooleanClassifyOptions,
+  pairCache?: FusePairCheckCache
+): BooleanOutcomeReport {
+  void scope;
+  const allowFullCut = options?.allowFullCut ?? true;
+  const forbidCrossSolidContact = options?.forbidCrossSolidContact ?? true;
+  const fuzzyUsed = options?.fuzzyUsed ?? 0;
+  const attempts = options?.attempts ?? 1;
+  const hadWarnings = options?.hadWarnings ?? false;
+
+  const checkScope = new OCCTScope();
+  try {
+    const baseVolume =
+      pairCache?.baseVolume !== undefined
+        ? pairCache.baseVolume
+        : measureSolidVolume(oc, baseShape, checkScope);
+    const hasCandidate = Boolean(candidateShape && !candidateShape.IsNull());
+    const resolveCandidateVolume = (validation: GeometryValidationReport): number => {
+      if (!hasCandidate || validation.isEmpty || !candidateShape) return 0;
+      if (
+        validation.solidCount > 0 &&
+        validation.solids.length === validation.solidCount &&
+        validation.solids.every((s) => s.signedVolume > 0)
+      ) {
+        return validation.totalVolume;
+      }
+      return measureSolidVolume(oc, candidateShape, checkScope);
+    };
+
+    if (operation === 'FUSE') {
+      const validation = validateGeometry(oc, candidateShape, checkScope, {
+        expectedKind: 'MULTI_SOLID',
+        operation: 'FUSE',
+        allowEmpty: false,
+        forbidCrossSolidContact,
+        allowMultipleShellsPerSolid: true,
+      });
+      const resultVolume = resolveCandidateVolume(validation);
+      const volumeDelta = resultVolume - baseVolume;
+
+      if (!validation.valid) {
+        const allowOverlappingAxialCrease =
+          hasCandidate &&
+          candidateShape !== null &&
+          isValidOverlappingSingleSolidAxialCreaseFuse(
+            oc,
+            baseShape,
+            toolShape,
+            candidateShape,
+            validation,
+            baseVolume,
+            resultVolume,
+            checkScope,
+            pairCache
+          );
+        if (!allowOverlappingAxialCrease) {
+          const isZeroThickness = hasZeroThicknessReason(validation);
+          const reason = isZeroThickness
+            ? `FUSE rejected zero-thickness non-manifold contact (${validation.reasons.join(', ')})`
+            : validation.isEmpty
+              ? 'FUSE produced null or empty result'
+              : `FUSE topology validation failed (${validation.reasons.join(', ')})`;
+          return {
+            status: 'INVALID',
+            operation,
+            shape: candidateShape,
+            validation,
+            baseVolume,
+            resultVolume,
+            volumeDelta,
+            fuzzyUsed,
+            attempts,
+            hadWarnings,
+            reason,
+          };
+        }
+      }
+
+      if (baseVolume > 1e-9 && resultVolume < baseVolume * 0.9) {
+        return {
+          status: 'INVALID',
+          operation,
+          shape: candidateShape,
+          validation,
+          baseVolume,
+          resultVolume,
+          volumeDelta,
+          fuzzyUsed,
+          attempts,
+          hadWarnings,
+          reason: `FUSE produced collapsed union volume (baseVol=${baseVolume.toFixed(6)}, resultVol=${resultVolume.toFixed(6)})`,
+        };
+      }
+
+      return {
+        status: 'VALID_CHANGE',
+        operation,
+        shape: candidateShape,
+        validation,
+        baseVolume,
+        resultVolume,
+        volumeDelta,
+        fuzzyUsed,
+        attempts,
+        hadWarnings,
+        reason:
+          validation.solidCount > 1
+            ? `FUSE produced ${validation.solidCount} valid disjoint solids without zero-thickness contact`
+            : `FUSE produced valid merged solid (volume=${resultVolume.toFixed(6)})`,
+      };
+    }
+
+    if (operation === 'CUT') {
+      const validation = validateGeometry(oc, candidateShape, checkScope, {
+        expectedKind: 'MULTI_SOLID',
+        operation: 'CUT',
+        allowEmpty: true,
+        forbidCrossSolidContact,
+        allowMultipleShellsPerSolid: true,
+      });
+      const resultVolume = resolveCandidateVolume(validation);
+      const volumeDelta = resultVolume - baseVolume;
+
+      // 1) 空結果：以獨立 COMMON(base, tool) 判定合法完全切空 vs 異常空形體
+      if (!hasCandidate || validation.isEmpty) {
+        if (baseVolume <= 1e-9) {
+          return {
+            status: allowFullCut ? 'LEGAL_FULL_CUT' : 'INVALID',
+            operation,
+            shape: candidateShape,
+            validation,
+            baseVolume,
+            resultVolume: 0,
+            volumeDelta: -baseVolume,
+            fuzzyUsed,
+            attempts,
+            hadWarnings,
+            reason: allowFullCut
+              ? 'CUT produced empty result on zero-volume base (LEGAL_FULL_CUT)'
+              : 'CUT produced empty result but allowFullCut is false',
+          };
+        }
+        const overlap = measureCommonOverlapVolumeIsolated(oc, baseShape, toolShape);
+        const fullCutTol = Math.max(1e-4, baseVolume * 1e-4);
+        if (overlap.done && Math.abs(overlap.volume - baseVolume) <= fullCutTol) {
+          return {
+            status: allowFullCut ? 'LEGAL_FULL_CUT' : 'INVALID',
+            operation,
+            shape: candidateShape,
+            validation,
+            baseVolume,
+            resultVolume: 0,
+            volumeDelta: -baseVolume,
+            fuzzyUsed,
+            attempts,
+            hadWarnings,
+            reason: allowFullCut
+              ? `CUT legally removed entire base solid (commonVol=${overlap.volume.toFixed(6)}, baseVol=${baseVolume.toFixed(6)})`
+              : `CUT removed entire base solid (commonVol=${overlap.volume.toFixed(6)}) but allowFullCut is false`,
+          };
+        }
+        return {
+          status: 'INDETERMINATE',
+          operation,
+          shape: candidateShape,
+          validation,
+          baseVolume,
+          resultVolume: 0,
+          volumeDelta: -baseVolume,
+          fuzzyUsed,
+          attempts,
+          hadWarnings,
+          reason: `CUT produced empty result despite base not enveloped by tool (commonVol=${overlap.done ? overlap.volume.toFixed(6) : 'failed'}, baseVol=${baseVolume.toFixed(6)})`,
+        };
+      }
+
+      // 2) 非空結果拓撲驗證
+      if (!validation.valid) {
+        return {
+          status: 'INVALID',
+          operation,
+          shape: candidateShape,
+          validation,
+          baseVolume,
+          resultVolume,
+          volumeDelta,
+          fuzzyUsed,
+          attempts,
+          hadWarnings,
+          reason: `CUT topology validation failed (${validation.reasons.join(', ')})`,
+        };
+      }
+
+      // 3) 體積膨脹異常守衛
+      if (baseVolume > 1e-9 && resultVolume > baseVolume + Math.max(1e-2, baseVolume * 1e-3)) {
+        return {
+          status: 'INVALID',
+          operation,
+          shape: candidateShape,
+          validation,
+          baseVolume,
+          resultVolume,
+          volumeDelta,
+          fuzzyUsed,
+          attempts,
+          hadWarnings,
+          reason: `CUT result volume (${resultVolume.toFixed(6)}) exceeded baseVolume (${baseVolume.toFixed(6)})`,
+        };
+      }
+
+      // 4) 幾乎無體積損失：即使 hadWarnings === false，仍須經獨立 COMMON 驗證是否真無交集
+      const volumeLoss = baseVolume - resultVolume;
+      const noLossTol = Math.max(1e-6, baseVolume * 1e-7);
+      if (volumeLoss <= noLossTol) {
+        const overlap = measureCommonOverlapVolumeIsolated(oc, baseShape, toolShape);
+        if (overlap.aabbDisjoint || (overlap.done && overlap.volume <= 1e-7)) {
+          return {
+            status: 'PROVEN_NO_INTERSECTION',
+            operation,
+            shape: candidateShape,
+            validation,
+            baseVolume,
+            resultVolume,
+            volumeDelta,
+            fuzzyUsed,
+            attempts,
+            hadWarnings,
+            reason: overlap.aabbDisjoint
+              ? 'CUT proven no intersection (AABB disjoint; base preserved)'
+              : `CUT proven no intersection (independent COMMON volume=${overlap.volume.toFixed(9)} <= 1e-7; base preserved)`,
+          };
+        }
+        const significantOverlapTol = Math.min(1e-6, Math.max(1e-7, baseVolume * 1e-7));
+        if (overlap.done && overlap.volume > significantOverlapTol) {
+          return {
+            status: 'EXPECTED_CUT_NO_VOLUME_LOSS',
+            operation,
+            shape: candidateShape,
+            validation,
+            baseVolume,
+            resultVolume,
+            volumeDelta,
+            fuzzyUsed,
+            attempts,
+            hadWarnings,
+            reason: `CUT lost negligible volume (loss=${volumeLoss.toFixed(9)}, hadWarnings=${String(hadWarnings)}) despite proven COMMON overlap volume=${overlap.volume.toFixed(6)}`,
+          };
+        }
+        if (options?.expectedVolumeReduction || !overlap.done) {
+          return {
+            status: 'INDETERMINATE',
+            operation,
+            shape: candidateShape,
+            validation,
+            baseVolume,
+            resultVolume,
+            volumeDelta,
+            fuzzyUsed,
+            attempts,
+            hadWarnings,
+            reason: `CUT lost negligible volume (loss=${volumeLoss.toFixed(9)}) and overlap verification was indeterminate`,
+          };
+        }
+        return {
+          status: 'PROVEN_NO_INTERSECTION',
+          operation,
+          shape: candidateShape,
+          validation,
+          baseVolume,
+          resultVolume,
+          volumeDelta,
+          fuzzyUsed,
+          attempts,
+          hadWarnings,
+          reason: `CUT independent COMMON volume=${overlap.volume.toFixed(9)} within non-intersection tolerance`,
+        };
+      }
+
+      return {
+        status: 'VALID_CHANGE',
+        operation,
+        shape: candidateShape,
+        validation,
+        baseVolume,
+        resultVolume,
+        volumeDelta,
+        fuzzyUsed,
+        attempts,
+        hadWarnings,
+        reason: `CUT succeeded with valid topology and volumeLoss=${volumeLoss.toFixed(6)}`,
+      };
+    }
+
+    // COMMON
+    const validation = validateGeometry(oc, candidateShape, checkScope, {
+      expectedKind: 'MULTI_SOLID',
+      operation: 'COMMON',
+      allowEmpty: true,
+      forbidCrossSolidContact,
+      allowMultipleShellsPerSolid: true,
+    });
+    const resultVolume = resolveCandidateVolume(validation);
+    const volumeDelta = resultVolume - baseVolume;
+
+    if (!hasCandidate || validation.isEmpty) {
+      return {
+        status: 'PROVEN_NO_INTERSECTION',
+        operation,
+        shape: candidateShape,
+        validation,
+        baseVolume,
+        resultVolume: 0,
+        volumeDelta: -baseVolume,
+        fuzzyUsed,
+        attempts,
+        hadWarnings,
+        reason: 'COMMON produced empty intersection',
+      };
+    }
+
+    if (!validation.valid) {
+      return {
+        status: 'INVALID',
+        operation,
+        shape: candidateShape,
+        validation,
+        baseVolume,
+        resultVolume,
+        volumeDelta,
+        fuzzyUsed,
+        attempts,
+        hadWarnings,
+        reason: `COMMON topology validation failed (${validation.reasons.join(', ')})`,
+      };
+    }
+
+    return {
+      status: 'VALID_CHANGE',
+      operation,
+      shape: candidateShape,
+      validation,
+      baseVolume,
+      resultVolume,
+      volumeDelta,
+      fuzzyUsed,
+      attempts,
+      hadWarnings,
+      reason: `COMMON produced valid intersection (volume=${resultVolume.toFixed(6)})`,
+    };
+  } finally {
+    checkScope.dispose();
+  }
 }
 
 /**
@@ -89,7 +792,7 @@ function runSingleCutAttempt(
     if (!preSimplifyRaw || preSimplifyRaw.IsNull()) {
       return { shape: preSimplifyRaw ?? null, healthy: false, isDone: true, hasWarnings, signedVol: 0 };
     }
-    if (baseVol > 1e-3 && countFaces(oc, preSimplifyRaw, attemptScope) === 0) {
+    if (baseVol > 1e-9 && countFaces(oc, preSimplifyRaw, attemptScope) === 0) {
       return { shape: preSimplifyRaw, healthy: false, isDone: true, hasWarnings, signedVol: 0 };
     }
 
@@ -122,11 +825,17 @@ function runSingleCutAttempt(
     let candidate: TopoDS_Shape;
     if (simplify) {
       const unified = rawHasValidPositiveVol
-        ? unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes)
+        ? unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes, { operation: 'CUT' })
         : runWithBooleanFillHistory(false, () =>
-            unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes)
+            unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes, { operation: 'CUT' })
           );
-      const cleaned = filterDegenerateSliverSolids(oc, unified, attemptScope);
+      const cleaned = filterDegenerateSliverSolids(
+        oc,
+        unified,
+        attemptScope,
+        1e-3,
+        [safeBase, safeTool]
+      );
       if (cleaned !== unified && unified !== rawShape && unified !== preSimplifyRaw) {
         attemptScope.track(unified);
       }
@@ -135,8 +844,6 @@ function runSingleCutAttempt(
       candidate = healInvalidBooleanCut(oc, rawShape, preSimplifyRaw, rawShape, baseVol, attemptScope);
     }
 
-    const healthy = isHealthyCutShape(oc, candidate, baseVol, attemptScope);
-    const signedVol = healthy ? measureSignedVolume(oc, candidate, attemptScope) : 0;
     attemptScope.untrack(candidate);
     if (preSimplifyRaw !== candidate && !preSimplifyRaw.IsNull()) {
       attemptScope.track(preSimplifyRaw);
@@ -144,72 +851,12 @@ function runSingleCutAttempt(
     if (rawShape !== candidate && rawShape !== preSimplifyRaw && !rawShape.IsNull()) {
       attemptScope.track(rawShape);
     }
-    return { shape: candidate, healthy, isDone: true, hasWarnings, signedVol };
+    return { shape: candidate, healthy: true, isDone: true, hasWarnings, signedVol: 0 };
   } catch {
     return { shape: null, healthy: false, isDone: false, hasWarnings: false, signedVol: 0 };
   } finally {
     attemptScope.dispose();
   }
-}
-
-/**
- * 執行布林差集主路徑與漸進式模糊容差 (SetFuzzyValue) 復原階梯：
- * 預設先以精確容差 (FuzzyValue = 0) 運算，零額外開銷；
- * 若結果為空 Compound / 負體積 / 拓撲無效，或因近共面容差警告導致靜默未切除 (`HasWarnings` 且體積與基底幾乎相等)，
- * 依序嘗試 BOOLEAN_FUZZY_RETRY_LADDER，命中首個健康且有效切除之正向實體即採用。
- */
-function executeCutWithFuzzyFallback(
-  oc: OpenCascadeInstance,
-  safeBase: TopoDS_Shape,
-  safeTool: TopoDS_Shape,
-  baseVol: number,
-  primaryGlue: BooleanGlueMode,
-  simplify: boolean,
-  scope: OCCTScope,
-  options?: BooleanOpOptions
-): CutAttemptOutcome {
-  const beforeBestCheckpoint = captureActiveEvolutionCheckpoint();
-  let best = runSingleCutAttempt(oc, safeBase, safeTool, baseVol, primaryGlue, simplify, options);
-  const noOpTol = Math.max(2e-3, baseVol * 2e-8);
-  const isSuspiciousNoOpCut =
-    best.healthy &&
-    best.hasWarnings &&
-    baseVol > 1e-3 &&
-    Math.abs(baseVol - best.signedVol) <= noOpTol;
-
-  if ((!best.healthy || isSuspiciousNoOpCut) && baseVol > 1e-3 && options?.fuzzyValue === undefined) {
-    const afterBestCheckpoint = isSuspiciousNoOpCut ? captureActiveEvolutionCheckpoint() : null;
-    let recovered = false;
-    for (const fuzzyValue of BOOLEAN_FUZZY_RETRY_LADDER) {
-      restoreActiveEvolutionCheckpoint(beforeBestCheckpoint);
-      const retry = runSingleCutAttempt(oc, safeBase, safeTool, baseVol, 'OFF', simplify, {
-        ...options,
-        fuzzyValue,
-      });
-      const recoversInvalid = !best.healthy && retry.healthy;
-      const recoversNoOp =
-        isSuspiciousNoOpCut &&
-        retry.healthy &&
-        !retry.hasWarnings &&
-        retry.signedVol < baseVol - noOpTol;
-      if ((recoversInvalid || recoversNoOp) && retry.shape && !retry.shape.IsNull()) {
-        if (best.shape && !best.shape.IsNull()) {
-          scope.track(best.shape);
-        }
-        best = retry;
-        recovered = true;
-        break;
-      }
-      if (retry.shape && !retry.shape.IsNull()) {
-        scope.track(retry.shape);
-      }
-    }
-    if (!recovered && afterBestCheckpoint) {
-      restoreActiveEvolutionCheckpoint(afterBestCheckpoint);
-    }
-  }
-
-  return best;
 }
 
 /**
@@ -231,7 +878,7 @@ export function finalizeBooleanResult(
   if (!candidate || candidate.IsNull()) {
     return candidate;
   }
-  const cleaned = filterDegenerateSliverSolids(oc, candidate, scope);
+  const cleaned = filterDegenerateSliverSolids(oc, candidate, scope, 1e-3, inputShapes);
   if (cleaned !== candidate) {
     scope.track(candidate);
   }
@@ -255,6 +902,934 @@ export function finalizeBooleanResult(
   return tolCleaned;
 }
 
+function finalizeCandidateIfNonEmpty(
+  oc: OpenCascadeInstance,
+  candidate: TopoDS_Shape | null,
+  inputShapes: TopoDS_Shape[],
+  scope: OCCTScope,
+  keepShapes?: TopoDS_Shape[]
+): TopoDS_Shape | null {
+  if (!candidate || candidate.IsNull()) {
+    return candidate;
+  }
+  if (countFaces(oc, candidate, scope) === 0) {
+    return candidate;
+  }
+  return finalizeBooleanResult(oc, candidate, inputShapes, scope, keepShapes);
+}
+
+/**
+ * 執行單次 FUSE 並回傳結構化分類報告；
+ * 遇到零厚度非流形接觸（`CROSS_SOLID_SHARED_EDGE` / `CROSS_SOLID_SHARED_VERTEX` / `NON_MANIFOLD_EDGE` / `PINCH_VERTEX`）
+ * 立即拒絕並釋放候選形體，絕不進入模糊容差重試階梯或條件式 SetGlue 焊合。
+ */
+function executeClassifiedFuseOp(
+  oc: OpenCascadeInstance,
+  safeBase: TopoDS_Shape,
+  safeTool: TopoDS_Shape,
+  simplify: boolean,
+  scope: OCCTScope,
+  options?: BooleanOpOptions & BooleanClassifyOptions
+): BooleanOutcomeReport {
+  const baseVol = measureSolidVolume(oc, safeBase, scope);
+  const toolVol = measureSolidVolume(oc, safeTool, scope);
+  const pairCache: FusePairCheckCache = { baseVolume: baseVol, toolVolume: toolVol };
+  const classifyBaseOpts: BooleanClassifyOptions = {
+    allowFullCut: options?.allowFullCut,
+    forbidCrossSolidContact: options?.forbidCrossSolidContact,
+    expectedVolumeReduction: options?.expectedVolumeReduction,
+  };
+
+  if (baseVol > 1e-3 && toolVol <= 1e-7) {
+    return {
+      status: 'INVALID',
+      operation: 'FUSE',
+      shape: null,
+      validation: null,
+      baseVolume: baseVol,
+      resultVolume: 0,
+      volumeDelta: -baseVol,
+      fuzzyUsed: options?.fuzzyValue ?? 0,
+      attempts: 1,
+      hadWarnings: false,
+      reason: 'fuseShapes: toolShape has zero or degenerate volume; aborting union to protect base solid',
+    };
+  }
+
+  // 對大型複雜實體與高面數工具體，優先以局部面濾除布林聯集加速；仍須經統一分類驗證
+  if (!isGlueEnabled(options?.glueMode)) {
+    const localized = tryLocalizedBooleanFuse(oc, safeBase, safeTool);
+    if (localized && !localized.IsNull()) {
+      const finalizedLoc = finalizeBooleanResult(
+        oc,
+        localized,
+        [safeBase, safeTool],
+        scope,
+        options?.keepShapes
+      );
+      const locReport = classifySingleBooleanOutcome(
+        oc,
+        'FUSE',
+        safeBase,
+        safeTool,
+        finalizedLoc,
+        scope,
+        {
+          ...classifyBaseOpts,
+          fuzzyUsed: 0,
+          attempts: 1,
+          hadWarnings: false,
+        }
+      );
+      if (locReport.status === 'VALID_CHANGE') {
+        if (shouldFillBooleanHistory(options?.fillHistory)) {
+          captureActiveBuilderEvolution(oc, safeBase, finalizedLoc, undefined, scope);
+        }
+        return locReport;
+      }
+      scope.track(finalizedLoc);
+      if (hasZeroThicknessReason(locReport.validation)) {
+        return { ...locReport, shape: null };
+      }
+    }
+  }
+
+  const explicitFuzzyGuard = resolveClampedExplicitFuzzy(
+    oc,
+    safeBase,
+    safeTool,
+    options?.fuzzyValue,
+    scope
+  );
+  const clampedPrimaryOptions: BooleanOpOptions | undefined = explicitFuzzyGuard.wasClamped
+    ? { ...options, fuzzyValue: explicitFuzzyGuard.effectiveFuzzy }
+    : options;
+
+  const runFusePass = (
+    glueMode: BooleanGlueMode | undefined,
+    fuzzyOverride: number | undefined,
+    attemptIndex: number
+  ): BooleanOutcomeReport => {
+    const fuzzyUsed = fuzzyOverride ?? clampedPrimaryOptions?.fuzzyValue ?? 0;
+    const passOptions: BooleanOpOptions | undefined =
+      fuzzyOverride !== undefined
+        ? { ...clampedPrimaryOptions, fuzzyValue: fuzzyOverride }
+        : clampedPrimaryOptions;
+    const mkFuse = createConfiguredBooleanOp(
+      oc,
+      'FUSE',
+      safeBase,
+      safeTool,
+      glueMode,
+      scope,
+      passOptions
+    );
+    if (!mkFuse.IsDone()) {
+      return {
+        status: 'INDETERMINATE',
+        operation: 'FUSE',
+        shape: null,
+        validation: null,
+        baseVolume: baseVol,
+        resultVolume: 0,
+        volumeDelta: -baseVol,
+        fuzzyUsed,
+        attempts: attemptIndex,
+        hadWarnings: false,
+        reason: 'BRepAlgoAPI_Fuse_3 failed to compute solid union (IsDone() === false)',
+      };
+    }
+    const hadWarnings = Boolean(
+      (mkFuse as unknown as { HasWarnings?: () => boolean }).HasWarnings?.()
+    );
+    let rawShape = mkFuse.Shape();
+    if (!rawShape || rawShape.IsNull()) {
+      if (rawShape) scope.track(rawShape);
+      return classifySingleBooleanOutcome(oc, 'FUSE', safeBase, safeTool, null, scope, {
+        ...classifyBaseOpts,
+        fuzzyUsed,
+        attempts: attemptIndex,
+        hadWarnings,
+      });
+    }
+
+    const rawFaceCount = countFaces(oc, rawShape, scope);
+    if (simplify && rawFaceCount > 120) {
+      // 對超大型複合結果（>120 面）以 SimplifyResult 取代 O(N^2) 全域 UnifySameDomain
+      scope.track(rawShape);
+      trySimplifyBooleanOp(mkFuse);
+      rawShape = mkFuse.Shape();
+      if (!rawShape || rawShape.IsNull()) {
+        if (rawShape) scope.track(rawShape);
+        return classifySingleBooleanOutcome(oc, 'FUSE', safeBase, safeTool, null, scope, {
+          ...classifyBaseOpts,
+          fuzzyUsed,
+          attempts: attemptIndex,
+          hadWarnings,
+        });
+      }
+    }
+
+    const rawVol = measureSolidVolume(oc, rawShape, scope);
+    if (baseVol > 1e-3 && rawVol < baseVol * 0.9) {
+      const collapsedReport = classifySingleBooleanOutcome(
+        oc,
+        'FUSE',
+        safeBase,
+        safeTool,
+        rawShape,
+        scope,
+        {
+          ...classifyBaseOpts,
+          fuzzyUsed,
+          attempts: attemptIndex,
+          hadWarnings,
+        }
+      );
+      scope.track(rawShape);
+      return {
+        ...collapsedReport,
+        status: 'INVALID',
+        shape: null,
+        reason: `BRepAlgoAPI_Fuse_3 produced collapsed union (baseVol=${baseVol.toFixed(3)}, outVol=${rawVol.toFixed(6)})`,
+      };
+    }
+
+    if (shouldFillBooleanHistory(options?.fillHistory) && !isGlueEnabled(glueMode)) {
+      captureActiveBuilderEvolution(
+        oc,
+        safeBase,
+        rawShape,
+        mkFuse as unknown as TopoHistoryProvider,
+        scope
+      );
+    }
+
+    let preFinal: TopoDS_Shape = rawShape;
+    let preFinalReport: BooleanOutcomeReport | null = null;
+    if (simplify && rawFaceCount <= 120) {
+      const beforeUnifyCheckpoint = captureActiveEvolutionCheckpoint();
+      const unified = unifyBooleanShape(oc, rawShape, scope, options?.keepShapes, {
+        operation: 'FUSE',
+      });
+      if (unified !== rawShape) {
+        const unifiedVol = measureSolidVolume(oc, unified, scope);
+        if (baseVol > 1e-3 && unifiedVol < baseVol * 0.9) {
+          restoreActiveEvolutionCheckpoint(beforeUnifyCheckpoint);
+          scope.track(unified);
+          preFinal = rawShape;
+        } else {
+          const unifiedReport = classifySingleBooleanOutcome(
+            oc,
+            'FUSE',
+            safeBase,
+            safeTool,
+            unified,
+            scope,
+            {
+              ...classifyBaseOpts,
+              fuzzyUsed,
+              attempts: attemptIndex,
+              hadWarnings,
+            },
+            pairCache
+          );
+          if (unifiedReport.status === 'VALID_CHANGE') {
+            scope.track(rawShape);
+            preFinal = unified;
+            preFinalReport = unifiedReport;
+          } else {
+            const rawReport = classifySingleBooleanOutcome(
+              oc,
+              'FUSE',
+              safeBase,
+              safeTool,
+              rawShape,
+              scope,
+              {
+                ...classifyBaseOpts,
+                fuzzyUsed,
+                attempts: attemptIndex,
+                hadWarnings,
+              },
+              pairCache
+            );
+            const rawIsStrictlySafer =
+              rawReport.status === 'VALID_CHANGE' ||
+              (Boolean(rawReport.validation?.brepValid) && !unifiedReport.validation?.brepValid);
+            if (rawIsStrictlySafer) {
+              // unifySameDomain 偶爾會產生幾何公差/PCurve 瑕疵（BRepCheck(false)=true 但 BRepCheck(true)=false），
+              // 先於複本上嘗試一次 ShapeFix_Shape_2 癒合；僅在完全通過 validateGeometry 且面數與體積守恆時採用，否則安全回退 rawShape。
+              let healedUnified: TopoDS_Shape | null = null;
+              let healedUnifiedReport: BooleanOutcomeReport | null = null;
+              if (!unifiedReport.validation?.brepValid) {
+                const healScope = new OCCTScope();
+                try {
+                  let fixInput: TopoDS_Shape = unified;
+                  let copiedOk = false;
+                  if (typeof oc.BRepBuilderAPI_Copy_2 === 'function') {
+                    const copyOp = healScope.track(new oc.BRepBuilderAPI_Copy_2(unified, true, false));
+                    if (copyOp.IsDone()) {
+                      const copied = healScope.track(copyOp.Shape());
+                      if (copied && !copied.IsNull()) {
+                        fixInput = copied;
+                        copiedOk = true;
+                      }
+                    }
+                  }
+                  const fixed = copiedOk ? runShapeFix(oc, fixInput, healScope) : null;
+                  const candidates: TopoDS_Shape[] = [];
+                  if (fixed && !fixed.IsNull() && fixed !== unified) {
+                    candidates.push(fixed);
+                  }
+                  const unifiedFaces = countFaces(oc, unified, healScope);
+                  const volTol = Math.max(1e-2, Math.abs(rawVol) * 1e-3);
+                  for (const cand of candidates) {
+                    const fixedReport = classifySingleBooleanOutcome(
+                      oc,
+                      'FUSE',
+                      safeBase,
+                      safeTool,
+                      cand,
+                      healScope,
+                      {
+                        ...classifyBaseOpts,
+                        fuzzyUsed,
+                        attempts: attemptIndex,
+                        hadWarnings,
+                      },
+                      pairCache
+                    );
+                    const fixedFaces = countFaces(oc, cand, healScope);
+                    if (
+                      fixedReport.status === 'VALID_CHANGE' &&
+                      fixedFaces === unifiedFaces &&
+                      Math.abs(fixedReport.resultVolume - rawVol) <= volTol
+                    ) {
+                      healScope.untrack(cand);
+                      healedUnified = cand;
+                      healedUnifiedReport = fixedReport;
+                      break;
+                    } else if (cand !== fixInput) {
+                      healScope.track(cand);
+                    }
+                  }
+                  if (!healedUnified) {
+                    const seamHealed = unifySameDomainKeepingPinchedCylinderSeams(
+                      oc,
+                      rawShape,
+                      unified,
+                      healScope,
+                      rawVol
+                    );
+                    if (seamHealed && !seamHealed.IsNull() && seamHealed !== unified) {
+                      const seamReport = classifySingleBooleanOutcome(
+                        oc,
+                        'FUSE',
+                        safeBase,
+                        safeTool,
+                        seamHealed,
+                        healScope,
+                        {
+                          ...classifyBaseOpts,
+                          fuzzyUsed,
+                          attempts: attemptIndex,
+                          hadWarnings,
+                        },
+                        pairCache
+                      );
+                      const seamFaces = countFaces(oc, seamHealed, healScope);
+                      if (
+                        seamReport.status === 'VALID_CHANGE' &&
+                        seamFaces < rawFaceCount &&
+                        seamFaces >= unifiedFaces &&
+                        Math.abs(seamReport.resultVolume - rawVol) <= volTol
+                      ) {
+                        healScope.untrack(seamHealed);
+                        healedUnified = seamHealed;
+                        healedUnifiedReport = seamReport;
+                      }
+                    }
+                  }
+                } catch {
+                  // ShapeFix 失敗時安全回退 rawShape
+                } finally {
+                  healScope.dispose();
+                }
+              }
+
+              if (healedUnified && healedUnifiedReport) {
+                if (healedUnified !== unified) {
+                  scope.track(unified);
+                }
+                scope.track(rawShape);
+                preFinal = healedUnified;
+                preFinalReport = healedUnifiedReport;
+              } else {
+                restoreActiveEvolutionCheckpoint(beforeUnifyCheckpoint);
+                scope.track(unified);
+                preFinal = rawShape;
+                preFinalReport = rawReport;
+              }
+            } else {
+              scope.track(rawShape);
+              preFinal = unified;
+              preFinalReport = unifiedReport;
+            }
+          }
+        }
+      }
+    }
+
+    const finalized = finalizeBooleanResult(
+      oc,
+      preFinal,
+      [safeBase, safeTool],
+      scope,
+      options?.keepShapes
+    );
+    if (finalized === preFinal && preFinalReport) {
+      return preFinalReport;
+    }
+
+    const finalizedReport = classifySingleBooleanOutcome(
+      oc,
+      'FUSE',
+      safeBase,
+      safeTool,
+      finalized,
+      scope,
+      {
+        ...classifyBaseOpts,
+        fuzzyUsed,
+        attempts: attemptIndex,
+        hadWarnings,
+      },
+      pairCache
+    );
+    if (finalized !== preFinal && finalizedReport.status !== 'VALID_CHANGE') {
+      const fallbackPreFinalReport =
+        preFinalReport ??
+        classifySingleBooleanOutcome(
+          oc,
+          'FUSE',
+          safeBase,
+          safeTool,
+          preFinal,
+          scope,
+          {
+            ...classifyBaseOpts,
+            fuzzyUsed,
+            attempts: attemptIndex,
+            hadWarnings,
+          },
+          pairCache
+        );
+      const preFinalIsStrictlySafer =
+        fallbackPreFinalReport.status === 'VALID_CHANGE' ||
+        (Boolean(fallbackPreFinalReport.validation?.brepValid) &&
+          !finalizedReport.validation?.brepValid);
+      if (preFinalIsStrictlySafer) {
+        scope.untrack(preFinal);
+        scope.track(finalized);
+        return fallbackPreFinalReport;
+      }
+    }
+    return finalizedReport;
+  };
+
+  const runFuseWithFuzzyFallback = (): BooleanOutcomeReport => {
+    const beforeFuseCheckpoint = captureActiveEvolutionCheckpoint();
+    let attempts = 1;
+    let primaryReport: BooleanOutcomeReport;
+    try {
+      primaryReport = runFusePass('OFF', undefined, attempts);
+    } catch (err) {
+      primaryReport = {
+        status: 'INDETERMINATE',
+        operation: 'FUSE',
+        shape: null,
+        validation: null,
+        baseVolume: baseVol,
+        resultVolume: 0,
+        volumeDelta: -baseVol,
+        fuzzyUsed: options?.fuzzyValue ?? 0,
+        attempts,
+        hadWarnings: false,
+        reason: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    if (primaryReport.status === 'VALID_CHANGE') {
+      return primaryReport;
+    }
+
+    if (primaryReport.shape) {
+      scope.track(primaryReport.shape);
+    }
+
+    // 零厚度非流形接觸（外切圓柱、共點/共邊方塊）嚴禁啟用模糊容差重試焊合，立即拒絕並還原歷史
+    if (hasZeroThicknessReason(primaryReport.validation)) {
+      restoreActiveEvolutionCheckpoint(beforeFuseCheckpoint);
+      return { ...primaryReport, shape: null };
+    }
+
+    let lastReport: BooleanOutcomeReport = { ...primaryReport, shape: null };
+    if (explicitFuzzyGuard.wasClamped && explicitFuzzyGuard.ceiling) {
+      lastReport = {
+        ...lastReport,
+        reason: `${lastReport.reason}; clamped requested fuzzyValue=${options?.fuzzyValue} to ${formatSafeFuzzyCeilingNote(explicitFuzzyGuard.ceiling)}`,
+      };
+    }
+
+    if (options?.fuzzyValue === undefined && baseVol > 1e-9) {
+      const ceiling = computeSafeBooleanFuzzyCeiling(oc, safeBase, safeTool, scope);
+      const safeLadder = BOOLEAN_FUZZY_RETRY_LADDER.filter((fv) => fv <= ceiling.maxSafeFuzzyMm);
+      for (const fuzzyValue of safeLadder) {
+        attempts++;
+        restoreActiveEvolutionCheckpoint(beforeFuseCheckpoint);
+        try {
+          const retryReport = runFusePass('OFF', fuzzyValue, attempts);
+          if (retryReport.status === 'VALID_CHANGE') {
+            return retryReport;
+          }
+          if (retryReport.shape) {
+            scope.track(retryReport.shape);
+          }
+          lastReport = { ...retryReport, shape: null };
+          if (hasZeroThicknessReason(retryReport.validation)) {
+            restoreActiveEvolutionCheckpoint(beforeFuseCheckpoint);
+            return lastReport;
+          }
+        } catch (err) {
+          lastReport = {
+            ...lastReport,
+            fuzzyUsed: fuzzyValue,
+            attempts,
+            reason: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+      if (safeLadder.length < BOOLEAN_FUZZY_RETRY_LADDER.length) {
+        lastReport = {
+          ...lastReport,
+          reason: `${lastReport.reason}; stopped at ${formatSafeFuzzyCeilingNote(ceiling)}`,
+        };
+      }
+    }
+
+    restoreActiveEvolutionCheckpoint(beforeFuseCheckpoint);
+    return { ...lastReport, shape: null, attempts };
+  };
+
+  // 條件式 SetGlue：僅在純平面實體且顯式請求 glueMode 時試用，並以 <= 0.01% 體積誤差＋完整分類守衛
+  const requestedGlue = options?.glueMode;
+  if (
+    isGlueEnabled(requestedGlue) &&
+    isPlanarOnlyShape(oc, safeBase, scope) &&
+    isPlanarOnlyShape(oc, safeTool, scope)
+  ) {
+    const stdReport = runFuseWithFuzzyFallback();
+    if (hasZeroThicknessReason(stdReport.validation)) {
+      return stdReport;
+    }
+    try {
+      const gluedReport = runFusePass(requestedGlue, undefined, stdReport.attempts + 1);
+      if (gluedReport.status === 'VALID_CHANGE' && gluedReport.shape && !gluedReport.shape.IsNull()) {
+        if (stdReport.status !== 'VALID_CHANGE' || !stdReport.shape || stdReport.shape.IsNull()) {
+          return gluedReport;
+        }
+        const stdVol = stdReport.resultVolume;
+        const gluedVol = gluedReport.resultVolume;
+        const relDiff =
+          stdVol > 1e-6 ? Math.abs(gluedVol - stdVol) / stdVol : Math.abs(gluedVol - stdVol);
+        if (relDiff <= 1e-4) {
+          scope.track(stdReport.shape);
+          return gluedReport;
+        }
+      }
+      if (gluedReport.shape) {
+        scope.track(gluedReport.shape);
+      }
+    } catch {
+      // 條件式 SetGlue 失敗時安全回退標準非 Glue 路徑
+    }
+    return stdReport;
+  }
+
+  return runFuseWithFuzzyFallback();
+}
+
+/**
+ * 執行單次 CUT 並回傳結構化分類報告：
+ * - 即使 `HasWarnings() === false`，仍一律執行 `classifySingleBooleanOutcome`；
+ * - 命中 `VALID_CHANGE` / `PROVEN_NO_INTERSECTION` / `LEGAL_FULL_CUT` 立即止步（`LEGAL_FULL_CUT` 不浪費模糊重試）；
+ * - 命中 `EXPECTED_CUT_NO_VOLUME_LOSS` / `INVALID` / `INDETERMINATE` 時啟動 `BOOLEAN_FUZZY_RETRY_LADDER`；
+ * - 若所有嘗試仍無法復原，釋放候選形體並回傳 `shape: null` 附完整診斷證據，絕不靜默回傳未切除原形。
+ */
+function executeClassifiedCutOp(
+  oc: OpenCascadeInstance,
+  safeBase: TopoDS_Shape,
+  safeTool: TopoDS_Shape,
+  simplify: boolean,
+  scope: OCCTScope,
+  options?: BooleanOpOptions & BooleanClassifyOptions
+): BooleanOutcomeReport {
+  const baseVol = measureSolidVolume(oc, safeBase, scope);
+  const useCutGlue =
+    isGlueEnabled(options?.glueMode) &&
+    isPlanarOnlyShape(oc, safeBase, scope) &&
+    isPlanarOnlyShape(oc, safeTool, scope);
+  const primaryGlue: BooleanGlueMode = useCutGlue && options?.glueMode ? options.glueMode : 'OFF';
+  const classifyBaseOpts: BooleanClassifyOptions = {
+    allowFullCut: options?.allowFullCut,
+    forbidCrossSolidContact: options?.forbidCrossSolidContact,
+    expectedVolumeReduction: options?.expectedVolumeReduction,
+  };
+
+  const explicitFuzzyGuard = resolveClampedExplicitFuzzy(
+    oc,
+    safeBase,
+    safeTool,
+    options?.fuzzyValue,
+    scope
+  );
+  const clampedPrimaryOptions: BooleanOpOptions | undefined = explicitFuzzyGuard.wasClamped
+    ? { ...options, fuzzyValue: explicitFuzzyGuard.effectiveFuzzy }
+    : options;
+
+  const beforeBestCheckpoint = captureActiveEvolutionCheckpoint();
+  let attempts = 1;
+  const primaryFuzzy = clampedPrimaryOptions?.fuzzyValue ?? 0;
+
+  const attempt1 = runSingleCutAttempt(
+    oc,
+    safeBase,
+    safeTool,
+    baseVol,
+    primaryGlue,
+    simplify,
+    clampedPrimaryOptions
+  );
+
+  let bestShape: TopoDS_Shape | null = null;
+  let bestReport: BooleanOutcomeReport;
+
+  if (!attempt1.isDone) {
+    if (attempt1.shape) scope.track(attempt1.shape);
+    bestReport = {
+      status: 'INDETERMINATE',
+      operation: 'CUT',
+      shape: null,
+      validation: null,
+      baseVolume: baseVol,
+      resultVolume: 0,
+      volumeDelta: -baseVol,
+      fuzzyUsed: primaryFuzzy,
+      attempts,
+      hadWarnings: attempt1.hasWarnings,
+      reason: 'BRepAlgoAPI_Cut_3 failed to compute solid subtraction (IsDone() === false)',
+    };
+  } else {
+    bestShape = finalizeCandidateIfNonEmpty(
+      oc,
+      attempt1.shape,
+      [safeBase, safeTool],
+      scope,
+      options?.keepShapes
+    );
+    bestReport = classifySingleBooleanOutcome(
+      oc,
+      'CUT',
+      safeBase,
+      safeTool,
+      bestShape,
+      scope,
+      {
+        ...classifyBaseOpts,
+        fuzzyUsed: primaryFuzzy,
+        attempts,
+        hadWarnings: attempt1.hasWarnings,
+      }
+    );
+  }
+
+  if (isAcceptedOutcomeStatus(bestReport.status)) {
+    return bestReport;
+  }
+
+  // 若為明確禁止完全切空 (`allowFullCut === false`) 所拒絕，重試模糊容差無意義，直接回傳拒絕報告
+  const disallowedFullCut =
+    bestReport.status === 'INVALID' &&
+    Boolean(bestReport.validation?.isEmpty) &&
+    options?.allowFullCut === false;
+
+  if (explicitFuzzyGuard.wasClamped && explicitFuzzyGuard.ceiling) {
+    bestReport = {
+      ...bestReport,
+      reason: `${bestReport.reason}; clamped requested fuzzyValue=${options?.fuzzyValue} to ${formatSafeFuzzyCeilingNote(explicitFuzzyGuard.ceiling)}`,
+    };
+  }
+
+  if (!disallowedFullCut && baseVol > 1e-9 && options?.fuzzyValue === undefined) {
+    const ceiling = computeSafeBooleanFuzzyCeiling(oc, safeBase, safeTool, scope);
+    const safeLadder = BOOLEAN_FUZZY_RETRY_LADDER.filter((fv) => fv <= ceiling.maxSafeFuzzyMm);
+    for (const fuzzyValue of safeLadder) {
+      attempts++;
+      restoreActiveEvolutionCheckpoint(beforeBestCheckpoint);
+      const retry = runSingleCutAttempt(oc, safeBase, safeTool, baseVol, 'OFF', simplify, {
+        ...options,
+        fuzzyValue,
+      });
+      if (!retry.isDone) {
+        if (retry.shape) scope.track(retry.shape);
+        continue;
+      }
+      const retryCandidate = finalizeCandidateIfNonEmpty(
+        oc,
+        retry.shape,
+        [safeBase, safeTool],
+        scope,
+        options?.keepShapes
+      );
+      const retryReport = classifySingleBooleanOutcome(
+        oc,
+        'CUT',
+        safeBase,
+        safeTool,
+        retryCandidate,
+        scope,
+        {
+          ...classifyBaseOpts,
+          fuzzyUsed: fuzzyValue,
+          attempts,
+          hadWarnings: retry.hasWarnings,
+        }
+      );
+      if (isAcceptedOutcomeStatus(retryReport.status)) {
+        if (bestShape) {
+          scope.track(bestShape);
+        }
+        return retryReport;
+      }
+      if (retryCandidate) {
+        scope.track(retryCandidate);
+      }
+      bestReport = { ...retryReport, shape: null, attempts };
+    }
+    if (safeLadder.length < BOOLEAN_FUZZY_RETRY_LADDER.length) {
+      bestReport = {
+        ...bestReport,
+        reason: `${bestReport.reason}; stopped at ${formatSafeFuzzyCeilingNote(ceiling)}`,
+      };
+    }
+  }
+
+  restoreActiveEvolutionCheckpoint(beforeBestCheckpoint);
+  if (bestShape) {
+    scope.track(bestShape);
+  }
+  return { ...bestReport, shape: null, attempts };
+}
+
+/**
+ * 執行單次 COMMON 並回傳結構化分類報告
+ */
+function executeClassifiedCommonOp(
+  oc: OpenCascadeInstance,
+  safeBase: TopoDS_Shape,
+  safeTool: TopoDS_Shape,
+  simplify: boolean,
+  scope: OCCTScope,
+  options?: BooleanOpOptions & BooleanClassifyOptions
+): BooleanOutcomeReport {
+  const baseVol = measureSolidVolume(oc, safeBase, scope);
+  const explicitFuzzyGuard = resolveClampedExplicitFuzzy(
+    oc,
+    safeBase,
+    safeTool,
+    options?.fuzzyValue,
+    scope
+  );
+  const clampedOptions: BooleanOpOptions | undefined = explicitFuzzyGuard.wasClamped
+    ? { ...options, fuzzyValue: explicitFuzzyGuard.effectiveFuzzy }
+    : options;
+  const fuzzyUsed = clampedOptions?.fuzzyValue ?? 0;
+  const classifyBaseOpts: BooleanClassifyOptions = {
+    allowFullCut: options?.allowFullCut,
+    forbidCrossSolidContact: options?.forbidCrossSolidContact,
+    expectedVolumeReduction: options?.expectedVolumeReduction,
+  };
+  const beforeCheckpoint = captureActiveEvolutionCheckpoint();
+
+  const mkCommon = createConfiguredBooleanOp(
+    oc,
+    'COMMON',
+    safeBase,
+    safeTool,
+    'OFF',
+    scope,
+    clampedOptions
+  );
+  if (!mkCommon.IsDone()) {
+    return {
+      status: 'INDETERMINATE',
+      operation: 'COMMON',
+      shape: null,
+      validation: null,
+      baseVolume: baseVol,
+      resultVolume: 0,
+      volumeDelta: -baseVol,
+      fuzzyUsed,
+      attempts: 1,
+      hadWarnings: false,
+      reason: 'BRepAlgoAPI_Common_3 failed to compute solid intersection (IsDone() === false)',
+    };
+  }
+
+  const hadWarnings = Boolean(
+    (mkCommon as unknown as { HasWarnings?: () => boolean }).HasWarnings?.()
+  );
+  if (simplify) {
+    trySimplifyBooleanOp(mkCommon);
+  }
+  const rawShape = mkCommon.Shape();
+  if (!rawShape || rawShape.IsNull()) {
+    return classifySingleBooleanOutcome(oc, 'COMMON', safeBase, safeTool, rawShape ?? null, scope, {
+      ...classifyBaseOpts,
+      fuzzyUsed,
+      attempts: 1,
+      hadWarnings,
+    });
+  }
+
+  const rawFaceCount = countFaces(oc, rawShape, scope);
+  if (rawFaceCount === 0) {
+    return classifySingleBooleanOutcome(oc, 'COMMON', safeBase, safeTool, rawShape, scope, {
+      ...classifyBaseOpts,
+      fuzzyUsed,
+      attempts: 1,
+      hadWarnings,
+    });
+  }
+
+  if (shouldFillBooleanHistory(options?.fillHistory)) {
+    captureActiveBuilderEvolution(
+      oc,
+      safeBase,
+      rawShape,
+      mkCommon as unknown as TopoHistoryProvider,
+      scope
+    );
+  }
+
+  let preFinal: TopoDS_Shape = rawShape;
+  if (simplify && rawFaceCount <= 120) {
+    const unified = unifySameDomain(oc, rawShape, scope, {
+      unifyEdges: true,
+      unifyFaces: true,
+      concatBSplines: false,
+      safeInputMode: true,
+      keepShapes: options?.keepShapes,
+    });
+    if (unified !== rawShape) {
+      scope.track(rawShape);
+      preFinal = unified;
+    }
+  }
+
+  const finalized = finalizeBooleanResult(
+    oc,
+    preFinal,
+    [safeBase, safeTool],
+    scope,
+    options?.keepShapes
+  );
+  const report = classifySingleBooleanOutcome(
+    oc,
+    'COMMON',
+    safeBase,
+    safeTool,
+    finalized,
+    scope,
+    {
+      ...classifyBaseOpts,
+      fuzzyUsed,
+      attempts: 1,
+      hadWarnings,
+    }
+  );
+  if (!isAcceptedOutcomeStatus(report.status)) {
+    scope.track(finalized);
+    restoreActiveEvolutionCheckpoint(beforeCheckpoint);
+    return { ...report, shape: null };
+  }
+  return report;
+}
+
+/**
+ * 單次布林分類執行入口 (Sprint 1 — S1-2)：
+ * 統一整合輸入正規化、BOP 執行、後置防禦管線、模糊容差重試（不焊合零厚度接觸）與結構化結果分類。
+ *
+ * 記憶體所有權契約：
+ * - 當 `report.status` 為 `VALID_CHANGE`、`PROVEN_NO_INTERSECTION` 或 `LEGAL_FULL_CUT` 時，
+ *   非空之 `report.shape` 未受內部 scope 追蹤，由呼叫端接管釋放責任；
+ * - 當 `report.status` 為 `INVALID`、`EXPECTED_CUT_NO_VOLUME_LOSS` 或 `INDETERMINATE` 時，
+ *   所有候選形體均已於內部交由 `scope` 釋放，且 `report.shape === null`。
+ */
+export function executeClassifiedBooleanOp(
+  oc: OpenCascadeInstance,
+  operation: BooleanOperationType,
+  baseShape: TopoDS_Shape,
+  toolShape: TopoDS_Shape,
+  scope: OCCTScope,
+  options?: BooleanOpOptions & BooleanClassifyOptions & { simplify?: boolean }
+): BooleanOutcomeReport {
+  if (!baseShape || baseShape.IsNull()) {
+    return {
+      status: 'INVALID',
+      operation,
+      shape: null,
+      validation: null,
+      baseVolume: 0,
+      resultVolume: 0,
+      volumeDelta: 0,
+      fuzzyUsed: options?.fuzzyValue ?? 0,
+      attempts: 0,
+      hadWarnings: false,
+      reason: `executeClassifiedBooleanOp(${operation}): baseShape is null or empty`,
+    };
+  }
+  if (!toolShape || toolShape.IsNull()) {
+    const baseVolume = measureSolidVolume(oc, baseShape, scope);
+    return {
+      status: 'INVALID',
+      operation,
+      shape: null,
+      validation: null,
+      baseVolume,
+      resultVolume: 0,
+      volumeDelta: -baseVolume,
+      fuzzyUsed: options?.fuzzyValue ?? 0,
+      attempts: 0,
+      hadWarnings: false,
+      reason: `executeClassifiedBooleanOp(${operation}): toolShape is null or empty`,
+    };
+  }
+
+  const safeBase = normalizeInputIfBloated(oc, baseShape, scope);
+  const safeTool = normalizeInputIfBloated(oc, toolShape, scope);
+  const simplify = options?.simplify ?? true;
+
+  if (operation === 'FUSE') {
+    return executeClassifiedFuseOp(oc, safeBase, safeTool, simplify, scope, options);
+  }
+  if (operation === 'CUT') {
+    return executeClassifiedCutOp(oc, safeBase, safeTool, simplify, scope, options);
+  }
+  return executeClassifiedCommonOp(oc, safeBase, safeTool, simplify, scope, options);
+}
+
 export function fuseShapes(
   oc: OpenCascadeInstance,
   baseShape: TopoDS_Shape,
@@ -269,166 +1844,14 @@ export function fuseShapes(
     throw new Error('fuseShapes: toolShape is null or empty');
   }
 
-  const safeBase = normalizeInputIfBloated(oc, baseShape, scope);
-  const safeTool = normalizeInputIfBloated(oc, toolShape, scope);
-  const baseVol = measureSolidVolume(oc, safeBase, scope);
-  const toolVol = measureSolidVolume(oc, safeTool, scope);
-  if (baseVol > 1e-3 && toolVol <= 1e-7) {
-    throw new Error('fuseShapes: toolShape has zero or degenerate volume; aborting union to protect base solid');
+  const report = executeClassifiedBooleanOp(oc, 'FUSE', baseShape, toolShape, scope, {
+    ...options,
+    simplify: true,
+  });
+  if (report.status !== 'VALID_CHANGE' || !report.shape || report.shape.IsNull()) {
+    throw new Error(`fuseShapes rejected [${report.status}]: ${report.reason}`);
   }
-
-  // 對大型複雜實體與高面數工具體（如多字元弧形文字伸長體），優先以局部面濾除布林聯集加速；
-  // 僅於通過邊界閉合、freeEdges===0、BRepCheck 與體積守衛時採用，否則安全回退標準 BRepAlgoAPI_Fuse_3
-  if (!isGlueEnabled(options?.glueMode)) {
-    const localized = tryLocalizedBooleanFuse(oc, safeBase, safeTool);
-    if (localized && !localized.IsNull()) {
-      const finalizedLoc = finalizeBooleanResult(
-        oc,
-        localized,
-        [safeBase, safeTool],
-        scope,
-        options?.keepShapes
-      );
-      if (shouldFillBooleanHistory(options?.fillHistory)) {
-        captureActiveBuilderEvolution(oc, safeBase, finalizedLoc, undefined, scope);
-      }
-      return finalizedLoc;
-    }
-  }
-
-  const finalizeFuseCandidate = (cand: TopoDS_Shape): TopoDS_Shape =>
-    finalizeBooleanResult(oc, cand, [safeBase, safeTool], scope, options?.keepShapes);
-
-  const runFusePass = (glueMode?: BooleanGlueMode, fuzzyOverride?: number): TopoDS_Shape => {
-    const passOptions: BooleanOpOptions | undefined =
-      fuzzyOverride !== undefined ? { ...options, fuzzyValue: fuzzyOverride } : options;
-    const mkFuse = createConfiguredBooleanOp(
-      oc,
-      'FUSE',
-      safeBase,
-      safeTool,
-      glueMode,
-      scope,
-      passOptions
-    );
-    if (!mkFuse.IsDone()) {
-      throw new Error('BRepAlgoAPI_Fuse_3 failed to compute solid union');
-    }
-    let rawShape = mkFuse.Shape();
-    if (!rawShape || rawShape.IsNull()) {
-      return rawShape;
-    }
-    const rawFaceCount = countFaces(oc, rawShape, scope);
-    if (rawFaceCount > 120) {
-      // 對超大型複合結果（如 20+ 字元向量文字聯集後 >120 面）以 SimplifyResult 取代 O(N^2) 全域 UnifySameDomain
-      scope.track(rawShape);
-      trySimplifyBooleanOp(mkFuse);
-      rawShape = mkFuse.Shape();
-      if (!rawShape || rawShape.IsNull()) {
-        return rawShape;
-      }
-    }
-    const rawVol = measureSolidVolume(oc, rawShape, scope);
-    if (baseVol > 1e-3 && rawVol < baseVol * 0.9) {
-      scope.track(rawShape);
-      throw new Error(
-        `BRepAlgoAPI_Fuse_3 produced collapsed union (baseVol=${baseVol.toFixed(3)}, outVol=${rawVol.toFixed(6)})`
-      );
-    }
-    if (shouldFillBooleanHistory(options?.fillHistory) && !isGlueEnabled(glueMode)) {
-      captureActiveBuilderEvolution(
-        oc,
-        safeBase,
-        rawShape,
-        mkFuse as unknown as TopoHistoryProvider,
-        scope
-      );
-    }
-    const unified =
-      rawFaceCount > 120
-        ? rawShape
-        : unifySameDomain(oc, rawShape, scope, {
-            unifyEdges: true,
-            unifyFaces: true,
-            concatBSplines: false,
-            safeInputMode: true,
-            keepShapes: options?.keepShapes,
-          });
-    if (unified !== rawShape) {
-      const unifiedVol = measureSolidVolume(oc, unified, scope);
-      if (baseVol > 1e-3 && unifiedVol < baseVol * 0.9) {
-        scope.track(unified);
-        return finalizeFuseCandidate(rawShape);
-      }
-      scope.track(rawShape);
-    }
-    return finalizeFuseCandidate(unified);
-  };
-
-  const runFuseWithFuzzyFallback = (): TopoDS_Shape => {
-    const beforeFuseCheckpoint = captureActiveEvolutionCheckpoint();
-    try {
-      return runFusePass('OFF');
-    } catch (primaryErr) {
-      if (options?.fuzzyValue === undefined && baseVol > 1e-3) {
-        for (const fuzzyValue of BOOLEAN_FUZZY_RETRY_LADDER) {
-          restoreActiveEvolutionCheckpoint(beforeFuseCheckpoint);
-          try {
-            const candidate = runFusePass('OFF', fuzzyValue);
-            if (candidate && !candidate.IsNull() && isShapeTopologicallyValid(oc, candidate, scope)) {
-              return candidate;
-            }
-            if (candidate && !candidate.IsNull()) {
-              scope.track(candidate);
-            }
-          } catch {
-            // 繼續嘗試下一級模糊容差
-          }
-        }
-      }
-      throw primaryErr;
-    }
-  };
-
-  // 條件式 SetGlue：僅在純平面實體且顯式請求 glueMode 時試用，並以 <= 0.01% 體積誤差＋BRepCheck 守衛
-  const requestedGlue = options?.glueMode;
-  if (
-    isGlueEnabled(requestedGlue) &&
-    isPlanarOnlyShape(oc, safeBase, scope) &&
-    isPlanarOnlyShape(oc, safeTool, scope)
-  ) {
-    let stdShape: TopoDS_Shape | null = null;
-    try {
-      stdShape = runFuseWithFuzzyFallback();
-    } catch {
-      stdShape = null;
-    }
-    try {
-      const gluedShape = runFusePass(requestedGlue);
-      if (gluedShape && !gluedShape.IsNull() && isShapeTopologicallyValid(oc, gluedShape, scope)) {
-        if (!stdShape || stdShape.IsNull()) {
-          return gluedShape;
-        }
-        const stdVol = measureSolidVolume(oc, stdShape, scope);
-        const gluedVol = measureSolidVolume(oc, gluedShape, scope);
-        const relDiff = stdVol > 1e-6 ? Math.abs(gluedVol - stdVol) / stdVol : Math.abs(gluedVol - stdVol);
-        if (relDiff <= 1e-4) {
-          scope.track(stdShape);
-          return gluedShape;
-        }
-      }
-      if (gluedShape && !gluedShape.IsNull()) {
-        scope.track(gluedShape);
-      }
-    } catch {
-      // 條件式 SetGlue 失敗時安全回退標準非 Glue 路徑
-    }
-    if (stdShape && !stdShape.IsNull()) {
-      return stdShape;
-    }
-  }
-
-  return runFuseWithFuzzyFallback();
+  return report.shape;
 }
 
 /**
@@ -449,35 +1872,14 @@ export function cutShapes(
     throw new Error('cutShapes: toolShape is null or empty');
   }
 
-  const safeBase = normalizeInputIfBloated(oc, baseShape, scope);
-  const safeTool = normalizeInputIfBloated(oc, toolShape, scope);
-  const baseVol = measureSolidVolume(oc, safeBase, scope);
-  const useCutGlue =
-    isGlueEnabled(options?.glueMode) &&
-    isPlanarOnlyShape(oc, safeBase, scope) &&
-    isPlanarOnlyShape(oc, safeTool, scope);
-  const primaryGlue: BooleanGlueMode = useCutGlue && options?.glueMode ? options.glueMode : 'OFF';
-
-  const outcome = executeCutWithFuzzyFallback(
-    oc,
-    safeBase,
-    safeTool,
-    baseVol,
-    primaryGlue,
-    true,
-    scope,
-    options
-  );
-  if (!outcome.isDone || !outcome.shape) {
-    if (outcome.shape && !outcome.shape.IsNull()) {
-      scope.track(outcome.shape);
-    }
-    throw new Error('BRepAlgoAPI_Cut_3 failed to compute solid subtraction');
+  const report = executeClassifiedBooleanOp(oc, 'CUT', baseShape, toolShape, scope, {
+    ...options,
+    simplify: true,
+  });
+  if (!isAcceptedOutcomeStatus(report.status) || !report.shape) {
+    throw new Error(`cutShapes rejected [${report.status}]: ${report.reason}`);
   }
-  if (outcome.shape.IsNull()) {
-    return outcome.shape;
-  }
-  return finalizeBooleanResult(oc, outcome.shape, [safeBase, safeTool], scope, options?.keepShapes);
+  return report.shape;
 }
 
 /**
@@ -498,51 +1900,14 @@ export function commonShapes(
     throw new Error('commonShapes: toolShape is null or empty');
   }
 
-  const safeBase = normalizeInputIfBloated(oc, baseShape, scope);
-  const safeTool = normalizeInputIfBloated(oc, toolShape, scope);
-  const mkCommon = createConfiguredBooleanOp(
-    oc,
-    'COMMON',
-    safeBase,
-    safeTool,
-    'OFF',
-    scope,
-    options
-  );
-  if (!mkCommon.IsDone()) {
-    throw new Error('BRepAlgoAPI_Common_3 failed to compute solid intersection');
+  const report = executeClassifiedBooleanOp(oc, 'COMMON', baseShape, toolShape, scope, {
+    ...options,
+    simplify: true,
+  });
+  if (!isAcceptedOutcomeStatus(report.status) || !report.shape) {
+    throw new Error(`commonShapes rejected [${report.status}]: ${report.reason}`);
   }
-  trySimplifyBooleanOp(mkCommon);
-  const rawShape = mkCommon.Shape();
-  if (!rawShape || rawShape.IsNull()) {
-    return rawShape;
-  }
-  if (shouldFillBooleanHistory(options?.fillHistory)) {
-    captureActiveBuilderEvolution(
-      oc,
-      safeBase,
-      rawShape,
-      mkCommon as unknown as TopoHistoryProvider,
-      scope
-    );
-  }
-  // 對超大型複合結果（如 20+ 字元向量文字聯集後 >120 面）跳過 O(N^2) 全域 UnifySameDomain，
-  // 因 trySimplifyBooleanOp 已完成布林結果簡化，避免 WASM 單執行緒耗時暴增
-  const rawFaceCount = countFaces(oc, rawShape, scope);
-  const unified =
-    rawFaceCount > 120
-      ? rawShape
-      : unifySameDomain(oc, rawShape, scope, {
-          unifyEdges: true,
-          unifyFaces: true,
-          concatBSplines: false,
-          safeInputMode: true,
-          keepShapes: options?.keepShapes,
-        });
-  if (unified !== rawShape) {
-    scope.track(rawShape);
-  }
-  return finalizeBooleanResult(oc, unified, [safeBase, safeTool], scope, options?.keepShapes);
+  return report.shape;
 }
 
 export function runSingleBooleanOp(
@@ -554,99 +1919,21 @@ export function runSingleBooleanOp(
   scope: OCCTScope,
   options?: BooleanOpOptions
 ): TopoDS_Shape {
-  const safeLeft = normalizeInputIfBloated(oc, left, scope);
-  const safeRight = normalizeInputIfBloated(oc, right, scope);
-  const leftVol = measureSolidVolume(oc, safeLeft, scope);
-
-  if (operation === 'FUSE' && !isGlueEnabled(options?.glueMode)) {
-    const localized = tryLocalizedBooleanFuse(oc, safeLeft, safeRight);
-    if (localized && !localized.IsNull()) {
-      return finalizeBooleanResult(oc, localized, [safeLeft, safeRight], scope, options?.keepShapes);
-    }
+  if (!left || left.IsNull()) {
+    throw new Error(`布林運算 (${operation}) 失敗：基底形體為空`);
   }
-  const useSingleGlue =
-    isGlueEnabled(options?.glueMode) &&
-    operation !== 'COMMON' &&
-    isPlanarOnlyShape(oc, safeLeft, scope) &&
-    isPlanarOnlyShape(oc, safeRight, scope);
-
-  if (operation === 'CUT') {
-    const primaryGlue: BooleanGlueMode =
-      useSingleGlue && options?.glueMode ? options.glueMode : 'OFF';
-    const outcome = executeCutWithFuzzyFallback(
-      oc,
-      safeLeft,
-      safeRight,
-      leftVol,
-      primaryGlue,
-      simplify,
-      scope,
-      options
-    );
-    if (!outcome.isDone) {
-      if (outcome.shape && !outcome.shape.IsNull()) scope.track(outcome.shape);
-      throw new Error(`布林運算 (${operation}) 失敗：BRepAlgoAPI.IsDone() 為 false`);
-    }
-    if (!outcome.shape || outcome.shape.IsNull()) {
-      throw new Error(`布林運算 (${operation}) 產生空形體`);
-    }
-    return finalizeBooleanResult(oc, outcome.shape, [safeLeft, safeRight], scope, options?.keepShapes);
+  if (!right || right.IsNull()) {
+    throw new Error(`布林運算 (${operation}) 失敗：工具形體為空`);
   }
 
-  const mkOp = createConfiguredBooleanOp(
-    oc,
-    operation,
-    safeLeft,
-    safeRight,
-    useSingleGlue ? options?.glueMode : 'OFF',
-    scope,
-    options
-  );
-  if (!mkOp.IsDone()) {
-    throw new Error(`布林運算 (${operation}) 失敗：BRepAlgoAPI.IsDone() 為 false`);
+  const report = executeClassifiedBooleanOp(oc, operation, left, right, scope, {
+    ...options,
+    simplify,
+  });
+  if (!isAcceptedOutcomeStatus(report.status) || !report.shape || report.shape.IsNull()) {
+    throw new Error(`布林運算 (${operation}) 拒絕 [${report.status}]：${report.reason}`);
   }
-
-  if (simplify) {
-    trySimplifyBooleanOp(mkOp);
-  }
-
-  const rawShape = mkOp.Shape();
-  if (!rawShape || rawShape.IsNull()) {
-    throw new Error(`布林運算 (${operation}) 產生空形體`);
-  }
-
-  if (operation === 'FUSE' && leftVol > 1e-3) {
-    const outVol = measureSolidVolume(oc, rawShape, scope);
-    if (outVol < leftVol * 0.9) {
-      scope.track(rawShape);
-      throw new Error(
-        `布林聯集產生體積潰縮 (baseVol=${leftVol.toFixed(3)}, outVol=${outVol.toFixed(6)})`
-      );
-    }
-  }
-
-  if (!simplify) {
-    return finalizeBooleanResult(oc, rawShape, [safeLeft, safeRight], scope, options?.keepShapes);
-  }
-
-  // 對超大型複合結果（如 20+ 字元向量文字聯集後 >120 面）跳過 O(N^2) 全域 UnifySameDomain，
-  // 因 trySimplifyBooleanOp 已完成布林結果簡化，避免 WASM 單執行緒耗時暴增
-  const unified =
-    countFaces(oc, rawShape, scope) > 120
-      ? rawShape
-      : unifySameDomain(oc, rawShape, scope, {
-          unifyEdges: true,
-          unifyFaces: true,
-          concatBSplines: false,
-          safeInputMode: true,
-          keepShapes: options?.keepShapes,
-        });
-  if (unified !== rawShape) {
-    scope.track(rawShape);
-  }
-  return finalizeBooleanResult(oc, unified, [safeLeft, safeRight], scope, options?.keepShapes);
+  return report.shape;
 }
-
-
 
 export { batchBooleanShapes, multiBooleanShapes } from './booleanBatchExecutor';

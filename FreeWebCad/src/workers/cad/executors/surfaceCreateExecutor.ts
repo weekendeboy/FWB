@@ -382,6 +382,16 @@ export function executeSurfaceCreateShape(
       enableSelfIntersectionCheck: previewMode ? false : sw.enableSelfIntersectionCheck,
     });
     const shape = scope.track(sweepRes.shape);
+    if (sweepRes.quality.checkStatus === 'FAILED') {
+      throw new Error(
+        `SURFACE_SWEEP ${sw.id}: 品質檢查失敗 [FAILED]：${sweepRes.quality.failureReason ?? '曲面拓撲無效或存在自相交。'}`
+      );
+    }
+    if (!previewMode && sweepRes.quality.checkStatus !== 'PASSED') {
+      throw new Error(
+        `SURFACE_SWEEP ${sw.id}: 品質檢查未完成 [${sweepRes.quality.checkStatus}]：${sweepRes.quality.failureReason ?? sweepRes.quality.checkError ?? '無法確認曲面安全性，已拒絕提交。'}`
+      );
+    }
     if (
       repairedSupportFaceRef ||
       hasRepairedProfileEdges ||
