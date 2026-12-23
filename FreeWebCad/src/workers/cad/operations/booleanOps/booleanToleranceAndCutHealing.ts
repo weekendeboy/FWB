@@ -33,6 +33,7 @@ import {
   measureSignedVolume,
   measureSignedVolumeAndCentroid,
   measureSolidVolume,
+  getActiveImmutableSolidMetricsCache,
   filterDegenerateSliverSolids,
 } from './booleanTypesAndConfig';
 
@@ -116,11 +117,16 @@ function unifySameDomainImpl(
     if (opts.knownInputVolume !== undefined && Number.isFinite(opts.knownInputVolume)) {
       inVol = Math.abs(opts.knownInputVolume);
     } else {
-      const inVolScope = new OCCTScope();
-      try {
-        inVol = measureSolidVolume(oc, shape, inVolScope);
-      } finally {
-        inVolScope.dispose();
+      const cachedIn = safeInputMode ? getActiveImmutableSolidMetricsCache()?.get(shape) : undefined;
+      if (cachedIn && Number.isFinite(cachedIn.volume)) {
+        inVol = cachedIn.volume;
+      } else {
+        const inVolScope = new OCCTScope();
+        try {
+          inVol = measureSolidVolume(oc, shape, inVolScope);
+        } finally {
+          inVolScope.dispose();
+        }
       }
     }
     const hasVolGuard = inVol > 1e-3;

@@ -968,6 +968,111 @@ function computeTightTrimmedDiagonal(
     return fallbackDiag;
   }
 
+  // 當頂點與邊取樣仍低於 BRepBndLib.Add（常見於延伸/偏移 BSpline 曲面控制多邊形膨脹）時，
+  // 先對非平面以受限裁切 UV 區間 (BRepAdaptor_Surface_2(face, true)) 取樣 3×3 內部點（僅 ~1–2 ms），
+  // 僅在無面、無界 UV、異常面或 UV 矩形膨脹超過 1.5× 時才回退昂貴的 BRepBndLib.AddOptimal。
+  if (
+    typeof oc.TopExp_Explorer_2 === 'function' &&
+    typeof oc.BRepAdaptor_Surface_2 === 'function' &&
+    typeof oc.TopoDS?.Face_1 === 'function'
+  ) {
+    const faceSampleScope = new OCCTScope();
+    let sampledFaceCount = 0;
+    let faceSamplingComplete = true;
+    try {
+      const planeType = oc.GeomAbs_SurfaceType?.GeomAbs_Plane?.value;
+      const samplePnt =
+        typeof oc.gp_Pnt_1 === 'function' ? faceSampleScope.track(new oc.gp_Pnt_1()) : null;
+      const fExp = faceSampleScope.track(
+        new oc.TopExp_Explorer_2(
+          shape,
+          oc.TopAbs_ShapeEnum.TopAbs_FACE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (fExp.More()) {
+        sampledFaceCount++;
+        const faceScope = new OCCTScope();
+        try {
+          const face = faceScope.track(oc.TopoDS.Face_1(faceScope.track(fExp.Current())));
+          const surf = faceScope.track(new oc.BRepAdaptor_Surface_2(face, true));
+          const isPlane = planeType !== undefined && surf.GetType().value === planeType;
+          if (!isPlane) {
+            if (
+              typeof surf.FirstUParameter !== 'function' ||
+              typeof surf.LastUParameter !== 'function' ||
+              typeof surf.FirstVParameter !== 'function' ||
+              typeof surf.LastVParameter !== 'function'
+            ) {
+              faceSamplingComplete = false;
+              break;
+            }
+            const u0 = surf.FirstUParameter();
+            const u1 = surf.LastUParameter();
+            const v0 = surf.FirstVParameter();
+            const v1 = surf.LastVParameter();
+            const du = u1 - u0;
+            const dv = v1 - v0;
+            if (
+              !Number.isFinite(u0) ||
+              !Number.isFinite(u1) ||
+              !Number.isFinite(v0) ||
+              !Number.isFinite(v1) ||
+              du >= 1e5 ||
+              dv >= 1e5
+            ) {
+              faceSamplingComplete = false;
+              break;
+            }
+            if (du > 1e-9 && dv > 1e-9) {
+              const hasD0 = typeof surf.D0 === 'function' && samplePnt !== null;
+              const hasValue = typeof surf.Value === 'function';
+              if (!hasD0 && !hasValue) {
+                faceSamplingComplete = false;
+                break;
+              }
+              for (let ku = 1; ku <= 3; ku++) {
+                const u = u0 + (du * ku) / 4;
+                for (let kv = 1; kv <= 3; kv++) {
+                  const v = v0 + (dv * kv) / 4;
+                  if (hasD0 && samplePnt) {
+                    surf.D0!(u, v, samplePnt);
+                    grow(samplePnt.X(), samplePnt.Y(), samplePnt.Z());
+                  } else if (hasValue) {
+                    const pt = faceScope.track(surf.Value!(u, v));
+                    grow(pt.X(), pt.Y(), pt.Z());
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          faceSamplingComplete = false;
+          break;
+        } finally {
+          faceScope.dispose();
+        }
+        fExp.Next();
+      }
+    } catch {
+      faceSamplingComplete = false;
+    } finally {
+      faceSampleScope.dispose();
+    }
+
+    if (faceSamplingComplete && sampledFaceCount > 0 && Number.isFinite(minX) && Number.isFinite(maxX)) {
+      const surfSampledDiag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+      if (Number.isFinite(surfSampledDiag) && surfSampledDiag > 1e-3) {
+        if (fallbackDiag <= surfSampledDiag * 1.25) {
+          return fallbackDiag;
+        }
+        if (!(Number.isFinite(sampledDiag) && sampledDiag > 1e-3 && surfSampledDiag > sampledDiag * 1.5)) {
+          return Math.min(fallbackDiag, surfSampledDiag);
+        }
+      }
+    }
+  }
+
   const bndLibAny = oc.BRepBndLib as unknown as {
     AddOptimal?: (
       s: TopoDS_Shape,
