@@ -13,7 +13,7 @@ import {
   BooleanFeature,
   isSolidFeature,
 } from '../../../types/features';
-import { OCCTScope } from '../OCCTScope';
+import { OCCTScope, isDeletableDeleted } from '../OCCTScope';
 import {
   FeatureToolItem,
   cloneShape,
@@ -25,6 +25,7 @@ import {
   executeClassifiedBooleanOp,
   extractSolidsFromShape,
 } from '../operations/booleanOps';
+import { getActiveImmutableSolidMetricsCache } from '../operations/booleanOps/booleanTypesAndConfig';
 import { validateGeometry } from '../operations/geometryValidation';
 import {
   SolidIdentityRegistry,
@@ -72,6 +73,44 @@ export interface SolidMassInfo {
 export class SolidMassCache {
   private buckets = new Map<number, Array<{ shape: TopoDS_Shape; info: SolidMassInfo | null }>>();
 
+  public getCached(shape: TopoDS_Shape): SolidMassInfo | null | undefined {
+    if (!shape || isDeletableDeleted(shape) || shape.IsNull()) {
+      return undefined;
+    }
+    const hash =
+      typeof shape.HashCode === 'function' ? shape.HashCode(SOLID_MASS_HASH_BOUND) : 0;
+    const bucket = this.buckets.get(hash);
+    if (bucket) {
+      for (const entry of bucket) {
+        if (isDeletableDeleted(entry.shape)) {
+          continue;
+        }
+        const match =
+          entry.shape === shape ||
+          (typeof entry.shape.IsEqual === 'function'
+            ? entry.shape.IsEqual(shape)
+            : typeof entry.shape.IsSame === 'function'
+              ? entry.shape.IsSame(shape)
+              : false);
+        if (match) {
+          return entry.info;
+        }
+      }
+    }
+    const activeCached = getActiveImmutableSolidMetricsCache()?.get(shape);
+    if (activeCached && activeCached.signedVolume !== undefined && activeCached.centroid) {
+      return {
+        mass: activeCached.signedVolume,
+        centroid: {
+          x: activeCached.centroid.x,
+          y: activeCached.centroid.y,
+          z: activeCached.centroid.z,
+        },
+      };
+    }
+    return undefined;
+  }
+
   public getOrCompute(
     oc: OpenCascadeInstance,
     shape: TopoDS_Shape,
@@ -82,6 +121,9 @@ export class SolidMassCache {
     let bucket = this.buckets.get(hash);
     if (bucket) {
       for (const entry of bucket) {
+        if (isDeletableDeleted(entry.shape)) {
+          continue;
+        }
         const match =
           entry.shape === shape ||
           (typeof entry.shape.IsEqual === 'function'
@@ -97,10 +139,38 @@ export class SolidMassCache {
         }
       }
     }
+    const activeCache = getActiveImmutableSolidMetricsCache();
+    const activeCached = activeCache?.get(shape);
+    if (activeCached && activeCached.signedVolume !== undefined && activeCached.centroid) {
+      if (isKernelProfilerEnabled()) {
+        recordCacheEvent('solidMassCache', true);
+      }
+      const info: SolidMassInfo = {
+        mass: activeCached.signedVolume,
+        centroid: {
+          x: activeCached.centroid.x,
+          y: activeCached.centroid.y,
+          z: activeCached.centroid.z,
+        },
+      };
+      if (!bucket) {
+        bucket = [];
+        this.buckets.set(hash, bucket);
+      }
+      bucket.push({ shape, info });
+      return info;
+    }
     if (isKernelProfilerEnabled()) {
       recordCacheEvent('solidMassCache', false);
     }
     const info = computeSolidMassAndCentroid(oc, shape, scope);
+    if (info && Number.isFinite(info.mass) && activeCache) {
+      activeCache.set(oc, shape, {
+        signedVolume: info.mass,
+        volume: Math.abs(info.mass),
+        centroid: info.centroid,
+      });
+    }
     if (!bucket) {
       bucket = [];
       this.buckets.set(hash, bucket);
@@ -364,6 +434,9 @@ function executeMultiBodyBooleanFeatureImpl(
   let boolOut: TopoDS_Shape;
 
   if (toolSolids.length === 1) {
+    const knownBaseInfo =
+      targetSolids.length === 1 ? massCache.getCached(targetBaseShape) : undefined;
+    const knownToolInfo = massCache.getCached(toolSolids[0]);
     const report = executeClassifiedBooleanOp(
       oc,
       bf.operation,
@@ -374,6 +447,12 @@ function executeMultiBodyBooleanFeatureImpl(
         simplify,
         forbidCrossSolidContact: true,
         allowFullCut: false,
+        ...(knownBaseInfo && Number.isFinite(knownBaseInfo.mass)
+          ? { knownBaseVolume: Math.abs(knownBaseInfo.mass) }
+          : {}),
+        ...(knownToolInfo && Number.isFinite(knownToolInfo.mass)
+          ? { knownToolVolume: Math.abs(knownToolInfo.mass) }
+          : {}),
       }
     );
 

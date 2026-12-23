@@ -43,7 +43,12 @@ import {
   syncRegistryFromCompoundFallback,
 } from '../solidScopeEngine';
 import { datumPlaneToSketchPlane } from './executorTypes';
-import { areSolidsMatching, resolveFeatureStandaloneSolids, resolveSelectedScopeTargets } from './scopedBooleanExecutor';
+import {
+  SolidMassCache,
+  areSolidsMatching,
+  resolveFeatureStandaloneSolids,
+  resolveSelectedScopeTargets,
+} from './scopedBooleanExecutor';
 
 export function executeSplitBodyFeature(
   oc: OpenCascadeInstance,
@@ -71,6 +76,7 @@ export function executeSplitBodyFeature(
   let uninvolvedSolids: TopoDS_Shape[] = [];
 
   if (sb.targetSolidFeatureIds && sb.targetSolidFeatureIds.length > 0) {
+    const massCache = new SolidMassCache();
     for (const targetId of sb.targetSolidFeatureIds) {
       const resolved = resolveFeatureStandaloneSolids(
         oc,
@@ -78,23 +84,24 @@ export function executeSplitBodyFeature(
         allFeatures,
         getShape,
         getFeatureTool,
-        scope
+        scope,
+        massCache
       );
       if (resolved.length === 0) {
         throw new Error(`SPLIT_BODY ${sb.id}: 找不到目標實體特徵 (${targetId})`);
       }
       const matchedInCurrent = currentSolids.filter((cs) =>
-        resolved.some((rs) => areSolidsMatching(oc, cs, rs, scope))
+        resolved.some((rs) => areSolidsMatching(oc, cs, rs, scope, massCache))
       );
       const candidates = matchedInCurrent.length > 0 ? matchedInCurrent : resolved;
       for (const s of candidates) {
-        if (!targetSolids.some((existing) => areSolidsMatching(oc, existing, s, scope))) {
+        if (!targetSolids.some((existing) => areSolidsMatching(oc, existing, s, scope, massCache))) {
           targetSolids.push(s);
         }
       }
     }
     uninvolvedSolids = currentSolids.filter(
-      (cs) => !targetSolids.some((ts) => areSolidsMatching(oc, cs, ts, scope))
+      (cs) => !targetSolids.some((ts) => areSolidsMatching(oc, cs, ts, scope, massCache))
     );
   } else if (currentSolids.length > 0) {
     targetSolids = currentSolids;
@@ -243,6 +250,7 @@ export function resolveMoveCopyTargets(
     };
   }
 
+  const massCache = new SolidMassCache();
   const requestedSolids: TopoDS_Shape[] = [];
   for (const srcId of sourceIds) {
     const resolved = resolveFeatureStandaloneSolids(
@@ -251,10 +259,11 @@ export function resolveMoveCopyTargets(
       allFeatures,
       getShape,
       getFeatureTool,
-      scope
+      scope,
+      massCache
     );
     for (const s of resolved) {
-      if (!requestedSolids.some((existing) => areSolidsMatching(oc, existing, s, scope))) {
+      if (!requestedSolids.some((existing) => areSolidsMatching(oc, existing, s, scope, massCache))) {
         requestedSolids.push(s);
       }
     }
@@ -272,13 +281,13 @@ export function resolveMoveCopyTargets(
   const matchedTargets =
     currentSolids.length > 0
       ? currentSolids.filter((cs) =>
-          requestedSolids.some((rs) => areSolidsMatching(oc, cs, rs, scope))
+          requestedSolids.some((rs) => areSolidsMatching(oc, cs, rs, scope, massCache))
         )
       : [];
 
   const targetSolids = matchedTargets.length > 0 ? matchedTargets : requestedSolids;
   const uninvolvedShapes = currentSolids.filter(
-    (cs) => !targetSolids.some((ts) => areSolidsMatching(oc, cs, ts, scope))
+    (cs) => !targetSolids.some((ts) => areSolidsMatching(oc, cs, ts, scope, massCache))
   );
 
   const targetShape =

@@ -62,6 +62,10 @@ export interface GeometryValidationIntent {
   forbidCrossSolidContact?: boolean;
   /** 單體淨體積下限（mm³，預設 `1e-9`；嚴禁提高至 `1e-3`） */
   minPositiveVolumeMm3?: number;
+  /** 僅當呼叫端已對完全未改寫之同形體通過 BRepCheck_Analyzer(shape, true) 時透傳 true，避免重複 BRepCheck */
+  knownBrepValid?: boolean;
+  /** 若呼叫端已於同單一實體形體完成 VolumeProperties_1，可透傳有號體積以省去單體分支重複量測 */
+  knownSingleSolidSignedVolume?: number;
 }
 
 export interface ResolvedGeometryValidationIntent {
@@ -1050,7 +1054,8 @@ function validateGeometryImpl(
       };
     }
 
-    const brepValid = checkBRepValid(oc, shape, localScope);
+    const brepValid =
+      intent?.knownBrepValid === true ? true : checkBRepValid(oc, shape, localScope);
 
     // 曲面模式 (SURFACE)：允許開放邊界，但必須有面、BRepCheck 有效且無非流形邊
     if (resolved.expectedKind === 'SURFACE') {
@@ -1099,8 +1104,15 @@ function validateGeometryImpl(
             localScope.track(oc.TopoDS.Shell_1(sh));
           }
           const shellCount = shells.length;
+          const hasKnownSingleSolidVol =
+            intent?.knownSingleSolidSignedVolume !== undefined &&
+            Number.isFinite(intent.knownSingleSolidSignedVolume);
           const signedVolume =
-            faceCount > 0 ? computeSignedVolume(oc, typedSolid, localScope) : 0;
+            faceCount > 0
+              ? hasKnownSingleSolidVol
+                ? intent.knownSingleSolidSignedVolume!
+                : computeSignedVolume(oc, typedSolid, localScope)
+              : 0;
           const solidReasons: GeometryValidationReason[] = [];
           if (faceCount === 0) {
             addUniqueReason(solidReasons, 'NO_FACES');

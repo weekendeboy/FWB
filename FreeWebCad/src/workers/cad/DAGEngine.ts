@@ -54,6 +54,7 @@ import {
   ensureCompoundConstructors,
   FeatureToolItem,
 } from './operations/makeTransform';
+import { runWithImmutableSolidMetricsCache } from './operations/booleanOps/booleanTypesAndConfig';
 import {
   extractPlaneFromSolidFace,
   extractEdgeAxisFromSolid,
@@ -618,6 +619,7 @@ export class DAGEngine {
       }
       let bodyHasFailedFeature = false;
       const blockedFeatureSources = new Map<string, string>();
+      runWithImmutableSolidMetricsCache(() => {
       let blockedByFailedSolidId: string | null = null;
       const featureById = new Map(effectiveFeatures.map((f) => [f.id, f]));
 
@@ -1049,6 +1051,7 @@ export class DAGEngine {
       if (!lastSolidId) {
         this.solidRegistry.clearBody(body.id);
       }
+      });
 
       // 4. 更新 Tip 指針
       try {

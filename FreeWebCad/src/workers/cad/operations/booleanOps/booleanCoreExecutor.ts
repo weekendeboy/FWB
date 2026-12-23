@@ -3,6 +3,7 @@
  * File: FreeWebCad/src/workers/cad/operations/booleanOps/booleanCoreExecutor.ts
  */
 
+import type { Vector3D } from '../../../../types/math';
 import {
   OpenCascadeInstance,
   TopoDS_Shape,
@@ -37,8 +38,10 @@ import {
   runWithBooleanFillHistory,
   measureShapeAABB,
   measureSignedVolume,
+  measureSignedVolumeAndCentroid,
   measureSolidVolume,
   filterDegenerateSliverSolids,
+  getActiveImmutableSolidMetricsCache,
 } from './booleanTypesAndConfig';
 import {
   trySimplifyBooleanOp,
@@ -50,6 +53,7 @@ import {
   sanitizeInflatedBooleanTolerances,
   runShapeFix,
   unifySameDomainKeepingPinchedCylinderSeams,
+  type UnifyBooleanShapeResolvedMetrics,
 } from './booleanToleranceAndCutHealing';
 import {
   healDegenerateSliverFaces,
@@ -62,6 +66,9 @@ interface CutAttemptOutcome {
   isDone: boolean;
   hasWarnings: boolean;
   signedVol: number;
+  hasKnownSignedVol?: boolean;
+  centroid?: Vector3D;
+  brepValid?: boolean;
 }
 
 interface IsolatedOverlapResult {
@@ -508,6 +515,14 @@ function classifySingleBooleanOutcomeImpl(
       return measureSolidVolume(oc, candidateShape, checkScope);
     };
 
+    const knownValidationHints = {
+      ...(options?.knownCandidateBrepValid === true ? { knownBrepValid: true } : {}),
+      ...(options?.knownCandidateSignedVolume !== undefined &&
+      Number.isFinite(options.knownCandidateSignedVolume)
+        ? { knownSingleSolidSignedVolume: options.knownCandidateSignedVolume }
+        : {}),
+    };
+
     if (operation === 'FUSE') {
       const validation = validateGeometry(oc, candidateShape, checkScope, {
         expectedKind: 'MULTI_SOLID',
@@ -515,6 +530,7 @@ function classifySingleBooleanOutcomeImpl(
         allowEmpty: false,
         forbidCrossSolidContact,
         allowMultipleShellsPerSolid: true,
+        ...knownValidationHints,
       });
       const resultVolume = resolveCandidateVolume(validation);
       const volumeDelta = resultVolume - baseVolume;
@@ -598,6 +614,7 @@ function classifySingleBooleanOutcomeImpl(
         allowEmpty: true,
         forbidCrossSolidContact,
         allowMultipleShellsPerSolid: true,
+        ...knownValidationHints,
       });
       const resultVolume = resolveCandidateVolume(validation);
       const volumeDelta = resultVolume - baseVolume;
@@ -779,6 +796,7 @@ function classifySingleBooleanOutcomeImpl(
       allowEmpty: true,
       forbidCrossSolidContact,
       allowMultipleShellsPerSolid: true,
+      ...knownValidationHints,
     });
     const resultVolume = resolveCandidateVolume(validation);
     const volumeDelta = resultVolume - baseVolume;
@@ -885,7 +903,13 @@ function runSingleCutAttempt(
     }
 
     const rawFaces = countFaces(oc, rawShape, attemptScope);
-    const rawSignedVol = rawFaces > 0 ? measureSignedVolume(oc, rawShape, attemptScope) : 0;
+    const rawMeasured =
+      rawFaces > 0 ? measureSignedVolumeAndCentroid(oc, rawShape, attemptScope) : null;
+    const rawSignedVol = rawMeasured
+      ? rawMeasured.signedVolume
+      : rawFaces > 0
+        ? measureSignedVolume(oc, rawShape, attemptScope)
+        : 0;
     const rawHasValidPositiveVol =
       rawFaces > 0 && rawSignedVol > 0 && (baseVol <= 1e-3 || rawSignedVol <= baseVol + 1e-2);
 
@@ -900,12 +924,32 @@ function runSingleCutAttempt(
     }
 
     let candidate: TopoDS_Shape;
+    let healMetrics: UnifyBooleanShapeResolvedMetrics | undefined;
     if (simplify) {
+      let unifyMetrics: UnifyBooleanShapeResolvedMetrics | undefined;
       const unified = rawHasValidPositiveVol
-        ? unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes, { operation: 'CUT' })
+        ? unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes, {
+            operation: 'CUT',
+            knownInputVolume: rawFaces > 0 ? Math.abs(rawSignedVol) : undefined,
+            onResolvedMetrics: (m) => {
+              unifyMetrics = m;
+            },
+          })
         : runWithBooleanFillHistory(false, () =>
-            unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes, { operation: 'CUT' })
+            unifyBooleanShape(oc, rawShape, attemptScope, options?.keepShapes, {
+              operation: 'CUT',
+              knownInputVolume: rawFaces > 0 ? Math.abs(rawSignedVol) : undefined,
+              onResolvedMetrics: (m) => {
+                unifyMetrics = m;
+              },
+            })
           );
+      if (unified === rawShape && rawFaces > 0) {
+        unifyMetrics = {
+          signedVolume: rawSignedVol,
+          centroid: rawMeasured?.centroid,
+        };
+      }
       const cleaned = filterDegenerateSliverSolids(
         oc,
         unified,
@@ -916,9 +960,39 @@ function runSingleCutAttempt(
       if (cleaned !== unified && unified !== rawShape && unified !== preSimplifyRaw) {
         attemptScope.track(unified);
       }
-      candidate = healInvalidBooleanCut(oc, cleaned, preSimplifyRaw, rawShape, baseVol, attemptScope);
+      const cleanedMatchesUnified = cleaned === unified;
+      candidate = healInvalidBooleanCut(oc, cleaned, preSimplifyRaw, rawShape, baseVol, attemptScope, {
+        ...(cleanedMatchesUnified && unifyMetrics?.signedVolume !== undefined
+          ? {
+              knownCandidateSignedVolume: unifyMetrics.signedVolume,
+              knownCandidateCentroid: unifyMetrics.centroid,
+              knownCandidateBrepValid: unifyMetrics.brepValid,
+            }
+          : {}),
+        ...(rawFaces > 0
+          ? {
+              knownRawSignedVolume: rawSignedVol,
+              knownRawCentroid: rawMeasured?.centroid,
+            }
+          : {}),
+        onResolvedMetrics: (m) => {
+          healMetrics = m;
+        },
+      });
     } else {
-      candidate = healInvalidBooleanCut(oc, rawShape, preSimplifyRaw, rawShape, baseVol, attemptScope);
+      candidate = healInvalidBooleanCut(oc, rawShape, preSimplifyRaw, rawShape, baseVol, attemptScope, {
+        ...(rawFaces > 0
+          ? {
+              knownCandidateSignedVolume: rawSignedVol,
+              knownCandidateCentroid: rawMeasured?.centroid,
+              knownRawSignedVolume: rawSignedVol,
+              knownRawCentroid: rawMeasured?.centroid,
+            }
+          : {}),
+        onResolvedMetrics: (m) => {
+          healMetrics = m;
+        },
+      });
     }
 
     attemptScope.untrack(candidate);
@@ -928,7 +1002,18 @@ function runSingleCutAttempt(
     if (rawShape !== candidate && rawShape !== preSimplifyRaw && !rawShape.IsNull()) {
       attemptScope.track(rawShape);
     }
-    return { shape: candidate, healthy: true, isDone: true, hasWarnings, signedVol: 0 };
+    const hasKnownSignedVol =
+      healMetrics?.signedVolume !== undefined && Number.isFinite(healMetrics.signedVolume);
+    return {
+      shape: candidate,
+      healthy: true,
+      isDone: true,
+      hasWarnings,
+      signedVol: hasKnownSignedVol ? healMetrics!.signedVolume! : 0,
+      hasKnownSignedVol,
+      centroid: healMetrics?.centroid,
+      brepValid: healMetrics?.brepValid === true,
+    };
   } catch {
     return { shape: null, healthy: false, isDone: false, hasWarnings: false, signedVol: 0 };
   } finally {
@@ -1019,16 +1104,78 @@ function finalizeCandidateIfNonEmpty(
  * 遇到零厚度非流形接觸（`CROSS_SOLID_SHARED_EDGE` / `CROSS_SOLID_SHARED_VERTEX` / `NON_MANIFOLD_EDGE` / `PINCH_VERTEX`）
  * 立即拒絕並釋放候選形體，絕不進入模糊容差重試階梯或條件式 SetGlue 焊合。
  */
+function resolveInputVolumeWithCache(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope,
+  knownVolume: number | undefined,
+  canSeedImmutableCache: boolean
+): number {
+  if (knownVolume !== undefined && Number.isFinite(knownVolume)) {
+    return Math.abs(knownVolume);
+  }
+  const activeCache = canSeedImmutableCache ? getActiveImmutableSolidMetricsCache() : null;
+  if (activeCache) {
+    const cached = activeCache.get(shape);
+    if (cached && Number.isFinite(cached.volume)) {
+      if (isKernelProfilerEnabled()) {
+        recordCacheEvent('solidMassCache', true);
+      }
+      return cached.volume;
+    }
+  }
+  const measured = activeCache ? measureSignedVolumeAndCentroid(oc, shape, scope) : null;
+  const signedVol = measured ? measured.signedVolume : measureSignedVolume(oc, shape, scope);
+  const vol = Math.abs(signedVol);
+  if (activeCache && measured) {
+    activeCache.set(oc, shape, {
+      signedVolume: measured.signedVolume,
+      volume: vol,
+      centroid: measured.centroid,
+    });
+  }
+  return vol;
+}
+
+function seedAcceptedBooleanResultMetrics(
+  oc: OpenCascadeInstance,
+  report: BooleanOutcomeReport,
+  resolved: { shape: TopoDS_Shape; signedVolume: number; centroid?: Vector3D } | null
+): void {
+  if (
+    !resolved ||
+    !resolved.centroid ||
+    !isAcceptedOutcomeStatus(report.status) ||
+    !report.shape ||
+    report.shape.IsNull() ||
+    report.shape !== resolved.shape ||
+    !Number.isFinite(resolved.signedVolume)
+  ) {
+    return;
+  }
+  const activeCache = getActiveImmutableSolidMetricsCache();
+  if (!activeCache) {
+    return;
+  }
+  activeCache.set(oc, report.shape, {
+    signedVolume: resolved.signedVolume,
+    volume: Math.abs(resolved.signedVolume),
+    centroid: resolved.centroid,
+  });
+}
+
 function executeClassifiedFuseOp(
   oc: OpenCascadeInstance,
   safeBase: TopoDS_Shape,
   safeTool: TopoDS_Shape,
   simplify: boolean,
   scope: OCCTScope,
-  options?: BooleanOpOptions & BooleanClassifyOptions
+  options?: BooleanOpOptions & BooleanClassifyOptions,
+  canSeedBase = false,
+  canSeedTool = false
 ): BooleanOutcomeReport {
-  const baseVol = measureSolidVolume(oc, safeBase, scope);
-  const toolVol = measureSolidVolume(oc, safeTool, scope);
+  const baseVol = resolveInputVolumeWithCache(oc, safeBase, scope, options?.knownBaseVolume, canSeedBase);
+  const toolVol = resolveInputVolumeWithCache(oc, safeTool, scope, options?.knownToolVolume, canSeedTool);
   const pairCache: FusePairCheckCache = { baseVolume: baseVol, toolVolume: toolVol };
   const classifyBaseOpts: BooleanClassifyOptions = {
     allowFullCut: options?.allowFullCut,
@@ -1075,7 +1222,8 @@ function executeClassifiedFuseOp(
           fuzzyUsed: 0,
           attempts: 1,
           hadWarnings: false,
-        }
+        },
+        pairCache
       );
       if (locReport.status === 'VALID_CHANGE') {
         if (shouldFillBooleanHistory(options?.fillHistory)) {
@@ -1141,12 +1289,21 @@ function executeClassifiedFuseOp(
     let rawShape = mkFuse.Shape();
     if (!rawShape || rawShape.IsNull()) {
       if (rawShape) scope.track(rawShape);
-      return classifySingleBooleanOutcome(oc, 'FUSE', safeBase, safeTool, null, scope, {
-        ...classifyBaseOpts,
-        fuzzyUsed,
-        attempts: attemptIndex,
-        hadWarnings,
-      });
+      return classifySingleBooleanOutcome(
+        oc,
+        'FUSE',
+        safeBase,
+        safeTool,
+        null,
+        scope,
+        {
+          ...classifyBaseOpts,
+          fuzzyUsed,
+          attempts: attemptIndex,
+          hadWarnings,
+        },
+        pairCache
+      );
     }
 
     const rawFaceCount = countFaces(oc, rawShape, scope);
@@ -1157,16 +1314,29 @@ function executeClassifiedFuseOp(
       rawShape = mkFuse.Shape();
       if (!rawShape || rawShape.IsNull()) {
         if (rawShape) scope.track(rawShape);
-        return classifySingleBooleanOutcome(oc, 'FUSE', safeBase, safeTool, null, scope, {
-          ...classifyBaseOpts,
-          fuzzyUsed,
-          attempts: attemptIndex,
-          hadWarnings,
-        });
+        return classifySingleBooleanOutcome(
+          oc,
+          'FUSE',
+          safeBase,
+          safeTool,
+          null,
+          scope,
+          {
+            ...classifyBaseOpts,
+            fuzzyUsed,
+            attempts: attemptIndex,
+            hadWarnings,
+          },
+          pairCache
+        );
       }
     }
 
-    const rawVol = measureSolidVolume(oc, rawShape, scope);
+    const rawMeasured = measureSignedVolumeAndCentroid(oc, rawShape, scope);
+    const rawSignedVol = rawMeasured
+      ? rawMeasured.signedVolume
+      : measureSignedVolume(oc, rawShape, scope);
+    const rawVol = Math.abs(rawSignedVol);
     if (baseVol > 1e-3 && rawVol < baseVol * 0.9) {
       const collapsedReport = classifySingleBooleanOutcome(
         oc,
@@ -1180,7 +1350,9 @@ function executeClassifiedFuseOp(
           fuzzyUsed,
           attempts: attemptIndex,
           hadWarnings,
-        }
+          knownCandidateSignedVolume: rawSignedVol,
+        },
+        pairCache
       );
       scope.track(rawShape);
       return {
@@ -1203,13 +1375,26 @@ function executeClassifiedFuseOp(
 
     let preFinal: TopoDS_Shape = rawShape;
     let preFinalReport: BooleanOutcomeReport | null = null;
+    let preFinalMetrics: UnifyBooleanShapeResolvedMetrics = {
+      signedVolume: rawSignedVol,
+      centroid: rawMeasured?.centroid,
+    };
     if (simplify && rawFaceCount <= 120) {
       const beforeUnifyCheckpoint = captureActiveEvolutionCheckpoint();
+      let unifyMetrics: UnifyBooleanShapeResolvedMetrics | undefined;
       const unified = unifyBooleanShape(oc, rawShape, scope, options?.keepShapes, {
         operation: 'FUSE',
+        knownInputVolume: rawVol,
+        onResolvedMetrics: (m) => {
+          unifyMetrics = m;
+        },
       });
       if (unified !== rawShape) {
-        const unifiedVol = measureSolidVolume(oc, unified, scope);
+        const unifiedSignedVol =
+          unifyMetrics?.signedVolume !== undefined && Number.isFinite(unifyMetrics.signedVolume)
+            ? unifyMetrics.signedVolume
+            : measureSignedVolume(oc, unified, scope);
+        const unifiedVol = Math.abs(unifiedSignedVol);
         if (baseVol > 1e-3 && unifiedVol < baseVol * 0.9) {
           restoreActiveEvolutionCheckpoint(beforeUnifyCheckpoint);
           scope.track(unified);
@@ -1227,6 +1412,8 @@ function executeClassifiedFuseOp(
               fuzzyUsed,
               attempts: attemptIndex,
               hadWarnings,
+              knownCandidateSignedVolume: unifiedSignedVol,
+              ...(unifyMetrics?.brepValid === true ? { knownCandidateBrepValid: true } : {}),
             },
             pairCache
           );
@@ -1234,6 +1421,11 @@ function executeClassifiedFuseOp(
             scope.track(rawShape);
             preFinal = unified;
             preFinalReport = unifiedReport;
+            preFinalMetrics = {
+              signedVolume: unifiedSignedVol,
+              centroid: unifyMetrics?.centroid,
+              brepValid: unifiedReport.validation?.brepValid,
+            };
           } else {
             const rawReport = classifySingleBooleanOutcome(
               oc,
@@ -1247,6 +1439,7 @@ function executeClassifiedFuseOp(
                 fuzzyUsed,
                 attempts: attemptIndex,
                 hadWarnings,
+                knownCandidateSignedVolume: rawSignedVol,
               },
               pairCache
             );
@@ -1310,13 +1503,20 @@ function executeClassifiedFuseOp(
                       healScope.track(cand);
                     }
                   }
+                  let healedMetrics: UnifyBooleanShapeResolvedMetrics | undefined;
                   if (!healedUnified) {
+                    let seamMetrics:
+                      | { signedVolume: number; centroid?: Vector3D; brepValid: boolean }
+                      | undefined;
                     const seamHealed = unifySameDomainKeepingPinchedCylinderSeams(
                       oc,
                       rawShape,
                       unified,
                       healScope,
-                      rawVol
+                      rawVol,
+                      (m) => {
+                        seamMetrics = m;
+                      }
                     );
                     if (seamHealed && !seamHealed.IsNull() && seamHealed !== unified) {
                       const seamReport = classifySingleBooleanOutcome(
@@ -1331,6 +1531,12 @@ function executeClassifiedFuseOp(
                           fuzzyUsed,
                           attempts: attemptIndex,
                           hadWarnings,
+                          ...(seamMetrics
+                            ? {
+                                knownCandidateSignedVolume: seamMetrics.signedVolume,
+                                knownCandidateBrepValid: seamMetrics.brepValid,
+                              }
+                            : {}),
                         },
                         pairCache
                       );
@@ -1344,8 +1550,14 @@ function executeClassifiedFuseOp(
                         healScope.untrack(seamHealed);
                         healedUnified = seamHealed;
                         healedUnifiedReport = seamReport;
+                        healedMetrics = seamMetrics;
                       }
                     }
+                  }
+                  if (healedUnified && healedMetrics) {
+                    preFinalMetrics = healedMetrics;
+                  } else if (healedUnified) {
+                    preFinalMetrics = {};
                   }
                 } catch {
                   // ShapeFix 失敗時安全回退 rawShape
@@ -1366,11 +1578,21 @@ function executeClassifiedFuseOp(
                 scope.track(unified);
                 preFinal = rawShape;
                 preFinalReport = rawReport;
+                preFinalMetrics = {
+                  signedVolume: rawSignedVol,
+                  centroid: rawMeasured?.centroid,
+                  brepValid: rawReport.validation?.brepValid,
+                };
               }
             } else {
               scope.track(rawShape);
               preFinal = unified;
               preFinalReport = unifiedReport;
+              preFinalMetrics = {
+                signedVolume: unifiedSignedVol,
+                centroid: unifyMetrics?.centroid,
+                brepValid: unifiedReport.validation?.brepValid,
+              };
             }
           }
         }
@@ -1385,9 +1607,17 @@ function executeClassifiedFuseOp(
       options?.keepShapes
     );
     if (finalized === preFinal && preFinalReport) {
+      if (preFinalMetrics.signedVolume !== undefined && preFinalMetrics.centroid) {
+        seedAcceptedBooleanResultMetrics(oc, preFinalReport, {
+          shape: preFinal,
+          signedVolume: preFinalMetrics.signedVolume,
+          centroid: preFinalMetrics.centroid,
+        });
+      }
       return preFinalReport;
     }
 
+    const finalizedMatchesPreFinal = finalized === preFinal;
     const finalizedReport = classifySingleBooleanOutcome(
       oc,
       'FUSE',
@@ -1400,9 +1630,22 @@ function executeClassifiedFuseOp(
         fuzzyUsed,
         attempts: attemptIndex,
         hadWarnings,
+        ...(finalizedMatchesPreFinal && preFinalMetrics.signedVolume !== undefined
+          ? { knownCandidateSignedVolume: preFinalMetrics.signedVolume }
+          : {}),
+        ...(finalizedMatchesPreFinal && preFinalMetrics.brepValid === true
+          ? { knownCandidateBrepValid: true }
+          : {}),
       },
       pairCache
     );
+    if (finalizedMatchesPreFinal && preFinalMetrics.signedVolume !== undefined && preFinalMetrics.centroid) {
+      seedAcceptedBooleanResultMetrics(oc, finalizedReport, {
+        shape: finalized,
+        signedVolume: preFinalMetrics.signedVolume,
+        centroid: preFinalMetrics.centroid,
+      });
+    }
     if (finalized !== preFinal && finalizedReport.status !== 'VALID_CHANGE') {
       const fallbackPreFinalReport =
         preFinalReport ??
@@ -1418,6 +1661,10 @@ function executeClassifiedFuseOp(
             fuzzyUsed,
             attempts: attemptIndex,
             hadWarnings,
+            ...(preFinalMetrics.signedVolume !== undefined
+              ? { knownCandidateSignedVolume: preFinalMetrics.signedVolume }
+              : {}),
+            ...(preFinalMetrics.brepValid === true ? { knownCandidateBrepValid: true } : {}),
           },
           pairCache
         );
@@ -1428,6 +1675,13 @@ function executeClassifiedFuseOp(
       if (preFinalIsStrictlySafer) {
         scope.untrack(preFinal);
         scope.track(finalized);
+        if (preFinalMetrics.signedVolume !== undefined && preFinalMetrics.centroid) {
+          seedAcceptedBooleanResultMetrics(oc, fallbackPreFinalReport, {
+            shape: preFinal,
+            signedVolume: preFinalMetrics.signedVolume,
+            centroid: preFinalMetrics.centroid,
+          });
+        }
         return fallbackPreFinalReport;
       }
     }
@@ -1569,9 +1823,11 @@ function executeClassifiedCutOp(
   safeTool: TopoDS_Shape,
   simplify: boolean,
   scope: OCCTScope,
-  options?: BooleanOpOptions & BooleanClassifyOptions
+  options?: BooleanOpOptions & BooleanClassifyOptions,
+  canSeedBase = false
 ): BooleanOutcomeReport {
-  const baseVol = measureSolidVolume(oc, safeBase, scope);
+  const baseVol = resolveInputVolumeWithCache(oc, safeBase, scope, options?.knownBaseVolume, canSeedBase);
+  const pairCache: FusePairCheckCache = { baseVolume: baseVol };
   const useCutGlue =
     isGlueEnabled(options?.glueMode) &&
     isPlanarOnlyShape(oc, safeBase, scope) &&
@@ -1634,6 +1890,7 @@ function executeClassifiedCutOp(
       scope,
       options?.keepShapes
     );
+    const attempt1Unchanged = bestShape !== null && bestShape === attempt1.shape;
     bestReport = classifySingleBooleanOutcome(
       oc,
       'CUT',
@@ -1646,11 +1903,23 @@ function executeClassifiedCutOp(
         fuzzyUsed: primaryFuzzy,
         attempts,
         hadWarnings: attempt1.hasWarnings,
-      }
+        ...(attempt1Unchanged && attempt1.hasKnownSignedVol
+          ? { knownCandidateSignedVolume: attempt1.signedVol }
+          : {}),
+        ...(attempt1Unchanged && attempt1.brepValid ? { knownCandidateBrepValid: true } : {}),
+      },
+      pairCache
     );
   }
 
   if (isAcceptedOutcomeStatus(bestReport.status)) {
+    if (bestShape && bestShape === attempt1.shape && attempt1.hasKnownSignedVol && attempt1.centroid) {
+      seedAcceptedBooleanResultMetrics(oc, bestReport, {
+        shape: bestShape,
+        signedVolume: attempt1.signedVol,
+        centroid: attempt1.centroid,
+      });
+    }
     return bestReport;
   }
 
@@ -1688,6 +1957,7 @@ function executeClassifiedCutOp(
         scope,
         options?.keepShapes
       );
+      const retryUnchanged = retryCandidate !== null && retryCandidate === retry.shape;
       const retryReport = classifySingleBooleanOutcome(
         oc,
         'CUT',
@@ -1700,11 +1970,23 @@ function executeClassifiedCutOp(
           fuzzyUsed: fuzzyValue,
           attempts,
           hadWarnings: retry.hasWarnings,
-        }
+          ...(retryUnchanged && retry.hasKnownSignedVol
+            ? { knownCandidateSignedVolume: retry.signedVol }
+            : {}),
+          ...(retryUnchanged && retry.brepValid ? { knownCandidateBrepValid: true } : {}),
+        },
+        pairCache
       );
       if (isAcceptedOutcomeStatus(retryReport.status)) {
         if (bestShape) {
           scope.track(bestShape);
+        }
+        if (retryCandidate && retryUnchanged && retry.hasKnownSignedVol && retry.centroid) {
+          seedAcceptedBooleanResultMetrics(oc, retryReport, {
+            shape: retryCandidate,
+            signedVolume: retry.signedVol,
+            centroid: retry.centroid,
+          });
         }
         return retryReport;
       }
@@ -1737,9 +2019,11 @@ function executeClassifiedCommonOp(
   safeTool: TopoDS_Shape,
   simplify: boolean,
   scope: OCCTScope,
-  options?: BooleanOpOptions & BooleanClassifyOptions
+  options?: BooleanOpOptions & BooleanClassifyOptions,
+  canSeedBase = false
 ): BooleanOutcomeReport {
-  const baseVol = measureSolidVolume(oc, safeBase, scope);
+  const baseVol = resolveInputVolumeWithCache(oc, safeBase, scope, options?.knownBaseVolume, canSeedBase);
+  const pairCache: FusePairCheckCache = { baseVolume: baseVol };
   const explicitFuzzyGuard = resolveClampedExplicitFuzzy(
     oc,
     safeBase,
@@ -1791,22 +2075,40 @@ function executeClassifiedCommonOp(
   }
   const rawShape = mkCommon.Shape();
   if (!rawShape || rawShape.IsNull()) {
-    return classifySingleBooleanOutcome(oc, 'COMMON', safeBase, safeTool, rawShape ?? null, scope, {
-      ...classifyBaseOpts,
-      fuzzyUsed,
-      attempts: 1,
-      hadWarnings,
-    });
+    return classifySingleBooleanOutcome(
+      oc,
+      'COMMON',
+      safeBase,
+      safeTool,
+      rawShape ?? null,
+      scope,
+      {
+        ...classifyBaseOpts,
+        fuzzyUsed,
+        attempts: 1,
+        hadWarnings,
+      },
+      pairCache
+    );
   }
 
   const rawFaceCount = countFaces(oc, rawShape, scope);
   if (rawFaceCount === 0) {
-    return classifySingleBooleanOutcome(oc, 'COMMON', safeBase, safeTool, rawShape, scope, {
-      ...classifyBaseOpts,
-      fuzzyUsed,
-      attempts: 1,
-      hadWarnings,
-    });
+    return classifySingleBooleanOutcome(
+      oc,
+      'COMMON',
+      safeBase,
+      safeTool,
+      rawShape,
+      scope,
+      {
+        ...classifyBaseOpts,
+        fuzzyUsed,
+        attempts: 1,
+        hadWarnings,
+      },
+      pairCache
+    );
   }
 
   if (shouldFillBooleanHistory(options?.fillHistory)) {
@@ -1820,6 +2122,8 @@ function executeClassifiedCommonOp(
   }
 
   let preFinal: TopoDS_Shape = rawShape;
+  let unifiedSignedVol: number | undefined;
+  let unifiedCentroid: Vector3D | undefined;
   if (simplify && rawFaceCount <= 120) {
     const unified = unifySameDomain(oc, rawShape, scope, {
       unifyEdges: true,
@@ -1827,10 +2131,17 @@ function executeClassifiedCommonOp(
       concatBSplines: false,
       safeInputMode: true,
       keepShapes: options?.keepShapes,
+      onResultSignedVolume: (sv, c) => {
+        unifiedSignedVol = sv;
+        unifiedCentroid = c;
+      },
     });
     if (unified !== rawShape) {
       scope.track(rawShape);
       preFinal = unified;
+    } else {
+      unifiedSignedVol = undefined;
+      unifiedCentroid = undefined;
     }
   }
 
@@ -1841,6 +2152,8 @@ function executeClassifiedCommonOp(
     scope,
     options?.keepShapes
   );
+  const finalizedHasKnownUnifiedMetrics =
+    finalized === preFinal && preFinal !== rawShape && unifiedSignedVol !== undefined;
   const report = classifySingleBooleanOutcome(
     oc,
     'COMMON',
@@ -1853,12 +2166,23 @@ function executeClassifiedCommonOp(
       fuzzyUsed,
       attempts: 1,
       hadWarnings,
-    }
+      ...(finalizedHasKnownUnifiedMetrics
+        ? { knownCandidateSignedVolume: unifiedSignedVol }
+        : {}),
+    },
+    pairCache
   );
   if (!isAcceptedOutcomeStatus(report.status)) {
     scope.track(finalized);
     restoreActiveEvolutionCheckpoint(beforeCheckpoint);
     return { ...report, shape: null };
+  }
+  if (finalizedHasKnownUnifiedMetrics && unifiedSignedVol !== undefined && unifiedCentroid) {
+    seedAcceptedBooleanResultMetrics(oc, report, {
+      shape: finalized,
+      signedVolume: unifiedSignedVol,
+      centroid: unifiedCentroid,
+    });
   }
   return report;
 }
@@ -1944,14 +2268,49 @@ function executeClassifiedBooleanOpImpl(
   const safeBase = normalizeInputIfBloated(oc, baseShape, scope);
   const safeTool = normalizeInputIfBloated(oc, toolShape, scope);
   const simplify = options?.simplify ?? true;
+  const canSeedBase = safeBase === baseShape;
+  const canSeedTool = safeTool === toolShape;
+  const effectiveOptions =
+    !canSeedBase || !canSeedTool
+      ? {
+          ...options,
+          ...(canSeedBase ? {} : { knownBaseVolume: undefined }),
+          ...(canSeedTool ? {} : { knownToolVolume: undefined }),
+        }
+      : options;
 
   if (operation === 'FUSE') {
-    return executeClassifiedFuseOp(oc, safeBase, safeTool, simplify, scope, options);
+    return executeClassifiedFuseOp(
+      oc,
+      safeBase,
+      safeTool,
+      simplify,
+      scope,
+      effectiveOptions,
+      canSeedBase,
+      canSeedTool
+    );
   }
   if (operation === 'CUT') {
-    return executeClassifiedCutOp(oc, safeBase, safeTool, simplify, scope, options);
+    return executeClassifiedCutOp(
+      oc,
+      safeBase,
+      safeTool,
+      simplify,
+      scope,
+      effectiveOptions,
+      canSeedBase
+    );
   }
-  return executeClassifiedCommonOp(oc, safeBase, safeTool, simplify, scope, options);
+  return executeClassifiedCommonOp(
+    oc,
+    safeBase,
+    safeTool,
+    simplify,
+    scope,
+    effectiveOptions,
+    canSeedBase
+  );
 }
 
 export function fuseShapes(
