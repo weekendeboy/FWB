@@ -3,6 +3,7 @@
  * File: FreeWebCad/src/workers/cad/operations/booleanOps/booleanToleranceAndCutHealing.ts
  */
 
+import type { Vector3D } from '../../../../types/math';
 import {
   OpenCascadeInstance,
   TopoDS_Edge,
@@ -30,6 +31,7 @@ import {
   isShapeTopologicallyValid,
   shouldFillBooleanHistory,
   measureSignedVolume,
+  measureSignedVolumeAndCentroid,
   measureSolidVolume,
   filterDegenerateSliverSolids,
 } from './booleanTypesAndConfig';
@@ -110,12 +112,16 @@ function unifySameDomainImpl(
   }
 
   try {
-    const inVolScope = new OCCTScope();
     let inVol = 0;
-    try {
-      inVol = measureSolidVolume(oc, shape, inVolScope);
-    } finally {
-      inVolScope.dispose();
+    if (opts.knownInputVolume !== undefined && Number.isFinite(opts.knownInputVolume)) {
+      inVol = Math.abs(opts.knownInputVolume);
+    } else {
+      const inVolScope = new OCCTScope();
+      try {
+        inVol = measureSolidVolume(oc, shape, inVolScope);
+      } finally {
+        inVolScope.dispose();
+      }
     }
     const hasVolGuard = inVol > 1e-3;
     const volTol = Math.max(1e-2, inVol * 1e-3);
@@ -169,8 +175,19 @@ function unifySameDomainImpl(
         }
         localScope.track(unified);
 
+        let outSignedVol: number | undefined;
+        let outCentroid: Vector3D | undefined;
         if (hasVolGuard) {
-          const outVol = measureSolidVolume(oc, unified, localScope);
+          if (opts.onResultSignedVolume) {
+            const measured = measureSignedVolumeAndCentroid(oc, unified, localScope);
+            outSignedVol = measured
+              ? measured.signedVolume
+              : measureSignedVolume(oc, unified, localScope);
+            outCentroid = measured?.centroid;
+          } else {
+            outSignedVol = measureSignedVolume(oc, unified, localScope);
+          }
+          const outVol = Math.abs(outSignedVol);
           if (!Number.isFinite(outVol) || Math.abs(outVol - inVol) > volTol) {
             return null;
           }
@@ -191,6 +208,9 @@ function unifySameDomainImpl(
           } finally {
             histHandle?.delete?.();
           }
+        }
+        if (outSignedVol !== undefined && Number.isFinite(outSignedVol)) {
+          opts.onResultSignedVolume?.(outSignedVol, outCentroid);
         }
         localScope.untrack(unified);
         return unified;
@@ -294,11 +314,21 @@ function countUniqueEdges(
   }
 }
 
+export interface UnifyBooleanShapeResolvedMetrics {
+  signedVolume?: number;
+  centroid?: Vector3D;
+  brepValid?: boolean;
+}
+
 export interface UnifyBooleanShapeOptions {
   /** 來源布林運算語意；當為 'FUSE' 且未顯式允許時，跳過第二步 concatBSplines 邊線合併修補以保護後續薄殼化 */
   operation?: BooleanOperationType;
   /** 是否顯式允許第二步 C1 BSpline 邊線合併修補（預設：FUSE 為 false，CUT 或未指定為 true） */
   allowBSplineEdgeConcat?: boolean;
+  /** 若呼叫端已知輸入形體體積（mm³），透傳以省去 UnifySameDomain 入口之重複量測 */
+  knownInputVolume?: number;
+  /** 回報最終回傳形體於管線內已量測之有號體積、質心與 BRepCheck 通過狀態 */
+  onResolvedMetrics?: (metrics: UnifyBooleanShapeResolvedMetrics) => void;
 }
 
 /**
@@ -347,28 +377,52 @@ function unifyBooleanShapeImpl(
     return rawShape;
   }
 
+  let pass1SignedVol: number | undefined;
+  let pass1Centroid: Vector3D | undefined;
   const unified = unifySameDomain(oc, rawShape, scope, {
     unifyEdges: true,
     unifyFaces: true,
     concatBSplines: false,
     safeInputMode: true,
     keepShapes,
+    knownInputVolume: options?.knownInputVolume,
+    onResultSignedVolume: (sv, c) => {
+      pass1SignedVol = sv;
+      pass1Centroid = c;
+    },
   });
+
+  const emitPass1IfProduced = (): void => {
+    if (unified !== rawShape && pass1SignedVol !== undefined) {
+      options?.onResolvedMetrics?.({
+        signedVolume: pass1SignedVol,
+        centroid: pass1Centroid,
+      });
+    }
+  };
 
   const shouldAttemptBSplineConcat =
     options?.allowBSplineEdgeConcat !== undefined
       ? options.allowBSplineEdgeConcat
       : options?.operation !== 'FUSE';
   if (!shouldAttemptBSplineConcat) {
+    emitPass1IfProduced();
     return unified;
   }
 
   const beforeFaces = countFaces(oc, unified, scope);
   const beforeEdges = countUniqueEdges(oc, unified);
   if (beforeEdges <= 1) {
+    emitPass1IfProduced();
     return unified;
   }
 
+  let pass2SignedVol: number | undefined;
+  let pass2Centroid: Vector3D | undefined;
+  const pass2KnownInputVol =
+    unified !== rawShape && pass1SignedVol !== undefined
+      ? Math.abs(pass1SignedVol)
+      : options?.knownInputVolume;
   const edgeConcat = unifySameDomain(oc, unified, scope, {
     unifyEdges: true,
     unifyFaces: false,
@@ -376,6 +430,11 @@ function unifyBooleanShapeImpl(
     safeInputMode: true,
     keepShapes,
     disableToleranceFallback: true,
+    knownInputVolume: pass2KnownInputVol,
+    onResultSignedVolume: (sv, c) => {
+      pass2SignedVol = sv;
+      pass2Centroid = c;
+    },
     acceptCandidate: (candidate, checkScope) => {
       const afterFaces = countFaces(oc, candidate, checkScope);
       const afterEdges = countUniqueEdges(oc, candidate);
@@ -392,8 +451,14 @@ function unifyBooleanShapeImpl(
     if (unified !== rawShape) {
       scope.track(unified);
     }
+    options?.onResolvedMetrics?.({
+      signedVolume: pass2SignedVol,
+      centroid: pass2Centroid,
+      brepValid: true,
+    });
     return edgeConcat;
   }
+  emitPass1IfProduced();
   return unified;
 }
 
@@ -655,18 +720,38 @@ export function unifySameDomainKeepingPinchedCylinderSeams(
   rawShape: TopoDS_Shape,
   invalidUnified: TopoDS_Shape,
   outScope: OCCTScope,
-  referenceVol: number
+  referenceVol: number,
+  onResolvedMetrics?: (metrics: {
+    signedVolume: number;
+    centroid?: Vector3D;
+    brepValid: boolean;
+  }) => void
 ): TopoDS_Shape | null {
   if (isKernelProfilerEnabled()) {
     return profileProcedure(
       'unifySameDomainKeepingPinchedCylinderSeams',
       'HEALING',
       'booleanToleranceAndCutHealing',
-      () => unifySameDomainKeepingPinchedCylinderSeamsImpl(oc, rawShape, invalidUnified, outScope, referenceVol),
+      () =>
+        unifySameDomainKeepingPinchedCylinderSeamsImpl(
+          oc,
+          rawShape,
+          invalidUnified,
+          outScope,
+          referenceVol,
+          onResolvedMetrics
+        ),
       { inputShapes: [rawShape, invalidUnified] }
     );
   }
-  return unifySameDomainKeepingPinchedCylinderSeamsImpl(oc, rawShape, invalidUnified, outScope, referenceVol);
+  return unifySameDomainKeepingPinchedCylinderSeamsImpl(
+    oc,
+    rawShape,
+    invalidUnified,
+    outScope,
+    referenceVol,
+    onResolvedMetrics
+  );
 }
 
 function unifySameDomainKeepingPinchedCylinderSeamsImpl(
@@ -674,7 +759,12 @@ function unifySameDomainKeepingPinchedCylinderSeamsImpl(
   rawShape: TopoDS_Shape,
   invalidUnified: TopoDS_Shape,
   outScope: OCCTScope,
-  referenceVol: number
+  referenceVol: number,
+  onResolvedMetrics?: (metrics: {
+    signedVolume: number;
+    centroid?: Vector3D;
+    brepValid: boolean;
+  }) => void
 ): TopoDS_Shape | null {
   if (!rawShape || rawShape.IsNull() || !invalidUnified || invalidUnified.IsNull()) {
     return null;
@@ -818,7 +908,13 @@ function unifySameDomainKeepingPinchedCylinderSeamsImpl(
       return null;
     }
     const volTol = Math.max(1e-2, Math.abs(referenceVol) * 1e-3);
-    const outVol = measureSolidVolume(oc, candidate, workScope);
+    const measuredOut = onResolvedMetrics
+      ? measureSignedVolumeAndCentroid(oc, candidate, workScope)
+      : null;
+    const outSignedVol = measuredOut
+      ? measuredOut.signedVolume
+      : measureSignedVolume(oc, candidate, workScope);
+    const outVol = Math.abs(outSignedVol);
     if (!Number.isFinite(outVol) || Math.abs(outVol - referenceVol) > volTol) {
       return null;
     }
@@ -829,6 +925,11 @@ function unifySameDomainKeepingPinchedCylinderSeamsImpl(
       return null;
     }
 
+    onResolvedMetrics?.({
+      signedVolume: outSignedVol,
+      centroid: measuredOut?.centroid,
+      brepValid: true,
+    });
     workScope.untrack(candidate);
     outScope.track(candidate);
     return candidate;
@@ -837,6 +938,19 @@ function unifySameDomainKeepingPinchedCylinderSeamsImpl(
   } finally {
     workScope.dispose();
   }
+}
+
+export interface HealInvalidBooleanCutOptions {
+  /** 若 candidate 已由上游量測有號體積，透傳以省去重複 VolumeProperties_1 */
+  knownCandidateSignedVolume?: number;
+  knownCandidateCentroid?: Vector3D;
+  /** 僅於 candidate 本身已通過 BRepCheck_Analyzer(candidate, true) 且未改寫時透傳 true */
+  knownCandidateBrepValid?: boolean;
+  /** 若 rawShape 已由上游量測有號體積，透傳以省去回退檢查重複量測 */
+  knownRawSignedVolume?: number;
+  knownRawCentroid?: Vector3D;
+  /** 回報最終回傳形體於本函式內已確認之體積、質心與 BRepCheck 通過狀態 */
+  onResolvedMetrics?: (metrics: UnifyBooleanShapeResolvedMetrics) => void;
 }
 
 /**
@@ -849,18 +963,19 @@ export function healInvalidBooleanCut(
   preSimplifyRaw: TopoDS_Shape,
   rawShape: TopoDS_Shape,
   baseVol: number,
-  scope: OCCTScope
+  scope: OCCTScope,
+  options?: HealInvalidBooleanCutOptions
 ): TopoDS_Shape {
   if (isKernelProfilerEnabled()) {
     return profileProcedure(
       'healInvalidBooleanCut',
       'HEALING',
       'booleanToleranceAndCutHealing',
-      () => healInvalidBooleanCutImpl(oc, candidate, preSimplifyRaw, rawShape, baseVol, scope),
+      () => healInvalidBooleanCutImpl(oc, candidate, preSimplifyRaw, rawShape, baseVol, scope, options),
       { inputShapes: [candidate] }
     );
   }
-  return healInvalidBooleanCutImpl(oc, candidate, preSimplifyRaw, rawShape, baseVol, scope);
+  return healInvalidBooleanCutImpl(oc, candidate, preSimplifyRaw, rawShape, baseVol, scope, options);
 }
 
 function healInvalidBooleanCutImpl(
@@ -869,18 +984,71 @@ function healInvalidBooleanCutImpl(
   preSimplifyRaw: TopoDS_Shape,
   rawShape: TopoDS_Shape,
   baseVol: number,
-  scope: OCCTScope
+  scope: OCCTScope,
+  options?: HealInvalidBooleanCutOptions
 ): TopoDS_Shape {
+  const measuredVolMap = new Map<TopoDS_Shape, { signedVolume: number; centroid?: Vector3D }>();
+  if (
+    rawShape &&
+    !rawShape.IsNull() &&
+    options?.knownRawSignedVolume !== undefined &&
+    Number.isFinite(options.knownRawSignedVolume)
+  ) {
+    measuredVolMap.set(rawShape, {
+      signedVolume: options.knownRawSignedVolume,
+      centroid: options.knownRawCentroid,
+    });
+  }
+  if (
+    candidate &&
+    !candidate.IsNull() &&
+    options?.knownCandidateSignedVolume !== undefined &&
+    Number.isFinite(options.knownCandidateSignedVolume)
+  ) {
+    measuredVolMap.set(candidate, {
+      signedVolume: options.knownCandidateSignedVolume,
+      centroid: options.knownCandidateCentroid,
+    });
+  }
+
+  const getOrMeasureSignedVol = (
+    sh: TopoDS_Shape
+  ): { signedVolume: number; centroid?: Vector3D } => {
+    const existing = measuredVolMap.get(sh);
+    if (existing) {
+      return existing;
+    }
+    const measured = measureSignedVolumeAndCentroid(oc, sh, scope);
+    const entry = measured ?? { signedVolume: measureSignedVolume(oc, sh, scope) };
+    measuredVolMap.set(sh, entry);
+    return entry;
+  };
+
+  const emitResolved = (sh: TopoDS_Shape, brepValid: boolean): void => {
+    if (!options?.onResolvedMetrics) {
+      return;
+    }
+    const m = measuredVolMap.get(sh);
+    options.onResolvedMetrics({
+      signedVolume: m?.signedVolume,
+      centroid: m?.centroid,
+      ...(brepValid ? { brepValid: true } : {}),
+    });
+  };
+
   const isValidVolume = (sh: TopoDS_Shape): boolean => {
-    const signedVol = measureSignedVolume(oc, sh, scope);
+    const { signedVolume: signedVol } = getOrMeasureSignedVol(sh);
     if (signedVol <= 0) return false;
     if (baseVol > 1e-3 && signedVol > baseVol + 1e-2) return false;
     return true;
   };
 
-  const isHealthyCut = (sh: TopoDS_Shape): boolean => {
+  const isHealthyCut = (sh: TopoDS_Shape, knownBrepValid = false): boolean => {
     if (!sh || sh.IsNull()) return false;
     if (!isValidVolume(sh)) return false;
+    if (knownBrepValid) {
+      return true;
+    }
     try {
       const chk = scope.track(new oc.BRepCheck_Analyzer(sh, true));
       return chk.IsValid_1(sh);
@@ -895,9 +1063,10 @@ function healInvalidBooleanCutImpl(
     }
   };
 
-  if (isHealthyCut(candidate)) {
+  if (isHealthyCut(candidate, options?.knownCandidateBrepValid === true)) {
     trackIfUnused(preSimplifyRaw, candidate);
     trackIfUnused(rawShape, candidate);
+    emitResolved(candidate, true);
     return candidate;
   }
 
@@ -909,6 +1078,9 @@ function healInvalidBooleanCutImpl(
       trackIfUnused(rawShape, cleaned);
       trackIfUnused(preSimplifyRaw, cleaned);
       trackIfUnused(fallbackRaw, cleaned);
+      if (cleaned === fallbackRaw) {
+        emitResolved(cleaned, true);
+      }
       return cleaned;
     }
   }
@@ -924,6 +1096,7 @@ function healInvalidBooleanCutImpl(
       trackIfUnused(rawShape, fixed);
       trackIfUnused(preSimplifyRaw, fixed);
       if (bestVolumeFallback) scope.track(bestVolumeFallback);
+      emitResolved(fixed, true);
       return fixed;
     }
     if (!bestVolumeFallback && isValidVolume(fixed)) {
@@ -988,6 +1161,7 @@ function healInvalidBooleanCutImpl(
           trackIfUnused(rawShape, rebuilt);
           trackIfUnused(preSimplifyRaw, rebuilt);
           if (bestVolumeFallback) scope.track(bestVolumeFallback);
+          emitResolved(rebuilt, true);
           return rebuilt;
         }
         if (!bestVolumeFallback && isValidVolume(rebuilt)) {
@@ -1005,6 +1179,7 @@ function healInvalidBooleanCutImpl(
     trackIfUnused(candidate, bestVolumeFallback);
     trackIfUnused(rawShape, bestVolumeFallback);
     trackIfUnused(preSimplifyRaw, bestVolumeFallback);
+    emitResolved(bestVolumeFallback, false);
     return bestVolumeFallback;
   }
   if (bestVolumeFallback) {
@@ -1012,6 +1187,7 @@ function healInvalidBooleanCutImpl(
   }
   trackIfUnused(preSimplifyRaw, candidate);
   trackIfUnused(rawShape, candidate);
+  emitResolved(candidate, false);
   return candidate;
 }
 

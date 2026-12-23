@@ -13,8 +13,9 @@ import {
   safeDeleteWasmObject,
 } from './OCCTScope';
 import { extractSolidsFromShape } from './operations/booleanOps';
+import { getActiveImmutableSolidMetricsCache } from './operations/booleanOps/booleanTypesAndConfig';
 import { cloneShape, combineShapesIntoCompound } from './operations/makeTransform';
-import { isKernelProfilerEnabled, tagSolidIdentityShape } from './profiler';
+import { isKernelProfilerEnabled, recordCacheEvent, tagSolidIdentityShape } from './profiler';
 
 /** 單一持久化實體之內部註冊記錄（持有獨立 BRepBuilderAPI_Copy_2 拓撲副本所有權） */
 export interface SolidIdentityRecord {
@@ -418,29 +419,67 @@ export function computeSolidGeometryMetrics(
     throw new Error('computeSolidGeometryMetrics: solid is null');
   }
 
-  const props = scope.track(new oc.GProp_GProps_1());
-  try {
-    oc.BRepGProp.VolumeProperties_1(solid, props, false, false, false);
-  } catch {
-    oc.BRepGProp.VolumeProperties_1(solid, props, false, false);
+  const activeCache = getActiveImmutableSolidMetricsCache();
+  const cached = activeCache?.get(solid);
+  if (cached && cached.centroid && cached.boundingBox) {
+    if (isKernelProfilerEnabled()) {
+      recordCacheEvent('solidMassCache', true);
+    }
+    return {
+      volume: cached.volume,
+      centroid: { x: cached.centroid.x, y: cached.centroid.y, z: cached.centroid.z },
+      boundingBox: cloneBoundingBox(cached.boundingBox),
+    };
   }
-  const mass = props.Mass();
-  const volume = Number.isFinite(mass) ? Math.abs(mass) : 0;
-  const com = scope.track(props.CentreOfMass());
-  const centroid: Vector3D = { x: com.X(), y: com.Y(), z: com.Z() };
+
+  let signedVolume: number | undefined;
+  let volume: number;
+  let centroid: Vector3D;
+
+  if (cached && cached.centroid) {
+    if (isKernelProfilerEnabled()) {
+      recordCacheEvent('solidMassCache', true);
+    }
+    signedVolume = cached.signedVolume;
+    volume = cached.volume;
+    centroid = { x: cached.centroid.x, y: cached.centroid.y, z: cached.centroid.z };
+  } else {
+    if (activeCache && isKernelProfilerEnabled()) {
+      recordCacheEvent('solidMassCache', false);
+    }
+    const props = scope.track(new oc.GProp_GProps_1());
+    try {
+      oc.BRepGProp.VolumeProperties_1(solid, props, false, false, false);
+    } catch {
+      oc.BRepGProp.VolumeProperties_1(solid, props, false, false);
+    }
+    const mass = props.Mass();
+    signedVolume = Number.isFinite(mass) ? mass : undefined;
+    volume = Number.isFinite(mass) ? Math.abs(mass) : 0;
+    const com = scope.track(props.CentreOfMass());
+    centroid = { x: com.X(), y: com.Y(), z: com.Z() };
+  }
 
   const bnd = scope.track(new oc.Bnd_Box_1());
   oc.BRepBndLib.Add(solid, bnd, false);
   const cMin = scope.track(bnd.CornerMin());
   const cMax = scope.track(bnd.CornerMax());
+  const boundingBox: BoundingBox3D = {
+    min: { x: cMin.X(), y: cMin.Y(), z: cMin.Z() },
+    max: { x: cMax.X(), y: cMax.Y(), z: cMax.Z() },
+  };
+
+  activeCache?.set(oc, solid, {
+    ...(signedVolume !== undefined ? { signedVolume } : {}),
+    volume,
+    centroid,
+    boundingBox,
+  });
 
   return {
     volume,
     centroid,
-    boundingBox: {
-      min: { x: cMin.X(), y: cMin.Y(), z: cMin.Z() },
-      max: { x: cMax.X(), y: cMax.Y(), z: cMax.Z() },
-    },
+    boundingBox,
   };
 }
 
@@ -552,11 +591,21 @@ export function registerStandaloneSolids(
   }));
   measured.sort((a, b) => compareCentroids(a.metrics.centroid, b.metrics.centroid));
 
+  const activeCache = getActiveImmutableSolidMetricsCache();
   const assignedKeys: string[] = [];
   for (let i = 0; i < measured.length; i++) {
     const solidKey = measured.length === 1 ? featureId : `${featureId}#${i}`;
     const name = measured.length === 1 ? featureName : `${featureName}#${i}`;
     const copy = deepCopySolid(oc, measured[i].shape, scope);
+    if (activeCache) {
+      const srcCached = activeCache.get(measured[i].shape);
+      activeCache.set(oc, copy, {
+        ...(srcCached?.signedVolume !== undefined ? { signedVolume: srcCached.signedVolume } : {}),
+        volume: measured[i].metrics.volume,
+        centroid: measured[i].metrics.centroid,
+        boundingBox: measured[i].metrics.boundingBox,
+      });
+    }
     registry.setSolid(bodyId, {
       solidKey,
       sourceFeatureId: featureId,

@@ -3,13 +3,14 @@
  * File: FreeWebCad/src/workers/cad/operations/booleanOps/booleanTypesAndConfig.ts
  */
 
+import type { BoundingBox3D, Vector3D } from '../../../../types/math';
 import {
   BRepAlgoAPI_BooleanOperation,
   OpenCascadeInstance,
   TopoDS_Shape,
 } from '../../../../types/occ';
 import { BooleanOperationType } from '../../../../types/features';
-import { OCCTScope } from '../../OCCTScope';
+import { OCCTScope, isDeletableDeleted } from '../../OCCTScope';
 import { createBRepBuilder, createTopoDSCompound } from '../../occtCompat';
 import { TopoHistoryProvider } from '../../TNPEngine';
 import {
@@ -44,6 +45,10 @@ export interface BooleanClassifyOptions {
   attempts?: number;
   /** OCCT 演算法是否回報 HasWarnings() === true */
   hadWarnings?: boolean;
+  /** 若呼叫端已於同形體完成 BRepGProp.VolumeProperties_1，可透傳單體有號體積以省去重複量測 */
+  knownCandidateSignedVolume?: number;
+  /** 僅於呼叫端已對完全未改寫之同形體通過 BRepCheck_Analyzer(shape, true) 時透傳 true */
+  knownCandidateBrepValid?: boolean;
 }
 
 /** 單次布林結果分類報告與判定證據 */
@@ -78,6 +83,10 @@ export interface BooleanOpOptions {
   keepShapes?: TopoDS_Shape[];
   /** OCCT BOPAlgo 模糊容差 (SetFuzzyValue)；未指定時採預設精確 0，僅於微米級近共面退化時由內部重試階梯啟用 */
   fuzzyValue?: number;
+  /** 若呼叫端已知不可變基底形體體積（mm³），透傳以消除重複 VolumeProperties_1 呼叫 */
+  knownBaseVolume?: number;
+  /** 若呼叫端已知不可變工具形體體積（mm³），透傳以消除重複 VolumeProperties_1 呼叫 */
+  knownToolVolume?: number;
 }
 
 /**
@@ -114,6 +123,10 @@ export interface UnifySameDomainOptions {
   acceptCandidate?: (candidate: TopoDS_Shape, checkScope: OCCTScope) => boolean;
   /** 若為 true，單次主公差未通過驗收時不回退無公差重試 */
   disableToleranceFallback?: boolean;
+  /** 若呼叫端已知輸入形體體積（mm³），省去 UnifySameDomain 入口之重複 VolumeProperties_1 量測 */
+  knownInputVolume?: number;
+  /** 若 UnifySameDomain 產生新形體且通過體積守衛與驗收，回報已量測之有號體積與質心 */
+  onResultSignedVolume?: (signedVolume: number, centroid?: Vector3D) => void;
 }
 
 /** BOPAlgo_Glue 前置安全性預檢報告 */
@@ -612,12 +625,240 @@ export function measureSignedVolume(
   }
 }
 
+/**
+ * 單次呼叫 BRepGProp.VolumeProperties_1 同時取得有號體積與質心（零額外幾何運算成本）。
+ */
+export function measureSignedVolumeAndCentroid(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): { signedVolume: number; centroid?: Vector3D } | null {
+  if (!shape || shape.IsNull() || !oc.BRepGProp || typeof oc.BRepGProp.VolumeProperties_1 !== 'function') {
+    return null;
+  }
+  try {
+    const props = scope.track(new oc.GProp_GProps_1());
+    try {
+      oc.BRepGProp.VolumeProperties_1(shape, props, false, false, false);
+    } catch {
+      oc.BRepGProp.VolumeProperties_1(shape, props, false, false);
+    }
+    const mass = props.Mass();
+    if (!Number.isFinite(mass)) {
+      return null;
+    }
+    let centroid: Vector3D | undefined;
+    if (typeof props.CentreOfMass === 'function') {
+      const com = scope.track(props.CentreOfMass());
+      const cx = com.X();
+      const cy = com.Y();
+      const cz = com.Z();
+      if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cz)) {
+        centroid = { x: cx, y: cy, z: cz };
+      }
+    }
+    return { signedVolume: mass, centroid };
+  } catch {
+    return null;
+  }
+}
+
 export function measureSolidVolume(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   scope: OCCTScope
 ): number {
   return Math.abs(measureSignedVolume(oc, shape, scope));
+}
+
+export interface ImmutableSolidMetrics {
+  signedVolume?: number;
+  volume: number;
+  centroid?: Vector3D;
+  boundingBox?: BoundingBox3D;
+}
+
+const IMMUTABLE_METRICS_HASH_BOUND = 1_048_573;
+
+function cloneMetricsBoundingBox(box: BoundingBox3D): BoundingBox3D {
+  return {
+    min: { x: box.min.x, y: box.min.y, z: box.min.z },
+    max: { x: box.max.x, y: box.max.y, z: box.max.z },
+  };
+}
+
+function cloneImmutableMetrics(metrics: ImmutableSolidMetrics): ImmutableSolidMetrics {
+  return {
+    ...(metrics.signedVolume !== undefined ? { signedVolume: metrics.signedVolume } : {}),
+    volume: metrics.volume,
+    ...(metrics.centroid
+      ? { centroid: { x: metrics.centroid.x, y: metrics.centroid.y, z: metrics.centroid.z } }
+      : {}),
+    ...(metrics.boundingBox ? { boundingBox: cloneMetricsBoundingBox(metrics.boundingBox) } : {}),
+  };
+}
+
+function retainShallowImmutableHandle(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape
+): TopoDS_Shape | null {
+  if (!shape || isDeletableDeleted(shape) || shape.IsNull()) {
+    return null;
+  }
+  const shapeType = getNumericEnum(shape.ShapeType?.());
+  const solidEnum = getNumericEnum(oc.TopAbs_ShapeEnum?.TopAbs_SOLID);
+  const compoundEnum = getNumericEnum(oc.TopAbs_ShapeEnum?.TopAbs_COMPOUND);
+  try {
+    let retained: TopoDS_Shape | null = null;
+    if (solidEnum !== undefined && shapeType === solidEnum && typeof oc.TopoDS?.Solid_1 === 'function') {
+      retained = oc.TopoDS.Solid_1(shape);
+    } else if (
+      compoundEnum !== undefined &&
+      shapeType === compoundEnum &&
+      typeof oc.TopoDS?.Compound_1 === 'function'
+    ) {
+      retained = oc.TopoDS.Compound_1(shape);
+    }
+    // 僅在 WASM 回傳獨立包裝器時保留（排除測試模擬將原物件原樣回傳導致誤刪）
+    if (!retained || retained === shape || retained.IsNull()) {
+      return null;
+    }
+    return retained;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 單次 DAG 重算作用域內之不可變實體量測快取（僅供已定型/提交之不變 TopoDS_Solid / TopoDS_Compound 使用）。
+ * 鐵律：
+ * 1. 以 `HashCode + IsEqual`（同時比對 TShape + Location + Orientation）索引，位移或翻向形體絕不誤命中；
+ * 2. 以獨立 `keyScope` 持有淺拷貝 TopoDS 包裝器（零幾何複製），於作用域 `finally` 100% 逆序 `.delete()`；
+ * 3. 嚴禁寫入可能被 in-place 修改（ShapeFix / LimitTolerance / Clean）之中間暫存形體。
+ */
+export class ImmutableSolidMetricsCache {
+  private buckets = new Map<
+    number,
+    Array<{ shape: TopoDS_Shape; metrics: ImmutableSolidMetrics }>
+  >();
+  private keyScope = new OCCTScope();
+  private disposed = false;
+
+  public get(shape: TopoDS_Shape | undefined | null): ImmutableSolidMetrics | undefined {
+    if (this.disposed || !shape || isDeletableDeleted(shape) || shape.IsNull()) {
+      return undefined;
+    }
+    if (typeof shape.HashCode !== 'function' || typeof shape.IsEqual !== 'function') {
+      return undefined;
+    }
+    const hash = shape.HashCode(IMMUTABLE_METRICS_HASH_BOUND);
+    const bucket = this.buckets.get(hash);
+    if (!bucket) {
+      return undefined;
+    }
+    for (const entry of bucket) {
+      if (isDeletableDeleted(entry.shape)) {
+        continue;
+      }
+      if (
+        entry.shape === shape ||
+        (typeof entry.shape.IsEqual === 'function' && entry.shape.IsEqual(shape))
+      ) {
+        return entry.metrics;
+      }
+    }
+    return undefined;
+  }
+
+  public set(
+    oc: OpenCascadeInstance,
+    shape: TopoDS_Shape | undefined | null,
+    patch: ImmutableSolidMetrics
+  ): void {
+    if (this.disposed || !shape || isDeletableDeleted(shape) || shape.IsNull()) {
+      return;
+    }
+    if (typeof shape.HashCode !== 'function' || typeof shape.IsEqual !== 'function') {
+      return;
+    }
+    if (!Number.isFinite(patch.volume)) {
+      return;
+    }
+
+    const hash = shape.HashCode(IMMUTABLE_METRICS_HASH_BOUND);
+    let bucket = this.buckets.get(hash);
+    if (bucket) {
+      for (const entry of bucket) {
+        if (isDeletableDeleted(entry.shape)) {
+          continue;
+        }
+        if (
+          entry.shape === shape ||
+          (typeof entry.shape.IsEqual === 'function' && entry.shape.IsEqual(shape))
+        ) {
+          if (patch.signedVolume !== undefined && Number.isFinite(patch.signedVolume)) {
+            entry.metrics.signedVolume = patch.signedVolume;
+          }
+          entry.metrics.volume = patch.volume;
+          if (patch.centroid) {
+            entry.metrics.centroid = {
+              x: patch.centroid.x,
+              y: patch.centroid.y,
+              z: patch.centroid.z,
+            };
+          }
+          if (patch.boundingBox) {
+            entry.metrics.boundingBox = cloneMetricsBoundingBox(patch.boundingBox);
+          }
+          return;
+        }
+      }
+    }
+
+    const retained = retainShallowImmutableHandle(oc, shape);
+    if (!retained) {
+      return;
+    }
+    this.keyScope.track(retained);
+    if (!bucket) {
+      bucket = [];
+      this.buckets.set(hash, bucket);
+    }
+    bucket.push({
+      shape: retained,
+      metrics: cloneImmutableMetrics(patch),
+    });
+  }
+
+  public dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.buckets.clear();
+    this.keyScope.dispose();
+  }
+}
+
+const immutableSolidMetricsCacheStack: ImmutableSolidMetricsCache[] = [];
+
+export function getActiveImmutableSolidMetricsCache(): ImmutableSolidMetricsCache | null {
+  return immutableSolidMetricsCacheStack.length > 0
+    ? immutableSolidMetricsCacheStack[immutableSolidMetricsCacheStack.length - 1]
+    : null;
+}
+
+export function runWithImmutableSolidMetricsCache<T>(
+  fn: (cache: ImmutableSolidMetricsCache) => T
+): T {
+  const cache = new ImmutableSolidMetricsCache();
+  immutableSolidMetricsCacheStack.push(cache);
+  try {
+    return fn(cache);
+  } finally {
+    immutableSolidMetricsCacheStack.pop();
+    cache.dispose();
+  }
 }
 
 export function extractSolidsFromShape(
