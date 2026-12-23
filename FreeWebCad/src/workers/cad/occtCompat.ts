@@ -431,8 +431,10 @@ export function installOCCT76CompatLayer(oc: OpenCascadeInstance): void {
       p2Obj.delete?.();
 
       const isNoopDtor = Boolean(noopDtor && p1Ptr > 0 && p2Ptr > 0 && p1Ptr !== p2Ptr);
-      if (p1Ptr > 0) freeFn(p1Ptr);
-      if (p2Ptr > 0 && p2Ptr !== p1Ptr) freeFn(p2Ptr);
+      if (isNoopDtor) {
+        if (p1Ptr > 0) freeFn(p1Ptr);
+        if (p2Ptr > 0 && p2Ptr !== p1Ptr) freeFn(p2Ptr);
+      }
 
       if (isNoopDtor && noopDtor) {
         const shapeProto = shapeCtor.prototype as EmbindObject | undefined;
