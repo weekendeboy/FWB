@@ -550,7 +550,7 @@ function measureMinDistToShape(
   }
 }
 
-interface CoarseFaceTriMesh {
+export interface CoarseFaceTriMesh {
   triAABBs: Float64Array;
   triVerts: Float64Array;
   bbox: AABB;
@@ -571,7 +571,7 @@ function safeDeleteObj(obj: unknown): void {
   }
 }
 
-function buildCoarseFaceTriAABBs(
+export function buildCoarseFaceTriAABBs(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   expectedFaceCount: number,
@@ -1058,7 +1058,7 @@ function trianglesWithinDistSq(
   return false;
 }
 
-function coarseFaceMeshesWithinMargin(
+export function coarseFaceMeshesWithinMargin(
   meshA: CoarseFaceTriMesh,
   meshB: CoarseFaceTriMesh,
   margin: number

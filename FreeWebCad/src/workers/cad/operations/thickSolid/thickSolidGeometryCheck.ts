@@ -14,7 +14,12 @@ import {
 import { TopoSubShapeRef } from '../../../../types/tnp';
 import { ThickSolidFaceOverride } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
-import { createConfiguredBooleanOp } from '../booleanOps/booleanTypesAndConfig';
+import { isKernelProfilerEnabled, recordCacheEvent } from '../../profiler';
+import {
+  createConfiguredBooleanOp,
+  getActiveImmutableSolidMetricsCache,
+  measureSignedVolumeAndCentroid,
+} from '../booleanOps/booleanTypesAndConfig';
 import { createMakeOffsetShape, createMakeThickSolid, createProgressRange } from '../../occtCompat';
 
 export function computeBBoxSpans(
@@ -52,10 +57,37 @@ export interface MakeThickSolidParams {
 export function computeShapeVolume(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
-  scope: OCCTScope
+  scope: OCCTScope,
+  allowCache = true
 ): number {
   if (!oc.BRepGProp || typeof oc.BRepGProp.VolumeProperties_1 !== 'function') {
     return 1;
+  }
+  const activeCache = allowCache ? getActiveImmutableSolidMetricsCache() : null;
+  if (activeCache) {
+    const cached = activeCache.get(shape);
+    if (
+      cached &&
+      cached.signedVolume !== undefined &&
+      Number.isFinite(cached.signedVolume)
+    ) {
+      if (isKernelProfilerEnabled()) {
+        recordCacheEvent('solidMassCache', true);
+      }
+      return cached.signedVolume;
+    }
+    if (isKernelProfilerEnabled()) {
+      recordCacheEvent('solidMassCache', false);
+    }
+    const measured = measureSignedVolumeAndCentroid(oc, shape, scope);
+    if (measured && Number.isFinite(measured.signedVolume)) {
+      activeCache.set(oc, shape, {
+        signedVolume: measured.signedVolume,
+        volume: Math.abs(measured.signedVolume),
+        ...(measured.centroid ? { centroid: measured.centroid } : {}),
+      });
+      return measured.signedVolume;
+    }
   }
   const props = scope.track(new oc.GProp_GProps_1());
   try {
