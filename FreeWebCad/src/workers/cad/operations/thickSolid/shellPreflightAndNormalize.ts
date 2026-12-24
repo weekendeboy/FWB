@@ -17,6 +17,11 @@ import type {
 } from '../../../../types/occ';
 import { SHELL_RISK_FLAGS, SHELL_V2_OPTIONS } from '../../../../types/worker-rpc';
 import { OCCTScope } from '../../OCCTScope';
+import {
+  type ShellTransferAnchorSpec,
+  type ShellTransferReverifySuccess,
+  reverifyTransferredShellTargets,
+} from './shellBinTransfer';
 
 export interface ShellPreflightSummary {
   canAttempt: boolean;
@@ -342,4 +347,58 @@ export function normalizeSolidForShell(
   }
 
   return solid;
+}
+
+export interface NormalizedShellResult {
+  ok: true;
+  solid: TopoDS_Shape;
+  didReorder: boolean;
+  verified?: ShellTransferReverifySuccess;
+}
+
+export interface NormalizedShellFailure {
+  ok: false;
+  reason: string;
+}
+
+/**
+ * 正規化實體並在幾何被重建/重排面索引時強制執行錨點重核，
+ * 確保後續 runShellPreflightCheck 與抽殼核心始終取得正確 0-based 面索引與完整 SHELL_RISK_FLAGS。
+ */
+export function normalizeSolidForShellWithAnchors(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  optionsBitmask: number,
+  anchorSpec: ShellTransferAnchorSpec | undefined,
+  scope: OCCTScope
+): NormalizedShellResult | NormalizedShellFailure {
+  const normalized = normalizeSolidForShell(oc, solid, optionsBitmask, scope);
+  if (!anchorSpec) {
+    return { ok: true, solid: normalized, didReorder: false };
+  }
+
+  const hasAnchors = Boolean(
+    anchorSpec.targetSolidAnchor ||
+      (anchorSpec.openingFaceAnchors && anchorSpec.openingFaceAnchors.length > 0) ||
+      anchorSpec.faceThicknessOverrides?.some((ov) => ov.faceAnchors && ov.faceAnchors.length > 0)
+  );
+  if (!hasAnchors) {
+    return { ok: true, solid: normalized, didReorder: false };
+  }
+
+  const reverified = reverifyTransferredShellTargets(oc, normalized, anchorSpec, scope);
+  if (!reverified.ok) {
+    return { ok: false, reason: reverified.reason };
+  }
+  const didReorder =
+    normalized !== solid ||
+    reverified.reorderedSolid ||
+    reverified.reorderedOpeningFaces.length > 0 ||
+    reverified.reorderedOverrideFaces.length > 0;
+  return {
+    ok: true,
+    solid: normalized,
+    didReorder,
+    verified: reverified,
+  };
 }

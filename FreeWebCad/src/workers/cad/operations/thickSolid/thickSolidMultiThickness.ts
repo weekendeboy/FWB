@@ -48,6 +48,8 @@ export interface MultiThicknessShellParams {
   openingFaces: TopoDS_Face[];
   faceThicknessOverrides: ThickSolidFaceOverride[];
   closingTolerance: number;
+  /** 絕對軟逾時截止時間戳 (nowMs() 基準；超過時主動中止偏移與回退鏈) */
+  deadlineMs?: number;
   shellSingleSolidOpenFn: (
     oc: OpenCascadeInstance,
     solid: TopoDS_Shape,
@@ -496,7 +498,8 @@ function buildOffsetShellsForGroup(
   offsetDist: number,
   inward: boolean,
   closingTolerance: number,
-  scope: OCCTScope
+  scope: OCCTScope,
+  deadlineMs?: number
 ): { fullGroupShell: TopoDS_Shape; pairs: OffsetShellPair[] } {
   const sortedFaces = sortFacesDeterministically(oc, faces, scope);
   const groupShell = sewFaceList(oc, sortedFaces, 1e-4, scope);
@@ -521,7 +524,16 @@ function buildOffsetShellsForGroup(
         const subShell = sewFaceList(oc, sub, 1e-4, scope);
         let subRes: TopoDS_Shape | null = null;
         for (const jt of joinTypes) {
-          const candAttempt = tryOffsetShape(oc, subShell, signed, closingTolerance, jt, scope);
+          const candAttempt = tryOffsetShape(
+            oc,
+            subShell,
+            signed,
+            closingTolerance,
+            jt,
+            scope,
+            false,
+            deadlineMs
+          );
           const cand = candAttempt.shape;
           if (cand) {
             const ok = inward
@@ -530,7 +542,16 @@ function buildOffsetShellsForGroup(
             if (ok) {
               subRes = cand;
             } else {
-              const flipAttempt = tryOffsetShape(oc, subShell, -signed, closingTolerance, jt, scope);
+              const flipAttempt = tryOffsetShape(
+                oc,
+                subShell,
+                -signed,
+                closingTolerance,
+                jt,
+                scope,
+                false,
+                deadlineMs
+              );
               if (!flipAttempt.shape) {
                 logOffsetAttemptFailure('subGroup.flip', -signed, flipAttempt);
               }
@@ -539,6 +560,10 @@ function buildOffsetShellsForGroup(
             break;
           }
           logOffsetAttemptFailure('subGroup', signed, candAttempt);
+          if (candAttempt.skipped) {
+            allSubOk = false;
+            break;
+          }
         }
         if (subRes) {
           subPairs.push({ groupShell: subShell, offsetShell: subRes });
@@ -555,7 +580,16 @@ function buildOffsetShellsForGroup(
 
   let offsetShell: TopoDS_Shape | null = null;
   for (const jt of joinTypes) {
-    const candidateAttempt = tryOffsetShape(oc, groupShell, signed, closingTolerance, jt, scope);
+    const candidateAttempt = tryOffsetShape(
+      oc,
+      groupShell,
+      signed,
+      closingTolerance,
+      jt,
+      scope,
+      false,
+      deadlineMs
+    );
     const candidate = candidateAttempt.shape;
     if (candidate) {
       const sideOk = inward
@@ -565,7 +599,16 @@ function buildOffsetShellsForGroup(
         offsetShell = candidate;
         break;
       }
-      const flippedAttempt = tryOffsetShape(oc, groupShell, -signed, closingTolerance, jt, scope);
+      const flippedAttempt = tryOffsetShape(
+        oc,
+        groupShell,
+        -signed,
+        closingTolerance,
+        jt,
+        scope,
+        false,
+        deadlineMs
+      );
       const flipped = flippedAttempt.shape;
       if (flipped) {
         const flippedOk = inward
@@ -577,9 +620,11 @@ function buildOffsetShellsForGroup(
         }
       } else {
         logOffsetAttemptFailure('group.flip', -signed, flippedAttempt);
+        if (flippedAttempt.skipped) break;
       }
     } else {
       logOffsetAttemptFailure('group', signed, candidateAttempt);
+      if (candidateAttempt.skipped) break;
     }
   }
 
@@ -593,7 +638,16 @@ function buildOffsetShellsForGroup(
     for (const f of sortedFaces) {
       let part: TopoDS_Shape | null = null;
       for (const jt of joinTypes) {
-        const cAttempt = tryOffsetShape(oc, f, signed, closingTolerance, jt, scope);
+        const cAttempt = tryOffsetShape(
+          oc,
+          f,
+          signed,
+          closingTolerance,
+          jt,
+          scope,
+          false,
+          deadlineMs
+        );
         const c = cAttempt.shape;
         if (c) {
           const ok = inward
@@ -602,7 +656,16 @@ function buildOffsetShellsForGroup(
           if (ok) {
             part = c;
           } else {
-            const flipAttempt = tryOffsetShape(oc, f, -signed, closingTolerance, jt, scope);
+            const flipAttempt = tryOffsetShape(
+              oc,
+              f,
+              -signed,
+              closingTolerance,
+              jt,
+              scope,
+              false,
+              deadlineMs
+            );
             if (!flipAttempt.shape) {
               logOffsetAttemptFailure('perFace.flip', -signed, flipAttempt);
             }
@@ -611,6 +674,7 @@ function buildOffsetShellsForGroup(
           break;
         }
         logOffsetAttemptFailure('perFace', signed, cAttempt);
+        if (cAttempt.skipped) break;
       }
       if (part) {
         for (const pf of collectFaces(oc, part, scope)) {
@@ -1453,7 +1517,8 @@ function tryBuildCavityVolumeFallback(
   absDefault: number,
   groups: ResolvedThicknessGroup[],
   origVol: number,
-  scope: OCCTScope
+  scope: OCCTScope,
+  deadlineMs?: number
 ): TopoDS_Shape | null {
   const facade = oc.FwcKernelFacade;
   if (
@@ -1487,6 +1552,13 @@ function tryBuildCavityVolumeFallback(
 
     for (let idx = 0; idx < attempts.length; idx++) {
       const cfg = attempts[idx];
+      if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && nowMs() >= deadlineMs) {
+        return null;
+      }
+      const attemptDeadlineMs =
+        deadlineMs !== undefined && Number.isFinite(deadlineMs)
+          ? Math.max(100, Math.min(cfg.deadlineMs, deadlineMs - nowMs()))
+          : cfg.deadlineMs;
       let cavRes: {
         IsOk: () => boolean;
         TimedOut: () => boolean;
@@ -1519,7 +1591,7 @@ function tryBuildCavityVolumeFallback(
                   facesBuf as never,
                   solidBuf as never,
                   cfg.fuzzyVal,
-                  cfg.deadlineMs,
+                  attemptDeadlineMs,
                   optionsBitmask
                 );
                 if (bvfRes.IsOk() && bvfRes.BinResult().ByteLength() > 0) {
@@ -1540,7 +1612,7 @@ function tryBuildCavityVolumeFallback(
             faceOffsetsCsv,
             cfg.extDist,
             cfg.fuzzyVal,
-            cfg.deadlineMs,
+            attemptDeadlineMs,
             optionsBitmask
           );
         }
@@ -1758,6 +1830,7 @@ export function shellSingleSolidMultiThickness(
     openingFaces,
     faceThicknessOverrides,
     closingTolerance,
+    deadlineMs,
     shellSingleSolidOpenFn,
   } = params;
 
@@ -1841,7 +1914,8 @@ export function shellSingleSolidMultiThickness(
         closingTolerance,
         oc.GeomAbs_JoinType.GeomAbs_Arc,
         scope,
-        true
+        true,
+        deadlineMs
       );
       const innerCavity = innerCavityAttempt.shape;
       if (!innerCavity || computeShapeVolume(oc, innerCavity, scope) <= 1e-6) {
@@ -1854,7 +1928,8 @@ export function shellSingleSolidMultiThickness(
           absDefault,
           groups,
           origVol,
-          scope
+          scope,
+          deadlineMs
         );
         if (cavityFallback) {
           scope.untrack(cavityFallback);
@@ -1877,7 +1952,8 @@ export function shellSingleSolidMultiThickness(
           grp.thickness,
           true,
           closingTolerance,
-          scope
+          scope,
+          deadlineMs
         );
         const distThreshold = Math.max(tMin + 0.15, (tMin + grp.thickness) * 0.5);
         for (const { groupShell: subGroupShell, offsetShell } of pairs) {
@@ -1943,7 +2019,8 @@ export function shellSingleSolidMultiThickness(
         grp.thickness,
         true,
         closingTolerance,
-        scope
+        scope,
+        deadlineMs
       );
       for (const { groupShell, offsetShell } of pairs) {
         const chunks = splitSolidWithAutoExtend(
@@ -2044,7 +2121,8 @@ export function shellSingleSolidMultiThickness(
       grp.thickness,
       false,
       closingTolerance,
-      scope
+      scope,
+      deadlineMs
     );
     const offsetShell = pairs[0].offsetShell;
     const chunks = splitSolidWithAutoExtend(

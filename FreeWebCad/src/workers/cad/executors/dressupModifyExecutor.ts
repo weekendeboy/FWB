@@ -43,6 +43,7 @@ import {
 import { FeatureExecutionContext, FeatureExecutionResult } from './executorTypes';
 import { applyScopedSolidBoolean, resolveSelectedScopeTargets } from './scopedBooleanExecutor';
 import { executeSplitBodyFeature } from './scopedPatternAndSplitExecutor';
+import { isGlobalShellSandboxEnforced } from '../shellSandboxGuard';
 
 export function executeDressupModifyFeature(ctx: FeatureExecutionContext): FeatureExecutionResult | undefined {
   const {
@@ -387,6 +388,11 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
 
     case 'THICK_SOLID': {
       const ts = feat as ThickSolidFeature;
+      if (isGlobalShellSandboxEnforced()) {
+        throw new Error(
+          `THICK_SOLID ${ts.id}: 隔離抽殼沙盒模式已啟用，嚴禁於主 CAD Worker 直接執行 makeThickSolid`
+        );
+      }
       if (!currentSolid || currentSolid.IsNull()) {
         throw new Error(`THICK_SOLID ${ts.id}: No solid shape exists for shell`);
       }

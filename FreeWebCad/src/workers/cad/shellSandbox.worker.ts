@@ -10,10 +10,13 @@
  */
 
 import * as Comlink from 'comlink';
+import type { ThickSolidFaceOverride } from '../../types/features';
 import type {
+  ShellSandboxFailureReason,
   ShellSandboxRunRequest,
   ShellSandboxRunResponse,
   ShellSandboxWorkerAPI,
+  ShellTransferThicknessOverride,
   TransferableMeshPayload,
 } from '../../types/worker-rpc';
 import { initOCCT, initOCCTFromModule, getOC, isOCCTLoaded } from './OCCTLoader';
@@ -22,6 +25,7 @@ import {
   decodeShapeFromSandboxTransfer,
   encodeShapeForSandboxTransfer,
   extractArrayBufferFromFwcBin,
+  reverifyTransferredShellTargets,
   writeArrayBufferToFwcBin,
 } from './operations/thickSolid/shellBinTransfer';
 import { makeThickSolid } from './operations/makeThickSolid';
@@ -46,6 +50,32 @@ function collectTransferables(resp: ShellSandboxRunResponse): Transferable[] {
   return list;
 }
 
+function classifyShellFailure(
+  timedOut: boolean,
+  errorMessage?: string
+): { timedOut: boolean; failureReason: ShellSandboxFailureReason } {
+  const msg = (errorMessage ?? '').toLowerCase();
+  const isTimeout =
+    timedOut ||
+    msg.includes('userbreak') ||
+    msg.includes('deadline') ||
+    msg.includes('timed out') ||
+    msg.includes('timeout');
+  if (isTimeout) {
+    return { timedOut: true, failureReason: 'EXEC_TIMEOUT' };
+  }
+  if (
+    msg.includes('aborted(') ||
+    msg.includes('memory access out of bounds') ||
+    msg.includes('out of memory') ||
+    msg.includes('wasm') ||
+    msg.includes('runtimeerror')
+  ) {
+    return { timedOut: false, failureReason: 'WORKER_CRASH' };
+  }
+  return { timedOut: false, failureReason: 'UNSUPPORTED_GEOMETRY' };
+}
+
 const shellSandboxAPI: ShellSandboxWorkerAPI = {
   async initFromModule(wasmModule: WebAssembly.Module): Promise<boolean> {
     await initOCCTFromModule(wasmModule);
@@ -59,25 +89,39 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
 
   async runShellSolidV2(request: ShellSandboxRunRequest): Promise<ShellSandboxRunResponse> {
     const t0 = performance.now();
+    const jobSeq = request.jobSeq;
+    const slotId = request.slotId;
     const oc = getOC();
     const scope = new OCCTScope();
 
     try {
       const facade = oc.FwcKernelFacade;
-      const openCsv = request.openingFaceIndices.join(',');
+      const hasFaceOverrides = Boolean(
+        request.faceThicknessOverrides && request.faceThicknessOverrides.length > 0
+      );
+      const hasAnchors = Boolean(
+        request.targetSolidAnchor ||
+          (request.openingFaceAnchors && request.openingFaceAnchors.length > 0) ||
+          request.faceThicknessOverrides?.some(
+            (ov) => ov.faceAnchors && ov.faceAnchors.length > 0
+          )
+      );
+      const canUseShellSolidV2 =
+        !hasFaceOverrides &&
+        Boolean(facade) &&
+        typeof facade?.ShellSolidV2 === 'function' &&
+        request.format === 'BINTOOLS';
 
-      // Primary C++ Sprint 1 Path: single-entry FwcKernelFacade.ShellSolidV2 with FwcDeadlineProgress
-      if (
-        facade &&
-        typeof facade.ShellSolidV2 === 'function' &&
-        request.format === 'BINTOOLS'
-      ) {
+      // Decode mesh-free stream (both BINTOOLS & BREP_ASCII) and strictly reverify anchors/overrides
+      const runNativeShellSolidV2 = (
+        openingFaceIndices: number[]
+      ): ShellSandboxRunResponse => {
         const inputBin = writeArrayBufferToFwcBin(oc, request.shapeBuffer, scope);
         const packBit = request.wantPreviewMesh ? 0 : 4;
         const res = scope.track(
-          facade.ShellSolidV2(
+          facade!.ShellSolidV2!(
             inputBin,
-            openCsv,
+            openingFaceIndices.join(','),
             request.signedOffset,
             request.closingTolerance,
             request.softDeadlineMs,
@@ -94,9 +138,13 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
         const errorMessage = res.ErrorMessage();
 
         if (!ok) {
+          const classified = classifyShellFailure(timedOut, errorMessage);
           return {
             ok: false,
-            timedOut,
+            timedOut: classified.timedOut,
+            failureReason: classified.failureReason,
+            jobSeq,
+            slotId,
             statusCode,
             riskFlags,
             totalMs: performance.now() - t0,
@@ -121,6 +169,8 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
         const payload: ShellSandboxRunResponse = {
           ok: true,
           timedOut: false,
+          jobSeq,
+          slotId,
           statusCode,
           riskFlags,
           totalMs: performance.now() - t0,
@@ -131,10 +181,13 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
           timingsJson,
         };
         return Comlink.transfer(payload, collectTransferables(payload));
+      };
+
+      // Fast path when no anchors and no multi-thickness overrides are present
+      if (canUseShellSolidV2 && !hasAnchors && facade) {
+        return runNativeShellSolidV2(request.openingFaceIndices);
       }
 
-      // Bridge Path (before rebuilt Sprint 1 WASM artifact is swapped into public/occ/):
-      // Decode mesh-free stream -> run makeThickSolid inside isolated sandbox -> transfer result
       const baseSolid = decodeShapeFromSandboxTransfer(
         oc,
         request.shapeBuffer,
@@ -145,6 +198,9 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
         return {
           ok: false,
           timedOut: false,
+          failureReason: 'UNSUPPORTED_GEOMETRY',
+          jobSeq,
+          slotId,
           statusCode: -1,
           riskFlags: 0,
           totalMs: performance.now() - t0,
@@ -153,7 +209,47 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
         };
       }
 
-      const openingRefs = request.openingFaceIndices.map((localIndex) =>
+      let verifiedOpeningFaceIndices = request.openingFaceIndices;
+      let verifiedOverrides: ShellTransferThicknessOverride[] =
+        request.faceThicknessOverrides ?? [];
+
+      if (hasAnchors || hasFaceOverrides) {
+        const reverify = reverifyTransferredShellTargets(
+          oc,
+          baseSolid,
+          {
+            openingFaceIndices: request.openingFaceIndices,
+            openingFaceAnchors: request.openingFaceAnchors,
+            targetSolidAnchor: request.targetSolidAnchor,
+            faceThicknessOverrides: request.faceThicknessOverrides,
+          },
+          scope
+        );
+        if (!reverify.ok) {
+          return {
+            ok: false,
+            timedOut: false,
+            failureReason: 'UNSUPPORTED_GEOMETRY',
+            jobSeq,
+            slotId,
+            statusCode: -1,
+            riskFlags: 0,
+            totalMs: performance.now() - t0,
+            format: request.format,
+            errorMessage: `Sandbox target reverification failed: ${reverify.reason}`,
+          };
+        }
+        verifiedOpeningFaceIndices = reverify.openingFaceIndices;
+        verifiedOverrides = reverify.faceThicknessOverrides;
+      }
+
+      // Single-thickness C++ ShellSolidV2 path after anchor reverification
+      if (canUseShellSolidV2 && facade) {
+        return runNativeShellSolidV2(verifiedOpeningFaceIndices);
+      }
+
+      // Bridge & multi-thickness override path: execute makeThickSolid inside isolated sandbox
+      const openingRefs = verifiedOpeningFaceIndices.map((localIndex) =>
         createTopoSubShapeRef(
           oc,
           baseSolid,
@@ -165,6 +261,24 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
         )
       );
 
+      const overrideSpecs: ThickSolidFaceOverride[] = verifiedOverrides
+        .filter((ov) => ov.faceIndices.length > 0)
+        .map((ov, ovIdx) => ({
+          id: `${request.featureId}:OV:${ovIdx}`,
+          thickness: ov.thickness,
+          faces: ov.faceIndices.map((localIndex) =>
+            createTopoSubShapeRef(
+              oc,
+              baseSolid,
+              'FACE',
+              localIndex,
+              request.featureId,
+              `${request.featureId}:OV:${ovIdx}:FACE`,
+              scope
+            )
+          ),
+        }));
+
       const resultSolid = scope.track(
         makeThickSolid(
           oc,
@@ -173,6 +287,7 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
             thickness: Math.abs(request.signedOffset),
             isOutward: request.signedOffset > 0,
             openingFaces: openingRefs,
+            faceThicknessOverrides: overrideSpecs.length > 0 ? overrideSpecs : undefined,
             closingTolerance: request.closingTolerance,
             deadlineMs: request.softDeadlineMs,
             optionsBitmask: request.optionsBitmask,
@@ -196,6 +311,8 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
       const payload: ShellSandboxRunResponse = {
         ok: true,
         timedOut: false,
+        jobSeq,
+        slotId,
         statusCode: 0,
         riskFlags: 0,
         totalMs: performance.now() - t0,
@@ -206,9 +323,13 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
       return Comlink.transfer(payload, collectTransferables(payload));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const classified = classifyShellFailure(false, msg);
       return {
         ok: false,
-        timedOut: msg.includes('UserBreak') || msg.includes('deadline'),
+        timedOut: classified.timedOut,
+        failureReason: classified.failureReason,
+        jobSeq,
+        slotId,
         statusCode: -9,
         riskFlags: 0,
         totalMs: performance.now() - t0,

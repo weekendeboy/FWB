@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DocumentTree } from '../../types/document';
 import type { SolidCatalogEntry } from '../../types/features';
-import type { DAGRecomputeMetadata, TransferableMeshPayload } from '../../types/worker-rpc';
+import type {
+  DAGRecomputeMetadata,
+  RecomputeDocumentResult,
+  TransferableMeshPayload,
+} from '../../types/worker-rpc';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -26,9 +30,20 @@ const mockWorker = {
   disposeAll: vi.fn<() => Promise<void>>(),
 };
 
+const mockGetCADWorker = vi.fn(() => mockWorker);
+const mockRecomputeDocumentWithMetadata = vi.fn<
+  (doc: DocumentTree) => Promise<RecomputeDocumentResult>
+>(async (doc: DocumentTree) => {
+  const payloads = await mockWorker.recomputeDocument(doc);
+  const metadata = await mockWorker.getLastRecomputeMetadata();
+  return { payloads, metadata, shellSandboxTelemetry: [] };
+});
+
 vi.mock('../../workers/workerPool', () => ({
   workerPool: {
-    getCADWorker: () => mockWorker,
+    getCADWorker: () => mockGetCADWorker(),
+    recomputeDocumentWithMetadata: (doc: DocumentTree) =>
+      mockRecomputeDocumentWithMetadata(doc),
     getSketchWorker: () => {
       throw new Error('Sketch worker unused in test');
     },
@@ -77,6 +92,12 @@ function makeSolidEntry(solidKey: string, featureId: string): SolidCatalogEntry 
 describe('S1-7 cadDocumentVersionAndExportGuard', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mockGetCADWorker.mockReturnValue(mockWorker);
+    mockRecomputeDocumentWithMetadata.mockImplementation(async (doc: DocumentTree) => {
+      const payloads = await mockWorker.recomputeDocument(doc);
+      const metadata = await mockWorker.getLastRecomputeMetadata();
+      return { payloads, metadata, shellSandboxTelemetry: [] };
+    });
     mockWorker.disposeAll.mockResolvedValue(undefined);
     mockWorker.getSolidCatalog.mockResolvedValue([]);
     const doc = createDefaultDocument('VersionGuardDoc');
@@ -343,5 +364,48 @@ describe('S1-7 cadDocumentVersionAndExportGuard', () => {
     for (const fmt of ['STEP', 'STL', 'WCAD', 'DXF', 'SVG'] as const) {
       expect(canExportFormatInCurrentState(fmt, healthy)).toEqual({ allowed: true, reason: null });
     }
+  });
+
+  it('routes cadDocumentSlice.recomputeDocument exclusively through workerPool.recomputeDocumentWithMetadata', async () => {
+    const doc = useCadStore.getState().document!;
+    mockGetCADWorker.mockClear();
+    mockRecomputeDocumentWithMetadata.mockClear();
+    mockRecomputeDocumentWithMetadata.mockResolvedValueOnce({
+      payloads: [makeMeshPayload('pad_1')],
+      metadata: {
+        bodyId: 'body-main',
+        tipFeatureId: 'pad_1',
+        repairedFeatures: [],
+        featureErrors: {},
+        featureStatuses: { pad_1: 'SUCCESS' },
+        pausedFeatureIds: {},
+        recomputeVersion: 11,
+        isGeometryStale: false,
+        bodyTips: { 'body-main': 'pad_1' },
+        solidCatalog: { 'body-main': [makeSolidEntry('pad_1::s0', 'pad_1')] },
+      },
+      shellSandboxTelemetry: [
+        {
+          featureId: 'shell_1',
+          runCount: 1,
+          ok: true,
+          timedOut: false,
+        },
+      ],
+    });
+
+    await useCadStore.getState().recomputeDocument();
+
+    expect(mockRecomputeDocumentWithMetadata).toHaveBeenCalledTimes(1);
+    expect(mockRecomputeDocumentWithMetadata).toHaveBeenCalledWith(doc);
+    expect(mockGetCADWorker).not.toHaveBeenCalled();
+    expect(mockWorker.recomputeDocument).not.toHaveBeenCalled();
+    expect(mockWorker.getLastRecomputeMetadata).not.toHaveBeenCalled();
+
+    const state = useCadStore.getState();
+    expect(state.recomputeVersion).toBe(11);
+    expect(state.meshPayloads.map((p) => p.featureId)).toEqual(['pad_1']);
+    expect(state.isGeometryStale).toBe(false);
+    expect(state.isRecomputing).toBe(false);
   });
 });

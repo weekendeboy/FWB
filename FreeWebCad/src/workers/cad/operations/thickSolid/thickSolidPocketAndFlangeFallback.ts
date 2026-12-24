@@ -17,6 +17,7 @@ import {
 } from '../booleanOps';
 import {
   type FaceTopologyInfo,
+  type ShellExecutionBudget,
   computeShapeVolume,
   computeFaceAreaAndCentroid,
   isShapeValid,
@@ -24,8 +25,11 @@ import {
   collectFacesWithTopology,
   getPlaneEnumValue,
   matchFacesOnShape,
+  isBudgetExhausted,
+  tryMakeThickSolidWithSanityCheck,
+  verifyDefeaturedIntermediateSolid,
+  verifyFallbackShellGeometry,
 } from './thickSolidGeometryCheck';
-import { tryMakeThickSolidWithSanityCheck } from './thickSolidGeometryCheck';
 
 export interface PruneFlangesResult {
   coreSolid: TopoDS_Shape;
@@ -43,9 +47,10 @@ export function pruneThinExternalFlanges(
   inputSolid: TopoDS_Shape,
   openFaces: TopoDS_Face[],
   absThickness: number,
-  scope: OCCTScope
+  scope: OCCTScope,
+  budget?: ShellExecutionBudget
 ): PruneFlangesResult {
-  if (typeof oc.BRepAlgoAPI_Defeaturing !== 'function') {
+  if (typeof oc.BRepAlgoAPI_Defeaturing !== 'function' || isBudgetExhausted(budget)) {
     return {
       coreSolid: inputSolid,
       flanges: [],
@@ -65,13 +70,13 @@ export function pruneThinExternalFlanges(
     facesToRemove: TopoDS_Face[],
     curVol: number
   ): boolean => {
-    if (!oc.BRepAlgoAPI_Defeaturing) return false;
+    if (!oc.BRepAlgoAPI_Defeaturing || isBudgetExhausted(budget)) return false;
 
     const runDefeatureOnShape = (
       targetShape: TopoDS_Shape,
       targetFaces: TopoDS_Face[]
     ): TopoDS_Shape | null => {
-      if (!oc.BRepAlgoAPI_Defeaturing) return null;
+      if (!oc.BRepAlgoAPI_Defeaturing || isBudgetExhausted(budget)) return null;
       const df = scope.track(new oc.BRepAlgoAPI_Defeaturing());
       df.SetShape(targetShape);
       for (const rf of targetFaces) df.AddFaceToRemove(rf);
@@ -81,11 +86,13 @@ export function pruneThinExternalFlanges(
     };
 
     let sourceForCut = current;
+    let effectiveTargets = facesToRemove;
     let next = runDefeatureOnShape(current, facesToRemove);
 
     // 部分單次完整重算產生之未網格化 B-Rep 在 Defeaturing 時需先補齊邊線/曲面三角網格快取方可收斂
     if (
       !next &&
+      !isBudgetExhausted(budget) &&
       typeof oc.BRepBuilderAPI_Copy_2 === 'function' &&
       typeof oc.BRepMesh_IncrementalMesh_2 === 'function'
     ) {
@@ -98,6 +105,7 @@ export function pruneThinExternalFlanges(
           const retried = runDefeatureOnShape(meshed, matchedFaces);
           if (retried) {
             sourceForCut = meshed;
+            effectiveTargets = matchedFaces;
             next = retried;
           }
         }
@@ -106,27 +114,44 @@ export function pruneThinExternalFlanges(
 
     if (!next) return false;
 
-    const nextVol = computeShapeVolume(oc, next, scope);
+    const sourceFaces = collectFacesWithTopology(oc, sourceForCut, scope);
+    const protectedFaces = sourceFaces
+      .map((fi) => fi.face)
+      .filter((f) => !effectiveTargets.some((tf) => tf.IsSame?.(f)));
+    const gateA = verifyDefeaturedIntermediateSolid(
+      oc,
+      sourceForCut,
+      next,
+      effectiveTargets,
+      protectedFaces,
+      scope
+    );
+    if (!gateA.ok) {
+      return false;
+    }
+
+    const nextVol = gateA.defeaturedVolume;
     if (
       nextVol > 1e-3 &&
       nextVol < curVol - 1e-2 &&
-      countUniqueSolids(oc, next, scope) === 1 &&
-      isShapeValid(oc, next, scope)
+      gateA.defeaturedSolidCount === 1
     ) {
       const expectedRemoved = curVol - nextVol;
       let extractedValid = false;
-      const mkCut = createConfiguredBooleanOp(oc, 'CUT', sourceForCut, next, undefined, scope);
-      if (mkCut.IsDone()) {
-        const flangePart = scope.track(mkCut.Shape());
-        const flangeVol = computeShapeVolume(oc, flangePart, scope);
-        const volTol = Math.max(50, expectedRemoved * 0.15);
-        if (
-          flangeVol > 1e-3 &&
-          Math.abs(flangeVol - expectedRemoved) <= volTol &&
-          isShapeValid(oc, flangePart, scope)
-        ) {
-          flanges.push(flangePart);
-          extractedValid = true;
+      if (!isBudgetExhausted(budget)) {
+        const mkCut = createConfiguredBooleanOp(oc, 'CUT', sourceForCut, next, undefined, scope);
+        if (mkCut.IsDone()) {
+          const flangePart = scope.track(mkCut.Shape());
+          const flangeVol = computeShapeVolume(oc, flangePart, scope);
+          const volTol = Math.max(50, expectedRemoved * 0.15);
+          if (
+            flangeVol > 1e-3 &&
+            Math.abs(flangeVol - expectedRemoved) <= volTol &&
+            isShapeValid(oc, flangePart, scope)
+          ) {
+            flanges.push(flangePart);
+            extractedValid = true;
+          }
         }
       }
       if (!extractedValid) {
@@ -141,6 +166,7 @@ export function pruneThinExternalFlanges(
   };
 
   for (let pass = 0; pass < 4; pass++) {
+    if (isBudgetExhausted(budget)) break;
     const faceInfos = collectFacesWithTopology(oc, current, scope);
     const curOpen = matchFacesOnShape(oc, current, openFaces, scope);
     const curVol = computeShapeVolume(oc, current, scope);
@@ -265,8 +291,8 @@ export function pruneThinExternalFlanges(
     };
 
     let prunedThisPass = false;
-    for (let i = 0; i < planars.length && !prunedThisPass; i++) {
-      for (let j = i + 1; j < planars.length && !prunedThisPass; j++) {
+    for (let i = 0; i < planars.length && !prunedThisPass && !isBudgetExhausted(budget); i++) {
+      for (let j = i + 1; j < planars.length && !prunedThisPass && !isBudgetExhausted(budget); j++) {
         const a = planars[i];
         const b = planars[j];
         const dot = Math.abs(
@@ -303,8 +329,8 @@ export function pruneThinExternalFlanges(
       }
     }
 
-    for (let i = 0; i < toruses.length && !prunedThisPass; i++) {
-      for (let j = i + 1; j < toruses.length && !prunedThisPass; j++) {
+    for (let i = 0; i < toruses.length && !prunedThisPass && !isBudgetExhausted(budget); i++) {
+      for (let j = i + 1; j < toruses.length && !prunedThisPass && !isBudgetExhausted(budget); j++) {
         const a = toruses[i];
         const b = toruses[j];
         if (Math.abs(a.majorR - b.majorR) > 0.1) continue;
@@ -380,8 +406,13 @@ export function shellCoreWithPocketFallback(
   effectiveOffset: number,
   closingTolerance: number,
   scope: OCCTScope,
-  joinTypesOverride?: ReadonlyArray<OpenCascadeInstance['GeomAbs_JoinType']['GeomAbs_Arc']>
+  joinTypesOverride?: ReadonlyArray<OpenCascadeInstance['GeomAbs_JoinType']['GeomAbs_Arc']>,
+  budget?: ShellExecutionBudget
 ): TopoDS_Shape | null {
+  if (isBudgetExhausted(budget)) {
+    return null;
+  }
+
   const direct = tryMakeThickSolidWithSanityCheck(
     oc,
     coreSolid,
@@ -389,11 +420,13 @@ export function shellCoreWithPocketFallback(
     effectiveOffset,
     closingTolerance,
     scope,
-    joinTypesOverride
+    joinTypesOverride,
+    budget
   );
   if (direct) return direct;
 
   if (
+    isBudgetExhausted(budget) ||
     effectiveOffset >= 0 ||
     typeof oc.BRepAlgoAPI_Defeaturing !== 'function' ||
     typeof oc.BRepOffsetAPI_MakeOffset_2 !== 'function'
@@ -406,6 +439,9 @@ export function shellCoreWithPocketFallback(
   const planeEnumVal = getPlaneEnumValue(oc);
 
   for (const candOpen of openFaces) {
+    if (isBudgetExhausted(budget)) {
+      return null;
+    }
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(candOpen, true));
     if (surf.GetType().value !== planeEnumVal) continue;
 
@@ -421,6 +457,7 @@ export function shellCoreWithPocketFallback(
     }
     if (pocketFaces.length < 2) continue;
 
+    if (isBudgetExhausted(budget)) return null;
     const dfP = scope.track(new oc.BRepAlgoAPI_Defeaturing());
     dfP.SetShape(coreSolid);
     for (const pf of pocketFaces) dfP.AddFaceToRemove(pf);
@@ -428,10 +465,22 @@ export function shellCoreWithPocketFallback(
     if (!dfP.IsDone()) continue;
 
     const outerSolid = scope.track(dfP.Shape());
-    if (computeShapeVolume(oc, outerSolid, scope) <= coreVol + 1e-2 || !isShapeValid(oc, outerSolid, scope)) {
+    const pocketProtectedFaces = faceInfos
+      .map((fi) => fi.face)
+      .filter((f) => !pocketFaces.some((pf) => pf.IsSame?.(f)));
+    const pocketGateA = verifyDefeaturedIntermediateSolid(
+      oc,
+      coreSolid,
+      outerSolid,
+      pocketFaces,
+      pocketProtectedFaces,
+      scope
+    );
+    if (!pocketGateA.ok || pocketGateA.defeaturedVolume <= coreVol + 1e-2) {
       continue;
     }
 
+    if (isBudgetExhausted(budget)) return null;
     const mkCutPocket = createConfiguredBooleanOp(oc, 'CUT', outerSolid, coreSolid, undefined, scope);
     if (!mkCutPocket.IsDone()) continue;
     const pocketSolid = scope.track(mkCutPocket.Shape());
@@ -442,13 +491,16 @@ export function shellCoreWithPocketFallback(
       openFaces.filter((of) => !of.IsSame?.(candOpen)),
       scope
     );
+    if (isBudgetExhausted(budget)) return null;
     const shelledOuterRaw = tryMakeThickSolidWithSanityCheck(
       oc,
       outerSolid,
       remainingOpen,
       effectiveOffset,
       closingTolerance,
-      scope
+      scope,
+      undefined,
+      budget
     );
     if (!shelledOuterRaw) continue;
     const shelledOuter = scope.track(shelledOuterRaw);
@@ -515,10 +567,12 @@ export function shellCoreWithPocketFallback(
     if (!mkBoss.IsDone()) continue;
     const rawBoss = scope.track(mkBoss.Shape());
 
+    if (isBudgetExhausted(budget)) return null;
     const mkClip = createConfiguredBooleanOp(oc, 'COMMON', rawBoss, outerSolid, undefined, scope);
     if (!mkClip.IsDone()) continue;
     const clippedBoss = scope.track(mkClip.Shape());
 
+    if (isBudgetExhausted(budget)) return null;
     const mkFuseBoss = createConfiguredBooleanOp(oc, 'FUSE', shelledOuter, clippedBoss, undefined, scope);
     if (!mkFuseBoss.IsDone()) continue;
     const withBoss = scope.track(mkFuseBoss.Shape());
@@ -544,6 +598,7 @@ export function shellCoreWithPocketFallback(
     if (!mkThroughCutter.IsDone()) continue;
     const throughCutter = scope.track(mkThroughCutter.Shape());
 
+    if (isBudgetExhausted(budget)) return null;
     const mkFinalCut = createConfiguredBooleanOp(oc, 'CUT', withBoss, throughCutter, undefined, scope);
     if (!mkFinalCut.IsDone()) continue;
     const cutRaw = scope.track(mkFinalCut.Shape());
@@ -553,8 +608,19 @@ export function shellCoreWithPocketFallback(
     }
 
     if (isShapeValid(oc, combined, scope) && countUniqueSolids(oc, combined, scope) === 1) {
-      scope.untrack(combined);
-      return combined;
+      const gateB = verifyFallbackShellGeometry(
+        oc,
+        coreSolid,
+        combined,
+        openFaces,
+        effectiveOffset,
+        undefined,
+        scope
+      );
+      if (gateB.ok) {
+        scope.untrack(combined);
+        return combined;
+      }
     }
   }
   return null;

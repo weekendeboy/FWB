@@ -17,16 +17,33 @@ import {
   unifySameDomain,
 } from '../booleanOps';
 import {
+  type ShellExecutionBudget,
   computeShapeVolume,
   computeFaceAreaAndCentroid,
   isShapeValid,
   countUniqueSolids,
   collectFacesWithTopology,
+  isBudgetExhausted,
+  tryClaimDefeatureAttempt,
   tryMakeThickSolidWithSanityCheck,
+  verifyDefeaturedIntermediateSolid,
+  verifyFallbackShellGeometry,
+  type DefeatureVerificationResult,
+  type AnalyticSurfaceSignature,
+  readAnalyticSurfaceSignature,
+  pointToLineDistance,
+  areAnalyticSurfacesCoincident,
 } from './thickSolidGeometryCheck';
 import { shellCoreWithPocketFallback } from './thickSolidPocketAndFlangeFallback';
 import { buildNonPlanarCapFacesForWire } from './thickSolidNonPlanarCap';
-import { type FaceTopologyInfo, getPlaneEnumValue, matchFacesOnShape } from './thickSolidGeometryCheck';
+import { type FaceTopologyInfo, matchFacesOnShape } from './thickSolidGeometryCheck';
+
+export {
+  type AnalyticSurfaceSignature,
+  readAnalyticSurfaceSignature,
+  pointToLineDistance,
+  areAnalyticSurfacesCoincident,
+};
 
 export function findCollapsingFilletFaces(
   oc: OpenCascadeInstance,
@@ -192,15 +209,29 @@ export function shellWithCollapsingFilletDefeatureFallback(
   openFaces: TopoDS_Face[],
   effectiveOffset: number,
   closingTolerance: number,
-  scope: OCCTScope
+  scope: OCCTScope,
+  budget?: ShellExecutionBudget
 ): TopoDS_Shape | null {
   if (
+    isBudgetExhausted(budget) ||
     effectiveOffset >= 0 ||
     typeof oc.BRepAlgoAPI_Defeaturing !== 'function' ||
     typeof oc.BRepAlgoAPI_Common_3 !== 'function'
   ) {
     return null;
   }
+
+  const localAttemptedOrders = budget ? undefined : new Set<string>();
+  const claimAttempt = (key: string): boolean => {
+    if (budget) {
+      return tryClaimDefeatureAttempt(budget, key);
+    }
+    if (localAttemptedOrders!.has(key)) {
+      return false;
+    }
+    localAttemptedOrders!.add(key);
+    return true;
+  };
 
   const absThickness = Math.abs(effectiveOffset);
   const filletFaces = findCollapsingFilletFaces(oc, coreSolid, openFaces, absThickness, scope);
@@ -209,39 +240,29 @@ export function shellWithCollapsingFilletDefeatureFallback(
   }
 
   const coreVol = computeShapeVolume(oc, coreSolid, scope);
+  const components = groupFacesByEdgeAdjacency(oc, coreSolid, filletFaces, scope);
 
   const runDefeatureStep = (
     sourceSolid: TopoDS_Shape,
-    facesToRemove: TopoDS_Face[]
+    facesToRemove: TopoDS_Face[],
+    protectedFaces: TopoDS_Face[]
   ): TopoDS_Shape | null => {
-    if (!oc.BRepAlgoAPI_Defeaturing || facesToRemove.length === 0) {
-      return null;
-    }
-    const df = scope.track(new oc.BRepAlgoAPI_Defeaturing());
-    df.SetShape(sourceSolid);
-    for (const ff of facesToRemove) {
-      df.AddFaceToRemove(ff);
-    }
-    try {
-      df.Build();
-    } catch {
-      return null;
-    }
-    if (!df.IsDone()) {
-      return null;
-    }
-    const defShape = scope.track(df.Shape());
-    if (!defShape || defShape.IsNull() || !isShapeValid(oc, defShape, scope)) {
-      return null;
-    }
-    return defShape;
+    const res = defeatureFacesWithVerification(
+      oc,
+      sourceSolid,
+      facesToRemove,
+      protectedFaces,
+      scope,
+      budget
+    );
+    return res.ok ? res.shape : null;
   };
 
   const tryShellAndClipDefeatured = (
     defeatured: TopoDS_Shape | null,
     allowPocketFallback: boolean
   ): TopoDS_Shape | null => {
-    if (!defeatured) {
+    if (!defeatured || isBudgetExhausted(budget)) {
       return null;
     }
     // 僅當移除凸圓角後為原實體之超集（體積增大）才可安全以 Common 裁回原外廓
@@ -251,6 +272,9 @@ export function shellWithCollapsingFilletDefeatureFallback(
     }
 
     const defOpenFaces = matchFacesOnShape(oc, defeatured, openFaces, scope);
+    if (isBudgetExhausted(budget)) {
+      return null;
+    }
     const shelledDefRaw = allowPocketFallback
       ? shellCoreWithPocketFallback(
           oc,
@@ -258,7 +282,9 @@ export function shellWithCollapsingFilletDefeatureFallback(
           defOpenFaces,
           effectiveOffset,
           closingTolerance,
-          scope
+          scope,
+          undefined,
+          budget
         )
       : tryMakeThickSolidWithSanityCheck(
           oc,
@@ -266,13 +292,18 @@ export function shellWithCollapsingFilletDefeatureFallback(
           defOpenFaces,
           effectiveOffset,
           closingTolerance,
-          scope
+          scope,
+          undefined,
+          budget
         );
     if (!shelledDefRaw) {
       return null;
     }
     const shelledDef = scope.track(shelledDefRaw);
 
+    if (isBudgetExhausted(budget)) {
+      return null;
+    }
     const mkCommon = createConfiguredBooleanOp(
       oc,
       'COMMON',
@@ -300,21 +331,44 @@ export function shellWithCollapsingFilletDefeatureFallback(
       countUniqueSolids(oc, unified, scope) === 1 &&
       computeShapeVolume(oc, unified, scope) < coreVol
     ) {
-      scope.untrack(unified);
-      return unified;
+      const gateB = verifyFallbackShellGeometry(
+        oc,
+        coreSolid,
+        unified,
+        openFaces,
+        effectiveOffset,
+        undefined,
+        scope
+      );
+      if (gateB.ok) {
+        scope.untrack(unified);
+        return unified;
+      }
     }
     return null;
   };
 
-  const runSequentialComponentDefeature = (): TopoDS_Shape | null => {
-    const components = groupFacesByEdgeAdjacency(oc, coreSolid, filletFaces, scope);
-    if (components.length < 2) {
+  const runSequentialComponentDefeature = (
+    order: 'forward' | 'reverse'
+  ): TopoDS_Shape | null => {
+    if (components.length < 2 || isBudgetExhausted(budget)) {
       return null;
     }
+    const orderedIndices =
+      order === 'forward'
+        ? components.map((_, idx) => idx)
+        : components.map((_, idx) => components.length - 1 - idx);
+
     let currentSolid: TopoDS_Shape | null = coreSolid;
     let currentVol = coreVol;
-    for (const comp of components) {
-      if (!currentSolid) break;
+    for (const groupIdx of orderedIndices) {
+      if (!currentSolid || isBudgetExhausted(budget)) {
+        return null;
+      }
+      if (!claimAttempt(`group-${order}:${groupIdx}`)) {
+        return null;
+      }
+      const comp = components[groupIdx];
       const curOpen =
         currentSolid === coreSolid
           ? openFaces
@@ -326,7 +380,11 @@ export function shellWithCollapsingFilletDefeatureFallback(
       if (targetComp.length !== comp.length) {
         return null;
       }
-      const nextSolid = runDefeatureStep(currentSolid, targetComp);
+      const curFaces = collectFacesWithTopology(oc, currentSolid, scope);
+      const curProtected = curFaces
+        .map((fi) => fi.face)
+        .filter((f) => !targetComp.some((tf) => tf.IsSame?.(f)));
+      const nextSolid = runDefeatureStep(currentSolid, targetComp, curProtected);
       if (!nextSolid) {
         return null;
       }
@@ -340,36 +398,54 @@ export function shellWithCollapsingFilletDefeatureFallback(
     return currentSolid && currentSolid !== coreSolid ? currentSolid : null;
   };
 
-  // 先建立候選 Defeature 超集並以快速直接抽殼驗證；對分離圓角元件優先採順序不變之循序 Defeaturing
+  // 先建立候選 Defeature 超集並以快速直接抽殼驗證；對分離圓角元件依序嘗試正向逐組、整批、反向逐組且每組每順序最多 1 次
   const validCandidates: TopoDS_Shape[] = [];
   const tryCandidateDirect = (cand: TopoDS_Shape | null): TopoDS_Shape | null => {
-    if (!cand) return null;
+    if (!cand || isBudgetExhausted(budget)) return null;
     validCandidates.push(cand);
     return tryShellAndClipDefeatured(cand, false);
   };
 
-  const seqCand = runSequentialComponentDefeature();
-  const seqDirect = tryCandidateDirect(seqCand);
-  if (seqDirect) {
-    return seqDirect;
+  const seqForwardCand = runSequentialComponentDefeature('forward');
+  const seqForwardDirect = tryCandidateDirect(seqForwardCand);
+  if (seqForwardDirect) {
+    return seqForwardDirect;
   }
 
-  const batchCand = runDefeatureStep(coreSolid, filletFaces);
-  const batchDirect = tryCandidateDirect(batchCand);
-  if (batchDirect) {
-    return batchDirect;
+  const coreFacesAll = collectFacesWithTopology(oc, coreSolid, scope);
+  const coreProtectedAll = coreFacesAll
+    .map((fi) => fi.face)
+    .filter((f) => !filletFaces.some((ff) => ff.IsSame?.(f)));
+
+  if (!isBudgetExhausted(budget) && claimAttempt('batch-all')) {
+    const batchCand = runDefeatureStep(coreSolid, filletFaces, coreProtectedAll);
+    const batchDirect = tryCandidateDirect(batchCand);
+    if (batchDirect) {
+      return batchDirect;
+    }
   }
 
-  if (filletFaces.length > 1) {
-    const revCand = runDefeatureStep(coreSolid, [...filletFaces].reverse());
-    const revDirect = tryCandidateDirect(revCand);
-    if (revDirect) {
-      return revDirect;
+  if (!isBudgetExhausted(budget)) {
+    if (components.length >= 2) {
+      const seqReverseCand = runSequentialComponentDefeature('reverse');
+      const seqReverseDirect = tryCandidateDirect(seqReverseCand);
+      if (seqReverseDirect) {
+        return seqReverseDirect;
+      }
+    } else if (filletFaces.length > 1 && claimAttempt('group-reverse:0')) {
+      const revCand = runDefeatureStep(coreSolid, [...filletFaces].reverse(), coreProtectedAll);
+      const revDirect = tryCandidateDirect(revCand);
+      if (revDirect) {
+        return revDirect;
+      }
     }
   }
 
   // 若所有候選皆需搭配凹陷口袋容錯，再依序升級執行 shellCoreWithPocketFallback
   for (const cand of validCandidates) {
+    if (isBudgetExhausted(budget)) {
+      return null;
+    }
     const withPocket = tryShellAndClipDefeatured(cand, true);
     if (withPocket) {
       return withPocket;
@@ -491,130 +567,95 @@ export function buildCapFacesFromFreeEdges(
   return capFaces.length > 0 ? capFaces : null;
 }
 
-export interface AnalyticSurfaceSignature {
-  kind: 'PLANE' | 'CYLINDER' | 'TORUS' | 'CONE' | 'OTHER';
-  loc: [number, number, number];
-  dir: [number, number, number];
-  r1: number;
-  r2: number;
+export interface DefeatureWithVerificationResult {
+  ok: boolean;
+  shape: TopoDS_Shape | null;
+  verification: DefeatureVerificationResult | null;
+  error?: string;
 }
 
-export function readAnalyticSurfaceSignature(
+/**
+ * 執行單次 BRepAlgoAPI_Defeaturing 並通過閘門 A（verifyDefeaturedIntermediateSolid）驗證。
+ * 供 DF03 單孔／凸台獨立移除對照與內部坍縮圓角退路共用。
+ * 成功時回傳之 shape 仍由傳入 scope 管理生命周期。
+ */
+export function defeatureFacesWithVerification(
   oc: OpenCascadeInstance,
-  face: TopoDS_Face,
-  scope: OCCTScope
-): AnalyticSurfaceSignature {
-  const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-  const st = surf.GetType().value;
-  const planeVal = getPlaneEnumValue(oc);
-  const cylVal = oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder?.value;
-  const torVal = oc.GeomAbs_SurfaceType?.GeomAbs_Torus?.value;
-  const coneVal = oc.GeomAbs_SurfaceType?.GeomAbs_Cone?.value;
-
-  if (st === planeVal) {
-    const pln = scope.track(surf.Plane());
-    const ax = scope.track(pln.Axis());
-    const loc = scope.track(ax.Location());
-    const dir = scope.track(ax.Direction());
+  solid: TopoDS_Shape,
+  targetFaces: TopoDS_Face[],
+  protectedFaces: TopoDS_Face[],
+  scope: OCCTScope,
+  budget?: ShellExecutionBudget
+): DefeatureWithVerificationResult {
+  if (!solid || solid.IsNull()) {
+    return { ok: false, shape: null, verification: null, error: 'solid is null or undefined' };
+  }
+  if (targetFaces.length === 0) {
+    return { ok: false, shape: null, verification: null, error: 'targetFaces is empty' };
+  }
+  if (typeof oc.BRepAlgoAPI_Defeaturing !== 'function') {
     return {
-      kind: 'PLANE',
-      loc: [loc.X(), loc.Y(), loc.Z()],
-      dir: [dir.X(), dir.Y(), dir.Z()],
-      r1: 0,
-      r2: 0,
+      ok: false,
+      shape: null,
+      verification: null,
+      error: 'BRepAlgoAPI_Defeaturing is unavailable',
     };
   }
-  if (cylVal !== undefined && st === cylVal && surf.Cylinder) {
-    const cyl = scope.track(surf.Cylinder());
-    const ax = scope.track(cyl.Axis());
-    const loc = scope.track(ax.Location());
-    const dir = scope.track(ax.Direction());
+  if (isBudgetExhausted(budget)) {
     return {
-      kind: 'CYLINDER',
-      loc: [loc.X(), loc.Y(), loc.Z()],
-      dir: [dir.X(), dir.Y(), dir.Z()],
-      r1: cyl.Radius(),
-      r2: 0,
+      ok: false,
+      shape: null,
+      verification: null,
+      error: 'budget exhausted before defeature',
     };
   }
-  if (torVal !== undefined && st === torVal && surf.Torus) {
-    const tor = scope.track(surf.Torus());
-    const ax = scope.track(tor.Axis());
-    const loc = scope.track(ax.Location());
-    const dir = scope.track(ax.Direction());
+
+  const df = scope.track(new oc.BRepAlgoAPI_Defeaturing());
+  df.SetShape(solid);
+  for (const tf of targetFaces) {
+    df.AddFaceToRemove(tf);
+  }
+  try {
+    df.Build();
+  } catch (err: unknown) {
     return {
-      kind: 'TORUS',
-      loc: [loc.X(), loc.Y(), loc.Z()],
-      dir: [dir.X(), dir.Y(), dir.Z()],
-      r1: tor.MajorRadius(),
-      r2: tor.MinorRadius(),
+      ok: false,
+      shape: null,
+      verification: null,
+      error: err instanceof Error ? err.message : String(err),
     };
   }
-  if (coneVal !== undefined && st === coneVal && surf.Cone) {
-    const cone = scope.track(surf.Cone());
-    const ax = scope.track(cone.Axis());
-    const apex = scope.track(cone.Apex());
-    const dir = scope.track(ax.Direction());
+  if (!df.IsDone()) {
+    return { ok: false, shape: null, verification: null, error: 'BRepAlgoAPI_Defeaturing IsDone=false' };
+  }
+  const defShape = scope.track(df.Shape());
+  if (!defShape || defShape.IsNull()) {
     return {
-      kind: 'CONE',
-      loc: [apex.X(), apex.Y(), apex.Z()],
-      dir: [dir.X(), dir.Y(), dir.Z()],
-      r1: cone.SemiAngle(),
-      r2: 0,
+      ok: false,
+      shape: null,
+      verification: null,
+      error: 'BRepAlgoAPI_Defeaturing returned a null shape',
     };
   }
-  return { kind: 'OTHER', loc: [0, 0, 0], dir: [0, 0, 0], r1: 0, r2: 0 };
-}
 
-export function pointToLineDistance(
-  p: [number, number, number],
-  linePt: [number, number, number],
-  lineDir: [number, number, number]
-): number {
-  const vx = p[0] - linePt[0];
-  const vy = p[1] - linePt[1];
-  const vz = p[2] - linePt[2];
-  const cx = vy * lineDir[2] - vz * lineDir[1];
-  const cy = vz * lineDir[0] - vx * lineDir[2];
-  const cz = vx * lineDir[1] - vy * lineDir[0];
-  return Math.hypot(cx, cy, cz);
-}
+  const verification = verifyDefeaturedIntermediateSolid(
+    oc,
+    solid,
+    defShape,
+    targetFaces,
+    protectedFaces,
+    scope
+  );
+  if (!verification.ok) {
+    return {
+      ok: false,
+      shape: null,
+      verification,
+      error: `Defeature verification failed: ${verification.reasons.join('; ')}`,
+    };
+  }
 
-export function areAnalyticSurfacesCoincident(
-  a: AnalyticSurfaceSignature,
-  b: AnalyticSurfaceSignature
-): boolean {
-  if (a.kind !== b.kind || a.kind === 'OTHER') return false;
-  const dot = Math.abs(a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1] + a.dir[2] * b.dir[2]);
-  if (dot < 0.9999) return false;
-
-  if (a.kind === 'PLANE') {
-    const d = Math.abs(
-      (a.loc[0] - b.loc[0]) * a.dir[0] +
-        (a.loc[1] - b.loc[1]) * a.dir[1] +
-        (a.loc[2] - b.loc[2]) * a.dir[2]
-    );
-    return d < 1e-3;
-  }
-  if (a.kind === 'CYLINDER') {
-    return (
-      Math.abs(a.r1 - b.r1) < 1e-3 &&
-      pointToLineDistance(a.loc, b.loc, b.dir) < 1e-3
-    );
-  }
-  if (a.kind === 'TORUS') {
-    const centerDist = Math.hypot(a.loc[0] - b.loc[0], a.loc[1] - b.loc[1], a.loc[2] - b.loc[2]);
-    return (
-      centerDist < 1e-3 &&
-      Math.abs(a.r1 - b.r1) < 1e-3 &&
-      Math.abs(a.r2 - b.r2) < 1e-3
-    );
-  }
-  if (a.kind === 'CONE') {
-    const apexDist = Math.hypot(a.loc[0] - b.loc[0], a.loc[1] - b.loc[1], a.loc[2] - b.loc[2]);
-    return apexDist < 1e-3 && Math.abs(a.r1 - b.r1) < 1e-4;
-  }
-  return false;
+  return { ok: true, shape: defShape, verification };
 }
 
 /**
