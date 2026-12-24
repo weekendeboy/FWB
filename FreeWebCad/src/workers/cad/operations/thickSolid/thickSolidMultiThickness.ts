@@ -26,6 +26,11 @@ import {
   runSplitter,
 } from '../makeSurfaceOps';
 import {
+  type CoarseFaceTriMesh,
+  buildCoarseFaceTriAABBs,
+  coarseFaceMeshesWithinMargin,
+} from '../localizedBooleanFuse';
+import {
   computeBBoxSpans,
   computeShapeVolume,
   canSolidAccommodateThickness,
@@ -976,11 +981,62 @@ function checkInnerShellStrictlyInsideOuter(
   }
   const gate1Ms = Math.max(0, nowMs() - t1);
 
-  // Gate 2 (exact zero-intersection check): FuzzyBoolean(COMMON=2) between outerShell & innerShell
+  // Gate 2 (exact zero-intersection check):
+  // Conservative 3D coarse-mesh separation pre-check (linDefl=0.08 => chord error <= 0.08 mm per shell).
+  // If exact 3D triangle distance between every outer/inner face pair > 0.21 mm (0.08*2 + 0.05),
+  // real surfaces are guaranteed separated by >= 0.05 mm >> 1e-4 mm (zero false negatives).
+  // Any missing mesh, face-count mismatch, or close/intersecting pair falls back to FuzzyBoolean(COMMON=2).
   const t2 = nowMs();
+  const outerFaces = collectFaces(oc, outerShell, scope);
+  if (outerFaces.length > 0 && innerFaces.length > 0) {
+    const linDefl = 0.08;
+    const angDefl = 0.5;
+    const sepMargin = linDefl * 2 + 0.05;
+    const outerMeshes = buildCoarseFaceTriAABBs(oc, outerShell, outerFaces.length, linDefl, angDefl);
+    const innerMeshes =
+      outerMeshes && outerMeshes.every((m): m is CoarseFaceTriMesh => m !== null)
+        ? buildCoarseFaceTriAABBs(oc, innerShell, innerFaces.length, linDefl, angDefl)
+        : null;
+    if (
+      outerMeshes &&
+      innerMeshes &&
+      outerMeshes.every((m): m is CoarseFaceTriMesh => m !== null) &&
+      innerMeshes.every((m): m is CoarseFaceTriMesh => m !== null)
+    ) {
+      let coarseSeparated = true;
+      for (let i = 0; i < outerMeshes.length && coarseSeparated; i++) {
+        const oMesh = outerMeshes[i];
+        if (!oMesh) {
+          coarseSeparated = false;
+          break;
+        }
+        for (let j = 0; j < innerMeshes.length; j++) {
+          const iMesh = innerMeshes[j];
+          if (!iMesh || coarseFaceMeshesWithinMargin(oMesh, iMesh, sepMargin)) {
+            coarseSeparated = false;
+            break;
+          }
+        }
+      }
+      if (coarseSeparated) {
+        return {
+          ok: true,
+          reason: 'ok (coarse-3d-separated)',
+          gate1Ms,
+          gate2Ms: Math.max(0, nowMs() - t2),
+        };
+      }
+    }
+  }
+
   const facade = oc.FwcKernelFacade;
   if (!facade || typeof facade.FuzzyBoolean !== 'function') {
-    return { ok: false, reason: 'FuzzyBoolean unavailable for Gate 2', gate1Ms, gate2Ms: 0 };
+    return {
+      ok: false,
+      reason: 'FuzzyBoolean unavailable for Gate 2',
+      gate1Ms,
+      gate2Ms: Math.max(0, nowMs() - t2),
+    };
   }
   const commonRes = scope.track(
     facade.FuzzyBoolean(2, outerShell, innerShell, 1e-4, true, true, false)
