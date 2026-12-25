@@ -23,6 +23,7 @@ import {
   SolidCatalogEntry,
   isSolidFeature,
 } from '../../types/features';
+import type { TnpFeatureDiagnostic } from '../../types/worker-rpc';
 
 const DEFAULT_PLANE_IDS = new Set(['plane-front', 'plane-top', 'plane-right']);
 const ROLLBACK_LOCK_WARNING = '請先完成或取消目前的草圖／特徵編輯再移動回溯棒';
@@ -60,17 +61,22 @@ export interface FeatureManagerTreeProps {
   featureErrorsOverride?: ReturnType<typeof useCadStore.getState>['featureErrors'];
   /** 可選的單體目錄覆寫（主要供靜態 SSR 測試使用） */
   solidCatalogOverride?: Record<string, SolidCatalogEntry[]>;
+  /** 可選的 TNP 診斷表覆寫（主要供靜態 SSR 測試渲染當前 Store 狀態使用） */
+  tnpDiagnosticsOverride?: Record<string, TnpFeatureDiagnostic[]>;
 }
 
 export const FeatureManagerTree: React.FC<FeatureManagerTreeProps> = ({
   documentOverride,
   featureErrorsOverride,
   solidCatalogOverride,
+  tnpDiagnosticsOverride,
 } = {}) => {
   const cadStoreState = useCadStore();
   const document = documentOverride !== undefined ? documentOverride : cadStoreState.document;
   const featureErrors =
     featureErrorsOverride !== undefined ? featureErrorsOverride : cadStoreState.featureErrors;
+  const tnpDiagnostics =
+    tnpDiagnosticsOverride !== undefined ? tnpDiagnosticsOverride : cadStoreState.tnpDiagnostics;
   const solidCatalogMap =
     solidCatalogOverride !== undefined ? solidCatalogOverride : cadStoreState.solidCatalog;
   const {
@@ -100,6 +106,7 @@ export const FeatureManagerTree: React.FC<FeatureManagerTreeProps> = ({
     projectFromOtherSketch,
   } = useSketchStore();
   const [editingPlaneSketchId, setEditingPlaneSketchId] = useState<string | null>(null);
+  const [expandedTnpFeatureIds, setExpandedTnpFeatureIds] = useState<Record<string, boolean>>({});
   const [dragPreviewTarget, setDragPreviewTarget] = useState<number | null>(null);
   const [solidBodiesExpanded, setSolidBodiesExpanded] = useState<boolean>(true);
   const [contextMenu, setContextMenu] = useState<{
@@ -359,6 +366,28 @@ export const FeatureManagerTree: React.FC<FeatureManagerTreeProps> = ({
     });
   };
 
+  const handleToggleTnpDiagnostics = (featureId: string, expanded?: boolean) => {
+    setExpandedTnpFeatureIds((prev) => ({
+      ...prev,
+      [featureId]: expanded !== undefined ? expanded : !prev[featureId],
+    }));
+  };
+
+  const handleReselectTnpFeature = (feature: FeatureNode) => {
+    select(feature.id, false);
+    setActiveFeatureId(feature.id);
+    setExpandedTnpFeatureIds((prev) => ({
+      ...prev,
+      [feature.id]: false,
+    }));
+    useUIStore.getState().setStatusMessage(`請為「${feature.name}」重新選取參照`);
+    if (feature.type === 'SKETCH') {
+      setEditingPlaneSketchId(feature.id);
+      return;
+    }
+    handleEditFeature(feature);
+  };
+
   return (
     <div
       className={`flex-1 flex flex-col h-full bg-slate-850 text-slate-200 select-none overflow-y-auto font-sans text-xs ${
@@ -433,6 +462,10 @@ export const FeatureManagerTree: React.FC<FeatureManagerTreeProps> = ({
                 editingPlaneSketchId={editingPlaneSketchId}
                 setEditingPlaneSketchId={setEditingPlaneSketchId}
                 featureErrors={featureErrors}
+                tnpDiagnostics={tnpDiagnostics?.[feature.id]}
+                isTnpExpanded={Boolean(expandedTnpFeatureIds[feature.id])}
+                onToggleTnpDiagnostics={handleToggleTnpDiagnostics}
+                onReselectFeature={handleReselectTnpFeature}
                 isDraggingRollback={isDraggingRollback}
                 dragPreviewTarget={dragPreviewTarget}
                 isSketching={isSketching}

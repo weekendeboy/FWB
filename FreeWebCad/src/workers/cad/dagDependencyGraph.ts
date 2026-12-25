@@ -704,3 +704,33 @@ export function buildDependencyGraph(features: FeatureNode[]): DAGDependencyGrap
 
   return { upstreamMap, downstreamMap };
 }
+
+/**
+ * 依據有向依賴圖收集指定節點與其所有拓撲相依之下游子樹（不含無關實體與獨立分支）
+ */
+export function collectDownstreamSubtree(
+  graph: DAGDependencyGraph,
+  rootIds: Iterable<string>
+): Set<string> {
+  const affected = new Set<string>();
+  const queue: string[] = [];
+  for (const id of rootIds) {
+    if (!id || affected.has(id)) continue;
+    affected.add(id);
+    queue.push(id);
+  }
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++];
+    const nextList = graph.downstreamMap.get(cur);
+    if (!nextList) continue;
+    for (const downId of nextList) {
+      if (!affected.has(downId)) {
+        affected.add(downId);
+        queue.push(downId);
+      }
+    }
+  }
+  return affected;
+}
+

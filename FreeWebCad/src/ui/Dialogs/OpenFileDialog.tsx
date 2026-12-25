@@ -7,19 +7,21 @@
  */
 
 import React, { useState, useRef, useEffect } from 'react';
-import { UploadCloud, FileCode, CheckCircle2, AlertCircle, X, FolderOpen } from 'lucide-react';
+import { UploadCloud, FileCode, CheckCircle2, AlertCircle, AlertTriangle, X, FolderOpen } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useCadStore, createDefaultDocument } from '../../store/useCadStore';
 import { useSketchStore } from '../../store/useSketchStore';
 import { FCStdArchive } from '../../io/fcstd/FCStdArchive';
 import { DocumentXmlParser } from '../../io/fcstd/DocumentXmlParser';
 import { GuiXmlParser } from '../../io/fcstd/GuiXmlParser';
-import { WCADReader } from '../../io/wcad/WCADReader';
+import { WCADReader, type WCADPackage } from '../../io/wcad/WCADReader';
 import { DxfReader } from '../../io/dxf/DxfReader';
 import { SvgReader } from '../../io/svg/SvgReader';
 import { workerPool } from '../../workers/workerPool';
-import { TransferableMeshPayload } from '../../types/worker-rpc';
-import { SketchEntity } from '../../types/sketch';
+import type { DocumentTree } from '../../types/document';
+import type { TopoSubShapeRef } from '../../types/tnp';
+import type { TnpFeatureDiagnostic, TransferableMeshPayload } from '../../types/worker-rpc';
+import type { SketchEntity } from '../../types/sketch';
 import { getSketchPlaneFromId } from '../../utils/sketchPlaneMath';
 import {
   transformFreeCADToYUpPlacement,
@@ -81,7 +83,140 @@ export async function importStepFileBuffer(
   return payload;
 }
 
-export function importWcadFileBuffer(buffer: ArrayBuffer): void {
+type UnresolvedTnpStatus = TnpFeatureDiagnostic['status'];
+
+interface UnresolvedFeatureSummary {
+  featureId: string;
+  featureName: string;
+  statuses: UnresolvedTnpStatus[];
+}
+
+const UNRESOLVED_TNP_STATUSES: ReadonlySet<string> = new Set([
+  'AMBIGUOUS',
+  'MISSING',
+  'DELETED',
+]);
+
+const TOPO_SUB_SHAPE_TYPES: ReadonlySet<string> = new Set([
+  'SOLID',
+  'SHELL',
+  'FACE',
+  'WIRE',
+  'EDGE',
+  'VERTEX',
+]);
+
+const TNP_STATUS_LABELS: Record<UnresolvedTnpStatus, string> = {
+  AMBIGUOUS: '參照歧義',
+  MISSING: '參照遺失',
+  DELETED: '來源已刪除',
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isTopoSubShapeRefLike(value: unknown): value is TopoSubShapeRef {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.sourceFeatureId === 'string' &&
+    typeof value.subType === 'string' &&
+    TOPO_SUB_SHAPE_TYPES.has(value.subType) &&
+    typeof value.localIndex === 'number' &&
+    Number.isFinite(value.localIndex)
+  );
+}
+
+function collectUnresolvedStatusesInValue(
+  value: unknown,
+  found: Set<UnresolvedTnpStatus>,
+  visited: WeakSet<object>
+): void {
+  if (typeof value !== 'object' || value === null) return;
+  if (visited.has(value)) return;
+  visited.add(value);
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectUnresolvedStatusesInValue(item, found, visited);
+    }
+    return;
+  }
+
+  if (isTopoSubShapeRefLike(value)) {
+    if (typeof value.status === 'string' && UNRESOLVED_TNP_STATUSES.has(value.status)) {
+      found.add(value.status as UnresolvedTnpStatus);
+    }
+    return;
+  }
+
+  if (isRecord(value)) {
+    for (const child of Object.values(value)) {
+      collectUnresolvedStatusesInValue(child, found, visited);
+    }
+  }
+}
+
+function collectUnresolvedTnpFeatures(
+  doc: DocumentTree | null,
+  tnpDiagnostics?: Record<string, TnpFeatureDiagnostic[]>
+): UnresolvedFeatureSummary[] {
+  if (!doc) return [];
+  const summaryMap = new Map<string, { featureName: string; statuses: Set<UnresolvedTnpStatus> }>();
+
+  const ensureEntry = (featureId: string, featureName: string) => {
+    let entry = summaryMap.get(featureId);
+    if (!entry) {
+      entry = { featureName, statuses: new Set<UnresolvedTnpStatus>() };
+      summaryMap.set(featureId, entry);
+    }
+    return entry;
+  };
+
+  const featureNameMap = new Map<string, string>();
+  const bodies = Array.isArray(doc.bodies) ? doc.bodies : [];
+  for (const body of bodies) {
+    const features = Array.isArray(body.features) ? body.features : [];
+    for (const feature of features) {
+      featureNameMap.set(feature.id, feature.name);
+      const foundStatuses = new Set<UnresolvedTnpStatus>();
+      collectUnresolvedStatusesInValue(feature, foundStatuses, new WeakSet<object>());
+      if (foundStatuses.size > 0) {
+        const entry = ensureEntry(feature.id, feature.name);
+        for (const status of foundStatuses) {
+          entry.statuses.add(status);
+        }
+      }
+    }
+  }
+
+  if (tnpDiagnostics) {
+    for (const [featureId, diags] of Object.entries(tnpDiagnostics)) {
+      for (const diag of diags) {
+        if (UNRESOLVED_TNP_STATUSES.has(diag.status)) {
+          const entry = ensureEntry(featureId, featureNameMap.get(featureId) ?? featureId);
+          entry.statuses.add(diag.status);
+        }
+      }
+    }
+  }
+
+  return Array.from(summaryMap.entries()).map(([featureId, entry]) => ({
+    featureId,
+    featureName: entry.featureName,
+    statuses: Array.from(entry.statuses),
+  }));
+}
+
+function formatUnresolvedFeatureList(items: UnresolvedFeatureSummary[]): string {
+  const preview = items
+    .slice(0, 5)
+    .map((item) => `${item.featureName}（${item.statuses.map((s) => TNP_STATUS_LABELS[s]).join('、')}）`)
+    .join('、');
+  return items.length > 5 ? `${preview} 等共 ${items.length} 個特徵` : preview;
+}
+
+export function importWcadFileBuffer(buffer: ArrayBuffer): WCADPackage {
   cleanupActiveEditingStateBeforeImport();
   const { setStatusMessage } = useUIStore.getState();
   const { setDocument, setMeshPayloads } = useCadStore.getState();
@@ -91,7 +226,24 @@ export function importWcadFileBuffer(buffer: ArrayBuffer): void {
   if (wcadPkg.meshes && wcadPkg.meshes.length > 0) {
     setMeshPayloads(wcadPkg.meshes);
   }
-  setStatusMessage(`已載入 FreeWebCad 模型: ${wcadPkg.document.name}`);
+
+  const isLegacyIndexOnly = Boolean(wcadPkg.legacyUpgradeSummary?.isLegacyIndexOnly);
+  const unresolvedItems = collectUnresolvedTnpFeatures(wcadPkg.document);
+  if (unresolvedItems.length > 0) {
+    setStatusMessage(
+      `已載入 ${wcadPkg.document.name}，但有未驗證／失效之拓撲參照需在特徵樹重選：${formatUnresolvedFeatureList(unresolvedItems)}`
+    );
+  } else if (isLegacyIndexOnly) {
+    setStatusMessage(
+      `已載入舊版索引格式 .wcad（v${wcadPkg.legacyUpgradeSummary?.sourceVersion ?? '1.0.0'}）: ${wcadPkg.document.name}，等待上游 DAG 重算以補齊幾何指紋`
+    );
+  } else if (wcadPkg.meshes.length === 0) {
+    setStatusMessage(`已載入無網格快取模型: ${wcadPkg.document.name}，等待 DAG 重算產生網格`);
+  } else {
+    setStatusMessage(`已載入 FreeWebCad 模型: ${wcadPkg.document.name}`);
+  }
+
+  return wcadPkg;
 }
 
 export const OpenFileDialog: React.FC = () => {
@@ -103,8 +255,20 @@ export const OpenFileDialog: React.FC = () => {
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [warningSummary, setWarningSummary] = useState<{
+    title: string;
+    detail: string;
+    features: UnresolvedFeatureSummary[];
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (activeDialog === 'OPEN_FILE') {
+      setErrorMsg(null);
+      setWarningSummary(null);
+    }
+  }, [activeDialog]);
 
   useEffect(() => {
     if (activeDialog !== 'OPEN_FILE') return;
@@ -135,6 +299,7 @@ export const OpenFileDialog: React.FC = () => {
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       setSelectedFile(e.dataTransfer.files[0]);
       setErrorMsg(null);
+      setWarningSummary(null);
     }
   };
 
@@ -142,6 +307,7 @@ export const OpenFileDialog: React.FC = () => {
     if (e.target.files && e.target.files.length > 0) {
       setSelectedFile(e.target.files[0]);
       setErrorMsg(null);
+      setWarningSummary(null);
     }
   };
 
@@ -171,6 +337,7 @@ export const OpenFileDialog: React.FC = () => {
 
     setIsLoading(true);
     setErrorMsg(null);
+    setWarningSummary(null);
 
     const filename = selectedFile.name;
     const ext = filename.split('.').pop()?.toLowerCase();
@@ -219,7 +386,88 @@ export const OpenFileDialog: React.FC = () => {
         await importStepFileBuffer(filename, buffer);
       } else if (ext === 'wcad') {
         setStatusMessage(`正在載入原生專案: ${filename}...`);
-        importWcadFileBuffer(buffer);
+        const wcadPkg = importWcadFileBuffer(buffer);
+        const legacySummary = wcadPkg.legacyUpgradeSummary;
+        const isLegacyIndexOnly = Boolean(legacySummary?.isLegacyIndexOnly);
+        const isMissingMeshCache = wcadPkg.meshes.length === 0;
+
+        let recomputeFailedMsg: string | null = null;
+        if (isMissingMeshCache || isLegacyIndexOnly) {
+          setStatusMessage(
+            isLegacyIndexOnly
+              ? `偵測到舊版索引參照 (v${legacySummary?.sourceVersion ?? '1.0.0'})，正在執行完整上游 DAG 重算以補齊幾何指紋...`
+              : `偵測到無網格快取，正在執行完整上游 DAG 重算: ${filename}...`
+          );
+          try {
+            await useCadStore.getState().recomputeDocument();
+          } catch (recomputeErr) {
+            recomputeFailedMsg =
+              recomputeErr instanceof Error ? recomputeErr.message : String(recomputeErr);
+          }
+        }
+
+        const latestState = useCadStore.getState();
+        const unresolvedItems = collectUnresolvedTnpFeatures(
+          latestState.document,
+          latestState.tnpDiagnostics
+        );
+        const failedFeatureIds = Object.keys(latestState.featureErrors);
+
+        if (unresolvedItems.length > 0 || failedFeatureIds.length > 0 || recomputeFailedMsg) {
+          const detailParts: string[] = [];
+          if (isLegacyIndexOnly && legacySummary) {
+            detailParts.push(
+              `偵測到舊版 v${legacySummary.sourceVersion} 僅含索引之參照共 ${legacySummary.refsNeedingBackfill} 筆（無可驗證來源 ${legacySummary.refsWithoutVerifiableSource} 筆）。`
+            );
+          }
+          if (isMissingMeshCache) {
+            detailParts.push('檔案未包含 meshes/*.bin 網格快取，已嘗試上游 DAG 重算。');
+          }
+          if (unresolvedItems.length > 0) {
+            detailParts.push(
+              `請前往特徵樹重新選取並修復下列參照：${formatUnresolvedFeatureList(unresolvedItems)}。`
+            );
+          }
+          if (failedFeatureIds.length > 0) {
+            const failedNames = failedFeatureIds
+              .slice(0, 5)
+              .map((fid) => {
+                for (const body of latestState.document?.bodies ?? []) {
+                  const found = body.features.find((f) => f.id === fid);
+                  if (found) return found.name;
+                }
+                return fid;
+              })
+              .join('、');
+            detailParts.push(`另有重算失敗特徵：${failedNames}。`);
+          }
+          if (recomputeFailedMsg) {
+            detailParts.push(`重算錯誤：${recomputeFailedMsg}`);
+          }
+
+          const statusWarning =
+            unresolvedItems.length > 0
+              ? `已載入 ${wcadPkg.document.name}，但需在特徵樹重選修復：${formatUnresolvedFeatureList(unresolvedItems)}`
+              : `已載入 ${wcadPkg.document.name}，但上游 DAG 重算未完全成功，請檢視特徵樹`;
+
+          setStatusMessage(statusWarning);
+          setWarningSummary({
+            title: isLegacyIndexOnly
+              ? '舊版 .wcad 升級完成，但部分拓撲參照需要重選修復'
+              : '模型已載入，但存在未解除的拓撲參照或重算錯誤',
+            detail: detailParts.join(' '),
+            features: unresolvedItems,
+          });
+          return;
+        }
+
+        if (isLegacyIndexOnly) {
+          setStatusMessage(
+            `已升級舊版 .wcad (v${legacySummary?.sourceVersion ?? '1.0.0'}) 並完成 DAG 重算: ${wcadPkg.document.name}`
+          );
+        } else if (isMissingMeshCache) {
+          setStatusMessage(`已載入並重算無網格快取模型: ${wcadPkg.document.name}`);
+        }
       } else if (ext === 'dxf' || ext === 'svg') {
         const text = new TextDecoder().decode(buffer);
         let importedEntities: SketchEntity[] = [];
@@ -369,6 +617,35 @@ export const OpenFileDialog: React.FC = () => {
             </div>
           )}
 
+          {/* 舊版升級或拓撲參照警告 */}
+          {warningSummary && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 p-3 bg-amber-950/60 border border-amber-500/70 rounded-lg text-amber-100 text-xs"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+              <div className="flex flex-col gap-1.5 min-w-0">
+                <div className="font-semibold text-amber-300">{warningSummary.title}</div>
+                <p className="text-[11px] text-amber-100/90 leading-relaxed">
+                  {warningSummary.detail}
+                </p>
+                {warningSummary.features.length > 0 && (
+                  <ul className="space-y-1 text-[11px] text-amber-200/95 list-disc list-inside">
+                    {warningSummary.features.slice(0, 6).map((item) => (
+                      <li key={item.featureId} className="break-words">
+                        <span className="font-medium text-amber-100">{item.featureName}</span>
+                        （{item.statuses.map((s) => TNP_STATUS_LABELS[s]).join('、')}）— 請於特徵樹重選
+                      </li>
+                    ))}
+                    {warningSummary.features.length > 6 && (
+                      <li>另有 {warningSummary.features.length - 6} 個特徵需檢視</li>
+                    )}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* 錯誤回報訊息 */}
           {errorMsg && (
             <div className="flex items-center gap-2 p-2.5 bg-red-900/30 border border-red-700/60 rounded text-red-300 text-xs">
@@ -380,27 +657,40 @@ export const OpenFileDialog: React.FC = () => {
 
         {/* 底部確認與取消按鈕 */}
         <div className="flex items-center justify-end gap-2 px-4 py-3 bg-slate-900 border-t border-slate-700">
-          <button
-            type="button"
-            disabled={isLoading}
-            onClick={closeDialog}
-            className="px-4 py-1.5 rounded text-xs font-medium text-slate-300 hover:bg-slate-800 border border-slate-600 transition-colors"
-          >
-            取消 (Cancel)
-          </button>
-          <button
-            type="button"
-            disabled={!selectedFile || isLoading}
-            onClick={handleConfirmOpen}
-            className={`flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-medium text-white transition-colors ${
-              !selectedFile || isLoading
-                ? 'bg-blue-600/50 cursor-not-allowed text-slate-300'
-                : 'bg-blue-600 hover:bg-blue-500 shadow-md shadow-blue-900/30'
-            }`}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>{isLoading ? '載入解析中...' : '確認開啟 (Open)'}</span>
-          </button>
+          {warningSummary ? (
+            <button
+              type="button"
+              onClick={closeDialog}
+              className="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-medium text-white bg-amber-600 hover:bg-amber-500 transition-colors"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>前往特徵樹檢視修復</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={closeDialog}
+                className="px-4 py-1.5 rounded text-xs font-medium text-slate-300 hover:bg-slate-800 border border-slate-600 transition-colors"
+              >
+                取消 (Cancel)
+              </button>
+              <button
+                type="button"
+                disabled={!selectedFile || isLoading}
+                onClick={handleConfirmOpen}
+                className={`flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-medium text-white transition-colors ${
+                  !selectedFile || isLoading
+                    ? 'bg-blue-600/50 cursor-not-allowed text-slate-300'
+                    : 'bg-blue-600 hover:bg-blue-500 shadow-md shadow-blue-900/30'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{isLoading ? '載入解析中...' : '確認開啟 (Open)'}</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

@@ -7,8 +7,12 @@ import {
   notifyGlobalVariablesChanged,
   syncParametricDependentsAfterVariableChange,
 } from './cadStoreHelpers';
-import { isSolidFeature } from '../../types/features';
-import type { DAGFeatureStatus, RecomputeDocumentResult } from '../../types/worker-rpc';
+import { type FeatureNode, isSolidFeature } from '../../types/features';
+import type {
+  DAGFeatureStatus,
+  RecomputeDocumentResult,
+  TnpFeatureDiagnostic,
+} from '../../types/worker-rpc';
 import {
   evaluateVariableTable,
   RESERVED_IDENTIFIERS,
@@ -21,6 +25,16 @@ import { workerPool } from '../../workers/workerPool';
 let activeRecomputeCount = 0;
 let latestRecomputeSeq = 0;
 
+declare module './cadStoreHelpers' {
+  interface CadState {
+    tnpDiagnostics: Record<string, TnpFeatureDiagnostic[]>;
+    featureSelectionRevision: Record<string, number>;
+  }
+  interface CadActions {
+    reselectFeatureReference: (featureId: string, patch: Partial<FeatureNode>) => void;
+  }
+}
+
 export type CadDocumentSlice = CadState & Pick<
   CadActions,
   | 'setStatusMessage'
@@ -30,6 +44,7 @@ export type CadDocumentSlice = CadState & Pick<
   | 'clearMeshPayloads'
   | 'createNewDocument'
   | 'recomputeDocument'
+  | 'reselectFeatureReference'
   | 'setGlobalVariable'
   | 'removeGlobalVariable'
 >;
@@ -42,6 +57,8 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
     featureStatuses: {},
     pausedFeatureIds: {},
     featureRecoveryHints: {},
+    tnpDiagnostics: {},
+    featureSelectionRevision: {},
     recomputeVersion: 0,
     isGeometryStale: false,
     solidCatalog: {},
@@ -75,6 +92,8 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
         state.featureStatuses = {};
         state.pausedFeatureIds = {};
         state.featureRecoveryHints = {};
+        state.tnpDiagnostics = {};
+        state.featureSelectionRevision = {};
         state.recomputeVersion = 0;
         state.isGeometryStale = false;
         state.solidCatalog = {};
@@ -127,6 +146,8 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
         state.featureStatuses = {};
         state.pausedFeatureIds = {};
         state.featureRecoveryHints = {};
+        state.tnpDiagnostics = {};
+        state.featureSelectionRevision = {};
         state.recomputeVersion = 0;
         state.isGeometryStale = false;
         state.solidCatalog = {};
@@ -196,6 +217,14 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
         for (const [featId, errMsg] of Object.entries(nextFeatureErrors)) {
           nextFeatureRecoveryHints[featId] = formatFeatureRecoveryHint(errMsg);
         }
+        const nextTnpDiagnostics: Record<string, TnpFeatureDiagnostic[]> = {};
+        if (meta?.tnpDiagnostics) {
+          for (const [featId, diags] of Object.entries(meta.tnpDiagnostics)) {
+            if (diags.length > 0) {
+              nextTnpDiagnostics[featId] = [...diags];
+            }
+          }
+        }
         const nextIsGeometryStale =
           meta !== null ? Boolean(meta.isGeometryStale || hasFeatureErrors) : false;
 
@@ -228,8 +257,10 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
         }
 
         if (meta) {
+          if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
           set((state) => {
             if (!state.document) return;
+            const recomputeVersionSnapshot = state.recomputeVersion;
             state.meshPayloads = nextPayloads;
             state.recomputeVersion =
               typeof meta.recomputeVersion === 'number'
@@ -239,6 +270,7 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
             state.featureStatuses = nextFeatureStatuses;
             state.pausedFeatureIds = nextPausedFeatureIds;
             state.featureRecoveryHints = nextFeatureRecoveryHints;
+            state.tnpDiagnostics = nextTnpDiagnostics;
             state.isGeometryStale = nextIsGeometryStale;
             if (meta.solidCatalog) {
               state.solidCatalog = meta.solidCatalog;
@@ -268,10 +300,25 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
               }
             }
             for (const upd of meta.repairedFeatures) {
+              if (upd.repairVersion !== undefined) {
+                const minFeatureRevision = state.featureSelectionRevision[upd.featureId] ?? 0;
+                if (
+                  upd.repairVersion < minFeatureRevision ||
+                  upd.repairVersion < recomputeVersionSnapshot
+                ) {
+                  continue;
+                }
+              }
+              const repairPatch: Record<string, unknown> = {};
+              for (const [key, value] of Object.entries(upd)) {
+                if (key !== 'repairVersion' && key !== 'featureId') {
+                  repairPatch[key] = value;
+                }
+              }
               for (const b of state.document.bodies) {
                 const feat = b.features.find((f) => f.id === upd.featureId);
                 if (feat) {
-                  Object.assign(feat, upd);
+                  Object.assign(feat, repairPatch);
                   break;
                 }
               }
@@ -315,6 +362,7 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
             state.featureStatuses = {};
             state.pausedFeatureIds = {};
             state.featureRecoveryHints = {};
+            state.tnpDiagnostics = {};
             state.isGeometryStale = false;
             state.solidCatalog = {};
             state.highlightedSolidKey = null;
@@ -330,6 +378,31 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
           });
         }
       }
+    },
+
+    reselectFeatureReference: (featureId, patch) => {
+      const doc = get().document;
+      if (!doc) return;
+      const featureExists = doc.bodies.some((body) =>
+        body.features.some((f) => f.id === featureId)
+      );
+      if (!featureExists) return;
+
+      useHistoryStore.getState().pushSnapshot(doc);
+      set((state) => {
+        if (!state.document) return;
+        for (const body of state.document.bodies) {
+          const feat = body.features.find((f) => f.id === featureId);
+          if (feat) {
+            Object.assign(feat, patch);
+            break;
+          }
+        }
+        state.featureSelectionRevision[featureId] =
+          (state.featureSelectionRevision[featureId] ?? 0) + 1;
+        delete state.tnpDiagnostics[featureId];
+      });
+      get().recomputeDocument().catch(() => {});
     },
 
     setGlobalVariable: (name, expression, unit = 'mm', description) => {

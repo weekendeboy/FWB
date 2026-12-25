@@ -24,19 +24,42 @@ export interface TopoHistoryProvider {
   IsRemoved?(s: TopoDS_Shape): boolean;
 }
 
+export type TopoEvolutionSubType = 'FACE' | 'EDGE' | 'VERTEX';
+
+export type TopoEvolutionRelationKind =
+  | 'PRESERVED'
+  | 'MODIFIED'
+  | 'GENERATED'
+  | 'SPLIT'
+  | 'MERGE'
+  | 'DELETED';
+
+export interface TopoEvolutionRelationRecord {
+  subType: TopoEvolutionSubType;
+  kind: TopoEvolutionRelationKind;
+  parentIndices: number[];
+  childIndices: number[];
+}
+
 export interface FeatureTopoEvolution {
   featureId: string;
   inputSourceFeatureId: string;
   faceMap: Map<number, number[]>;
   edgeMap: Map<number, number[]>;
+  vertexMap?: Map<number, number[]>;
   /** 四階段細分映射：由 Modified() 產出之變形後代索引 */
   modifiedFaceMap?: Map<number, number[]>;
   /** 四階段細分映射：由 Generated() 產出之新生後代索引（例如切槽/圓角側壁） */
   generatedFaceMap?: Map<number, number[]>;
   modifiedEdgeMap?: Map<number, number[]>;
   generatedEdgeMap?: Map<number, number[]>;
+  modifiedVertexMap?: Map<number, number[]>;
+  generatedVertexMap?: Map<number, number[]>;
   deletedFaces: Set<number>;
   deletedEdges: Set<number>;
+  deletedVertices?: Set<number>;
+  /** 歷史拓撲關係紀錄（與解析是否成功分開儲存） */
+  relations?: TopoEvolutionRelationRecord[];
 }
 
 export interface EvolutionForwardTrace {
@@ -46,6 +69,9 @@ export interface EvolutionForwardTrace {
   deleted: boolean;
   allOutIndices: number[];
   terminalFeatureId: string;
+  relationKind?: TopoEvolutionRelationKind;
+  splitIntoCount?: number;
+  mergedFromCount?: number;
 }
 
 export interface EvolutionBackwardOrigin {
@@ -53,7 +79,13 @@ export interface EvolutionBackwardOrigin {
   originFeatureId: string;
   originIndices: number[];
   relation: 'MODIFIED' | 'GENERATED' | 'PRESERVED' | 'UNKNOWN';
+  relationKind?: TopoEvolutionRelationKind;
+  splitIntoCount?: number;
+  mergedFromCount?: number;
 }
+
+const EMPTY_NUMBER_MAP: ReadonlyMap<number, number[]> = new Map<number, number[]>();
+const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set<number>();
 
 function cloneNumberArrayMap(src?: ReadonlyMap<number, number[]>): Map<number, number[]> | undefined {
   if (!src) return undefined;
@@ -64,13 +96,245 @@ function cloneNumberArrayMap(src?: ReadonlyMap<number, number[]>): Map<number, n
   return out;
 }
 
+function cloneRelationRecords(
+  src?: readonly TopoEvolutionRelationRecord[]
+): TopoEvolutionRelationRecord[] | undefined {
+  if (!src) return undefined;
+  return src.map((r) => ({
+    subType: r.subType,
+    kind: r.kind,
+    parentIndices: [...r.parentIndices],
+    childIndices: [...r.childIndices],
+  }));
+}
+
+function cloneEvolutionStep(s: FeatureTopoEvolution): FeatureTopoEvolution {
+  return {
+    featureId: s.featureId,
+    inputSourceFeatureId: s.inputSourceFeatureId,
+    faceMap: cloneNumberArrayMap(s.faceMap) ?? new Map<number, number[]>(),
+    edgeMap: cloneNumberArrayMap(s.edgeMap) ?? new Map<number, number[]>(),
+    vertexMap: cloneNumberArrayMap(s.vertexMap),
+    modifiedFaceMap: cloneNumberArrayMap(s.modifiedFaceMap),
+    generatedFaceMap: cloneNumberArrayMap(s.generatedFaceMap),
+    modifiedEdgeMap: cloneNumberArrayMap(s.modifiedEdgeMap),
+    generatedEdgeMap: cloneNumberArrayMap(s.generatedEdgeMap),
+    modifiedVertexMap: cloneNumberArrayMap(s.modifiedVertexMap),
+    generatedVertexMap: cloneNumberArrayMap(s.generatedVertexMap),
+    deletedFaces: new Set(s.deletedFaces),
+    deletedEdges: new Set(s.deletedEdges),
+    deletedVertices: s.deletedVertices ? new Set(s.deletedVertices) : undefined,
+    relations: cloneRelationRecords(s.relations),
+  };
+}
+
+function getSubTypeMaps(
+  step: FeatureTopoEvolution,
+  subType: TopoEvolutionSubType
+): {
+  allMap: ReadonlyMap<number, number[]>;
+  modMap?: ReadonlyMap<number, number[]>;
+  genMap?: ReadonlyMap<number, number[]>;
+  delSet: ReadonlySet<number>;
+  hasExplicitMap: boolean;
+} {
+  if (subType === 'FACE') {
+    return {
+      allMap: step.faceMap,
+      modMap: step.modifiedFaceMap,
+      genMap: step.generatedFaceMap,
+      delSet: step.deletedFaces,
+      hasExplicitMap: true,
+    };
+  }
+  if (subType === 'EDGE') {
+    return {
+      allMap: step.edgeMap,
+      modMap: step.modifiedEdgeMap,
+      genMap: step.generatedEdgeMap,
+      delSet: step.deletedEdges,
+      hasExplicitMap: true,
+    };
+  }
+  return {
+    allMap: step.vertexMap ?? EMPTY_NUMBER_MAP,
+    modMap: step.modifiedVertexMap,
+    genMap: step.generatedVertexMap,
+    delSet: step.deletedVertices ?? EMPTY_NUMBER_SET,
+    hasExplicitMap: step.vertexMap !== undefined || step.deletedVertices !== undefined,
+  };
+}
+
+function buildReverseParentLookup(
+  allMap: ReadonlyMap<number, number[]>
+): Map<number, Set<number>> {
+  const childToParents = new Map<number, Set<number>>();
+  for (const [parentIdx, children] of allMap.entries()) {
+    for (const childIdx of children) {
+      let set = childToParents.get(childIdx);
+      if (!set) {
+        set = new Set<number>();
+        childToParents.set(childIdx, set);
+      }
+      set.add(parentIdx);
+    }
+  }
+  return childToParents;
+}
+
+function sortUniqueNumbers(values: Iterable<number>): number[] {
+  return Array.from(new Set(values)).sort((a, b) => a - b);
+}
+
+function buildSubTypeRelations(
+  subType: TopoEvolutionSubType,
+  allMap: ReadonlyMap<number, number[]>,
+  modMap: ReadonlyMap<number, number[]> | undefined,
+  genMap: ReadonlyMap<number, number[]> | undefined,
+  delSet: ReadonlySet<number>
+): TopoEvolutionRelationRecord[] {
+  const records: TopoEvolutionRelationRecord[] = [];
+  const childToParents = buildReverseParentLookup(allMap);
+
+  // 1. 多對一 (MERGE)：> 1 個父元素映射到同一子元素
+  for (const [childIdx, parentSet] of childToParents.entries()) {
+    if (parentSet.size > 1) {
+      records.push({
+        subType,
+        kind: 'MERGE',
+        parentIndices: sortUniqueNumbers(parentSet),
+        childIndices: [childIdx],
+      });
+    }
+  }
+
+  // 2. 一對多 (SPLIT) 與個別演變關係 (GENERATED / MODIFIED / PRESERVED)
+  for (const [parentIdx, rawChildren] of allMap.entries()) {
+    const children = sortUniqueNumbers(rawChildren);
+    if (children.length === 0) continue;
+
+    if (children.length > 1) {
+      records.push({
+        subType,
+        kind: 'SPLIT',
+        parentIndices: [parentIdx],
+        childIndices: children,
+      });
+    }
+
+    const genSet = new Set(genMap?.get(parentIdx) ?? []);
+    const modSet = new Set(modMap?.get(parentIdx) ?? []);
+    const genChildren: number[] = [];
+    const modChildren: number[] = [];
+    const preservedChildren: number[] = [];
+
+    for (const cIdx of children) {
+      if (genSet.has(cIdx)) {
+        genChildren.push(cIdx);
+      } else if (modSet.has(cIdx)) {
+        modChildren.push(cIdx);
+      } else if (children.length === 1 && (childToParents.get(cIdx)?.size ?? 0) === 1) {
+        preservedChildren.push(cIdx);
+      }
+    }
+
+    if (genChildren.length > 0) {
+      records.push({
+        subType,
+        kind: 'GENERATED',
+        parentIndices: [parentIdx],
+        childIndices: genChildren,
+      });
+    }
+    if (modChildren.length > 0) {
+      records.push({
+        subType,
+        kind: 'MODIFIED',
+        parentIndices: [parentIdx],
+        childIndices: modChildren,
+      });
+    }
+    if (preservedChildren.length > 0) {
+      records.push({
+        subType,
+        kind: 'PRESERVED',
+        parentIndices: [parentIdx],
+        childIndices: preservedChildren,
+      });
+    }
+  }
+
+  // 3. 刪除 (DELETED)
+  for (const parentIdx of sortUniqueNumbers(delSet)) {
+    const mapped = allMap.get(parentIdx);
+    if (!mapped || mapped.length === 0) {
+      records.push({
+        subType,
+        kind: 'DELETED',
+        parentIndices: [parentIdx],
+        childIndices: [],
+      });
+    }
+  }
+
+  return records;
+}
+
+function buildEvolutionRelations(step: FeatureTopoEvolution): TopoEvolutionRelationRecord[] {
+  const faceRels = buildSubTypeRelations(
+    'FACE',
+    step.faceMap,
+    step.modifiedFaceMap,
+    step.generatedFaceMap,
+    step.deletedFaces
+  );
+  const edgeRels = buildSubTypeRelations(
+    'EDGE',
+    step.edgeMap,
+    step.modifiedEdgeMap,
+    step.generatedEdgeMap,
+    step.deletedEdges
+  );
+  const vertexRels =
+    step.vertexMap || step.deletedVertices
+      ? buildSubTypeRelations(
+          'VERTEX',
+          step.vertexMap ?? EMPTY_NUMBER_MAP,
+          step.modifiedVertexMap,
+          step.generatedVertexMap,
+          step.deletedVertices ?? EMPTY_NUMBER_SET
+        )
+      : [];
+
+  return [...faceRels, ...edgeRels, ...vertexRels];
+}
+
+function pickForwardRelationKind(params: {
+  isDeleted: boolean;
+  maxSplitCount: number;
+  maxMergedCount: number;
+  outCount: number;
+  hasGenerated: boolean;
+  hasModified: boolean;
+}): TopoEvolutionRelationKind | undefined {
+  if (params.isDeleted) return 'DELETED';
+  if (params.maxSplitCount > 1 && (params.maxMergedCount <= 1 || params.outCount > 1)) {
+    return 'SPLIT';
+  }
+  if (params.maxMergedCount > 1) return 'MERGE';
+  if (params.hasGenerated) return 'GENERATED';
+  if (params.hasModified) return 'MODIFIED';
+  if (params.outCount > 0) return 'PRESERVED';
+  return undefined;
+}
+
 /**
- * 上對下（Parent → Child）四階段拓撲演變查詢：區分 Modified、Generated 與 Deleted
+ * 上對下（Parent → Child）四階段拓撲演變查詢：區分 Modified、Generated、Split、Merge 與 Deleted
  */
 export function queryEvolutionForward(
   steps: readonly FeatureTopoEvolution[],
   sourceFeatureId: string,
-  subType: 'FACE' | 'EDGE',
+  subType: TopoEvolutionSubType,
   parentLocalIndex: number
 ): EvolutionForwardTrace {
   let currentOwnerId = sourceFeatureId;
@@ -78,13 +342,15 @@ export function queryEvolutionForward(
   let currentMod = new Set<number>();
   let currentGen = new Set<number>();
   let isDeleted = false;
+  let maxSplitCount = 0;
+  let maxMergedCount = 0;
+  let sawAnyModified = false;
+  let sawAnyGenerated = false;
 
   for (const step of steps) {
     if (step.inputSourceFeatureId !== currentOwnerId) continue;
-    const allMap = subType === 'FACE' ? step.faceMap : step.edgeMap;
-    const modMap = subType === 'FACE' ? step.modifiedFaceMap : step.modifiedEdgeMap;
-    const genMap = subType === 'FACE' ? step.generatedFaceMap : step.generatedEdgeMap;
-    const delSet = subType === 'FACE' ? step.deletedFaces : step.deletedEdges;
+    const { allMap, modMap, genMap, delSet } = getSubTypeMaps(step, subType);
+    const childToParents = buildReverseParentLookup(allMap);
 
     const nextAll = new Set<number>();
     const nextMod = new Set<number>();
@@ -96,19 +362,48 @@ export function queryEvolutionForward(
       const genArr = genMap?.get(idx) ?? [];
       const allArr = allMap.get(idx) ?? [];
 
-      if (allArr.length > 0 || modArr.length > 0 || genArr.length > 0) {
+      const uniqueAll = new Set<number>([...allArr, ...modArr, ...genArr]);
+      if (uniqueAll.size > 0) {
         stepAllDeleted = false;
+        if (uniqueAll.size > maxSplitCount) {
+          maxSplitCount = uniqueAll.size;
+        }
         for (const o of allArr) nextAll.add(o);
         for (const m of modArr) {
           nextAll.add(m);
           nextMod.add(m);
+          sawAnyModified = true;
         }
         for (const g of genArr) {
           nextAll.add(g);
           nextGen.add(g);
+          sawAnyGenerated = true;
         }
       } else if (!delSet.has(idx)) {
         stepAllDeleted = false;
+      }
+    }
+
+    for (const outIdx of nextAll) {
+      const mergeCount = childToParents.get(outIdx)?.size ?? 0;
+      if (mergeCount > maxMergedCount) {
+        maxMergedCount = mergeCount;
+      }
+    }
+
+    if (step.relations) {
+      for (const rel of step.relations) {
+        if (rel.subType !== subType) continue;
+        if (rel.kind === 'SPLIT' && rel.parentIndices.some((p) => currentAll.has(p))) {
+          if (rel.childIndices.length > maxSplitCount) {
+            maxSplitCount = rel.childIndices.length;
+          }
+        }
+        if (rel.kind === 'MERGE' && rel.childIndices.some((c) => nextAll.has(c))) {
+          if (rel.parentIndices.length > maxMergedCount) {
+            maxMergedCount = rel.parentIndices.length;
+          }
+        }
       }
     }
 
@@ -120,13 +415,26 @@ export function queryEvolutionForward(
     if (isDeleted) break;
   }
 
+  const allOutIndices = Array.from(currentAll);
+  const relationKind = pickForwardRelationKind({
+    isDeleted,
+    maxSplitCount,
+    maxMergedCount,
+    outCount: allOutIndices.length,
+    hasGenerated: sawAnyGenerated || currentGen.size > 0,
+    hasModified: sawAnyModified || currentMod.size > 0,
+  });
+
   return {
     parentIndex: parentLocalIndex,
     modified: Array.from(currentMod),
     generated: Array.from(currentGen),
     deleted: isDeleted,
-    allOutIndices: Array.from(currentAll),
+    allOutIndices,
     terminalFeatureId: currentOwnerId,
+    ...(relationKind ? { relationKind } : {}),
+    ...(maxSplitCount > 0 ? { splitIntoCount: maxSplitCount } : {}),
+    ...(maxMergedCount > 0 ? { mergedFromCount: maxMergedCount } : {}),
   };
 }
 
@@ -136,23 +444,29 @@ export function queryEvolutionForward(
 export function queryEvolutionBackward(
   steps: readonly FeatureTopoEvolution[],
   targetFeatureId: string,
-  subType: 'FACE' | 'EDGE',
+  subType: TopoEvolutionSubType,
   childLocalIndex: number
 ): EvolutionBackwardOrigin {
   let currentFeatureId = targetFeatureId;
   let currentIndices = new Set<number>([childLocalIndex]);
   let relation: EvolutionBackwardOrigin['relation'] = 'UNKNOWN';
+  let maxMergedCount = 0;
+  let maxSplitCount = 0;
 
   for (let s = steps.length - 1; s >= 0; s--) {
     const step = steps[s];
     if (step.featureId !== currentFeatureId) continue;
 
-    const allMap = subType === 'FACE' ? step.faceMap : step.edgeMap;
-    const modMap = subType === 'FACE' ? step.modifiedFaceMap : step.modifiedEdgeMap;
-    const genMap = subType === 'FACE' ? step.generatedFaceMap : step.generatedEdgeMap;
+    const { allMap, modMap, genMap } = getSubTypeMaps(step, subType);
+    const childToParents = buildReverseParentLookup(allMap);
 
     const prevIndices = new Set<number>();
     for (const childIdx of currentIndices) {
+      const mergedFrom = childToParents.get(childIdx)?.size ?? 0;
+      if (mergedFrom > maxMergedCount) {
+        maxMergedCount = mergedFrom;
+      }
+
       if (genMap) {
         for (const [pIdx, outs] of genMap.entries()) {
           if (outs.includes(childIdx)) {
@@ -179,6 +493,29 @@ export function queryEvolutionBackward(
       }
     }
 
+    for (const pIdx of prevIndices) {
+      const splitCount = new Set(allMap.get(pIdx) ?? []).size;
+      if (splitCount > maxSplitCount) {
+        maxSplitCount = splitCount;
+      }
+    }
+
+    if (step.relations) {
+      for (const rel of step.relations) {
+        if (rel.subType !== subType) continue;
+        if (rel.kind === 'MERGE' && rel.childIndices.some((c) => currentIndices.has(c))) {
+          if (rel.parentIndices.length > maxMergedCount) {
+            maxMergedCount = rel.parentIndices.length;
+          }
+        }
+        if (rel.kind === 'SPLIT' && rel.parentIndices.some((p) => prevIndices.has(p))) {
+          if (rel.childIndices.length > maxSplitCount) {
+            maxSplitCount = rel.childIndices.length;
+          }
+        }
+      }
+    }
+
     if (prevIndices.size === 0) {
       break;
     }
@@ -186,11 +523,23 @@ export function queryEvolutionBackward(
     currentFeatureId = step.inputSourceFeatureId;
   }
 
+  let relationKind: TopoEvolutionRelationKind | undefined = undefined;
+  if (maxMergedCount > 1) {
+    relationKind = 'MERGE';
+  } else if (maxSplitCount > 1) {
+    relationKind = 'SPLIT';
+  } else if (relation !== 'UNKNOWN') {
+    relationKind = relation;
+  }
+
   return {
     childIndex: childLocalIndex,
     originFeatureId: currentFeatureId,
     originIndices: Array.from(currentIndices),
     relation,
+    ...(relationKind ? { relationKind } : {}),
+    ...(maxMergedCount > 0 ? { mergedFromCount: maxMergedCount } : {}),
+    ...(maxSplitCount > 0 ? { splitIntoCount: maxSplitCount } : {}),
   };
 }
 
@@ -202,18 +551,22 @@ export class EvolutionHistorySession {
   private stepByFeature = new Map<string, FeatureTopoEvolution>();
 
   public addOrComposeStep(step: FeatureTopoEvolution): void {
-    const existing = this.stepByFeature.get(step.featureId);
+    const normalized: FeatureTopoEvolution = {
+      ...step,
+      relations: step.relations ? cloneRelationRecords(step.relations) : buildEvolutionRelations(step),
+    };
+    const existing = this.stepByFeature.get(normalized.featureId);
     if (!existing) {
-      this.steps.push(step);
-      this.stepByFeature.set(step.featureId, step);
+      this.steps.push(normalized);
+      this.stepByFeature.set(normalized.featureId, normalized);
       return;
     }
-    const composed = composeEvolutions(existing, step);
+    const composed = composeEvolutions(existing, normalized);
     const idx = this.steps.indexOf(existing);
     if (idx !== -1) {
       this.steps[idx] = composed;
     }
-    this.stepByFeature.set(step.featureId, composed);
+    this.stepByFeature.set(normalized.featureId, composed);
   }
 
   public getSteps(): readonly FeatureTopoEvolution[] {
@@ -226,7 +579,7 @@ export class EvolutionHistorySession {
 
   public queryForward(
     sourceFeatureId: string,
-    subType: 'FACE' | 'EDGE',
+    subType: TopoEvolutionSubType,
     parentLocalIndex: number
   ): EvolutionForwardTrace {
     return queryEvolutionForward(this.steps, sourceFeatureId, subType, parentLocalIndex);
@@ -234,25 +587,14 @@ export class EvolutionHistorySession {
 
   public queryBackward(
     targetFeatureId: string,
-    subType: 'FACE' | 'EDGE',
+    subType: TopoEvolutionSubType,
     childLocalIndex: number
   ): EvolutionBackwardOrigin {
     return queryEvolutionBackward(this.steps, targetFeatureId, subType, childLocalIndex);
   }
 
   public cloneSteps(): FeatureTopoEvolution[] {
-    return this.steps.map((s) => ({
-      featureId: s.featureId,
-      inputSourceFeatureId: s.inputSourceFeatureId,
-      faceMap: cloneNumberArrayMap(s.faceMap) ?? new Map<number, number[]>(),
-      edgeMap: cloneNumberArrayMap(s.edgeMap) ?? new Map<number, number[]>(),
-      modifiedFaceMap: cloneNumberArrayMap(s.modifiedFaceMap),
-      generatedFaceMap: cloneNumberArrayMap(s.generatedFaceMap),
-      modifiedEdgeMap: cloneNumberArrayMap(s.modifiedEdgeMap),
-      generatedEdgeMap: cloneNumberArrayMap(s.generatedEdgeMap),
-      deletedFaces: new Set(s.deletedFaces),
-      deletedEdges: new Set(s.deletedEdges),
-    }));
+    return this.steps.map(cloneEvolutionStep);
   }
 
   public clear(): void {
@@ -261,18 +603,7 @@ export class EvolutionHistorySession {
   }
 
   public restoreSteps(steps: FeatureTopoEvolution[]): void {
-    this.steps = steps.map((s) => ({
-      featureId: s.featureId,
-      inputSourceFeatureId: s.inputSourceFeatureId,
-      faceMap: cloneNumberArrayMap(s.faceMap) ?? new Map<number, number[]>(),
-      edgeMap: cloneNumberArrayMap(s.edgeMap) ?? new Map<number, number[]>(),
-      modifiedFaceMap: cloneNumberArrayMap(s.modifiedFaceMap),
-      generatedFaceMap: cloneNumberArrayMap(s.generatedFaceMap),
-      modifiedEdgeMap: cloneNumberArrayMap(s.modifiedEdgeMap),
-      generatedEdgeMap: cloneNumberArrayMap(s.generatedEdgeMap),
-      deletedFaces: new Set(s.deletedFaces),
-      deletedEdges: new Set(s.deletedEdges),
-    }));
+    this.steps = steps.map(cloneEvolutionStep);
     this.stepByFeature.clear();
     for (const s of this.steps) {
       this.stepByFeature.set(s.featureId, s);
@@ -587,11 +918,26 @@ function composeEvolutions(
     second.deletedEdges
   );
 
-  return {
+  const hasVertex =
+    first.vertexMap !== undefined ||
+    second.vertexMap !== undefined ||
+    first.deletedVertices !== undefined ||
+    second.deletedVertices !== undefined;
+
+  const firstVertexMap = first.vertexMap ?? new Map<number, number[]>();
+  const secondVertexMap = second.vertexMap ?? new Map<number, number[]>();
+  const firstDeletedVertices = first.deletedVertices ?? new Set<number>();
+  const secondDeletedVertices = second.deletedVertices ?? new Set<number>();
+  const vComp = hasVertex
+    ? composeIndexMaps(firstVertexMap, firstDeletedVertices, secondVertexMap, secondDeletedVertices)
+    : undefined;
+
+  const composed: FeatureTopoEvolution = {
     featureId: first.featureId,
     inputSourceFeatureId: first.inputSourceFeatureId,
     faceMap: fComp.map,
     edgeMap: eComp.map,
+    ...(vComp ? { vertexMap: vComp.map } : {}),
     modifiedFaceMap: composeRoleMap(
       first.faceMap,
       first.modifiedFaceMap,
@@ -616,9 +962,29 @@ function composeEvolutions(
       second.edgeMap,
       second.generatedEdgeMap
     ),
+    ...(vComp
+      ? {
+          modifiedVertexMap: composeRoleMap(
+            firstVertexMap,
+            first.modifiedVertexMap,
+            secondVertexMap,
+            second.modifiedVertexMap
+          ),
+          generatedVertexMap: composeRoleMap(
+            firstVertexMap,
+            first.generatedVertexMap,
+            secondVertexMap,
+            second.generatedVertexMap
+          ),
+        }
+      : {}),
     deletedFaces: fComp.deleted,
     deletedEdges: eComp.deleted,
+    ...(vComp ? { deletedVertices: vComp.deleted } : {}),
   };
+
+  composed.relations = buildEvolutionRelations(composed);
+  return composed;
 }
 
 const EVO_HASH_UPPER = 0x3fffffff;
@@ -801,7 +1167,7 @@ function extractSubTypeEvolution(
 }
 
 /**
- * 從 OCCT Builder（或 UnifySameDomain History）擷取輸入與輸出實體之純整數演變對照
+ * 從 OCCT Builder（或 UnifySameDomain History）擷取輸入與輸出實體之純整數演變對照（含 FACE / EDGE / VERTEX 與 SPLIT / MERGE 關係）
  */
 export function recordBuilderEvolution(
   oc: OpenCascadeInstance,
@@ -821,22 +1187,31 @@ export function recordBuilderEvolution(
 
   const outFaceBuckets = buildReverseHashBuckets(outSub.faces);
   const outEdgeBuckets = buildReverseHashBuckets(outSub.edges);
+  const outVertexBuckets = buildReverseHashBuckets(outSub.vertices);
 
   const faceEvo = extractSubTypeEvolution(oc, inSub.faces, outFaceBuckets, history, scope);
   const edgeEvo = extractSubTypeEvolution(oc, inSub.edges, outEdgeBuckets, history, scope);
+  const vertexEvo = extractSubTypeEvolution(oc, inSub.vertices, outVertexBuckets, history, scope);
 
-  session.addOrComposeStep({
+  const step: FeatureTopoEvolution = {
     featureId,
     inputSourceFeatureId,
     faceMap: faceEvo.map,
     edgeMap: edgeEvo.map,
+    vertexMap: vertexEvo.map,
     modifiedFaceMap: faceEvo.modifiedMap,
     generatedFaceMap: faceEvo.generatedMap,
     modifiedEdgeMap: edgeEvo.modifiedMap,
     generatedEdgeMap: edgeEvo.generatedMap,
+    modifiedVertexMap: vertexEvo.modifiedMap,
+    generatedVertexMap: vertexEvo.generatedMap,
     deletedFaces: faceEvo.deleted,
     deletedEdges: edgeEvo.deleted,
-  });
+    deletedVertices: vertexEvo.deleted,
+  };
+  step.relations = buildEvolutionRelations(step);
+
+  session.addOrComposeStep(step);
 }
 
 /**
@@ -878,8 +1253,17 @@ export function captureActiveBuilderEvolution(
 export function resolveEvolutionCandidateIndices(
   session: EvolutionHistorySession,
   ref: TopoSubShapeRef
-): { candidateIndices: number[] | null; explicitlyDeleted: boolean } {
-  if (!ref.sourceFeatureId || (ref.subType !== 'FACE' && ref.subType !== 'EDGE')) {
+): {
+  candidateIndices: number[] | null;
+  explicitlyDeleted: boolean;
+  relationKind?: TopoEvolutionRelationKind;
+  mergedFromCount?: number;
+  splitIntoCount?: number;
+} {
+  if (
+    !ref.sourceFeatureId ||
+    (ref.subType !== 'FACE' && ref.subType !== 'EDGE' && ref.subType !== 'VERTEX')
+  ) {
     return { candidateIndices: null, explicitlyDeleted: false };
   }
   const steps = session.getSteps();
@@ -890,30 +1274,73 @@ export function resolveEvolutionCandidateIndices(
   let currentOwnerId = ref.sourceFeatureId;
   let currentSet = new Set<number>([ref.localIndex]);
   let tracedAnyStep = false;
+  let maxSplitCount = 0;
+  let maxMergedCount = 0;
+  let sawModified = false;
+  let sawGenerated = false;
 
   for (const step of steps) {
     if (step.inputSourceFeatureId !== currentOwnerId) continue;
+    const { allMap, modMap, genMap, delSet, hasExplicitMap } = getSubTypeMaps(step, ref.subType);
+    if (!hasExplicitMap) {
+      return { candidateIndices: null, explicitlyDeleted: false };
+    }
     tracedAnyStep = true;
-    const stepMap = ref.subType === 'FACE' ? step.faceMap : step.edgeMap;
-    const stepDeleted = ref.subType === 'FACE' ? step.deletedFaces : step.deletedEdges;
+    const childToParents = buildReverseParentLookup(allMap);
 
     const nextSet = new Set<number>();
     let allExplicitlyDeleted = currentSet.size > 0;
     let hasUnmappedUnknown = false;
 
     for (const idx of currentSet) {
-      const mapped = stepMap.get(idx);
+      const mapped = allMap.get(idx);
+      const modArr = modMap?.get(idx);
+      const genArr = genMap?.get(idx);
+      if (modArr && modArr.length > 0) sawModified = true;
+      if (genArr && genArr.length > 0) sawGenerated = true;
+
       if (mapped && mapped.length > 0) {
         allExplicitlyDeleted = false;
-        for (const outIdx of mapped) nextSet.add(outIdx);
-      } else if (!stepDeleted.has(idx)) {
+        const uniqueMapped = new Set<number>(mapped);
+        if (uniqueMapped.size > maxSplitCount) {
+          maxSplitCount = uniqueMapped.size;
+        }
+        for (const outIdx of uniqueMapped) nextSet.add(outIdx);
+      } else if (!delSet.has(idx)) {
         allExplicitlyDeleted = false;
         hasUnmappedUnknown = true;
       }
     }
 
+    for (const outIdx of nextSet) {
+      const mergeCount = childToParents.get(outIdx)?.size ?? 0;
+      if (mergeCount > maxMergedCount) {
+        maxMergedCount = mergeCount;
+      }
+    }
+
+    if (step.relations) {
+      for (const rel of step.relations) {
+        if (rel.subType !== ref.subType) continue;
+        if (rel.kind === 'SPLIT' && rel.parentIndices.some((p) => currentSet.has(p))) {
+          if (rel.childIndices.length > maxSplitCount) {
+            maxSplitCount = rel.childIndices.length;
+          }
+        }
+        if (rel.kind === 'MERGE' && rel.childIndices.some((c) => nextSet.has(c))) {
+          if (rel.parentIndices.length > maxMergedCount) {
+            maxMergedCount = rel.parentIndices.length;
+          }
+        }
+      }
+    }
+
     if (nextSet.size === 0 && allExplicitlyDeleted) {
-      return { candidateIndices: [], explicitlyDeleted: true };
+      return {
+        candidateIndices: [],
+        explicitlyDeleted: true,
+        relationKind: 'DELETED',
+      };
     }
     if (nextSet.size === 0 || hasUnmappedUnknown) {
       // 該步有未涵蓋分支（例如跨獨立重建特徵），安全交回幾何指紋層處理
@@ -928,8 +1355,21 @@ export function resolveEvolutionCandidateIndices(
     return { candidateIndices: null, explicitlyDeleted: false };
   }
 
+  const candidateIndices = Array.from(currentSet);
+  const relationKind = pickForwardRelationKind({
+    isDeleted: false,
+    maxSplitCount,
+    maxMergedCount,
+    outCount: candidateIndices.length,
+    hasGenerated: sawGenerated,
+    hasModified: sawModified,
+  });
+
   return {
-    candidateIndices: Array.from(currentSet),
+    candidateIndices,
     explicitlyDeleted: false,
+    ...(relationKind ? { relationKind } : {}),
+    ...(maxMergedCount > 0 ? { mergedFromCount: maxMergedCount } : {}),
+    ...(maxSplitCount > 0 ? { splitIntoCount: maxSplitCount } : {}),
   };
 }

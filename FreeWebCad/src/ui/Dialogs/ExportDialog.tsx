@@ -23,6 +23,33 @@ import { SvgWriter } from '../../io/svg/SvgWriter';
 import { SupportedFormat } from '../../types/io';
 import { SketchEntity } from '../../types/sketch';
 import { DocumentTree } from '../../types/document';
+import type { TnpFeatureDiagnostic } from '../../types/worker-rpc';
+
+const UNRESOLVED_TNP_STATUSES: ReadonlySet<TnpFeatureDiagnostic['status']> = new Set([
+  'AMBIGUOUS',
+  'MISSING',
+  'DELETED',
+]);
+
+const TNP_STATUS_LABELS: Record<TnpFeatureDiagnostic['status'], string> = {
+  AMBIGUOUS: '參照歧義',
+  MISSING: '參照遺失',
+  DELETED: '來源已刪除',
+};
+
+function getUnresolvedTnpEntries(
+  tnpDiagnostics: Record<string, TnpFeatureDiagnostic[]> | undefined
+): Array<[string, TnpFeatureDiagnostic[]]> {
+  if (!tnpDiagnostics) return [];
+  const entries: Array<[string, TnpFeatureDiagnostic[]]> = [];
+  for (const [featId, diags] of Object.entries(tnpDiagnostics)) {
+    const unresolved = diags.filter((d) => UNRESOLVED_TNP_STATUSES.has(d.status));
+    if (unresolved.length > 0) {
+      entries.push([featId, unresolved]);
+    }
+  }
+  return entries;
+}
 
 export function serializeDocumentToWcad(document: DocumentTree): Uint8Array {
   return WCADWriter.serialize(document, useCadStore.getState().meshPayloads);
@@ -35,6 +62,7 @@ export const ExportDialog: React.FC = () => {
     featureErrors,
     pausedFeatureIds,
     featureRecoveryHints,
+    tnpDiagnostics,
     isGeometryStale,
     isRecomputing,
   } = useCadStore();
@@ -71,10 +99,39 @@ export const ExportDialog: React.FC = () => {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const exportGuard = canExportFormatInCurrentState(selectedFormat, {
-    isGeometryStale,
-    isRecomputing,
-  });
+  const unresolvedTnpEntries = getUnresolvedTnpEntries(tnpDiagnostics);
+  const hasUnresolvedTnp = unresolvedTnpEntries.length > 0;
+  const unresolvedTnpCount = unresolvedTnpEntries.reduce(
+    (sum, [, diags]) => sum + diags.length,
+    0
+  );
+
+  const checkFormatExportAllowed = (
+    format: SupportedFormat
+  ): { allowed: boolean; reason: string | null; badge: string | null } => {
+    const baseGuard = canExportFormatInCurrentState(format, {
+      isGeometryStale,
+      isRecomputing,
+    });
+    if (!baseGuard.allowed) {
+      return {
+        allowed: false,
+        reason: baseGuard.reason,
+        badge: isRecomputing ? '重算中停用' : '幾何過期已停用',
+      };
+    }
+    const isSolidExchangeFormat = format === 'STEP' || format === 'STL';
+    if (isSolidExchangeFormat && hasUnresolvedTnp) {
+      return {
+        allowed: false,
+        reason: `模型尚有 ${unresolvedTnpCount} 處未解除的拓撲參照問題（AMBIGUOUS / MISSING / DELETED），已禁止匯出 STEP / STL；請先返回特徵樹重選修復後再匯出。您仍可匯出 .wcad / .dxf / .svg 保留工作進度。`,
+        badge: '拓撲參照異常已停用',
+      };
+    }
+    return { allowed: true, reason: null, badge: null };
+  };
+
+  const exportGuard = checkFormatExportAllowed(selectedFormat);
   const failedEntries = Object.entries(featureErrors);
   const pausedCount = Object.keys(pausedFeatureIds).length;
   const resolveFeatureName = (featId: string): string => {
@@ -91,10 +148,7 @@ export const ExportDialog: React.FC = () => {
       setErrorMsg('當前無有效開啟的文件模型');
       return;
     }
-    const guard = canExportFormatInCurrentState(selectedFormat, {
-      isGeometryStale,
-      isRecomputing,
-    });
+    const guard = checkFormatExportAllowed(selectedFormat);
     if (!guard.allowed) {
       setErrorMsg(guard.reason ?? '目前狀態禁止匯出此格式');
       return;
@@ -254,43 +308,88 @@ export const ExportDialog: React.FC = () => {
 
         {/* 內容區塊 */}
         <div className="p-5 flex flex-col gap-4">
-          {/* 過期幾何或重算中警示 */}
-          {(isGeometryStale || isRecomputing) && (
+          {/* 過期幾何、重算中或拓撲參照診斷警示 */}
+          {(isGeometryStale || isRecomputing || hasUnresolvedTnp) && (
             <div
               role="alert"
               className="flex items-start gap-2.5 p-3 bg-amber-950/60 border border-amber-600/70 rounded-lg text-amber-100 text-xs"
             >
               <AlertCircle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
-              <div className="flex flex-col gap-1 min-w-0">
-                <div className="font-semibold text-amber-300">
-                  {isRecomputing
-                    ? '模型重算中，已暫停匯出 STEP / STL'
-                    : '模型包含未修正的失敗特徵（顯示為回滾後的過期幾何）'}
-                </div>
-                {!isRecomputing && failedEntries.length > 0 && (
-                  <ul className="space-y-1 text-[11px] text-amber-100/90">
-                    {failedEntries.slice(0, 3).map(([featId, msg]) => (
-                      <li key={featId} className="break-words">
-                        <span className="font-medium text-amber-200">
-                          {resolveFeatureName(featId)}
-                        </span>
-                        ：{msg}
-                        {featureRecoveryHints[featId] && (
-                          <div className="text-amber-300/90">
-                            建議：{featureRecoveryHints[featId]}
-                          </div>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
+              <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+                {(isRecomputing || isGeometryStale) && (
+                  <>
+                    <div className="font-semibold text-amber-300">
+                      {isRecomputing
+                        ? '模型重算中，已暫停匯出 STEP / STL'
+                        : '模型包含未修正的失敗特徵（顯示為回滾後的過期幾何）'}
+                    </div>
+                    {!isRecomputing && failedEntries.length > 0 && (
+                      <ul className="space-y-1 text-[11px] text-amber-100/90">
+                        {failedEntries.slice(0, 3).map(([featId, msg]) => (
+                          <li key={featId} className="break-words">
+                            <span className="font-medium text-amber-200">
+                              {resolveFeatureName(featId)}
+                            </span>
+                            ：{msg}
+                            {featureRecoveryHints[featId] && (
+                              <div className="text-amber-300/90">
+                                建議：{featureRecoveryHints[featId]}
+                              </div>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {!isRecomputing && pausedCount > 0 && (
+                      <div className="text-[11px] text-amber-200/90">
+                        另有 {pausedCount} 個相依特徵已暫停重算。
+                      </div>
+                    )}
+                  </>
                 )}
-                {!isRecomputing && pausedCount > 0 && (
-                  <div className="text-[11px] text-amber-200/90">
-                    另有 {pausedCount} 個相依特徵已暫停重算。
+
+                {!isRecomputing && hasUnresolvedTnp && (
+                  <div className="flex flex-col gap-1">
+                    <div className="font-semibold text-amber-300">
+                      模型包含未解除的拓撲參照診斷（共 {unresolvedTnpCount} 處，影響 {unresolvedTnpEntries.length} 個特徵），已攔截匯出 STEP / STL
+                    </div>
+                    <ul className="space-y-1 text-[11px] text-amber-100/90">
+                      {unresolvedTnpEntries.slice(0, 4).map(([featId, diags]) => {
+                        const statusText = Array.from(
+                          new Set(diags.map((d) => TNP_STATUS_LABELS[d.status]))
+                        ).join('、');
+                        return (
+                          <li key={featId} className="break-words">
+                            <span className="font-medium text-amber-200">
+                              {resolveFeatureName(featId)}
+                            </span>
+                            （{statusText}）：{diags[0].message}
+                          </li>
+                        );
+                      })}
+                      {unresolvedTnpEntries.length > 4 && (
+                        <li className="text-amber-200/90">
+                          另有 {unresolvedTnpEntries.length - 4} 個特徵存在未解除參照。
+                        </li>
+                      )}
+                    </ul>
+                    <div className="text-[11px] text-amber-300/95">
+                      請返回特徵樹重選修復對應特徵之幾何參照後，再執行製造級匯出。
+                    </div>
                   </div>
                 )}
-                <div className="text-[11px] text-amber-200/80">
-                  目前仍允許匯出 .wcad / .dxf / .svg 保留工作進度。
+
+                <div className="flex items-center justify-between gap-2 text-[11px] text-amber-200/80">
+                  <span>目前仍允許匯出 .wcad / .dxf / .svg 保留工作進度。</span>
+                  {!isRecomputing && hasUnresolvedTnp && (
+                    <button
+                      type="button"
+                      onClick={closeDialog}
+                      className="text-amber-300 hover:text-amber-200 underline underline-offset-2 shrink-0"
+                    >
+                      返回特徵樹修復
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -317,10 +416,7 @@ export const ExportDialog: React.FC = () => {
             </label>
             <div className="grid grid-cols-1 gap-2">
               {formats.map((fmt) => {
-                const fmtGuard = canExportFormatInCurrentState(fmt.id, {
-                  isGeometryStale,
-                  isRecomputing,
-                });
+                const fmtGuard = checkFormatExportAllowed(fmt.id);
                 return (
                   <button
                     key={fmt.id}
@@ -349,7 +445,7 @@ export const ExportDialog: React.FC = () => {
                         <span className="text-xs font-semibold">{fmt.label}</span>
                         {!fmtGuard.allowed && (
                           <span className="text-[10px] font-medium text-amber-300 shrink-0">
-                            {isRecomputing ? '重算中停用' : '幾何過期已停用'}
+                            {fmtGuard.badge ?? '目前停用'}
                           </span>
                         )}
                       </div>

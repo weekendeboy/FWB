@@ -6,12 +6,14 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { ViewportController } from '../ViewportController';
 import { ModelMeshGroup } from '../RenderPipeline';
-import { computeMeshSubShapeFingerprint } from '../SelectionRaycaster';
+import { resolveSolidKeyFromFaceIndex } from '../SelectionRaycaster';
+import { computeMeshSubShapeSelectionMetadata } from '../raycast/subShapeFingerprint';
 import { useCadStore } from '../../store/useCadStore';
 import { useUIStore } from '../../store/useUIStore';
 import { useSketchStore } from '../../store/useSketchStore';
 import { SketchPlaneDefinition } from '../../utils/sketchPlaneMath';
 import { TopoSubShapeRef } from '../../types/tnp';
+import { MeshSolidSubRange } from '../../types/worker-rpc';
 import {
   FeatureNode,
   FilletFeature,
@@ -81,28 +83,69 @@ export function useContextToolbarState({
         );
         const localIndex = targetSub?.localIndex ?? 0;
         const targetGroup = modelGroupsRef.current.get(featId);
-        const fingerprint = targetGroup
-          ? computeMeshSubShapeFingerprint(
-              targetGroup,
-              'FACE',
-              localIndex,
-              plane.origin,
-              plane.normal
-            )
-          : {
-              surfaceType: 'PLANE' as const,
-              areaOrLength: 0,
-              centroid: plane.origin,
-              normalOrDirection: plane.normal,
-              adjacentSubShapeHashes: [],
-            };
+        const payload = useCadStore
+          .getState()
+          .meshPayloads.find((p) => p.featureId === featId);
+        const solidRanges =
+          payload?.solidSubRanges ??
+          (targetGroup?.faceMesh?.geometry?.userData?.solidSubRanges as
+            | MeshSolidSubRange[]
+            | undefined) ??
+          targetGroup?.userData?.solidSubRanges;
+        const fallbackSolidKey =
+          targetSub?.sourceSolidKey ??
+          resolveSolidKeyFromFaceIndex(solidRanges, localIndex) ??
+          undefined;
+        const selectionMeta = targetGroup
+          ? computeMeshSubShapeSelectionMetadata(targetGroup, 'FACE', localIndex, {
+              pickPoint: targetSub?.pickPoint ?? plane.origin,
+              fallbackNormal: plane.normal,
+              solidKey: fallbackSolidKey,
+              solidSubRanges: solidRanges,
+              selectionIntent: targetSub?.selectionIntent ?? 'SINGLE',
+            })
+          : undefined;
+        const fingerprint = selectionMeta?.fingerprint ??
+          targetSub?.fingerprint ?? {
+            surfaceType: 'PLANE' as const,
+            areaOrLength: 0,
+            centroid: plane.origin,
+            normalOrDirection: plane.normal,
+            adjacentSubShapeHashes: [],
+          };
+
+        const sourceSolidKey = selectionMeta?.sourceSolidKey ?? targetSub?.sourceSolidKey;
+        const sketchEntityId = targetSub?.sketchEntityId;
+        const pickPoint = targetSub?.pickPoint ?? selectionMeta?.pickPoint;
+        const edgePickParam = targetSub?.edgePickParam ?? selectionMeta?.edgePickParam;
+        const selectionIntent =
+          targetSub?.selectionIntent ?? selectionMeta?.selectionIntent ?? 'SINGLE';
+        const adjacentSupportFaces =
+          selectionMeta?.adjacentSupportFaces && selectionMeta.adjacentSupportFaces.length > 0
+            ? selectionMeta.adjacentSupportFaces
+            : targetSub?.adjacentSupportFaces ??
+              fingerprint.adjacentSupportFaces ??
+              selectionMeta?.adjacentSupportFaces;
+        const incidentEdgeHints =
+          selectionMeta?.incidentEdgeHints && selectionMeta.incidentEdgeHints.length > 0
+            ? selectionMeta.incidentEdgeHints
+            : targetSub?.incidentEdgeHints ??
+              fingerprint.incidentEdgeHints ??
+              selectionMeta?.incidentEdgeHints;
 
         supportFaceRef = {
-          persistentId: `${featId}:Face:${localIndex}`,
+          persistentId: targetSub?.persistentId ?? `${featId}:Face:${localIndex}`,
           sourceFeatureId: featId,
           subType: 'FACE',
           localIndex,
           fingerprint,
+          ...(sourceSolidKey !== undefined ? { sourceSolidKey } : {}),
+          ...(sketchEntityId !== undefined ? { sketchEntityId } : {}),
+          ...(pickPoint !== undefined ? { pickPoint } : {}),
+          ...(edgePickParam !== undefined ? { edgePickParam } : {}),
+          selectionIntent,
+          ...(adjacentSupportFaces !== undefined ? { adjacentSupportFaces } : {}),
+          ...(incidentEdgeHints !== undefined ? { incidentEdgeHints } : {}),
         };
       }
 

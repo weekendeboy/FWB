@@ -23,6 +23,19 @@ export type CurveType =
   | 'BSPLINE'
   | 'OTHER';
 
+export type TnpSelectionIntent = 'SINGLE' | 'CHAIN';
+
+/**
+ * 拓撲參照解析狀態
+ * 註：`DANGLING` 僅為相容舊欄位
+ */
+export type TnpResolutionStatus =
+  | 'MATCHED'
+  | 'AMBIGUOUS'
+  | 'MISSING'
+  | 'DELETED'
+  | 'DANGLING';
+
 /**
  * 拓撲特徵指紋 (Geometric Fingerprint)
  * 解決拓撲命名問題 (TNP)：即使上游幾何特徵重算造成 OCCT 內部拓撲索引跳號，
@@ -36,6 +49,8 @@ export interface TopoFingerprint {
   normalOrDirection?: Vector3D; // 平面法向量或直線方向向量
   adjacentSubShapeHashes: string[]; // 鄰接拓撲指紋摘要
   curvatureExtrema?: Vector3D;  // 曲率極值點 (自由曲線/曲面特徵點)
+  adjacentSupportFaces?: string[]; // 相鄰支撐面指紋或持久 ID
+  incidentEdgeHints?: string[];    // 頂點相連邊之方向/曲率/長度摘要
 }
 
 /**
@@ -48,4 +63,13 @@ export interface TopoSubShapeRef {
   subType: TopoShapeType;       // 子圖元類型
   localIndex: number;           // 當前形體內暫存索引 (0-based)
   fingerprint: TopoFingerprint; // 穩健幾何指紋
+  sourceSolidKey?: string;      // 來源實體識別鍵
+  sketchEntityId?: string;      // 可用之草圖元素 ID
+  pickPoint?: Vector3D;         // 拾取世界座標點
+  edgePickParam?: number;       // 正規化邊上參數 [0, 1]
+  selectionIntent?: TnpSelectionIntent; // 預設 'SINGLE'，區分單邊 vs 整鏈
+  adjacentSupportFaces?: string[];      // 相鄰支撐面指紋或持久 ID
+  incidentEdgeHints?: string[];         // 頂點相連邊之方向/曲率/長度摘要
+  status?: TnpResolutionStatus;         // 拓撲參照解析狀態
 }
+

@@ -39,11 +39,28 @@ export interface EvaluatedCoordSystemPose {
   zDir: Vector3D;
 }
 
+export interface TnpDiagnosticCandidate {
+  index: number;
+  persistentId?: string;
+  summary: string;
+  score: number;
+}
+
+export interface TnpFeatureDiagnostic {
+  featureId: string;
+  refField: string;
+  status: 'AMBIGUOUS' | 'MISSING' | 'DELETED';
+  message: string;
+  candidates: TnpDiagnosticCandidate[];
+  sourceVersion: number;
+}
+
 /**
  * DAG 重算時由 TNPEngine 重定位/修復之特徵狀態更新負載
  */
 export interface DAGRepairedFeatureUpdate {
   featureId: string;
+  repairVersion?: number;
   supportFaceRef?: TopoSubShapeRef;
   plane?: SketchPlaneDefinition;
   referenceFace?: TopoSubShapeRef;
@@ -60,6 +77,7 @@ export interface DAGRepairedFeatureUpdate {
   faceThicknessOverrides?: ThickSolidFaceOverride[];
   mirrorPlaneRef?: string | TopoSubShapeRef;
   basePlaneOrFaceRef?: TopoSubShapeRef;
+  partingEdges?: TopoSubShapeRef[];
   targetFaces?: TopoSubShapeRef[];
   targetSurfaceRef?: TopoSubShapeRef;
   boundaries?: SurfaceFillBoundaryEdge[];
@@ -93,6 +111,7 @@ export interface DAGRecomputeMetadata {
   pausedFeatureIds?: Record<string, string>;
   recomputeVersion?: number;
   isGeometryStale?: boolean;
+  tnpDiagnostics?: Record<string, TnpFeatureDiagnostic[]>;
   bodyTips?: Record<string, string | null>;
   solidCatalog?: Record<string, SolidCatalogEntry[]>;
   evaluatedDatumLines?: Record<string, EvaluatedDatumLinePose>;
