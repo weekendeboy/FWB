@@ -6,11 +6,15 @@
 export {
   type TopoListLike,
   type TopoHistoryProvider,
+  type TopoEvolutionSubType,
+  type TopoEvolutionRelationKind,
+  type TopoEvolutionRelationRecord,
   type FeatureTopoEvolution,
   type EvolutionForwardTrace,
   type EvolutionBackwardOrigin,
   queryEvolutionForward,
   queryEvolutionBackward,
+  resolveEvolutionCandidateIndices,
   EvolutionHistorySession,
   runWithEvolutionHistorySession,
   getActiveEvolutionHistorySession,
@@ -24,7 +28,9 @@ export {
 } from './tnpEvolutionHistory';
 
 export {
+  type TnpResolutionStatus,
   type TNPResolutionStatus,
+  type CreateTopoSubShapeRefOptions,
   areSurfaceTypesCompatible,
   areCurveTypesCompatible,
   getFingerprintFromRef,
@@ -34,7 +40,13 @@ export {
 
 export {
   MAX_TNP_MATCH_SCORE,
+  TNP_AMBIGUITY_MARGIN,
+  type TnpDetailedStatus,
+  type ResolveSubShapeCandidate,
+  type ResolveSubShapeOptions,
   type ResolveSubShapeResult,
+  type ResolveSubShapeDiagnostics,
+  resolveSubShapeRefDetailed,
   resolveSubShapeRef,
   findMatchingSubShape,
   requireResolvedSubShape,

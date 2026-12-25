@@ -13,11 +13,17 @@ import { TransferableMeshPayload } from '../../types/worker-rpc';
 
 export interface WCADMetadata {
   version: string;
+  tnpSchemaVersion?: number;
   createdAt: string;
   application: string;
   unit: 'MMGS' | 'IPS';
   author?: string;
   [key: string]: unknown;
+}
+
+export interface WCADSerializeOptions {
+  /** 是否封裝 meshes/*.bin 網格快取（預設 true；設為 false 可供 T02/T04 驗證無快取重算） */
+  includeMeshCache?: boolean;
 }
 
 export class WCADWriter {
@@ -27,28 +33,38 @@ export class WCADWriter {
   public static serialize(
     doc: DocumentTree,
     meshes: TransferableMeshPayload[] = [],
-    customMeta?: Partial<WCADMetadata>
+    customMeta?: Partial<WCADMetadata>,
+    options?: WCADSerializeOptions
   ): Uint8Array {
     const zipFiles: fflate.AsyncZippable = {};
+    const includeMeshCache = options?.includeMeshCache ?? true;
 
-    // 1. 特徵樹主文件 (doc.json)
+    // 1. 特徵樹主文件 (doc.json) — 完整保留 DocumentTree 內所有 TNP 欄位
+    //    (sourceSolidKey, sketchEntityId, pickPoint, edgePickParam,
+    //     selectionIntent, adjacentSupportFaces, incidentEdgeHints, status)
     const docJsonStr = JSON.stringify(doc, null, 2);
     zipFiles['doc.json'] = fflate.strToU8(docJsonStr);
 
     // 2. 描述資訊 (meta.json)
     const metadata: WCADMetadata = {
       version: '1.0.0',
+      tnpSchemaVersion: 2,
       createdAt: new Date().toISOString(),
       application: 'FreeWebCad',
       unit: doc.unit,
       ...customMeta,
     };
+    if (metadata.tnpSchemaVersion === undefined) {
+      metadata.tnpSchemaVersion = 2;
+    }
     zipFiles['meta.json'] = fflate.strToU8(JSON.stringify(metadata, null, 2));
 
     // 3. 網格二進位快取 (meshes/*.bin)
-    for (const mesh of meshes) {
-      const binData = WCADWriter.packMeshPayload(mesh);
-      zipFiles[`meshes/${mesh.featureId}.bin`] = binData;
+    if (includeMeshCache) {
+      for (const mesh of meshes) {
+        const binData = WCADWriter.packMeshPayload(mesh);
+        zipFiles[`meshes/${mesh.featureId}.bin`] = binData;
+      }
     }
 
     return fflate.zipSync(zipFiles, { level: 6 });

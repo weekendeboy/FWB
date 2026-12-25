@@ -31,9 +31,56 @@ import {
 } from '../../../types/features';
 
 import type { TopoSubShapeRef } from '../../../types/tnp';
+import type { TnpFeatureDiagnostic } from '../../../types/worker-rpc';
 import { SketchPlaneReassignPopover } from './SketchPlaneReassignPopover';
 
 const DEFAULT_PLANE_IDS = new Set(['plane-front', 'plane-top', 'plane-right']);
+
+const TNP_STATUS_PRIORITY: ReadonlyArray<TnpFeatureDiagnostic['status']> = [
+  'DELETED',
+  'MISSING',
+  'AMBIGUOUS',
+];
+
+const TNP_STATUS_META: Record<
+  TnpFeatureDiagnostic['status'],
+  {
+    label: string;
+    testIdPrefix: string;
+    badgeClass: string;
+    rowClass: string;
+    panelClass: string;
+    headerClass: string;
+  }
+> = {
+  AMBIGUOUS: {
+    label: '參照歧義',
+    testIdPrefix: 'tnp-badge-ambiguous',
+    badgeClass:
+      'bg-amber-900/60 text-amber-300 border-amber-500/50 hover:bg-amber-800/70',
+    rowClass: 'bg-amber-950/25 border border-amber-500/35 hover:bg-amber-950/40',
+    panelClass: 'bg-amber-950/35 border-amber-500/40 text-amber-100',
+    headerClass: 'text-amber-300',
+  },
+  MISSING: {
+    label: '參照遺失',
+    testIdPrefix: 'tnp-badge-missing',
+    badgeClass:
+      'bg-orange-950/70 text-orange-300 border-orange-500/50 hover:bg-orange-900/70',
+    rowClass: 'bg-orange-950/25 border border-orange-500/35 hover:bg-orange-950/40',
+    panelClass: 'bg-orange-950/35 border-orange-500/40 text-orange-100',
+    headerClass: 'text-orange-300',
+  },
+  DELETED: {
+    label: '來源已刪除',
+    testIdPrefix: 'tnp-badge-deleted',
+    badgeClass:
+      'bg-red-950/70 text-red-300 border-red-500/50 hover:bg-red-900/70',
+    rowClass: 'bg-red-950/25 border border-red-500/35 hover:bg-red-950/40',
+    panelClass: 'bg-red-950/35 border-red-500/40 text-red-100',
+    headerClass: 'text-red-300',
+  },
+};
 
 export interface FeatureTreeRowProps {
   feature: FeatureNode;
@@ -49,6 +96,10 @@ export interface FeatureTreeRowProps {
   editingPlaneSketchId: string | null;
   setEditingPlaneSketchId: React.Dispatch<React.SetStateAction<string | null>>;
   featureErrors: Record<string, string> | undefined;
+  tnpDiagnostics?: TnpFeatureDiagnostic[];
+  isTnpExpanded?: boolean;
+  onToggleTnpDiagnostics?: (featureId: string, expanded?: boolean) => void;
+  onReselectFeature?: (feature: FeatureNode) => void;
   isDraggingRollback: boolean;
   dragPreviewTarget: number | null;
   isSketching: boolean;
@@ -86,6 +137,10 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
   editingPlaneSketchId,
   setEditingPlaneSketchId,
   featureErrors,
+  tnpDiagnostics,
+  isTnpExpanded = false,
+  onToggleTnpDiagnostics,
+  onReselectFeature,
   isDraggingRollback,
   dragPreviewTarget,
   isSketching,
@@ -119,13 +174,21 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
     !feature.isSuppressed && !isPastRollback
       ? featureErrors?.[feature.id]
       : undefined;
+  const activeTnpDiagnostics =
+    !feature.isSuppressed && !isPastRollback && tnpDiagnostics
+      ? tnpDiagnostics
+      : [];
+  const tnpStatuses = TNP_STATUS_PRIORITY.filter((status) =>
+    activeTnpDiagnostics.some((d) => d.status === status)
+  );
+  const highestTnpStatus = tnpStatuses[0] ?? null;
 
   return (
     <div key={feature.id} className="space-y-1">
       <div
         data-feature-index={idx}
         data-feature-id={feature.id}
-        title={featureError}
+        title={featureError ?? activeTnpDiagnostics[0]?.message}
         className={`group flex items-center justify-between px-2 py-1 rounded cursor-pointer transition-colors ${
           isPastRollback
             ? 'opacity-40 text-slate-500 bg-slate-900/40'
@@ -133,6 +196,8 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
             ? 'bg-blue-600/30 text-blue-300 font-medium border border-blue-500/40'
             : featureError
             ? 'bg-red-950/30 text-red-300 border border-red-500/40 hover:bg-red-950/50'
+            : highestTnpStatus
+            ? TNP_STATUS_META[highestTnpStatus].rowClass
             : isActive
             ? 'bg-slate-750 text-white'
             : 'hover:bg-slate-750/70 text-slate-300'
@@ -257,6 +322,26 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
                 已消耗
               </span>
             )}
+          {tnpStatuses.map((status) => {
+            const meta = TNP_STATUS_META[status];
+            const firstMsg = activeTnpDiagnostics.find((d) => d.status === status)?.message;
+            return (
+              <button
+                key={status}
+                type="button"
+                data-testid={`${meta.testIdPrefix}-${feature.id}`}
+                aria-expanded={isTnpExpanded}
+                title={firstMsg ? `${meta.label}：${firstMsg}（點擊檢視診斷）` : `${meta.label}（點擊檢視診斷）`}
+                className={`text-[9px] px-1 py-0 rounded border shrink-0 transition-colors cursor-pointer ${meta.badgeClass}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleTnpDiagnostics?.(feature.id);
+                }}
+              >
+                {meta.label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex items-center space-x-1 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -436,6 +521,89 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
           className="ml-5 mr-1 px-2 py-1 rounded bg-red-950/60 border border-red-500/40 text-[10px] leading-snug text-red-300 break-words"
         >
           {featureError}
+        </div>
+      )}
+
+      {/* TNP 參照異常展開式診斷區塊 (S3-5) */}
+      {activeTnpDiagnostics.length > 0 && isTnpExpanded && (
+        <div
+          data-testid={`tnp-diagnostics-${feature.id}`}
+          className={`ml-5 mr-1 p-2 rounded border text-[10px] space-y-2 ${
+            highestTnpStatus
+              ? TNP_STATUS_META[highestTnpStatus].panelClass
+              : 'bg-slate-900/80 border-slate-600 text-slate-200'
+          }`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="space-y-1.5">
+            {activeTnpDiagnostics.map((diag, diagIdx) => {
+              const diagMeta = TNP_STATUS_META[diag.status];
+              return (
+                <div
+                  key={`${diag.featureId}-${diag.refField}-${diagIdx}`}
+                  className="space-y-1 border-b border-slate-700/60 last:border-b-0 pb-1.5 last:pb-0"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className={`font-semibold ${diagMeta.headerClass}`}>
+                      {diagMeta.label}
+                    </span>
+                    <span className="font-mono text-[9px] text-slate-400 truncate">
+                      {diag.refField}
+                    </span>
+                  </div>
+                  <p className="leading-snug text-slate-200 break-words">
+                    {diag.message}
+                  </p>
+                  {diag.candidates.length > 0 ? (
+                    <ul className="space-y-0.5 pl-1 border-l border-slate-600/70">
+                      {diag.candidates.map((cand) => (
+                        <li
+                          key={`${cand.index}-${cand.persistentId ?? cand.summary}`}
+                          title={cand.persistentId}
+                          className="flex items-center justify-between gap-2 text-[10px] text-slate-300"
+                        >
+                          <span className="truncate">
+                            #{cand.index} {cand.summary}
+                          </span>
+                          <span className="font-mono text-[9px] text-amber-200 shrink-0">
+                            {cand.score.toFixed(2)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <div className="text-[9px] text-slate-400 italic">
+                      無可用候選參照，請手動重選。
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-slate-700/60">
+            <button
+              type="button"
+              data-testid={`tnp-reselect-btn-${feature.id}`}
+              className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-medium text-[10px] cursor-pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                onReselectFeature?.(feature);
+              }}
+            >
+              重選
+            </button>
+            <button
+              type="button"
+              data-testid={`tnp-cancel-btn-${feature.id}`}
+              className="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 font-medium text-[10px] cursor-pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleTnpDiagnostics?.(feature.id, false);
+              }}
+            >
+              取消
+            </button>
+          </div>
         </div>
       )}
 

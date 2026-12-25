@@ -38,7 +38,12 @@ import {
 } from '../../utils/sketchPlaneMath';
 import { TopoSubShapeRef } from '../../types/tnp';
 import { OCCTScope } from './OCCTScope';
-import { findMatchingSubShape } from './TNPEngine';
+import {
+  resolveSubShapeRefDetailed,
+  type ResolveSubShapeDiagnostics,
+  type ResolveSubShapeOptions,
+  type ResolveSubShapeResult,
+} from './TNPEngine';
 import {
   buildSubShapeIndex,
   getSubShape,
@@ -49,6 +54,67 @@ import {
 } from './operations/makeRevol';
 
 export type { RevolutionAxis };
+
+function formatTnpCandidateList(diag: ResolveSubShapeDiagnostics): string {
+  if (diag.candidates.length === 0) return '';
+  const items = diag.candidates.slice(0, 5).map((c) => {
+    const cx = Math.round(c.centroid.x * 100) / 100;
+    const cy = Math.round(c.centroid.y * 100) / 100;
+    const cz = Math.round(c.centroid.z * 100) / 100;
+    return `#${c.index}(score=${c.score.toFixed(3)}, c=(${cx},${cy},${cz}))`;
+  });
+  const suffix = diag.candidates.length > 5 ? ` ...共${diag.candidates.length}項` : '';
+  return ` 候選: [${items.join(', ')}${suffix}]`;
+}
+
+function buildClassifiedTnpError(
+  contextLabel: string,
+  ref: TopoSubShapeRef,
+  diag: ResolveSubShapeDiagnostics
+): Error {
+  const candText = formatTnpCandidateList(diag);
+  const legacyTag = diag.status === 'DELETED' || diag.status === 'MISSING' ? ' (DANGLING)' : '';
+  return new Error(
+    `[TNP:${diag.status}]${legacyTag} ${contextLabel} (${ref.persistentId}) 解析失敗：${diag.reason}${candText}`
+  );
+}
+
+/**
+ * 以嚴格四分狀態解析子圖元參照；遇 AMBIGUOUS / DELETED / MISSING 立即拋出分類錯誤，
+ * 避免上游特徵錯配並保留無關實體健康狀態。
+ */
+export function resolveSubShapeRefOrThrow(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  ref: TopoSubShapeRef,
+  contextLabel: string,
+  scope: OCCTScope,
+  options?: ResolveSubShapeOptions
+): ResolveSubShapeResult {
+  const detailed = resolveSubShapeRefDetailed(oc, solid, ref, scope, undefined, options);
+  if (detailed.status !== 'MATCHED' || !detailed.result || detailed.result.resolvedShape.IsNull()) {
+    throw buildClassifiedTnpError(contextLabel, ref, detailed);
+  }
+  return detailed.result;
+}
+
+/**
+ * 解析子圖元參照並展開為索引陣列（支援 CHAIN 分裂多段展開）
+ */
+export function resolveSubShapeIndices(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  ref: TopoSubShapeRef,
+  contextLabel: string,
+  scope: OCCTScope,
+  options?: ResolveSubShapeOptions
+): number[] {
+  const result = resolveSubShapeRefOrThrow(oc, solid, ref, contextLabel, scope, options);
+  if (result.resolvedIndices && result.resolvedIndices.length > 0) {
+    return [...result.resolvedIndices];
+  }
+  return [result.resolvedIndex];
+}
 
 export function getEnumNumericValue(
   enumObj: Record<string, unknown> | undefined,
@@ -104,10 +170,13 @@ export function extractPlaneFromSolidFace(
     if (typeof faceIndexOrRef === 'number') {
       faceIndex = faceIndexOrRef;
     } else {
-      const matched = findMatchingSubShape(oc, solid, faceIndexOrRef, scope);
-      if (!matched) {
-        return null; // 嚴禁 DANGLING 靜默退回舊 localIndex
-      }
+      const matched = resolveSubShapeRefOrThrow(
+        oc,
+        solid,
+        faceIndexOrRef,
+        '表面基準面參照',
+        scope
+      );
       faceIndex = matched.resolvedIndex;
     }
 
@@ -173,10 +242,13 @@ export function extractEdgeAxisFromSolid(
   if (typeof edgeRef === 'number') {
     localIndex = edgeRef;
   } else {
-    const matched = findMatchingSubShape(oc, solid, edgeRef, scope);
-    if (!matched) {
-      return null; // 嚴禁 DANGLING 靜默退回舊 localIndex
-    }
+    const matched = resolveSubShapeRefOrThrow(
+      oc,
+      solid,
+      edgeRef,
+      '邊線軸心參照',
+      scope
+    );
     localIndex = matched.resolvedIndex;
   }
   if (localIndex < 0 || localIndex >= subIndex.edgeCount) return null;
@@ -232,10 +304,13 @@ export function extractAxisFromSubShapeRef(
   const subIndex = buildSubShapeIndex(oc, solid, scope);
 
   if (subShapeRef.subType === 'FACE') {
-    const matchedFace = findMatchingSubShape(oc, solid, subShapeRef, scope);
-    if (!matchedFace) {
-      return null; // 嚴禁 DANGLING 靜默退回舊 localIndex
-    }
+    const matchedFace = resolveSubShapeRefOrThrow(
+      oc,
+      solid,
+      subShapeRef,
+      '表面軸心參照',
+      scope
+    );
     const faceIndex = matchedFace.resolvedIndex;
     if (faceIndex < 0 || faceIndex >= subIndex.faceCount) return null;
     const faceShape = getSubShape(oc, subIndex, 'FACE', faceIndex);
@@ -378,7 +453,7 @@ export function resolveDirectionFromRef(
       return normalizeVec(axis.direction);
     }
     throw new Error(
-      `參照懸掛 (DANGLING)：線性陣列方向參照 (${ref.persistentId}) 已因上游幾何變更而遺失，請重新選取方向邊線或平面。`
+      `[TNP:MISSING] 線性陣列方向參照 (${ref.persistentId}) 無法解析出有效方向軸線，請重新選取方向邊線或平面。`
     );
   }
 
@@ -405,7 +480,7 @@ export function resolveCircularPatternAxis(
       const axis = extractAxisFromSubShapeRef(oc, solid, cp.axisSubShapeRef, scope);
       if (axis) return axis;
       throw new Error(
-        `參照懸掛 (DANGLING)：環狀陣列旋轉軸參照 (${cp.axisSubShapeRef.persistentId}) 已因上游幾何變更而遺失，請重新選取旋轉軸。`
+        `[TNP:MISSING] 環狀陣列旋轉軸參照 (${cp.axisSubShapeRef.persistentId}) 無法解析出有效旋轉軸，請重新選取旋轉軸。`
       );
     }
   }

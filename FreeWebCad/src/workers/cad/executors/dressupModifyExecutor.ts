@@ -20,7 +20,8 @@ import {
   EvaluatedDatumLinePose,
   EvaluatedCoordSystemPose,
 } from '../../../types/worker-rpc';
-import { TopoSubShapeRef } from '../../../types/tnp';
+import { TopoFingerprint, TopoSubShapeRef } from '../../../types/tnp';
+import type { Vector3D } from '../../../types/math';
 import { makeFilletChamfer } from '../operations/makeFilletChamfer';
 import { makeSetbackFillet } from '../operations/makeSetbackFillet';
 import { makeThickSolid } from '../operations/makeThickSolid';
@@ -45,6 +46,134 @@ import { applyScopedSolidBoolean, resolveSelectedScopeTargets } from './scopedBo
 import { executeSplitBodyFeature } from './scopedPatternAndSplitExecutor';
 import { isGlobalShellSandboxEnforced } from '../shellSandboxGuard';
 
+const REF_NUMERIC_EPS = 1e-9;
+const ERROR_TNP_STATUSES = new Set<string>(['AMBIGUOUS', 'MISSING', 'DELETED', 'DANGLING']);
+
+function cloneVec3(v: Vector3D | undefined): Vector3D | undefined {
+  return v ? { x: v.x, y: v.y, z: v.z } : undefined;
+}
+
+function cloneTopoFingerprint(fp: TopoFingerprint): TopoFingerprint {
+  return {
+    ...fp,
+    centroid: { x: fp.centroid.x, y: fp.centroid.y, z: fp.centroid.z },
+    ...(fp.normalOrDirection ? { normalOrDirection: cloneVec3(fp.normalOrDirection) } : {}),
+    ...(fp.curvatureExtrema ? { curvatureExtrema: cloneVec3(fp.curvatureExtrema) } : {}),
+    adjacentSubShapeHashes: [...fp.adjacentSubShapeHashes],
+    ...(fp.adjacentSupportFaces ? { adjacentSupportFaces: [...fp.adjacentSupportFaces] } : {}),
+    ...(fp.incidentEdgeHints ? { incidentEdgeHints: [...fp.incidentEdgeHints] } : {}),
+  };
+}
+
+function cloneTopoSubShapeRef(ref: TopoSubShapeRef): TopoSubShapeRef {
+  return {
+    ...ref,
+    ...(ref.pickPoint ? { pickPoint: cloneVec3(ref.pickPoint) } : {}),
+    ...(ref.adjacentSupportFaces ? { adjacentSupportFaces: [...ref.adjacentSupportFaces] } : {}),
+    ...(ref.incidentEdgeHints ? { incidentEdgeHints: [...ref.incidentEdgeHints] } : {}),
+    fingerprint: cloneTopoFingerprint(ref.fingerprint),
+  };
+}
+
+function syncRefMetadataHints(resolved: TopoSubShapeRef, original: TopoSubShapeRef): TopoSubShapeRef {
+  const fpHints = resolved.fingerprint?.incidentEdgeHints;
+  const resolvedHints =
+    fpHints && fpHints.length > 0
+      ? [...fpHints]
+      : resolved.incidentEdgeHints && resolved.incidentEdgeHints.length > 0
+        ? [...resolved.incidentEdgeHints]
+        : original.incidentEdgeHints && original.incidentEdgeHints.length > 0
+          ? [...original.incidentEdgeHints]
+          : undefined;
+  const fpAdjFaces = resolved.fingerprint?.adjacentSupportFaces;
+  const resolvedAdjFaces =
+    fpAdjFaces && fpAdjFaces.length > 0
+      ? [...fpAdjFaces]
+      : resolved.adjacentSupportFaces && resolved.adjacentSupportFaces.length > 0
+        ? [...resolved.adjacentSupportFaces]
+        : original.adjacentSupportFaces && original.adjacentSupportFaces.length > 0
+          ? [...original.adjacentSupportFaces]
+          : undefined;
+  const cleanedFp: TopoFingerprint = cloneTopoFingerprint(resolved.fingerprint);
+  if (resolvedHints && (!cleanedFp.incidentEdgeHints || cleanedFp.incidentEdgeHints.length === 0)) {
+    cleanedFp.incidentEdgeHints = [...resolvedHints];
+  }
+  if (
+    resolvedAdjFaces &&
+    (!cleanedFp.adjacentSupportFaces || cleanedFp.adjacentSupportFaces.length === 0)
+  ) {
+    cleanedFp.adjacentSupportFaces = [...resolvedAdjFaces];
+  }
+  return {
+    ...resolved,
+    fingerprint: cleanedFp,
+    ...(resolvedHints ? { incidentEdgeHints: resolvedHints } : {}),
+    ...(resolvedAdjFaces ? { adjacentSupportFaces: resolvedAdjFaces } : {}),
+  };
+}
+
+function areNumsClose(a: number, b: number): boolean {
+  if (Object.is(a, b)) return true;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+  return Math.abs(a - b) <= REF_NUMERIC_EPS;
+}
+
+function areVecsClose(a: Vector3D | undefined, b: Vector3D | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return areNumsClose(a.x, b.x) && areNumsClose(a.y, b.y) && areNumsClose(a.z, b.z);
+}
+
+function areStringArraysEqual(
+  a: ReadonlyArray<string> | undefined,
+  b: ReadonlyArray<string> | undefined
+): boolean {
+  const arrA = a ?? [];
+  const arrB = b ?? [];
+  if (arrA.length !== arrB.length) return false;
+  for (let i = 0; i < arrA.length; i++) {
+    if (arrA[i] !== arrB[i]) return false;
+  }
+  return true;
+}
+
+function areTopoFingerprintsEqual(a: TopoFingerprint, b: TopoFingerprint): boolean {
+  if (a.surfaceType !== b.surfaceType) return false;
+  if (a.curveType !== b.curveType) return false;
+  if (!areNumsClose(a.areaOrLength, b.areaOrLength)) return false;
+  if (!areVecsClose(a.centroid, b.centroid)) return false;
+  if (!areVecsClose(a.normalOrDirection, b.normalOrDirection)) return false;
+  if (!areVecsClose(a.curvatureExtrema, b.curvatureExtrema)) return false;
+  if (!areStringArraysEqual(a.adjacentSubShapeHashes, b.adjacentSubShapeHashes)) return false;
+  if (!areStringArraysEqual(a.adjacentSupportFaces, b.adjacentSupportFaces)) return false;
+  if (!areStringArraysEqual(a.incidentEdgeHints, b.incidentEdgeHints)) return false;
+  return true;
+}
+
+function areTopoRefsSubstantivelyEqual(
+  a: TopoSubShapeRef | undefined,
+  b: TopoSubShapeRef | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.persistentId !== b.persistentId) return false;
+  if (a.sourceFeatureId !== b.sourceFeatureId) return false;
+  if (a.subType !== b.subType) return false;
+  if (a.localIndex !== b.localIndex) return false;
+  if (a.sourceSolidKey !== b.sourceSolidKey) return false;
+  if (a.sketchEntityId !== b.sketchEntityId) return false;
+  if (a.selectionIntent !== b.selectionIntent) return false;
+  if (!areStringArraysEqual(a.adjacentSupportFaces, b.adjacentSupportFaces)) return false;
+  if (!areStringArraysEqual(a.incidentEdgeHints, b.incidentEdgeHints)) return false;
+  if (!areTopoFingerprintsEqual(a.fingerprint, b.fingerprint)) return false;
+  if (a.status && ERROR_TNP_STATUSES.has(a.status) && b.status === 'MATCHED') return false;
+  return true;
+}
+
+function isTopoSubShapeRefObj(value: string | TopoSubShapeRef | undefined): value is TopoSubShapeRef {
+  return typeof value === 'object' && value !== null && 'subType' in value;
+}
+
 export function executeDressupModifyFeature(ctx: FeatureExecutionContext): FeatureExecutionResult | undefined {
   const {
     oc, feat, allFeatures, currentSolid, evaluatedSketchPlanes, evaluatedDatumPlanes,
@@ -60,40 +189,50 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
       }
 
       const resolvedEdges: TopoSubShapeRef[] = [];
-      let needsEdgeRepair = false;
+      let needsTargetEdgesRepair = false;
+      let needsVariableSpecsRepair = false;
+      let needsSetbackVerticesRepair = false;
       for (const edgeRef of fil.targetEdges) {
-        const prevEdgeIdx = edgeRef.localIndex;
+        const originalEdgeRef = cloneTopoSubShapeRef(edgeRef);
         const match = requireMatchingSubShape(
           oc,
           currentSolid,
-          edgeRef,
+          cloneTopoSubShapeRef(edgeRef),
           fil.name || fil.id,
           scope
         );
-        if (match.resolvedIndex !== prevEdgeIdx) {
-          needsEdgeRepair = true;
+        const candidate = syncRefMetadataHints(
+          { ...match.updatedRef, localIndex: match.resolvedIndex },
+          originalEdgeRef
+        );
+        if (!areTopoRefsSubstantivelyEqual(originalEdgeRef, candidate)) {
+          needsTargetEdgesRepair = true;
         }
-        resolvedEdges.push({ ...match.updatedRef, localIndex: match.resolvedIndex });
+        resolvedEdges.push(candidate);
       }
 
       const isVariable =
         fil.mode === 'VARIABLE' || (Array.isArray(fil.variableSpecs) && fil.variableSpecs.length > 0);
       const resolvedVariableSpecs = fil.variableSpecs
         ? fil.variableSpecs.map((spec) => {
-            const prevSpecEdgeIdx = spec.edgeRef.localIndex;
+            const originalSpecRef = cloneTopoSubShapeRef(spec.edgeRef);
             const match = requireMatchingSubShape(
               oc,
               currentSolid,
-              spec.edgeRef,
+              cloneTopoSubShapeRef(spec.edgeRef),
               fil.name || fil.id,
               scope
             );
-            if (match.resolvedIndex !== prevSpecEdgeIdx) {
-              needsEdgeRepair = true;
+            const candidateSpecRef = syncRefMetadataHints(
+              { ...match.updatedRef, localIndex: match.resolvedIndex },
+              originalSpecRef
+            );
+            if (!areTopoRefsSubstantivelyEqual(originalSpecRef, candidateSpecRef)) {
+              needsVariableSpecsRepair = true;
             }
             return {
               ...spec,
-              edgeRef: { ...match.updatedRef, localIndex: match.resolvedIndex },
+              edgeRef: candidateSpecRef,
               controlPoints: spec.controlPoints ? spec.controlPoints.map((cp) => ({ ...cp })) : undefined,
             };
           })
@@ -102,37 +241,45 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
       const resolvedSetbackVertices: SetbackVertexSpec[] | undefined =
         Array.isArray(fil.setbackVertices) && fil.setbackVertices.length > 0
           ? fil.setbackVertices.map((sv) => {
-              const prevVertIdx = sv.vertexRef.localIndex;
+              const originalVertRef = cloneTopoSubShapeRef(sv.vertexRef);
               const vMatch = requireMatchingSubShape(
                 oc,
                 currentSolid,
-                sv.vertexRef,
+                cloneTopoSubShapeRef(sv.vertexRef),
                 fil.name || fil.id,
                 scope
               );
-              if (vMatch.resolvedIndex !== prevVertIdx) {
-                needsEdgeRepair = true;
+              const candidateVertRef = syncRefMetadataHints(
+                { ...vMatch.updatedRef, localIndex: vMatch.resolvedIndex },
+                originalVertRef
+              );
+              if (!areTopoRefsSubstantivelyEqual(originalVertRef, candidateVertRef)) {
+                needsSetbackVerticesRepair = true;
               }
               const resolvedEdgeDistances = sv.edgeDistances.map((ed) => {
-                const prevEdIdx = ed.edgeRef.localIndex;
+                const originalEdRef = cloneTopoSubShapeRef(ed.edgeRef);
                 const eMatch = requireMatchingSubShape(
                   oc,
                   currentSolid,
-                  ed.edgeRef,
+                  cloneTopoSubShapeRef(ed.edgeRef),
                   fil.name || fil.id,
                   scope
                 );
-                if (eMatch.resolvedIndex !== prevEdIdx) {
-                  needsEdgeRepair = true;
+                const candidateEdRef = syncRefMetadataHints(
+                  { ...eMatch.updatedRef, localIndex: eMatch.resolvedIndex },
+                  originalEdRef
+                );
+                if (!areTopoRefsSubstantivelyEqual(originalEdRef, candidateEdRef)) {
+                  needsSetbackVerticesRepair = true;
                 }
                 return {
                   ...ed,
-                  edgeRef: { ...eMatch.updatedRef, localIndex: eMatch.resolvedIndex },
+                  edgeRef: candidateEdRef,
                 };
               });
               return {
                 ...sv,
-                vertexRef: { ...vMatch.updatedRef, localIndex: vMatch.resolvedIndex },
+                vertexRef: candidateVertRef,
                 edgeDistances: resolvedEdgeDistances,
               };
             })
@@ -287,25 +434,16 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
       }
 
       let repairedFeature: DAGRepairedFeatureUpdate | undefined;
-      if (isVariable && resolvedVariableSpecs) {
-        for (let i = 0; i < resolvedVariableSpecs.length; i++) {
-          const orig = fil.variableSpecs?.[i]?.edgeRef;
-          const updated = resolvedVariableSpecs[i].edgeRef;
-          if (
-            orig &&
-            (orig.localIndex !== updated.localIndex || orig.persistentId !== updated.persistentId)
-          ) {
-            needsEdgeRepair = true;
-            break;
-          }
-        }
-      }
-      if (needsEdgeRepair) {
+      if (needsTargetEdgesRepair || needsVariableSpecsRepair || needsSetbackVerticesRepair) {
         repairedFeature = {
           featureId: fil.id,
-          targetEdges: resolvedEdges,
-          ...(resolvedVariableSpecs ? { variableSpecs: resolvedVariableSpecs } : {}),
-          ...(resolvedSetbackVertices ? { setbackVertices: resolvedSetbackVertices } : {}),
+          ...(needsTargetEdgesRepair ? { targetEdges: resolvedEdges } : {}),
+          ...(needsVariableSpecsRepair && resolvedVariableSpecs
+            ? { variableSpecs: resolvedVariableSpecs }
+            : {}),
+          ...(needsSetbackVerticesRepair && resolvedSetbackVertices
+            ? { setbackVertices: resolvedSetbackVertices }
+            : {}),
         };
       }
 
@@ -322,32 +460,42 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
       const resolvedEdges: TopoSubShapeRef[] = [];
       let needsEdgeRepair = false;
       for (const edgeRef of ch.targetEdges) {
+        const originalEdgeRef = cloneTopoSubShapeRef(edgeRef);
         const match = requireMatchingSubShape(
           oc,
           currentSolid,
-          edgeRef,
+          cloneTopoSubShapeRef(edgeRef),
           ch.name || ch.id,
           scope
         );
-        if (match.resolvedIndex !== edgeRef.localIndex) {
+        const candidateEdge = syncRefMetadataHints(
+          { ...match.updatedRef, localIndex: match.resolvedIndex },
+          originalEdgeRef
+        );
+        if (!areTopoRefsSubstantivelyEqual(originalEdgeRef, candidateEdge)) {
           needsEdgeRepair = true;
         }
-        resolvedEdges.push({ ...match.updatedRef, localIndex: match.resolvedIndex });
+        resolvedEdges.push(candidateEdge);
       }
 
-      let resolvedRefFace = ch.refFaceSubShapeRef;
-      if (ch.refFaceSubShapeRef) {
+      const originalRefFace = ch.refFaceSubShapeRef
+        ? cloneTopoSubShapeRef(ch.refFaceSubShapeRef)
+        : undefined;
+      let resolvedRefFace: TopoSubShapeRef | undefined = originalRefFace
+        ? cloneTopoSubShapeRef(originalRefFace)
+        : undefined;
+      if (originalRefFace) {
         const faceMatch = requireMatchingSubShape(
           oc,
           currentSolid,
-          ch.refFaceSubShapeRef,
+          cloneTopoSubShapeRef(originalRefFace),
           ch.name || ch.id,
           scope
         );
-        if (faceMatch.resolvedIndex !== ch.refFaceSubShapeRef.localIndex) {
-          needsEdgeRepair = true;
-        }
-        resolvedRefFace = { ...faceMatch.updatedRef, localIndex: faceMatch.resolvedIndex };
+        resolvedRefFace = syncRefMetadataHints(
+          { ...faceMatch.updatedRef, localIndex: faceMatch.resolvedIndex },
+          originalRefFace
+        );
       }
 
       const { workingSolid: chamferBaseSolid } = prepareWorkingShapeWithSubShapes(
@@ -357,6 +505,7 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
         [],
         false
       );
+      const chamferRefFaceArg = resolvedRefFace ? cloneTopoSubShapeRef(resolvedRefFace) : undefined;
       const resultSolid = makeFilletChamfer(
         oc,
         {
@@ -365,24 +514,39 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
           targetEdges: resolvedEdges,
           distance: ch.distance,
           distance2: ch.distance2,
-          refFaceSubShapeRef: resolvedRefFace,
+          refFaceSubShapeRef: chamferRefFaceArg,
         },
         scope
       );
 
+      let needsRefFaceRepair = false;
+      if (originalRefFace && chamferRefFaceArg) {
+        resolvedRefFace = syncRefMetadataHints(chamferRefFaceArg, originalRefFace);
+        if (!areTopoRefsSubstantivelyEqual(originalRefFace, resolvedRefFace)) {
+          needsRefFaceRepair = true;
+        }
+      }
+
       scope.untrack(resultSolid);
       shapeRegistry.set(ch.id, resultSolid);
+
+      const chamferRepairedUpdate:
+        | (DAGRepairedFeatureUpdate & { refFaceSubShapeRef?: TopoSubShapeRef })
+        | undefined =
+        needsEdgeRepair || needsRefFaceRepair
+          ? {
+              featureId: ch.id,
+              ...(needsEdgeRepair ? { targetEdges: resolvedEdges } : {}),
+              ...(needsRefFaceRepair && resolvedRefFace
+                ? { refFaceSubShapeRef: resolvedRefFace }
+                : {}),
+            }
+          : undefined;
+
       return {
         newSolid: resultSolid,
         lastSolidId: ch.id,
-        ...(needsEdgeRepair
-          ? {
-              repairedFeature: {
-                featureId: ch.id,
-                targetEdges: resolvedEdges,
-              },
-            }
-          : {}),
+        ...(chamferRepairedUpdate ? { repairedFeature: chamferRepairedUpdate } : {}),
       };
     }
 
@@ -398,38 +562,49 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
       }
 
       const resolvedOpeningFaces: TopoSubShapeRef[] = [];
-      let needsFaceRepair = false;
+      let needsOpeningFacesRepair = false;
       for (const faceRef of ts.openingFaces) {
+        const originalFaceRef = cloneTopoSubShapeRef(faceRef);
         const match = requireMatchingSubShape(
           oc,
           currentSolid,
-          faceRef,
+          cloneTopoSubShapeRef(faceRef),
           ts.name || ts.id,
           scope
         );
-        if (match.resolvedIndex !== faceRef.localIndex) {
-          needsFaceRepair = true;
+        const candidateFace = syncRefMetadataHints(
+          { ...match.updatedRef, localIndex: match.resolvedIndex },
+          originalFaceRef
+        );
+        if (!areTopoRefsSubstantivelyEqual(originalFaceRef, candidateFace)) {
+          needsOpeningFacesRepair = true;
         }
-        resolvedOpeningFaces.push({ ...match.updatedRef, localIndex: match.resolvedIndex });
+        resolvedOpeningFaces.push(candidateFace);
       }
 
       let resolvedOverrides: ThickSolidFaceOverride[] | undefined;
+      let needsOverridesRepair = false;
       if (ts.faceThicknessOverrides && ts.faceThicknessOverrides.length > 0) {
         resolvedOverrides = [];
         for (const ov of ts.faceThicknessOverrides) {
           const resolvedOvFaces: TopoSubShapeRef[] = [];
           for (const faceRef of ov.faces) {
+            const originalFaceRef = cloneTopoSubShapeRef(faceRef);
             const match = requireMatchingSubShape(
               oc,
               currentSolid,
-              faceRef,
+              cloneTopoSubShapeRef(faceRef),
               ts.name || ts.id,
               scope
             );
-            if (match.resolvedIndex !== faceRef.localIndex) {
-              needsFaceRepair = true;
+            const candidateFace = syncRefMetadataHints(
+              { ...match.updatedRef, localIndex: match.resolvedIndex },
+              originalFaceRef
+            );
+            if (!areTopoRefsSubstantivelyEqual(originalFaceRef, candidateFace)) {
+              needsOverridesRepair = true;
             }
-            resolvedOvFaces.push({ ...match.updatedRef, localIndex: match.resolvedIndex });
+            resolvedOvFaces.push(candidateFace);
           }
           resolvedOverrides.push({
             ...ov,
@@ -462,12 +637,14 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
       return {
         newSolid: resultSolid,
         lastSolidId: ts.id,
-        ...(needsFaceRepair
+        ...(needsOpeningFacesRepair || needsOverridesRepair
           ? {
               repairedFeature: {
                 featureId: ts.id,
-                openingFaces: resolvedOpeningFaces,
-                ...(resolvedOverrides ? { faceThicknessOverrides: resolvedOverrides } : {}),
+                ...(needsOpeningFacesRepair ? { openingFaces: resolvedOpeningFaces } : {}),
+                ...(needsOverridesRepair && resolvedOverrides
+                  ? { faceThicknessOverrides: resolvedOverrides }
+                  : {}),
               },
             }
           : {}),
@@ -487,10 +664,83 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
         [],
         false
       );
+
+      const originalTargetFaces = dr.targetFaces.map((f) => cloneTopoSubShapeRef(f));
+      const originalPartingEdges = dr.partingEdges
+        ? dr.partingEdges.map((e) => cloneTopoSubShapeRef(e))
+        : undefined;
+      const originalPullDirRef = isTopoSubShapeRefObj(dr.pullDirectionRef)
+        ? cloneTopoSubShapeRef(dr.pullDirectionRef)
+        : dr.pullDirectionRef;
+      const originalNeutralPlaneRef = isTopoSubShapeRefObj(dr.neutralPlaneRef)
+        ? cloneTopoSubShapeRef(dr.neutralPlaneRef)
+        : dr.neutralPlaneRef;
+
+      let resolvedPullDirRef: string | TopoSubShapeRef | undefined = originalPullDirRef;
+      let needsPullDirRepair = false;
+      if (isTopoSubShapeRefObj(originalPullDirRef)) {
+        const refSolid =
+          (originalPullDirRef.sourceFeatureId &&
+            shapeRegistry.get(originalPullDirRef.sourceFeatureId)) ||
+          draftBaseSolid;
+        const pMatch = requireMatchingSubShape(
+          oc,
+          refSolid,
+          cloneTopoSubShapeRef(originalPullDirRef),
+          dr.name || dr.id,
+          scope
+        );
+        const candidatePull = syncRefMetadataHints(
+          { ...pMatch.updatedRef, localIndex: pMatch.resolvedIndex },
+          originalPullDirRef
+        );
+        if (!areTopoRefsSubstantivelyEqual(originalPullDirRef, candidatePull)) {
+          needsPullDirRepair = true;
+        }
+        resolvedPullDirRef = candidatePull;
+      }
+
+      let resolvedNeutralPlaneRef: string | TopoSubShapeRef = originalNeutralPlaneRef;
+      let needsNeutralPlaneRepair = false;
+      if (isTopoSubShapeRefObj(originalNeutralPlaneRef)) {
+        const refSolid =
+          (originalNeutralPlaneRef.sourceFeatureId &&
+            shapeRegistry.get(originalNeutralPlaneRef.sourceFeatureId)) ||
+          draftBaseSolid;
+        const nMatch = requireMatchingSubShape(
+          oc,
+          refSolid,
+          cloneTopoSubShapeRef(originalNeutralPlaneRef),
+          dr.name || dr.id,
+          scope
+        );
+        const candidateNeutral = syncRefMetadataHints(
+          { ...nMatch.updatedRef, localIndex: nMatch.resolvedIndex },
+          originalNeutralPlaneRef
+        );
+        if (!areTopoRefsSubstantivelyEqual(originalNeutralPlaneRef, candidateNeutral)) {
+          needsNeutralPlaneRepair = true;
+        }
+        resolvedNeutralPlaneRef = candidateNeutral;
+      }
+
+      const clonedTargetFaces = originalTargetFaces.map((f) => cloneTopoSubShapeRef(f));
+      const clonedPartingEdges = originalPartingEdges
+        ? originalPartingEdges.map((e) => cloneTopoSubShapeRef(e))
+        : undefined;
+
+      const draftForExec: DraftFeature = {
+        ...dr,
+        targetFaces: clonedTargetFaces,
+        ...(clonedPartingEdges ? { partingEdges: clonedPartingEdges } : {}),
+        neutralPlaneRef: resolvedNeutralPlaneRef,
+        ...(resolvedPullDirRef !== undefined ? { pullDirectionRef: resolvedPullDirRef } : {}),
+      };
+
       const { resultSolid, repairedTargetFaces, repairedPartingEdges } = makeDraft(
         oc,
         {
-          draft: dr,
+          draft: draftForExec,
           baseShape: draftBaseSolid,
           allFeatures,
           evaluatedDatumPlanes,
@@ -502,24 +752,92 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
         scope
       );
 
-      if (repairedTargetFaces) {
-        try {
-          dr.targetFaces = repairedTargetFaces;
-        } catch {
-          // Safe against frozen object
+      let needsTargetFacesRepair = false;
+      const finalTargetFaces: TopoSubShapeRef[] = clonedTargetFaces.map((f, idx) => {
+        const synced = syncRefMetadataHints(f, originalTargetFaces[idx]);
+        if (!areTopoRefsSubstantivelyEqual(originalTargetFaces[idx], synced)) {
+          needsTargetFacesRepair = true;
+        }
+        return synced;
+      });
+      if (!needsTargetFacesRepair && repairedTargetFaces && repairedTargetFaces.length === originalTargetFaces.length) {
+        for (let i = 0; i < repairedTargetFaces.length; i++) {
+          const synced = syncRefMetadataHints(repairedTargetFaces[i], originalTargetFaces[i]);
+          if (!areTopoRefsSubstantivelyEqual(originalTargetFaces[i], synced)) {
+            finalTargetFaces[i] = synced;
+            needsTargetFacesRepair = true;
+          }
         }
       }
-      if (repairedPartingEdges) {
-        try {
-          dr.partingEdges = repairedPartingEdges;
-        } catch {
-          // Safe against frozen object
+
+      let needsPartingEdgesRepair = false;
+      let finalPartingEdges: TopoSubShapeRef[] | undefined;
+      if (originalPartingEdges && clonedPartingEdges) {
+        finalPartingEdges = clonedPartingEdges.map((e, idx) => {
+          const synced = syncRefMetadataHints(e, originalPartingEdges[idx]);
+          if (!areTopoRefsSubstantivelyEqual(originalPartingEdges[idx], synced)) {
+            needsPartingEdgesRepair = true;
+          }
+          return synced;
+        });
+        if (!needsPartingEdgesRepair && repairedPartingEdges && repairedPartingEdges.length === originalPartingEdges.length) {
+          for (let i = 0; i < repairedPartingEdges.length; i++) {
+            const synced = syncRefMetadataHints(repairedPartingEdges[i], originalPartingEdges[i]);
+            if (!areTopoRefsSubstantivelyEqual(originalPartingEdges[i], synced)) {
+              finalPartingEdges[i] = synced;
+              needsPartingEdgesRepair = true;
+            }
+          }
+        }
+      }
+
+      const hasAnyDraftRepair =
+        needsTargetFacesRepair ||
+        needsPartingEdgesRepair ||
+        needsPullDirRepair ||
+        needsNeutralPlaneRepair;
+
+      let draftRepairedUpdate:
+        | (DAGRepairedFeatureUpdate & {
+            partingEdges?: TopoSubShapeRef[];
+            pullDirectionRef?: string | TopoSubShapeRef;
+            neutralPlaneRef?: string | TopoSubShapeRef;
+          })
+        | undefined;
+
+      if (hasAnyDraftRepair) {
+        draftRepairedUpdate = {
+          featureId: dr.id,
+          ...(needsTargetFacesRepair ? { targetFaces: finalTargetFaces } : {}),
+          ...(needsPartingEdgesRepair && finalPartingEdges
+            ? { partingEdges: finalPartingEdges }
+            : {}),
+          ...(needsPullDirRepair && resolvedPullDirRef !== undefined
+            ? { pullDirectionRef: resolvedPullDirRef }
+            : {}),
+          ...(needsNeutralPlaneRepair ? { neutralPlaneRef: resolvedNeutralPlaneRef } : {}),
+        };
+        if (!Object.isFrozen(dr)) {
+          try {
+            if (needsTargetFacesRepair) dr.targetFaces = finalTargetFaces;
+            if (needsPartingEdgesRepair && finalPartingEdges) dr.partingEdges = finalPartingEdges;
+            if (needsPullDirRepair && resolvedPullDirRef !== undefined) {
+              dr.pullDirectionRef = resolvedPullDirRef;
+            }
+            if (needsNeutralPlaneRepair) dr.neutralPlaneRef = resolvedNeutralPlaneRef;
+          } catch {
+            // Safe against frozen object
+          }
         }
       }
 
       scope.untrack(resultSolid);
       shapeRegistry.set(dr.id, resultSolid);
-      return { newSolid: resultSolid, lastSolidId: dr.id };
+      return {
+        newSolid: resultSolid,
+        lastSolidId: dr.id,
+        ...(draftRepairedUpdate ? { repairedFeature: draftRepairedUpdate } : {}),
+      };
     }
 
     case 'RIB': {

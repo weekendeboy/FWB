@@ -72,6 +72,8 @@ import {
   computeFingerprint,
   DAGDependencyGraph,
 } from './dagFingerprint';
+import { collectDownstreamSubtree } from './dagDependencyGraph';
+import { computeFingerprintWithRepair } from './dagFeatureHasher';
 import { executeFeature, FeatureExecutionResult } from './dagFeatureExecutor';
 import {
   EvolutionHistorySession,
@@ -181,6 +183,179 @@ import {
   setGlobalShellSandboxEnforced,
 } from './shellSandboxGuard';
 export { isGlobalShellSandboxEnforced, setGlobalShellSandboxEnforced };
+
+const SNAPSHOT_NUMERIC_EPS = 1e-9;
+const SNAPSHOT_ERROR_STATUSES = new Set<string>(['AMBIGUOUS', 'MISSING', 'DELETED', 'DANGLING']);
+const TRACKED_REF_FIELDS: ReadonlyArray<string> = [
+  'supportFaceRef',
+  'plane',
+  'referenceFace',
+  'placement',
+  'origin',
+  'direction',
+  'position',
+  'xDir',
+  'yDir',
+  'zDir',
+  'targetEdges',
+  'variableSpecs',
+  'openingFaces',
+  'faceThicknessOverrides',
+  'mirrorPlaneRef',
+  'basePlaneOrFaceRef',
+  'targetFaces',
+  'partingEdges',
+  'pullDirectionRef',
+  'neutralPlaneRef',
+  'refFaceSubShapeRef',
+  'targetSurfaceRef',
+  'boundaries',
+  'boundaryRefs',
+  'guideEdges',
+  'sourceEdgeRefs',
+  'directionRef',
+  'profileEdgeRefs',
+  'pathEdgeRefs',
+  'guideCurveRefs',
+  'guideCurves',
+  'startConstraint',
+  'endConstraint',
+  'direction1Curves',
+  'direction2Curves',
+  'setbackVertices',
+  'targetSolidKeys',
+  'tools',
+];
+
+type FeatureRefSnapshot = Record<string, { present: boolean; value: unknown }>;
+
+function cloneJsonValue(value: unknown): unknown {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => cloneJsonValue(item));
+  }
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(src)) {
+    if (key === 'persistentFingerprint') continue;
+    out[key] = cloneJsonValue(src[key]);
+  }
+  return out;
+}
+
+function snapshotFeatureRefs(feat: FeatureNode): FeatureRefSnapshot {
+  const rec = feat as unknown as Record<string, unknown>;
+  const snap: FeatureRefSnapshot = {};
+  for (const key of TRACKED_REF_FIELDS) {
+    if (key in rec) {
+      snap[key] = { present: true, value: cloneJsonValue(rec[key]) };
+    } else {
+      snap[key] = { present: false, value: undefined };
+    }
+  }
+  return snap;
+}
+
+function restoreFeatureRefs(feat: FeatureNode, snapshot: FeatureRefSnapshot): void {
+  if (Object.isFrozen(feat)) return;
+  const rec = feat as unknown as Record<string, unknown>;
+  try {
+    for (const key of Object.keys(snapshot)) {
+      const entry = snapshot[key];
+      if (entry.present) {
+        rec[key] = cloneJsonValue(entry.value);
+      } else if (key in rec) {
+        delete rec[key];
+      }
+    }
+  } catch {
+    // Safe against non-configurable properties
+  }
+}
+
+function areRefValuesSubstantivelyEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a === 'number' && typeof b === 'number') {
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+    return Math.abs(a - b) <= SNAPSHOT_NUMERIC_EPS;
+  }
+  if (a === null || b === null || a === undefined || b === undefined) {
+    return a === b;
+  }
+  if (typeof a !== 'object' || typeof b !== 'object') {
+    return a === b;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b)) return false;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!areRefValuesSubstantivelyEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keys = new Set<string>([...Object.keys(objA), ...Object.keys(objB)]);
+  for (const key of keys) {
+    if (key === 'persistentFingerprint') continue;
+    const valA = objA[key];
+    const valB = objB[key];
+    if (key === 'status') {
+      const isErrRecovery =
+        typeof valA === 'string' && SNAPSHOT_ERROR_STATUSES.has(valA) && valB === 'MATCHED';
+      if (isErrRecovery) return false;
+      const isBenignMatchA = valA === undefined || valA === 'MATCHED';
+      const isBenignMatchB = valB === undefined || valB === 'MATCHED';
+      if (isBenignMatchA && isBenignMatchB) continue;
+    }
+    if (valA === undefined && valB === undefined) continue;
+    if (!areRefValuesSubstantivelyEqual(valA, valB)) return false;
+  }
+  return true;
+}
+
+function hasSubstantiveRepairUpdate(
+  snapshot: FeatureRefSnapshot,
+  update: DAGRepairedFeatureUpdate
+): boolean {
+  const updRec = update as unknown as Record<string, unknown>;
+  for (const key of Object.keys(updRec)) {
+    if (key === 'featureId' || key === 'repairVersion') continue;
+    const nextVal = updRec[key];
+    if (nextVal === undefined) continue;
+    const prevEntry = snapshot[key];
+    const prevVal = prevEntry?.present ? prevEntry.value : undefined;
+    if (!areRefValuesSubstantivelyEqual(prevVal, nextVal)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveEffectiveUpstreamSolidFingerprint(
+  feat: FeatureNode,
+  upstreamDeps: ReadonlyArray<string>,
+  lastSolidId: string | null,
+  upstreamSolidFingerprint: string,
+  featureFingerprints: ReadonlyMap<string, string>,
+  featureById?: ReadonlyMap<string, FeatureNode>
+): string {
+  if (isSolidFeature(feat)) {
+    return upstreamSolidFingerprint;
+  }
+  if (lastSolidId !== null && upstreamDeps.includes(lastSolidId)) {
+    return upstreamSolidFingerprint;
+  }
+  if (feat.type === 'SKETCH' && feat.supportFaceRef?.sourceFeatureId) {
+    if (featureById?.get(feat.supportFaceRef.sourceFeatureId)?.isSuppressed) {
+      return '__SUPPRESSED_SUPPORT__';
+    }
+    return featureFingerprints.get(feat.supportFaceRef.sourceFeatureId) ?? '';
+  }
+  return '';
+}
 
 function resolveTargetSolidAnchorForShell(
   oc: OpenCascadeInstance,
@@ -319,6 +494,47 @@ export class DAGEngine {
     }
   }
 
+  /**
+   * 僅失效指定特徵與其拓撲相依之下游子樹快取，不影響無關實體與獨立分支
+   */
+  public invalidateSubtree(featureId: string, features?: FeatureNode[]): string[] {
+    let targetFeatures = features;
+    let affectedBodyId: string | null = null;
+    if (this.lastDocument) {
+      const ownerBody = this.lastDocument.bodies.find((b) =>
+        b.features.some((f) => f.id === featureId)
+      );
+      if (ownerBody) {
+        affectedBodyId = ownerBody.id;
+        if (!targetFeatures) {
+          targetFeatures = ownerBody.features;
+        }
+      }
+    }
+    if (!targetFeatures || targetFeatures.length === 0) {
+      this.featureFingerprints.delete(featureId);
+      if (affectedBodyId) {
+        this.tipMeshCache.delete(affectedBodyId);
+      }
+      return [featureId];
+    }
+
+    const graph = this.buildDependencyGraph(targetFeatures);
+    const affectedSet = collectDownstreamSubtree(graph, [featureId]);
+    const invalidated: string[] = [];
+    for (const id of affectedSet) {
+      this.featureFingerprints.delete(id);
+      invalidated.push(id);
+    }
+    if (affectedBodyId && invalidated.length > 0) {
+      const cachedTip = this.tipMeshCache.get(affectedBodyId);
+      if (cachedTip && affectedSet.has(cachedTip.tipFeatureId)) {
+        this.tipMeshCache.delete(affectedBodyId);
+      }
+    }
+    return invalidated;
+  }
+
   public setShellSandboxEnforced(enforced: boolean): void {
     this.shellSandboxEnforced = enforced;
   }
@@ -418,7 +634,10 @@ export class DAGEngine {
     }
 
     const { upstreamMap: upMap } = this.buildDependencyGraph(upstreamFeatures);
+    const upFeatureById = new Map<string, FeatureNode>();
+    for (const f of upstreamFeatures) upFeatureById.set(f.id, f);
     let upstreamSolidFpCheck = '';
+    let upLastSolidId: string | null = null;
     let upstreamNeedsRebuild = !baseSolid;
     const simulatedDirtyIds = new Set<string>();
 
@@ -427,10 +646,18 @@ export class DAGEngine {
 
       const uDeps = upMap.get(uf.id) ?? [];
       const uHasDirty = uDeps.some((dId) => simulatedDirtyIds.has(dId));
+      const uEffectiveSolidFp = resolveEffectiveUpstreamSolidFingerprint(
+        uf,
+        uDeps,
+        upLastSolidId,
+        upstreamSolidFpCheck,
+        this.featureFingerprints,
+        upFeatureById
+      );
       const uRefFp = buildUpstreamRefFingerprint({
         feat: uf,
         upstreamDeps: uDeps,
-        upstreamSolidFingerprint: upstreamSolidFpCheck,
+        upstreamSolidFingerprint: uEffectiveSolidFp,
         featureFingerprints: this.featureFingerprints,
         evaluatedSketchPlanes: upSketchPlanes,
         evaluatedDatumPlanes: upDatumPlanes,
@@ -451,7 +678,7 @@ export class DAGEngine {
         this.shapeRegistry.has(uf.id) ||
         (uf.type === 'SKETCH' && this.openSketchIds.has(uf.id));
 
-      if (uHasDirty || upstreamNeedsRebuild || uCachedFp !== uCurrentFp || !hasCachedShape) {
+      if (uHasDirty || uCachedFp !== uCurrentFp || !hasCachedShape) {
         upstreamNeedsRebuild = true;
         simulatedDirtyIds.add(uf.id);
         break;
@@ -484,6 +711,7 @@ export class DAGEngine {
           simulatedDirtyIds.add(uf.id);
           break;
         }
+        upLastSolidId = uf.id;
         upstreamSolidFpCheck = uCurrentFp;
       }
     }
@@ -852,7 +1080,7 @@ export class DAGEngine {
       let currentSolid: TopoDS_Shape | undefined = undefined;
       let lastSolidId: string | null = null;
       let upstreamSolidFingerprint = '';
-      let upstreamChanged = false;
+      const dirtyFeatureIds = new Set<string>();
 
       const bodyEffectiveSig = effectiveFeatures
         .map((f) => `${f.id}:${f.isSuppressed ? 1 : 0}`)
@@ -931,10 +1159,18 @@ export class DAGEngine {
           }
           continue;
         }
+        const effectiveUpstreamSolidFp = resolveEffectiveUpstreamSolidFingerprint(
+          feat,
+          upstreamDeps,
+          lastSolidId,
+          upstreamSolidFingerprint,
+          this.featureFingerprints,
+          featureById
+        );
         const upstreamRefFp = buildUpstreamRefFingerprint({
           feat,
           upstreamDeps,
-          upstreamSolidFingerprint,
+          upstreamSolidFingerprint: effectiveUpstreamSolidFp,
           featureFingerprints: this.featureFingerprints,
           evaluatedSketchPlanes,
           evaluatedDatumPlanes,
@@ -945,7 +1181,7 @@ export class DAGEngine {
 
         const currentFp = this.computeFingerprint(feat, upstreamRefFp);
         const cachedFp = this.featureFingerprints.get(feat.id);
-        const hasDirtyUpstream = upstreamDeps.some((uId) => this.recomputedThisRun.has(uId));
+        const hasDirtyUpstream = upstreamDeps.some((uId) => dirtyFeatureIds.has(uId));
 
         const isNonShapeDatum =
           feat.type === 'DATUM_PLANE' ||
@@ -955,7 +1191,7 @@ export class DAGEngine {
 
         const isCached =
           !hasDirtyUpstream &&
-          !upstreamChanged &&
+          !hasSuppressedExplicitRef(feat, featureById) &&
           cachedFp === currentFp &&
           (isNonShapeDatum ||
             this.shapeRegistry.has(feat.id) ||
@@ -984,7 +1220,7 @@ export class DAGEngine {
               stageSpanId: profiler.getCurrentStageSpanId(),
               upstreamFeatureIds: upstreamDeps,
               hasDirtyUpstream,
-              upstreamChanged,
+              upstreamChanged: false,
               fingerprintMatched: cachedFp === currentFp,
               recomputed: false,
               cacheHit: true,
@@ -1030,10 +1266,10 @@ export class DAGEngine {
           continue;
         }
 
-        // 若本 Body 先前有特徵命中快取但從此處開始失效重算：
+        // 若本 Body 先前有特徵命中快取但從此處開始有實體特徵失效重算：
         // - 若為純尾端追加且前綴皆命中快取，solidRegistry 已完整對應 i-1 狀態，無須清空重放
         // - 否則從第一個有效實體特徵重建 solidRegistry 血統
-        if (!bloodlineRebuilt) {
+        if (isSolidFeature(feat) && !bloodlineRebuilt) {
           bloodlineRebuilt = true;
           if (!(isSameOrAppend && i >= prevFeatureCount)) {
             this.solidRegistry.clearBody(body.id);
@@ -1056,10 +1292,10 @@ export class DAGEngine {
           }
         }
 
-        // 快取失效或上游變更，必須重算
-        const prevUpstreamChanged = upstreamChanged;
+        // 快取失效或相依上游變更，必須重算（僅標記此特徵於拓撲 dirtyFeatureIds，不鎖存無關分支）
+        const prevUpstreamChanged = hasDirtyUpstream;
         const fpMatchedBeforeRun = cachedFp === currentFp;
-        upstreamChanged = true;
+        const prevDirtyFlag = dirtyFeatureIds.has(feat.id);
         this.stats.recomputedCount++;
         if (isKernelProfilerEnabled()) {
           recordCacheEvent('dagFeatureCache', false);
@@ -1099,6 +1335,8 @@ export class DAGEngine {
         const prevOpenSketchHad = this.openSketchIds.has(feat.id);
         const prevFeatureFingerprint = this.featureFingerprints.get(feat.id);
         const prevRepairedCount = repairedFeatures.length;
+        // 僅複製 JSON 參照欄位之修改前快照（絕不複製 WASM Shape），供修復實質差異比對與失敗原子回滾
+        const beforeRefSnapshot = snapshotFeatureRefs(feat);
 
         const shapeTx = this.shapeRegistry.beginTransaction();
         const toolTx = this.featureToolRegistry.beginTransaction();
@@ -1202,8 +1440,15 @@ export class DAGEngine {
             );
           }
 
-          if (execRes.repairedFeature) {
-            repairedFeatures.push(execRes.repairedFeature);
+          // 比對修改前 JSON 快照，僅於真正產生實質欄位/索引/指紋變更時回寫 repairedFeatures
+          const filteredRepair =
+            execRes.repairedFeature &&
+            hasSubstantiveRepairUpdate(beforeRefSnapshot, execRes.repairedFeature)
+              ? execRes.repairedFeature
+              : undefined;
+
+          if (filteredRepair) {
+            repairedFeatures.push(filteredRepair);
           }
           if (execRes.newSolid) {
             currentSolid = execRes.newSolid;
@@ -1223,8 +1468,27 @@ export class DAGEngine {
             lastSolidId = execRes.lastSolidId;
           }
 
-          const finalFp = execRes.repairedFeature
-            ? this.computeFingerprint(feat, upstreamRefFp)
+          let finalUpstreamRefFp = upstreamRefFp;
+          if (
+            filteredRepair &&
+            filteredRepair.targetSolidKeys !== undefined &&
+            (feat.type === 'PAD' || feat.type === 'POCKET')
+          ) {
+            finalUpstreamRefFp = buildUpstreamRefFingerprint({
+              feat: { ...feat, targetSolidKeys: filteredRepair.targetSolidKeys },
+              upstreamDeps,
+              upstreamSolidFingerprint: effectiveUpstreamSolidFp,
+              featureFingerprints: this.featureFingerprints,
+              evaluatedSketchPlanes,
+              evaluatedDatumPlanes,
+              evaluatedDatumLines,
+              evaluatedDatumPoints,
+              evaluatedCoordSystems,
+            });
+          }
+          // 以修復後之最終特徵參照與指紋計算並寫入 featureFingerprints，避免下一輪假性修復
+          const finalFp = filteredRepair
+            ? computeFingerprintWithRepair(feat, filteredRepair, finalUpstreamRefFp)
             : currentFp;
           if (feat.type === 'SKETCH') {
             if (this.shapeRegistry.has(feat.id)) {
@@ -1243,6 +1507,7 @@ export class DAGEngine {
 
           featureStatuses[feat.id] = 'SUCCESS';
           this.featureFingerprints.set(feat.id, finalFp);
+          dirtyFeatureIds.add(feat.id);
           if (isSolidFeature(feat)) {
             upstreamSolidFingerprint = finalFp;
           }
@@ -1256,11 +1521,12 @@ export class DAGEngine {
             }
           }
         } catch (featErr) {
-          // 單特徵原子回滾防護 (P13-BOUND-03 + S1-6b)：依序回滾四項延遲釋放交易，絕不還原已釋放之 WASM 指標
+          // 單特徵原子回滾防護 (P13-BOUND-03 + S1-6b + S3-4)：依序回滾四項延遲釋放交易與參照欄位快照
           evoTx.rollback();
           solidTx.rollback();
           toolTx.rollback();
           shapeTx.rollback();
+          restoreFeatureRefs(feat, beforeRefSnapshot);
           txCommitted = true;
 
           currentSolid = prevCurrentSolid;
@@ -1268,6 +1534,11 @@ export class DAGEngine {
           upstreamSolidFingerprint = prevUpstreamSolidFingerprint;
           repairedFeatures.length = prevRepairedCount;
 
+          if (prevDirtyFlag) {
+            dirtyFeatureIds.add(feat.id);
+          } else {
+            dirtyFeatureIds.delete(feat.id);
+          }
           if (prevOpenSketchHad) {
             this.openSketchIds.add(feat.id);
           } else {
@@ -1306,6 +1577,7 @@ export class DAGEngine {
             solidTx.rollback();
             toolTx.rollback();
             shapeTx.rollback();
+            restoreFeatureRefs(feat, beforeRefSnapshot);
           }
           scope.dispose();
         }

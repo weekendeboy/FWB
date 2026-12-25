@@ -47,7 +47,10 @@ import {
   CutWithSurfaceFeature,
   ReplaceFaceFeature,
 } from '../../types/features';
-import type { TopoSubShapeRef } from '../../types/tnp';
+import type { TopoFingerprint, TopoSubShapeRef } from '../../types/tnp';
+import type { SketchPlaneDefinition } from '../../types/sketch';
+import type { DAGRepairedFeatureUpdate } from '../../types/worker-rpc';
+import type { Vector3D } from '../../types/math';
 
 function hashUpstreamFingerprint(input: string): string {
   // Dual 32-bit FNV-1a digest keeps nested upstream fingerprints constant-size,
@@ -81,6 +84,86 @@ function appendContourSelectionFingerprint(
       feat.selectedContours.regions.map((r) => r.id)
     );
   }
+}
+
+function roundHashNum(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  const rounded = Math.round(n * 1e6) / 1e6;
+  return Object.is(rounded, -0) || Math.abs(rounded) < 1e-9 ? 0 : rounded;
+}
+
+function normalizeHashVec(v: Vector3D | undefined): Vector3D | undefined {
+  if (!v) return undefined;
+  return { x: roundHashNum(v.x), y: roundHashNum(v.y), z: roundHashNum(v.z) };
+}
+
+function normalizeHashFingerprint(fp: TopoFingerprint | undefined): TopoFingerprint | undefined {
+  if (!fp) return undefined;
+  return {
+    ...(fp.surfaceType !== undefined ? { surfaceType: fp.surfaceType } : {}),
+    ...(fp.curveType !== undefined ? { curveType: fp.curveType } : {}),
+    areaOrLength: roundHashNum(fp.areaOrLength),
+    centroid: {
+      x: roundHashNum(fp.centroid.x),
+      y: roundHashNum(fp.centroid.y),
+      z: roundHashNum(fp.centroid.z),
+    },
+    ...(fp.normalOrDirection !== undefined
+      ? { normalOrDirection: normalizeHashVec(fp.normalOrDirection) }
+      : {}),
+    adjacentSubShapeHashes: fp.adjacentSubShapeHashes,
+    ...(fp.curvatureExtrema !== undefined
+      ? { curvatureExtrema: normalizeHashVec(fp.curvatureExtrema) }
+      : {}),
+    ...(fp.adjacentSupportFaces !== undefined
+      ? { adjacentSupportFaces: fp.adjacentSupportFaces }
+      : {}),
+    ...(fp.incidentEdgeHints !== undefined
+      ? { incidentEdgeHints: fp.incidentEdgeHints }
+      : {}),
+  };
+}
+
+function stableTopoSubRef(r: TopoSubShapeRef | undefined): Record<string, unknown> | undefined {
+  if (!r) return undefined;
+  const out: Record<string, unknown> = {
+    persistentId: r.persistentId,
+    sourceFeatureId: r.sourceFeatureId,
+    subType: r.subType,
+    localIndex: r.localIndex,
+    fingerprint: normalizeHashFingerprint(r.fingerprint),
+  };
+  if (r.sourceSolidKey !== undefined) out.sourceSolidKey = r.sourceSolidKey;
+  if (r.sketchEntityId !== undefined) out.sketchEntityId = r.sketchEntityId;
+  if (r.selectionIntent !== undefined) out.selectionIntent = r.selectionIntent;
+  if (r.adjacentSupportFaces !== undefined) out.adjacentSupportFaces = r.adjacentSupportFaces;
+  if (r.incidentEdgeHints !== undefined) out.incidentEdgeHints = r.incidentEdgeHints;
+  return out;
+}
+
+function stableRefOrString(
+  r: string | TopoSubShapeRef | undefined
+): string | Record<string, unknown> | undefined {
+  if (r === undefined) return undefined;
+  return typeof r === 'string' ? r : stableTopoSubRef(r);
+}
+
+function roundPlanePoseForHash(pln: SketchPlaneDefinition | undefined): number[] | undefined {
+  if (!pln) return undefined;
+  return [
+    roundHashNum(pln.origin.x),
+    roundHashNum(pln.origin.y),
+    roundHashNum(pln.origin.z),
+    roundHashNum(pln.normal.x),
+    roundHashNum(pln.normal.y),
+    roundHashNum(pln.normal.z),
+    roundHashNum(pln.xDir.x),
+    roundHashNum(pln.xDir.y),
+    roundHashNum(pln.xDir.z),
+    roundHashNum(pln.yDir.x),
+    roundHashNum(pln.yDir.y),
+    roundHashNum(pln.yDir.z),
+  ];
 }
 
 /**
@@ -162,7 +245,8 @@ export function computeFingerprint(feat: FeatureNode, upstreamFingerprint?: stri
       parts.push(sk.attachmentOffset ?? 0);
       parts.push(sk.isPlaneReversed ?? false);
       if (sk.supportFaceRef) {
-        parts.push(sk.supportFaceRef.persistentId, sk.supportFaceRef.localIndex, sk.supportFaceRef.fingerprint);
+        parts.push(stableTopoSubRef(sk.supportFaceRef));
+        parts.push(roundPlanePoseForHash(sk.plane));
       }
       parts.push(sk.entities);
       parts.push(sk.constraints);
@@ -308,31 +392,21 @@ export function computeFingerprint(feat: FeatureNode, upstreamFingerprint?: stri
     }
     case 'FILLET': {
       const fil = feat as FilletFeature;
-      const stableSubRef = (r: TopoSubShapeRef | undefined) =>
-        r
-          ? {
-              persistentId: r.persistentId,
-              sourceFeatureId: r.sourceFeatureId,
-              subType: r.subType,
-              localIndex: r.localIndex,
-              fingerprint: r.fingerprint,
-            }
-          : undefined;
       parts.push(
         fil.mode ?? 'CONSTANT',
         fil.radius,
-        fil.targetEdges.map((e) => stableSubRef(e)),
+        fil.targetEdges.map((e) => stableTopoSubRef(e)),
         fil.variableSpecs?.map((sp) => ({
           ...sp,
-          edgeRef: stableSubRef(sp.edgeRef),
+          edgeRef: stableTopoSubRef(sp.edgeRef),
         })),
         fil.tangentPropagation,
         fil.setbackVertices?.map((sv) => ({
           ...sv,
-          vertexRef: stableSubRef(sv.vertexRef),
+          vertexRef: stableTopoSubRef(sv.vertexRef),
           edgeDistances: sv.edgeDistances.map((ed) => ({
             ...ed,
-            edgeRef: stableSubRef(ed.edgeRef),
+            edgeRef: stableTopoSubRef(ed.edgeRef),
           })),
         }))
       );
@@ -340,7 +414,12 @@ export function computeFingerprint(feat: FeatureNode, upstreamFingerprint?: stri
     }
     case 'CHAMFER': {
       const ch = feat as ChamferFeature;
-      parts.push(ch.distance, ch.distance2, ch.targetEdges, ch.refFaceSubShapeRef);
+      parts.push(
+        ch.distance,
+        ch.distance2,
+        ch.targetEdges.map((e) => stableTopoSubRef(e)),
+        stableTopoSubRef(ch.refFaceSubShapeRef)
+      );
       break;
     }
     case 'THICK_SOLID': {
@@ -348,21 +427,24 @@ export function computeFingerprint(feat: FeatureNode, upstreamFingerprint?: stri
       parts.push(
         ts.thickness,
         Boolean(ts.isOutward),
-        ts.openingFaces,
-        ts.faceThicknessOverrides ?? []
+        ts.openingFaces.map((f) => stableTopoSubRef(f)),
+        (ts.faceThicknessOverrides ?? []).map((ov) => ({
+          ...ov,
+          faces: ov.faces.map((f) => stableTopoSubRef(f)),
+        }))
       );
       break;
     }
     case 'DRAFT': {
       const dr = feat as DraftFeature;
       parts.push(
-        dr.targetFaces,
-        dr.neutralPlaneRef,
-        dr.pullDirectionRef,
+        dr.targetFaces.map((f) => stableTopoSubRef(f)),
+        stableRefOrString(dr.neutralPlaneRef),
+        stableRefOrString(dr.pullDirectionRef),
         dr.angle,
         dr.isReversed,
         dr.draftMode ?? 'NEUTRAL_PLANE',
-        dr.partingEdges ?? [],
+        (dr.partingEdges ?? []).map((e) => stableTopoSubRef(e)),
         dr.partingSketchId ?? '',
         dr.allowFaceSplit ?? true,
         dr.bothSidesMode ?? 'SINGLE_SIDE',
@@ -703,3 +785,32 @@ export function computeFingerprint(feat: FeatureNode, upstreamFingerprint?: stri
   }
   return JSON.stringify(parts);
 }
+
+/**
+ * 合併 TNP 修復更新至特徵複本（不更動原始特徵）並以修復後之最終參照與指紋計算雜湊
+ */
+export function applyRepairedFeatureUpdateForHash(
+  feat: FeatureNode,
+  repairedUpdate: DAGRepairedFeatureUpdate | undefined
+): FeatureNode {
+  if (!repairedUpdate) return feat;
+  const merged: Record<string, unknown> = { ...(feat as unknown as Record<string, unknown>) };
+  const updRecord = repairedUpdate as unknown as Record<string, unknown>;
+  for (const key of Object.keys(updRecord)) {
+    if (key === 'featureId') continue;
+    if (updRecord[key] !== undefined) {
+      merged[key] = updRecord[key];
+    }
+  }
+  return merged as unknown as FeatureNode;
+}
+
+export function computeFingerprintWithRepair(
+  feat: FeatureNode,
+  repairedUpdate: DAGRepairedFeatureUpdate | undefined,
+  upstreamFingerprint?: string
+): string {
+  const target = applyRepairedFeatureUpdateForHash(feat, repairedUpdate);
+  return computeFingerprint(target, upstreamFingerprint);
+}
+

@@ -1,11 +1,11 @@
 import React from 'react';
 import * as THREE from 'three';
 import {
-  computeMeshSubShapeFingerprint,
   computeWorldPickThreshold,
   resolveSolidKeyFromFaceIndex,
   type SelectionRaycaster,
 } from '../SelectionRaycaster';
+import { computeMeshSubShapeSelectionMetadata } from '../raycast/subShapeFingerprint';
 import { DatumGeometryRenderer } from '../scene/DatumGeometryRenderer';
 import { ContourRegionOverlay } from '../scene/ContourRegionOverlay';
 import {
@@ -22,7 +22,7 @@ import { useAssemblyStore } from '../../store/useAssemblyStore';
 import { resolveSketchLineEntityIdFromEdge } from '../../workers/cad/operations/tesselate';
 import { getSketchPlaneFromId, extractSketchPlaneFromMeshFace } from '../../utils/sketchPlaneMath';
 import { MeshSolidSubRange } from '../../types/worker-rpc';
-import { TopoSubShapeRef } from '../../types/tnp';
+import { TnpSelectionIntent, TopoSubShapeRef } from '../../types/tnp';
 import { SketchFeature } from '../../types/features';
 import { executeBoxSelection } from '../utils/boxSelectionUtils';
 import type { useContextToolbarState } from '../hooks/useContextToolbarState';
@@ -69,6 +69,18 @@ export function getEffectiveSelectionMode(
     return 'FACE';
   }
   return baseMode;
+}
+
+function readOptionalSelectionIntent(obj: unknown): TnpSelectionIntent | undefined {
+  if (!obj || typeof obj !== 'object') return undefined;
+  const val = (obj as Record<string, unknown>).selectionIntent;
+  return val === 'SINGLE' || val === 'CHAIN' ? val : undefined;
+}
+
+function isChainModeEnabled(obj: unknown): boolean {
+  if (!obj || typeof obj !== 'object') return false;
+  const rec = obj as Record<string, unknown>;
+  return rec.isChainSelectionMode === true || rec.chainSelection === true || rec.tangentPropagation === true;
 }
 
 type ContextToolbarSetter = ReturnType<typeof useContextToolbarState>['setContextToolbarState'];
@@ -270,19 +282,45 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                 if (plane) {
                   useUIStore.getState().setIsWaitingForSketchPlane(false);
                   useUIStore.getState().setActiveRibbonTab('SKETCH');
-                  const fingerprint = computeMeshSubShapeFingerprint(
+                  const solidRanges =
+                    payload.solidSubRanges ??
+                    (hit.meshGroup?.faceMesh?.geometry?.userData?.solidSubRanges as
+                      | MeshSolidSubRange[]
+                      | undefined) ??
+                    hit.meshGroup?.userData?.solidSubRanges;
+                  const fallbackSolidKey =
+                    resolveSolidKeyFromFaceIndex(solidRanges, localIndex) ?? undefined;
+                  const selectionMeta = computeMeshSubShapeSelectionMetadata(
                     hit.meshGroup,
                     'FACE',
                     localIndex,
-                    plane.origin,
-                    plane.normal
+                    {
+                      pickPoint: hit.point ?? plane.origin,
+                      fallbackNormal: plane.normal,
+                      solidKey: fallbackSolidKey,
+                      solidSubRanges: solidRanges,
+                      selectionIntent: 'SINGLE',
+                    }
                   );
                   const supportFaceRef: TopoSubShapeRef = {
                     persistentId: `${featureId}:Face:${localIndex}`,
                     sourceFeatureId: featureId,
                     subType: 'FACE',
                     localIndex,
-                    fingerprint,
+                    fingerprint: selectionMeta.fingerprint,
+                    ...(selectionMeta.sourceSolidKey !== undefined
+                      ? { sourceSolidKey: selectionMeta.sourceSolidKey }
+                      : {}),
+                    ...(selectionMeta.pickPoint !== undefined
+                      ? { pickPoint: selectionMeta.pickPoint }
+                      : {}),
+                    selectionIntent: selectionMeta.selectionIntent,
+                    ...(selectionMeta.adjacentSupportFaces !== undefined
+                      ? { adjacentSupportFaces: selectionMeta.adjacentSupportFaces }
+                      : {}),
+                    ...(selectionMeta.incidentEdgeHints !== undefined
+                      ? { incidentEdgeHints: selectionMeta.incidentEdgeHints }
+                      : {}),
                   };
                   useSketchStore
                     .getState()
@@ -397,15 +435,41 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                   : 'VERTEX';
               const localIndex = hit.target.subIndex ?? (rawParts.length >= 3 ? parseInt(rawParts[2], 10) : 0);
 
-              const fingerprint = computeMeshSubShapeFingerprint(
+              const payload = useCadStore
+                .getState()
+                .meshPayloads.find((p) => p.featureId === featureId);
+              const solidRanges =
+                payload?.solidSubRanges ??
+                (hit.meshGroup?.faceMesh?.geometry?.userData?.solidSubRanges as
+                  | MeshSolidSubRange[]
+                  | undefined) ??
+                hit.meshGroup?.userData?.solidSubRanges;
+              const fallbackSolidKey =
+                subType === 'FACE'
+                  ? resolveSolidKeyFromFaceIndex(solidRanges, localIndex) ?? undefined
+                  : undefined;
+              const explicitIntent =
+                readOptionalSelectionIntent(hit) ?? readOptionalSelectionIntent(activeProp);
+              const isChainSelectionMode =
+                isChainModeEnabled(hit) || isChainModeEnabled(activeProp);
+
+              const selectionMeta = computeMeshSubShapeSelectionMetadata(
                 hit.meshGroup,
                 subType,
                 localIndex,
-                hit.point,
-                hit.normal
+                {
+                  pickPoint: hit.point,
+                  fallbackNormal: hit.normal,
+                  solidKey: fallbackSolidKey,
+                  solidSubRanges: solidRanges,
+                  selectionIntent: explicitIntent,
+                  isChainSelectionMode,
+                }
               );
+              const fingerprint = selectionMeta.fingerprint;
 
               let persistentId = `${featureId}:${subType === 'FACE' ? 'Face' : subType === 'EDGE' ? 'Edge' : 'Vertex'}:${localIndex}`;
+              let sketchEntityId: string | undefined;
               if (subType === 'EDGE') {
                 const doc = useCadStore.getState().document;
                 let sketchFeat: SketchFeature | undefined;
@@ -433,6 +497,7 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                   );
                   if (lineEntityId) {
                     persistentId = lineEntityId;
+                    sketchEntityId = lineEntityId;
                   }
                 }
               }
@@ -443,6 +508,23 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                 subType,
                 localIndex,
                 fingerprint,
+                ...(selectionMeta.sourceSolidKey !== undefined
+                  ? { sourceSolidKey: selectionMeta.sourceSolidKey }
+                  : {}),
+                ...(sketchEntityId !== undefined ? { sketchEntityId } : {}),
+                ...(selectionMeta.pickPoint !== undefined
+                  ? { pickPoint: selectionMeta.pickPoint }
+                  : {}),
+                ...(selectionMeta.edgePickParam !== undefined
+                  ? { edgePickParam: selectionMeta.edgePickParam }
+                  : {}),
+                selectionIntent: selectionMeta.selectionIntent,
+                ...(selectionMeta.adjacentSupportFaces !== undefined
+                  ? { adjacentSupportFaces: selectionMeta.adjacentSupportFaces }
+                  : {}),
+                ...(selectionMeta.incidentEdgeHints !== undefined
+                  ? { incidentEdgeHints: selectionMeta.incidentEdgeHints }
+                  : {}),
               };
               useCadStore.getState().addSubShapeSelection(subShapeRef, multi);
 
