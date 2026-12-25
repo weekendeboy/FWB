@@ -57,6 +57,17 @@ import {
   tryPreUnifiedFilletOrChamfer,
 } from './filletChamfer/filletEdgeRemapper';
 import { executeVariableFillet } from './filletChamfer/variableFilletExecutor';
+import {
+  alignFilletRadiusLawToEdge,
+  evalFilletRadiusAt,
+  filletRadiusLawFromSpec,
+} from './filletChamfer/filletRadiusLaw';
+import {
+  FilletLocalClearanceError,
+  precheckFilletLocalClearance,
+  type FilletEdgePrecheckTarget,
+} from './setbackFillet/setbackValidation';
+import { makeSetbackFillet } from './makeSetbackFillet';
 import { findEdgeIndexInSubIndex, computeAllEdgeEndpointTangents } from './filletChamfer/filletEdgeRemapper';
 
 export { type MakeFilletParams, type MakeChamferParams, type FilletChamferParams };
@@ -87,12 +98,81 @@ export function makeFilletChamfer(
         `makeFilletChamfer [${guardResult.code ?? 'INVALID_FILLET_SPEC'}]: ${guardResult.message ?? '圓角參數不合法。'}`
       );
     }
+    if (filletParams.variableSpecs && filletParams.variableSpecs.length > 0) {
+      for (let i = 0; i < filletParams.variableSpecs.length; i++) {
+        filletRadiusLawFromSpec(filletParams.variableSpecs[i], {
+          edgeLabel: `第 ${i + 1} 條邊線`,
+        });
+      }
+    }
+    if (filletParams.setbackVertices && filletParams.setbackVertices.length > 0) {
+      const setbackRes = makeSetbackFillet(oc, {
+        baseShape,
+        mode: filletParams.mode,
+        radius: filletParams.radius,
+        targetEdges,
+        variableSpecs: filletParams.variableSpecs,
+        tangentPropagation: filletParams.tangentPropagation,
+        setbackVertices: filletParams.setbackVertices,
+      });
+      return setbackRes.shape;
+    }
   }
 
   if (
     params.type === 'FILLET' &&
     (params.mode === 'VARIABLE' || (params.variableSpecs && params.variableSpecs.length > 0))
   ) {
+    if (params.variableSpecs && params.variableSpecs.length > 0) {
+      const precheckScope = scope.createChildScope();
+      try {
+        const varSub = buildSubShapeIndex(oc, baseShape, precheckScope);
+        const varTargets: FilletEdgePrecheckTarget[] = [];
+        for (let i = 0; i < params.variableSpecs.length; i++) {
+          const spec = params.variableSpecs[i];
+          const law = filletRadiusLawFromSpec(spec, {
+            edgeLabel: `第 ${i + 1} 條邊線`,
+          });
+          const resolved = resolveSubShapeRef(oc, baseShape, { ...spec.edgeRef }, precheckScope);
+          if (!resolved || !resolved.resolvedShape || resolved.resolvedShape.IsNull()) {
+            continue;
+          }
+          const edge = precheckScope.track(oc.TopoDS.Edge_1(resolved.resolvedShape));
+          if (edge.IsNull()) continue;
+          const idx = findEdgeIndexInSubIndex(varSub, resolved.resolvedShape);
+          const { alignedLaw } = alignFilletRadiusLawToEdge(oc, edge, law);
+          let maxR = Math.max(alignedLaw.startRadius, alignedLaw.endRadius);
+          for (const cp of alignedLaw.controlPoints) {
+            if (cp.radius > maxR) maxR = cp.radius;
+          }
+          varTargets.push({
+            edge,
+            edgeId: spec.edgeRef.persistentId || `Edge:${idx >= 0 ? idx : spec.edgeRef.localIndex}`,
+            edgeIndex: idx >= 0 ? idx : resolved.resolvedIndex,
+            radius: maxR,
+            maxRadiusHint: maxR,
+            controlPointUs: alignedLaw.controlPoints.map((cp) => cp.u),
+            variableRadiusAt: (t: number) => evalFilletRadiusAt(alignedLaw, t),
+          });
+        }
+        if (varTargets.length > 0) {
+          const varClearance = precheckFilletLocalClearance(oc, {
+            baseShape,
+            targets: varTargets,
+            subIndex: varSub,
+            protectHolesAndSteps: true,
+          });
+          if (!varClearance.valid) {
+            throw new FilletLocalClearanceError(
+              varClearance,
+              '變化半徑圓角 (Variable Fillet)'
+            );
+          }
+        }
+      } finally {
+        precheckScope.dispose();
+      }
+    }
     return executeVariableFillet(oc, params, scope);
   }
 
@@ -319,6 +399,28 @@ export function makeFilletChamfer(
       activeEntries.length > 0 ? activeEntries.map((e) => e.edge) : resolvedEdges;
     const activeRefs =
       activeEntries.length > 0 ? activeEntries.map((e) => e.ref) : resolvedEdgeRefs;
+
+    // S4-4 局部空間預檢：空間不足或侵蝕受保護孔／台階面時嚴禁自動縮小半徑，顯式拒絕並回報結構化診斷
+    const constTargets: FilletEdgePrecheckTarget[] = activeEdges.map((edge, idx) => {
+      const ref = activeRefs[idx];
+      const eIdx = ref && ref.localIndex >= 0 ? ref.localIndex : findEdgeIndexInSubIndex(subIndex, edge);
+      return {
+        edge,
+        edgeId: ref?.persistentId || `Edge:${eIdx}`,
+        edgeIndex: eIdx,
+        radius,
+        maxRadiusHint: radius,
+      };
+    });
+    const clearanceReport = precheckFilletLocalClearance(oc, {
+      baseShape,
+      targets: constTargets,
+      subIndex,
+      protectHolesAndSteps: true,
+    });
+    if (!clearanceReport.valid) {
+      throw new FilletLocalClearanceError(clearanceReport, 'makeFilletChamfer');
+    }
 
     const finalizeFilletCandidate = (
       targetShape: TopoDS_Shape,

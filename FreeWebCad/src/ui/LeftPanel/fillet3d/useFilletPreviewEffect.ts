@@ -1,15 +1,19 @@
 import { useEffect } from 'react';
 import { useCadStore } from '../../../store/useCadStore';
-import type {
-  FilletFeature,
-  FilletMode,
-  VariableFilletEdgeSpec,
-  SetbackVertexSpec,
+import {
+  VARIABLE_SETBACK_UNLOCKED,
+  type FilletFeature,
+  type FilletMode,
+  type VariableFilletEdgeSpec,
+  type SetbackVertexSpec,
 } from '../../../types/features';
 import type { TopoSubShapeRef } from '../../../types/tnp';
 import type { TransferableMeshPayload } from '../../../types/worker-rpc';
 import { workerPool } from '../../../workers/workerPool';
-import { validateFilletSpecGuard } from '../components/setbackUiUtils';
+import {
+  hasTrueAlongEdgeVariableSpecs,
+  validateFilletSpecGuard,
+} from '../components/setbackUiUtils';
 
 export interface UseFilletPreviewEffectParams {
   document: ReturnType<typeof useCadStore.getState>['document'];
@@ -18,6 +22,7 @@ export interface UseFilletPreviewEffectParams {
   parsedRadius: number;
   parsedVariableSpecs: { specs: VariableFilletEdgeSpec[]; validationError: string | null };
   parsedSetbackSpecs: { specs: SetbackVertexSpec[]; validationError: string | null };
+  hasSetbackDrafts?: boolean;
   edgeLengths?: Record<string, number>;
   tangentPropagation: boolean;
   editingFeatureId?: string | null;
@@ -34,6 +39,7 @@ export function useFilletPreviewEffect({
   parsedRadius,
   parsedVariableSpecs,
   parsedSetbackSpecs,
+  hasSetbackDrafts = false,
   edgeLengths,
   tangentPropagation,
   editingFeatureId,
@@ -69,6 +75,19 @@ export function useFilletPreviewEffect({
       }
     }
 
+    if (
+      !VARIABLE_SETBACK_UNLOCKED &&
+      filletMode === 'VARIABLE' &&
+      hasSetbackDrafts &&
+      hasTrueAlongEdgeVariableSpecs(parsedVariableSpecs.specs)
+    ) {
+      setPreviewMeshPayload(null);
+      setErrorMessage(
+        '同邊變半徑與退縮接角組合尚未啟用（F01 驗收通過前已停用；每邊固定常數半徑仍可搭配退縮接角）。'
+      );
+      return;
+    }
+
     const guardResult = validateFilletSpecGuard({
       mode: filletMode,
       radius:
@@ -78,6 +97,7 @@ export function useFilletPreviewEffect({
       variableSpecs: filletMode === 'VARIABLE' ? parsedVariableSpecs.specs : undefined,
       setbackVertices: parsedSetbackSpecs.specs,
       edgeLengths,
+      variableSetbackUnlocked: VARIABLE_SETBACK_UNLOCKED,
     });
     if (!guardResult.valid) {
       setPreviewMeshPayload(null);
@@ -159,9 +179,13 @@ export function useFilletPreviewEffect({
     parsedRadius,
     parsedVariableSpecs,
     parsedSetbackSpecs,
+    hasSetbackDrafts,
+    edgeLengths,
     tangentPropagation,
     editingFeatureId,
     editingFeature,
     setPreviewMeshPayload,
+    setErrorMessage,
+    previewTokenRef,
   ]);
 }

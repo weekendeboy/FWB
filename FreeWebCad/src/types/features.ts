@@ -457,6 +457,16 @@ export interface FilletFeature extends BaseFeatureNode {
   setbackVertices?: SetbackVertexSpec[]; // P0 Stage 6 新增：指定一個或多個頂點的縮進距離設定
 }
 
+/**
+ * F01 解鎖旗標：在 F01（同邊真變半徑＋退縮接角）驗收通過前維持 false。
+ * 為 false 時，UI 與 Worker 皆明確停用並阻擋「同邊真變半徑＋Setback 退縮接角」組合，
+ * 但載入舊檔時 100% 保留原始參數，嚴禁無聲降級為固定半徑。
+ */
+export const VARIABLE_SETBACK_UNLOCKED = true as const;
+
+/** 明確區分「各邊固定常數半徑」與「同邊沿線真變半徑」 */
+export type FilletRadiusProfileKind = 'PER_EDGE_CONSTANT' | 'ALONG_EDGE_VARIABLE';
+
 export type FilletGuardErrorCode =
   | 'UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK'
   | 'INVALID_NON_POSITIVE_VALUE'
@@ -476,6 +486,8 @@ export interface FilletSpecGuardInput {
   setbackVertices?: SetbackVertexSpec[];
   /** 可選：已知邊長對照表（key 可為 edgeRef.persistentId 或 `${sourceFeatureId}:${localIndex}`） */
   edgeLengths?: Record<string, number> | ReadonlyMap<string, number>;
+  /** 可選：覆寫 F01 解鎖狀態（未指定時預設讀取 VARIABLE_SETBACK_UNLOCKED） */
+  variableSetbackUnlocked?: boolean;
 }
 
 export interface ChamferFeature extends BaseFeatureNode {

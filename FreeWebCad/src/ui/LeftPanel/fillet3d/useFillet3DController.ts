@@ -19,7 +19,9 @@ import { useCadStore } from '../../../store/useCadStore';
 import {
   FilletFeature,
   FilletMode,
+  FilletRadiusProfileKind,
   FilletSpecGuardResult,
+  VARIABLE_SETBACK_UNLOCKED,
   VariableFilletEdgeSpec,
 } from '../../../types/features';
 import { TopoSubShapeRef } from '../../../types/tnp';
@@ -29,9 +31,9 @@ import {
   subscribeVariableFilletStationClick,
 } from '../../../viewport/scene/VariableFilletOverlay';
 import {
+  classifyFilletRadiusProfile,
   estimateMinimumSetbackDistance,
   findIncidentEdgesForVertex,
-  hasTrueAlongEdgeVariableSpecs,
   IncidentEdgeCandidate,
   validateFilletSpecGuard,
 } from '../components/setbackUiUtils';
@@ -226,7 +228,7 @@ export function useFillet3DController() {
   // 4. 解析數值
   const parsedRadius = useMemo(() => {
     const res = parseMathExpression(radiusExpr, 'mm', variableMap);
-    return res.success && res.value > 0 ? res.value : 0;
+    return res.success && Number.isFinite(res.value) && res.value > 0 ? res.value : 0;
   }, [radiusExpr, variableMap]);
 
   const parsedVariableSpecs = useMemo((): {
@@ -241,16 +243,16 @@ export function useFillet3DController() {
       const d = variableDrafts[i];
       const r1Res = parseMathExpression(d.startRadiusExpr, 'mm', variableMap);
       const r2Res = parseMathExpression(d.endRadiusExpr, 'mm', variableMap);
-      if (!r1Res.success || r1Res.value <= 0) {
+      if (!r1Res.success || !Number.isFinite(r1Res.value) || r1Res.value <= 0) {
         return {
           specs: [],
-          validationError: `邊線 <${d.edgeRef.localIndex}> 起點半徑 R1 無效`,
+          validationError: `邊線 <${d.edgeRef.localIndex}> 起點半徑 R1 必須為大於 0 之有限正數`,
         };
       }
-      if (!r2Res.success || r2Res.value <= 0) {
+      if (!r2Res.success || !Number.isFinite(r2Res.value) || r2Res.value <= 0) {
         return {
           specs: [],
-          validationError: `邊線 <${d.edgeRef.localIndex}> 終點半徑 R2 無效`,
+          validationError: `邊線 <${d.edgeRef.localIndex}> 終點半徑 R2 必須為大於 0 之有限正數`,
         };
       }
 
@@ -259,16 +261,16 @@ export function useFillet3DController() {
         const cp = d.controlPoints[k];
         const uRes = parseMathExpression(cp.uExpr, 'mm', variableMap);
         const cpRRes = parseMathExpression(cp.radiusExpr, 'mm', variableMap);
-        if (!uRes.success || uRes.value <= 0 || uRes.value >= 1) {
+        if (!uRes.success || !Number.isFinite(uRes.value) || uRes.value <= 0 || uRes.value >= 1) {
           return {
             specs: [],
-            validationError: `邊線 <${d.edgeRef.localIndex}> 站點 #${k + 1} 比例 u 必須介於 (0, 1)`,
+            validationError: `邊線 <${d.edgeRef.localIndex}> 站點 #${k + 1} 比例 u 必須嚴格介於 (0, 1)`,
           };
         }
-        if (!cpRRes.success || cpRRes.value <= 0) {
+        if (!cpRRes.success || !Number.isFinite(cpRRes.value) || cpRRes.value <= 0) {
           return {
             specs: [],
-            validationError: `邊線 <${d.edgeRef.localIndex}> 站點 #${k + 1} 半徑必須大於 0`,
+            validationError: `邊線 <${d.edgeRef.localIndex}> 站點 #${k + 1} 半徑必須為大於 0 之有限正數`,
           };
         }
         cps.push({ u: uRes.value, radius: cpRRes.value });
@@ -369,12 +371,16 @@ export function useFillet3DController() {
     [setbackDrafts, vertexIncidentCandidates, getEdgeRadius, variableMap]
   );
 
-  const hasTrueVariableRadius = useMemo(
-    () =>
-      filletMode === 'VARIABLE' &&
-      hasTrueAlongEdgeVariableSpecs(parsedVariableSpecs.specs),
+  const radiusProfileKind = useMemo(
+    (): FilletRadiusProfileKind =>
+      filletMode === 'VARIABLE'
+        ? classifyFilletRadiusProfile(parsedVariableSpecs.specs)
+        : 'PER_EDGE_CONSTANT',
     [filletMode, parsedVariableSpecs.specs]
   );
+
+  const hasTrueVariableRadius = radiusProfileKind === 'ALONG_EDGE_VARIABLE';
+  const isVariableSetbackBlocked = !VARIABLE_SETBACK_UNLOCKED && hasTrueVariableRadius;
 
   const setbackEdgeLengths = useMemo(() => {
     const lengths: Record<string, number> = {};
@@ -401,7 +407,7 @@ export function useFillet3DController() {
         setbackVertices:
           parsedSetbackSpecs.specs.length > 0
             ? parsedSetbackSpecs.specs
-            : setbackDrafts.length > 0 && hasTrueVariableRadius
+            : setbackDrafts.length > 0 && isVariableSetbackBlocked
               ? setbackDrafts.map((sv) => ({
                   vertexRef: sv.vertexRef,
                   edgeDistances: [],
@@ -411,6 +417,7 @@ export function useFillet3DController() {
                 }))
               : undefined,
         edgeLengths: setbackEdgeLengths,
+        variableSetbackUnlocked: VARIABLE_SETBACK_UNLOCKED,
       });
     }
     return validateFilletSpecGuard({
@@ -418,6 +425,7 @@ export function useFillet3DController() {
       radius: parsedRadius > 0 ? parsedRadius : undefined,
       setbackVertices: parsedSetbackSpecs.specs,
       edgeLengths: setbackEdgeLengths,
+      variableSetbackUnlocked: VARIABLE_SETBACK_UNLOCKED,
     });
   }, [
     filletMode,
@@ -425,7 +433,7 @@ export function useFillet3DController() {
     parsedVariableSpecs.specs,
     parsedSetbackSpecs.specs,
     setbackDrafts,
-    hasTrueVariableRadius,
+    isVariableSetbackBlocked,
     setbackEdgeLengths,
   ]);
 
@@ -549,9 +557,9 @@ export function useFillet3DController() {
 
   // 切換「選取縮進頂點 (VERTEX)」模式（保留既有 EDGE 選取）
   const handleToggleSetbackVertexPicking = () => {
-    if (hasTrueVariableRadius) {
+    if (isVariableSetbackBlocked) {
       setIsPickingSetbackVertex(false);
-      setStatusMessage('同邊變半徑與退縮接角組合尚未啟用，無法新增退縮頂點');
+      setStatusMessage('同邊變半徑與退縮接角組合尚未啟用（F01 驗收通過前已停用），無法新增退縮頂點');
       return;
     }
     const next = !isPickingSetbackVertex;
@@ -648,6 +656,7 @@ export function useFillet3DController() {
     parsedRadius,
     parsedVariableSpecs,
     parsedSetbackSpecs,
+    hasSetbackDrafts: setbackDrafts.length > 0,
     edgeLengths: setbackEdgeLengths,
     tangentPropagation,
     editingFeatureId,
@@ -849,6 +858,9 @@ export function useFillet3DController() {
     parsedSetbackSpecs,
     updateSetbackDraft,
     hasTrueVariableRadius,
+    radiusProfileKind,
+    isVariableSetbackBlocked,
+    variableSetbackUnlocked: VARIABLE_SETBACK_UNLOCKED,
     guardResult,
     blockingValidationError,
     isConfirmDisabled,

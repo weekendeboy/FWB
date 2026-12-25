@@ -14,16 +14,33 @@ import type {
 import { OCCTScope } from '../../OCCTScope';
 import {
   type SetbackCenterGuideResult,
+  type VertexCornerConvexity,
   addVec,
   scaleVec,
   dotVec,
   vecDist,
+  normalizeVec,
 } from './setbackValidation';
 import { buildBSplineEdge3D } from './setbackFaceAndStripSplitter';
 import type { OpenCascadeInstance } from '../../../../types/occ';
 import type { Vector3D } from '../../../../types/math';
 import { type Deletable, type SetbackPatchStrategy, copyShapeClean, getEdgeEndpointsAndLength } from './setbackValidation';
 import { collectFacesOfShape, computeFaceOutwardNormalAtPoint, buildTrimmedEdgePortion } from './setbackFaceAndStripSplitter';
+import type { MultiPatchContinuityEntry, PatchInternalSeamItem } from './setbackUVAndBridge';
+
+export interface QuadRadialFallbackOptions {
+  continuity?: SetbackPatchContinuity;
+  previewMode?: boolean;
+  cornerConvexity?: VertexCornerConvexity;
+  anisotropie?: boolean;
+}
+
+export interface QuadRadialFallbackResult {
+  faces: TopoDS_Face[];
+  strategy: SetbackPatchStrategy;
+  quadConstraints: MultiPatchContinuityEntry[];
+  internalSeams: PatchInternalSeamItem[];
+}
 
 export function build2NSetbackFillingPatch(
   oc: OpenCascadeInstance,
@@ -36,8 +53,12 @@ export function build2NSetbackFillingPatch(
   anisotropie: boolean,
   previewMode: boolean,
   scope: OCCTScope,
-  forceRefinedDeg4 = false
+  refinementLevel: 0 | 1 | 2 = 0,
+  useCenterPointOverride?: boolean
 ): { patchFace: TopoDS_Face; strategy: SetbackPatchStrategy } {
+  if (orderedItems.length < 3) {
+    throw new Error('build2NSetbackFillingPatch: 邊界至少需要 3 條連續邊線。');
+  }
   if (typeof oc.BRepOffsetAPI_MakeFilling !== 'function' || !oc.BRepBuilderAPI_MakeFace_9) {
     throw new Error('build2NSetbackFillingPatch: 缺乏 BRepOffsetAPI_MakeFilling 或 MakeFace_9。');
   }
@@ -50,10 +71,10 @@ export function build2NSetbackFillingPatch(
     for (const item of orderedItems) oc.BRepBndLib.Add(item.edge, bnd, false);
     const cMin = inner.track(bnd.CornerMin());
     const cMax = inner.track(bnd.CornerMax());
-    maxSpan = Math.max(
-      10,
-      Math.hypot(cMax.X() - cMin.X(), cMax.Y() - cMin.Y(), cMax.Z() - cMin.Z()) * 1.5
-    );
+    const halfDiag =
+      0.5 *
+      Math.hypot(cMax.X() - cMin.X(), cMax.Y() - cMin.Y(), cMax.Z() - cMin.Z());
+    maxSpan = Math.max(3, halfDiag * 1.15);
 
     const gpO = inner.track(
       new oc.gp_Pnt_3(
@@ -70,9 +91,13 @@ export function build2NSetbackFillingPatch(
       )
     );
     const pln = inner.track(new oc.gp_Pln_3(gpO, gpN));
-    const initPlaneFace = inner.track(
-      new oc.BRepBuilderAPI_MakeFace_9(pln, -maxSpan, maxSpan, -maxSpan, maxSpan).Face()
+    const mkInitFace = inner.track(
+      new oc.BRepBuilderAPI_MakeFace_9(pln, -maxSpan, maxSpan, -maxSpan, maxSpan)
     );
+    if (!mkInitFace.IsDone()) {
+      throw new Error('build2NSetbackFillingPatch: 建立 MakeFilling 初值平面失敗。');
+    }
+    const initPlaneFace = inner.track(mkInitFace.Face());
 
     const MakeFilling = oc.BRepOffsetAPI_MakeFilling;
     if (typeof MakeFilling !== 'function') {
@@ -80,70 +105,113 @@ export function build2NSetbackFillingPatch(
     }
 
     const runFillingAttempt = (useG2: boolean): TopoDS_Face => {
-      const deg = previewMode ? 3 : useG2 || forceRefinedDeg4 ? 4 : 3;
-      const nbPts = previewMode ? 10 : forceRefinedDeg4 ? 25 : 21;
-      const nbIter = previewMode ? 1 : forceRefinedDeg4 ? 5 : useG2 ? 3 : 4;
-      const tolAng = previewMode ? 1e-2 : forceRefinedDeg4 ? 1e-3 : 5e-3;
-      const tolCurv = useG2 && !previewMode ? 0.05 : forceRefinedDeg4 ? 0.02 : 0.1;
+      const attemptScope = new OCCTScope();
+      try {
+        const deg = previewMode
+          ? 3
+          : refinementLevel === 2
+          ? 5
+          : useG2 || refinementLevel === 1
+          ? 4
+          : 3;
+        const nbPts = previewMode ? 10 : refinementLevel === 2 ? 31 : refinementLevel === 1 ? 25 : 21;
+        const nbIter = previewMode
+          ? 1
+          : refinementLevel === 2
+          ? 6
+          : refinementLevel === 1
+          ? 5
+          : useG2
+          ? 3
+          : 4;
+        const tolAng = previewMode
+          ? 1e-2
+          : refinementLevel === 2
+          ? 5e-4
+          : refinementLevel === 1
+          ? 5e-4
+          : 5e-3;
+        const tolCurv =
+          useG2 && !previewMode
+            ? 0.05
+            : refinementLevel === 2
+            ? 0.01
+            : refinementLevel === 1
+            ? 0.02
+            : 0.1;
+        const maxDeg = refinementLevel === 2 ? 10 : refinementLevel === 1 ? 8 : 8;
+        const maxSeg = refinementLevel === 2 ? 16 : refinementLevel === 1 ? 12 : 9;
 
-      const mf = inner.track(
-        new MakeFilling(
-          deg,
-          nbPts,
-          nbIter,
-          anisotropie,
-          1e-4,
-          1e-4,
-          tolAng,
-          tolCurv,
-          8,
-          9
-        )
-      );
-      if (typeof mf.LoadInitSurface === 'function') {
-        mf.LoadInitSurface(initPlaneFace);
-      }
-
-      const geomAbs = oc.GeomAbs_Shape;
-      const orderEnum =
-        useG2 && !previewMode
-          ? (geomAbs?.GeomAbs_G2 ?? geomAbs?.GeomAbs_G1 ?? 1)
-          : (geomAbs?.GeomAbs_G1 ?? 1);
-
-      for (const item of orderedItems) {
-        mf.Add_2(item.edge, item.supportFace, orderEnum, true);
-      }
-      if (centerGuide.useCenterPoint) {
-        const gpC = inner.track(
-          new oc.gp_Pnt_3(
-            centerGuide.centerPoint.x,
-            centerGuide.centerPoint.y,
-            centerGuide.centerPoint.z
+        const mf = attemptScope.track(
+          new MakeFilling(
+            deg,
+            nbPts,
+            nbIter,
+            anisotropie,
+            1e-4,
+            1e-4,
+            tolAng,
+            tolCurv,
+            maxDeg,
+            maxSeg
           )
         );
-        mf.Add_4(gpC);
-      }
+        if (typeof mf.LoadInitSurface === 'function') {
+          mf.LoadInitSurface(initPlaneFace);
+        }
 
-      mf.Build();
-      if (!mf.IsDone()) {
-        throw new Error('MakeFilling::Build() 未收斂。');
+        const geomAbs = oc.GeomAbs_Shape;
+        const orderEnum =
+          useG2 && !previewMode
+            ? (geomAbs?.GeomAbs_G2 ?? geomAbs?.GeomAbs_G1 ?? 1)
+            : (geomAbs?.GeomAbs_G1 ?? 1);
+
+        for (const item of orderedItems) {
+          mf.Add_2(item.edge, item.supportFace, orderEnum, true);
+        }
+        const applyCenter = useCenterPointOverride ?? centerGuide.useCenterPoint;
+        if (applyCenter) {
+          const gpC = attemptScope.track(
+            new oc.gp_Pnt_3(
+              centerGuide.centerPoint.x,
+              centerGuide.centerPoint.y,
+              centerGuide.centerPoint.z
+            )
+          );
+          mf.Add_4(gpC);
+        }
+
+        mf.Build();
+        if (!mf.IsDone()) {
+          throw new Error('MakeFilling::Build() 未收斂。');
+        }
+        const resShape = attemptScope.track(mf.Shape());
+        const faces = collectFacesOfShape(oc, resShape, attemptScope);
+        if (faces.length === 0) {
+          throw new Error('MakeFilling 結果不含任何面片。');
+        }
+        let face = faces[0];
+        const patchN = computeFaceOutwardNormalAtPoint(
+          oc,
+          face,
+          centerGuide.centerPoint,
+          attemptScope
+        );
+        if (dotVec(patchN, centerGuide.averageNormal) < 0 && typeof face.Reversed === 'function') {
+          face = attemptScope.track(oc.TopoDS.Face_1(attemptScope.track(face.Reversed())));
+        }
+        const cleanCopy = scope.track(
+          oc.TopoDS.Face_1(
+            copyShapeClean(oc, face, typeof oc.BRepBuilderAPI_Copy_2 === 'function', attemptScope)
+          )
+        );
+        if (cleanCopy.IsNull()) {
+          throw new Error('MakeFilling 複製結果面片為空。');
+        }
+        return cleanCopy;
+      } finally {
+        attemptScope.dispose();
       }
-      const resShape = inner.track(mf.Shape());
-      const faces = collectFacesOfShape(oc, resShape, inner);
-      if (faces.length === 0) {
-        throw new Error('MakeFilling 結果不含任何面片。');
-      }
-      let face = faces[0];
-      const patchN = computeFaceOutwardNormalAtPoint(
-        oc,
-        face,
-        centerGuide.centerPoint,
-        inner
-      );
-      if (dotVec(patchN, centerGuide.averageNormal) < 0 && typeof face.Reversed === 'function') {
-        face = inner.track(oc.TopoDS.Face_1(inner.track(face.Reversed())));
-      }
-      return face;
     };
 
     const tryG2 = continuity === 'G2' && !previewMode;
@@ -151,25 +219,17 @@ export function build2NSetbackFillingPatch(
       try {
         const g2Face = runFillingAttempt(true);
         return {
-          patchFace: scope.track(
-            oc.TopoDS.Face_1(
-              copyShapeClean(oc, g2Face, typeof oc.BRepBuilderAPI_Copy_2 === 'function', inner)
-            )
-          ),
+          patchFace: g2Face,
           strategy: 'VARIATIONAL_2N_G2',
         };
       } catch {
-        // G2 失敗自動降級為 G1
+        // G2 單片嘗試失敗後釋放失敗中間體，再改試 G1；若呼叫端要求嚴格連續性將由驗收閘門攔截
       }
     }
 
     const g1Face = runFillingAttempt(false);
     return {
-      patchFace: scope.track(
-        oc.TopoDS.Face_1(
-          copyShapeClean(oc, g1Face, typeof oc.BRepBuilderAPI_Copy_2 === 'function', inner)
-        )
-      ),
+      patchFace: g1Face,
       strategy: 'VARIATIONAL_2N_G1',
     };
   } finally {
@@ -185,18 +245,34 @@ export function buildQuadRadialFallbackPatches(
   }>,
   centerPt: Vector3D,
   averageNormal: Vector3D,
-  scope: OCCTScope
-): { faces: TopoDS_Face[]; strategy: SetbackPatchStrategy } {
+  scope: OCCTScope,
+  options?: QuadRadialFallbackOptions
+): QuadRadialFallbackResult {
+  const m = orderedItems.length; // 2N edges
+  if (m < 3) {
+    throw new Error('buildQuadRadialFallbackPatches: 邊界至少需要 3 條連續邊線。');
+  }
+  const requestedCont: SetbackPatchContinuity = options?.continuity ?? 'G1';
+  const previewMode = Boolean(options?.previewMode);
+  const anisotropie = Boolean(options?.anisotropie);
+  const useG2 = requestedCont === 'G2' && !previewMode;
+  const geomAbs = oc.GeomAbs_Shape;
+  const boundaryOrder = useG2
+    ? (geomAbs?.GeomAbs_G2 ?? geomAbs?.GeomAbs_G1 ?? 1)
+    : (geomAbs?.GeomAbs_G1 ?? 1);
+  const c0Order = geomAbs?.GeomAbs_C0 ?? 0;
+  const g1Order = geomAbs?.GeomAbs_G1 ?? 1;
+
   const inner = new OCCTScope();
   try {
-    const m = orderedItems.length; // 2N edges
     const edgeMetas = orderedItems.map((it) => ({
       ...it,
       ...getEdgeEndpointsAndLength(oc, it.edge, inner),
     }));
 
-    // 以幾何首尾順接各邊取得外圍 2N 個角點與 2N 個中點，並與 centerPt 連線形成 2N 條徑向輻條
+    // 以幾何首尾順接各邊取得外圍 2N 個角點與 2N 個中點
     const cornerPts: Vector3D[] = [];
+    const endPts: Vector3D[] = [];
     const midPts: Vector3D[] = [];
     const halfEdges: Array<{ first: TopoDS_Edge; second: TopoDS_Edge; support: TopoDS_Face }> = [];
 
@@ -209,6 +285,7 @@ export function buildQuadRadialFallbackPatches(
       const p0 = shareEndWithNext ? cur.start : cur.end;
       const p1 = shareEndWithNext ? cur.end : cur.start;
       cornerPts.push(p0);
+      endPts.push(p1);
       midPts.push(cur.midpoint);
       halfEdges.push({
         first: buildTrimmedEdgePortion(oc, cur.edge, p0, cur.midpoint, inner),
@@ -217,136 +294,211 @@ export function buildQuadRadialFallbackPatches(
       });
     }
 
-    // 對每個奇數/偶數中點組 2N 條由 cornerPts[k] -> centerPt 之徑向弧線
-    const spokeEdges: TopoDS_Edge[] = cornerPts.map((cp) => {
-      const midSpoke = addVec(
-        scaleVec(addVec(cp, centerPt), 0.5),
-        scaleVec(averageNormal, 0.05 * vecDist(cp, centerPt))
-      );
-      return buildBSplineEdge3D(oc, [cp, midSpoke, centerPt], inner);
-    });
+    // 驗證外環首尾拓撲連續性
+    for (let k = 0; k < m; k++) {
+      const gap = vecDist(endPts[k], cornerPts[(k + 1) % m]);
+      if (gap > 0.25) {
+        throw new Error(
+          `buildQuadRadialFallbackPatches: 外邊界迴路在第 ${k} -> ${(k + 1) % m} 段不連續（間隙=${gap.toFixed(4)} mm）。`
+        );
+      }
+    }
 
-    const faces: TopoDS_Face[] = [];
+    // 共用 2N 條由 midPts[k] -> centerPt 之徑向輻條，確保相鄰四邊形精確共邊無縫
+    const sharedSpokes: TopoDS_Edge[] = midPts.map((mp) =>
+      buildBSplineEdge3D(oc, [mp, centerPt], inner)
+    );
+
+    const hasCopy2 = typeof oc.BRepBuilderAPI_Copy_2 === 'function';
+    const rawQuads: TopoDS_Face[] = [];
     let usedCoonsFallback = false;
 
     for (let k = 0; k < m; k++) {
       const prev = (k - 1 + m) % m;
-      // 第 k 個四邊形邊界：[centerPt -> cornerPts[k], cornerPts[k] -> midPts[k], midPts[k] -> prev?...]
-      // 每個四邊形繞行四邊：[spokeEdges[k] (cp_k->center), spokeEdges[(k+1)%m] (cp_{k+1}->center), halfEdges[k].second, halfEdges[k].first]
-      // 為精確對齊 2N 放射四邊形 (center -> corner_k, corner_k -> mid_k, mid_k -> corner_{k+1}, corner_{k+1} -> center):
-      // 改取沿中點 midPts[k] 分裂：四邊形 Q_k = [spoke_from_mid_{prev}, half_prev.second, half_k.first, spoke_from_mid_k]
-      // 這裡為每個角點 k 建立四邊形：
-      // eA = spoke from midPts[prev] to centerPt
-      // eB = halfEdges[prev].second (midPts[prev] -> cornerPts[k])
-      // eC = halfEdges[k].first (cornerPts[k] -> midPts[k])
-      // eD = spoke from midPts[k] to centerPt
-      void spokeEdges;
-      const spokePrev = buildBSplineEdge3D(oc, [centerPt, midPts[prev]], inner);
-      const spokeCur = buildBSplineEdge3D(oc, [midPts[k], centerPt], inner);
+      const spokePrev = sharedSpokes[prev];
+      const spokeCur = sharedSpokes[k];
       const eB = halfEdges[prev].second;
       const eC = halfEdges[k].first;
+      const quadCentroid = scaleVec(
+        addVec(addVec(centerPt, midPts[prev]), addVec(cornerPts[k], midPts[k])),
+        0.25
+      );
+
+      // 依相鄰兩外邊局部外法向平均決定該四邊形朝向（避免混合鞍角誤翻）
+      const nPrev = computeFaceOutwardNormalAtPoint(oc, halfEdges[prev].support, midPts[prev], inner);
+      const nCur = computeFaceOutwardNormalAtPoint(oc, halfEdges[k].support, midPts[k], inner);
+      const localAvgRaw = addVec(nPrev, nCur);
+      const localAvgLen = Math.hypot(localAvgRaw.x, localAvgRaw.y, localAvgRaw.z);
+      const expectedQuadNormal =
+        localAvgLen > 0.15 ? normalizeVec(localAvgRaw) : normalizeVec(averageNormal);
 
       let quadFace: TopoDS_Face | null = null;
       if (typeof oc.BRepOffsetAPI_MakeFilling === 'function') {
+        const quadAttempt = new OCCTScope();
         try {
-          const mf = inner.track(
-            new oc.BRepOffsetAPI_MakeFilling(3, 10, 2, false, 1e-4, 1e-4, 0.02, 0.1, 8, 9)
+          const deg = useG2 ? 4 : 3;
+          const nbPts = previewMode ? 10 : 15;
+          const nbIter = previewMode ? 1 : useG2 ? 3 : 2;
+          const tolAng = previewMode ? 1e-2 : useG2 ? 2e-3 : 5e-3;
+          const tolCurv = useG2 ? 0.05 : 0.1;
+          const mf = quadAttempt.track(
+            new oc.BRepOffsetAPI_MakeFilling(
+              deg,
+              nbPts,
+              nbIter,
+              anisotropie,
+              1e-4,
+              1e-4,
+              tolAng,
+              tolCurv,
+              8,
+              9
+            )
           );
-          const g1 = oc.GeomAbs_Shape?.GeomAbs_G1 ?? 1;
-          const c0 = oc.GeomAbs_Shape?.GeomAbs_C0 ?? 0;
-          mf.Add_1(spokePrev, c0, true);
-          try {
-            mf.Add_2(eB, halfEdges[prev].support, g1, true);
-          } catch {
-            mf.Add_1(eB, c0, true);
+          // 優先嘗試與前一片四邊形保持 G1 切向連續，否則退回共邊 C0 約束
+          if (k > 0) {
+            try {
+              mf.Add_2(spokePrev, rawQuads[k - 1], g1Order, true);
+            } catch {
+              mf.Add_1(spokePrev, c0Order, true);
+            }
+          } else {
+            mf.Add_1(spokePrev, c0Order, true);
           }
-          try {
-            mf.Add_2(eC, halfEdges[k].support, g1, true);
-          } catch {
-            mf.Add_1(eC, c0, true);
-          }
-          mf.Add_1(spokeCur, c0, true);
+
+          // 嚴格套用指定連續性於兩條外邊界（嚴禁靜默降級為 C0 矇混）
+          mf.Add_2(eB, halfEdges[prev].support, boundaryOrder, true);
+          mf.Add_2(eC, halfEdges[k].support, boundaryOrder, true);
+          mf.Add_1(spokeCur, c0Order, true);
           mf.Build();
           if (mf.IsDone()) {
-            const fs = collectFacesOfShape(oc, inner.track(mf.Shape()), inner);
-            if (fs.length > 0) quadFace = fs[0];
+            const fs = collectFacesOfShape(oc, quadAttempt.track(mf.Shape()), quadAttempt);
+            if (fs.length > 0) {
+              quadFace = inner.track(
+                oc.TopoDS.Face_1(copyShapeClean(oc, fs[0], hasCopy2, quadAttempt))
+              );
+            }
           }
         } catch {
           quadFace = null;
+        } finally {
+          quadAttempt.dispose();
         }
       }
 
-      if (!quadFace && typeof oc.GeomFill_BSplineCurves_1 === 'function' && typeof oc.BRepBuilderAPI_MakeFace_8 === 'function') {
-        usedCoonsFallback = true;
-        const sampleEdgePts = (edge: TopoDS_Edge, fromPt: Vector3D, toPt: Vector3D): Vector3D[] => {
-          const ad = inner.track(new oc.BRepAdaptor_Curve_2(edge));
-          const u0 = ad.FirstParameter();
-          const u1 = ad.LastParameter();
-          const p0 = inner.track(ad.Value(u0));
-          const forward =
-            vecDist({ x: p0.X(), y: p0.Y(), z: p0.Z() }, fromPt) <=
-            vecDist({ x: p0.X(), y: p0.Y(), z: p0.Z() }, toPt);
-          const out: Vector3D[] = [];
-          for (let i = 0; i <= 8; i++) {
-            const frac = forward ? i / 8 : 1 - i / 8;
-            const p = inner.track(ad.Value(u0 + (u1 - u0) * frac));
-            out.push({ x: p.X(), y: p.Y(), z: p.Z() });
-          }
-          out[0] = fromPt;
-          out[out.length - 1] = toPt;
-          return out;
-        };
-        const ptsList = [
-          [centerPt, midPts[prev]],
-          sampleEdgePts(eB, midPts[prev], cornerPts[k]),
-          sampleEdgePts(eC, cornerPts[k], midPts[k]),
-          [midPts[k], centerPt],
-        ];
-        const handles: Handle_Geom_BSplineCurve[] = ptsList.map((pts) => {
-          const arr = inner.track(new oc.TColgp_Array1OfPnt_2(1, pts.length));
-          for (let i = 0; i < pts.length; i++) {
-            arr.SetValue(i + 1, inner.track(new oc.gp_Pnt_3(pts[i].x, pts[i].y, pts[i].z)));
-          }
-          const fit = inner.track(
-            new oc.GeomAPI_PointsToBSpline_2(arr, 1, 5, oc.GeomAbs_Shape?.GeomAbs_C2 ?? 2, 1e-4)
+      if (
+        !quadFace &&
+        !useG2 &&
+        typeof oc.GeomFill_BSplineCurves_1 === 'function' &&
+        typeof oc.BRepBuilderAPI_MakeFace_8 === 'function'
+      ) {
+        const coonsScope = new OCCTScope();
+        try {
+          usedCoonsFallback = true;
+          const sampleEdgePts = (edge: TopoDS_Edge, fromPt: Vector3D, toPt: Vector3D): Vector3D[] => {
+            const ad = coonsScope.track(new oc.BRepAdaptor_Curve_2(edge));
+            const u0 = ad.FirstParameter();
+            const u1 = ad.LastParameter();
+            const p0 = coonsScope.track(ad.Value(u0));
+            const forward =
+              vecDist({ x: p0.X(), y: p0.Y(), z: p0.Z() }, fromPt) <=
+              vecDist({ x: p0.X(), y: p0.Y(), z: p0.Z() }, toPt);
+            const out: Vector3D[] = [];
+            for (let i = 0; i <= 8; i++) {
+              const frac = forward ? i / 8 : 1 - i / 8;
+              const p = coonsScope.track(ad.Value(u0 + (u1 - u0) * frac));
+              out.push({ x: p.X(), y: p.Y(), z: p.Z() });
+            }
+            out[0] = fromPt;
+            out[out.length - 1] = toPt;
+            return out;
+          };
+          const ptsList = [
+            [centerPt, midPts[prev]],
+            sampleEdgePts(eB, midPts[prev], cornerPts[k]),
+            sampleEdgePts(eC, cornerPts[k], midPts[k]),
+            [midPts[k], centerPt],
+          ];
+          const handles: Handle_Geom_BSplineCurve[] = ptsList.map((pts) => {
+            const arr = coonsScope.track(new oc.TColgp_Array1OfPnt_2(1, pts.length));
+            for (let i = 0; i < pts.length; i++) {
+              arr.SetValue(i + 1, coonsScope.track(new oc.gp_Pnt_3(pts[i].x, pts[i].y, pts[i].z)));
+            }
+            const fit = coonsScope.track(
+              new oc.GeomAPI_PointsToBSpline_2(arr, 1, 5, oc.GeomAbs_Shape?.GeomAbs_C2 ?? 2, 1e-4)
+            );
+            const h = coonsScope.track(fit.Curve() as unknown as Deletable);
+            return h as unknown as Handle_Geom_BSplineCurve;
+          });
+          const gf = coonsScope.track(new oc.GeomFill_BSplineCurves_1());
+          gf.Init_1(
+            handles[0],
+            handles[1],
+            handles[2],
+            handles[3],
+            oc.GeomFill_FillingStyle?.GeomFill_StretchStyle ?? 0
           );
-          const h = inner.track(fit.Curve() as unknown as Deletable);
-          return h as unknown as Handle_Geom_BSplineCurve;
-        });
-        const gf = inner.track(new oc.GeomFill_BSplineCurves_1());
-        gf.Init_1(
-          handles[0],
-          handles[1],
-          handles[2],
-          handles[3],
-          oc.GeomFill_FillingStyle?.GeomFill_StretchStyle ?? 0
-        );
-        const surfW = gf.Surface();
-        if (typeof surfW.delete === 'function') inner.track(surfW as unknown as Deletable);
-        const hSurf = inner.track(new oc.Handle_Geom_Surface_2(surfW.get()));
-        const mkF = inner.track(new oc.BRepBuilderAPI_MakeFace_8(hSurf, 1e-6));
-        if (mkF.IsDone()) quadFace = inner.track(mkF.Face());
+          const surfW = gf.Surface();
+          if (typeof surfW.delete === 'function') coonsScope.track(surfW as unknown as Deletable);
+          const hSurf = coonsScope.track(new oc.Handle_Geom_Surface_2(surfW.get()));
+          const mkF = coonsScope.track(new oc.BRepBuilderAPI_MakeFace_8(hSurf, 1e-6));
+          if (mkF.IsDone()) {
+            const f = coonsScope.track(mkF.Face());
+            quadFace = inner.track(oc.TopoDS.Face_1(copyShapeClean(oc, f, hasCopy2, coonsScope)));
+          }
+        } finally {
+          coonsScope.dispose();
+        }
       }
 
-      if (!quadFace) {
-        throw new Error(`buildQuadRadialFallbackPatches: 第 ${k + 1} 塊四邊形放射補丁建構失敗。`);
+      if (!quadFace || quadFace.IsNull()) {
+        throw new Error(
+          `buildQuadRadialFallbackPatches: 第 ${k + 1} 塊四邊形放射補丁建構失敗（要求連續性=${requestedCont}）。`
+        );
       }
-      const qN = computeFaceOutwardNormalAtPoint(oc, quadFace, centerPt, inner);
-      if (dotVec(qN, averageNormal) < 0 && typeof quadFace.Reversed === 'function') {
+      const qN = computeFaceOutwardNormalAtPoint(oc, quadFace, quadCentroid, inner);
+      if (dotVec(qN, expectedQuadNormal) < 0 && typeof quadFace.Reversed === 'function') {
         quadFace = inner.track(oc.TopoDS.Face_1(inner.track(quadFace.Reversed())));
       }
-      faces.push(
-        scope.track(
-          oc.TopoDS.Face_1(
-            copyShapeClean(oc, quadFace, typeof oc.BRepBuilderAPI_Copy_2 === 'function', inner)
-          )
-        )
-      );
+      rawQuads.push(quadFace);
+    }
+
+    // 僅於所有 2N 塊四邊分片全數建構成功後，才將最終幾何所有權移交呼叫端 scope
+    const finalFaces: TopoDS_Face[] = [];
+    const quadConstraints: MultiPatchContinuityEntry[] = [];
+    const internalSeams: PatchInternalSeamItem[] = [];
+
+    for (const qf of rawQuads) {
+      inner.transferOwnership(qf, scope);
+      finalFaces.push(qf);
+    }
+    for (let k = 0; k < m; k++) {
+      const prev = (k - 1 + m) % m;
+      const eB = halfEdges[prev].second;
+      const eC = halfEdges[k].first;
+      inner.transferOwnership(eB, scope);
+      inner.transferOwnership(eC, scope);
+      quadConstraints.push({
+        patchFace: finalFaces[k],
+        constraints: [
+          { edge: eB, supportFace: halfEdges[prev].support },
+          { edge: eC, supportFace: halfEdges[k].support },
+        ],
+      });
+      const spoke = sharedSpokes[k];
+      inner.transferOwnership(spoke, scope);
+      internalSeams.push({
+        edge: spoke,
+        faceA: finalFaces[k],
+        faceB: finalFaces[(k + 1) % m],
+      });
     }
 
     return {
-      faces,
+      faces: finalFaces,
       strategy: usedCoonsFallback ? 'QUAD_RADIAL_COONS_FALLBACK' : 'QUAD_RADIAL_FILLING',
+      quadConstraints,
+      internalSeams,
     };
   } finally {
     inner.dispose();

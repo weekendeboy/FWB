@@ -79,9 +79,13 @@ export function splitFilletStripByOrthogonalPlane(
     const gpO = inner.track(new oc.gp_Pnt_3(cutOrigin.x, cutOrigin.y, cutOrigin.z));
     const gpN = inner.track(new oc.gp_Dir_4(nDir.x, nDir.y, nDir.z));
     const pln = inner.track(new oc.gp_Pln_3(gpO, gpN));
-    const cutPlaneFace = inner.track(
-      new oc.BRepBuilderAPI_MakeFace_9(pln, -envHalf, envHalf, -envHalf, envHalf).Face()
+    const mkCutFace = inner.track(
+      new oc.BRepBuilderAPI_MakeFace_9(pln, -envHalf, envHalf, -envHalf, envHalf)
     );
+    if (!mkCutFace.IsDone()) {
+      throw new Error('splitFilletStripByOrthogonalPlane: 建立正交截斷平面失敗。');
+    }
+    const cutPlaneFace = inner.track(mkCutFace.Face());
 
     const sp = inner.track(new oc.BRepAlgoAPI_Splitter_1());
     const args = inner.track(new oc.TopTools_ListOfShape_1());
@@ -101,8 +105,8 @@ export function splitFilletStripByOrthogonalPlane(
       throw new Error('splitFilletStripByOrthogonalPlane: 截斷後未產生任何有效面片。');
     }
 
-    // 選擇距離遠端基準點較近（或質心投影於 keepTowardDir > 0）的面片
-    let bestPiece = pieces[0];
+    // 選擇距離遠端基準點較近（或質心投影於 keepTowardDir > 0）的有效面片
+    let bestPiece: TopoDS_Face | null = null;
     let bestScore = -Infinity;
     for (const f of pieces) {
       const gp = inner.track(new oc.GProp_GProps_1());
@@ -118,6 +122,9 @@ export function splitFilletStripByOrthogonalPlane(
         bestScore = score;
         bestPiece = f;
       }
+    }
+    if (!bestPiece) {
+      throw new Error('splitFilletStripByOrthogonalPlane: 截斷後所有面片面積皆退化。');
     }
 
     // 自截斷後條帶面找出貼合截斷平面且正對 cutOrigin 之端弧邊 C_i
@@ -150,10 +157,14 @@ export function splitFilletStripByOrthogonalPlane(
     }
 
     const hasCopy2 = typeof oc.BRepBuilderAPI_Copy_2 === 'function';
-    const outFace = scope.track(oc.TopoDS.Face_1(copyShapeClean(oc, bestPiece, hasCopy2, inner)));
+    const outFace = inner.track(oc.TopoDS.Face_1(copyShapeClean(oc, bestPiece, hasCopy2, inner)));
+    if (outFace.IsNull()) {
+      throw new Error('splitFilletStripByOrthogonalPlane: 複製截斷圓角面失敗。');
+    }
     // 直接自 outFace 萃取帶有關聯 PCurve 之 cutArcEdge（嚴禁對邊線二次 Copy 導致 PCurve 與 truncatedFace 脫鉤）
     let outArc: TopoDS_Edge | null = null;
-    const targetMid = getEdgeEndpointsAndLength(oc, bestArc, inner).midpoint;
+    let bestOutArcDist = Infinity;
+    const targetMeta = getEdgeEndpointsAndLength(oc, bestArc, inner);
     const eExpOut = inner.track(
       new oc.TopExp_Explorer_2(
         outFace,
@@ -162,22 +173,35 @@ export function splitFilletStripByOrthogonalPlane(
       )
     );
     while (eExpOut.More()) {
-      const curShape = eExpOut.Current();
-      const candEdge = oc.TopoDS.Edge_1(curShape);
-      curShape.delete();
+      const curShape = inner.track(eExpOut.Current());
+      const candEdge = inner.track(oc.TopoDS.Edge_1(curShape));
       const meta = getEdgeEndpointsAndLength(oc, candEdge, inner);
-      if (vecDist(meta.midpoint, targetMid) < 1e-3) {
-        outArc = scope.track(candEdge);
-        break;
+      const midDist = vecDist(meta.midpoint, targetMeta.midpoint);
+      const lenDiff = Math.abs(meta.length - targetMeta.length);
+      const planeDev =
+        Math.abs(dotVec(subVec(meta.start, cutOrigin), nDir)) +
+        Math.abs(dotVec(subVec(meta.midpoint, cutOrigin), nDir)) +
+        Math.abs(dotVec(subVec(meta.end, cutOrigin), nDir));
+      const score = midDist + 0.1 * lenDiff + 0.1 * planeDev;
+      if (midDist < 1e-2 && score < bestOutArcDist) {
+        bestOutArcDist = score;
+        outArc = candEdge;
       }
-      candEdge.delete();
       eExpOut.Next();
     }
 
+    const finalArc =
+      outArc ?? inner.track(oc.TopoDS.Edge_1(copyShapeClean(oc, bestArc, hasCopy2, inner)));
+    if (finalArc.IsNull()) {
+      throw new Error('splitFilletStripByOrthogonalPlane: 萃取橫切端弧邊結果為空。');
+    }
+
+    // 僅於全數成功時才將最終物件所有權移交至呼叫端 scope，避免失敗殘留
+    inner.transferOwnership(outFace, scope);
+    inner.transferOwnership(finalArc, scope);
     return {
       truncatedFace: outFace,
-      cutArcEdge:
-        outArc ?? scope.track(oc.TopoDS.Edge_1(copyShapeClean(oc, bestArc, hasCopy2, inner))),
+      cutArcEdge: finalArc,
     };
   } finally {
     inner.dispose();
@@ -191,6 +215,9 @@ export function buildTrimmedEdgePortion(
   keepEndPt: Vector3D,
   scope: OCCTScope
 ): TopoDS_Edge {
+  if (vecDist(keepStartPt, keepEndPt) < 1e-6) {
+    throw new Error('buildTrimmedEdgePortion: 裁切後起終點重合，無法建立退化邊線。');
+  }
   const inner = new OCCTScope();
   try {
     const ad = inner.track(new oc.BRepAdaptor_Curve_2(origEdge));
@@ -238,6 +265,9 @@ export function buildTrimmedEdgePortion(
       const gp1 = inner.track(new oc.gp_Pnt_3(keepStartPt.x, keepStartPt.y, keepStartPt.z));
       const gp2 = inner.track(new oc.gp_Pnt_3(keepEndPt.x, keepEndPt.y, keepEndPt.z));
       const mkE = inner.track(new oc.BRepBuilderAPI_MakeEdge_3(gp1, gp2));
+      if (!mkE.IsDone()) {
+        throw new Error('buildTrimmedEdgePortion: 建立直線裁切邊失敗。');
+      }
       return scope.track(mkE.Edge());
     }
 
@@ -269,7 +299,11 @@ export function buildTrimmedEdgePortion(
     }
     const gp1 = inner.track(new oc.gp_Pnt_3(keepStartPt.x, keepStartPt.y, keepStartPt.z));
     const gp2 = inner.track(new oc.gp_Pnt_3(keepEndPt.x, keepEndPt.y, keepEndPt.z));
-    return scope.track(inner.track(new oc.BRepBuilderAPI_MakeEdge_3(gp1, gp2)).Edge());
+    const mkFallback = inner.track(new oc.BRepBuilderAPI_MakeEdge_3(gp1, gp2));
+    if (!mkFallback.IsDone()) {
+      throw new Error('buildTrimmedEdgePortion: 建立退回直線裁切邊失敗。');
+    }
+    return scope.track(mkFallback.Edge());
   } finally {
     inner.dispose();
   }
@@ -280,13 +314,20 @@ export function buildBSplineEdge3D(
   points: readonly Vector3D[],
   scope: OCCTScope
 ): TopoDS_Edge {
-  if (points.length === 2) {
-    const p1 = scope.track(new oc.gp_Pnt_3(points[0].x, points[0].y, points[0].z));
-    const p2 = scope.track(new oc.gp_Pnt_3(points[1].x, points[1].y, points[1].z));
-    return scope.track(scope.track(new oc.BRepBuilderAPI_MakeEdge_3(p1, p2)).Edge());
+  if (points.length < 2) {
+    throw new Error('buildBSplineEdge3D: 至少需要 2 個控制點。');
   }
   const inner = new OCCTScope();
   try {
+    if (points.length === 2) {
+      const p1 = inner.track(new oc.gp_Pnt_3(points[0].x, points[0].y, points[0].z));
+      const p2 = inner.track(new oc.gp_Pnt_3(points[1].x, points[1].y, points[1].z));
+      const mkLine = inner.track(new oc.BRepBuilderAPI_MakeEdge_3(p1, p2));
+      if (!mkLine.IsDone()) {
+        throw new Error('buildBSplineEdge3D: 建立兩點直線邊失敗。');
+      }
+      return scope.track(mkLine.Edge());
+    }
     const arr = inner.track(new oc.TColgp_Array1OfPnt_2(1, points.length));
     for (let i = 0; i < points.length; i++) {
       arr.SetValue(i + 1, inner.track(new oc.gp_Pnt_3(points[i].x, points[i].y, points[i].z)));
@@ -302,6 +343,9 @@ export function buildBSplineEdge3D(
       new oc.Handle_Geom_Curve_2((h as unknown as { get(): unknown }).get())
     );
     const mk = inner.track(new oc.BRepBuilderAPI_MakeEdge_24(hCurve));
+    if (!mk.IsDone()) {
+      throw new Error('buildBSplineEdge3D: BRepBuilderAPI_MakeEdge_24 失敗。');
+    }
     return scope.track(mk.Edge());
   } finally {
     inner.dispose();
@@ -314,6 +358,9 @@ export function buildOrderedClosedWireFromEdges(
   tol: number,
   scope: OCCTScope
 ): TopoDS_Wire {
+  if (edges.length === 0) {
+    throw new Error('buildOrderedClosedWireFromEdges: 邊線陣列為空，無法組裝閉合線框。');
+  }
   const inner = new OCCTScope();
   try {
     const metas = edges.map((e) => ({
@@ -324,6 +371,7 @@ export function buildOrderedClosedWireFromEdges(
     const used = new Array<boolean>(metas.length).fill(false);
     used[0] = true;
     let tail = metas[0].end;
+    const maxStepGap = Math.max(tol * 200, 0.5);
 
     for (let step = 1; step < metas.length; step++) {
       let bestIdx = -1;
@@ -344,10 +392,21 @@ export function buildOrderedClosedWireFromEdges(
           flip = true;
         }
       }
-      if (bestIdx === -1) break;
+      if (bestIdx === -1 || bestDist > maxStepGap) {
+        throw new Error(
+          `buildOrderedClosedWireFromEdges: 外迴路邊線不連續（第 ${step} 步間隙=${bestDist.toFixed(4)} mm，容許上限=${maxStepGap.toFixed(4)} mm）。`
+        );
+      }
       used[bestIdx] = true;
       ordered.push(metas[bestIdx].edge);
       tail = flip ? metas[bestIdx].start : metas[bestIdx].end;
+    }
+
+    const closingGap = vecDist(tail, metas[0].start);
+    if (closingGap > maxStepGap) {
+      throw new Error(
+        `buildOrderedClosedWireFromEdges: 外迴路未閉合（首尾間隙=${closingGap.toFixed(4)} mm，容許上限=${maxStepGap.toFixed(4)} mm）。`
+      );
     }
 
     const mkWire = inner.track(new oc.BRepBuilderAPI_MakeWire_1());
@@ -355,8 +414,9 @@ export function buildOrderedClosedWireFromEdges(
       mkWire.Add_1(e);
     }
     if (!mkWire.IsDone()) {
-      void tol;
-      throw new Error('buildOrderedClosedWireFromEdges: BRepBuilderAPI_MakeWire 組裝外迴路失敗。');
+      throw new Error(
+        `buildOrderedClosedWireFromEdges: BRepBuilderAPI_MakeWire 組裝外迴路失敗（首尾間隙=${closingGap.toFixed(4)} mm，tol=${tol}）。`
+      );
     }
     return scope.track(mkWire.Wire());
   } finally {
@@ -429,6 +489,9 @@ export function rebuildFacePreservingHoles(
     for (const iw of innerWires) {
       if (typeof mkBuilder.Add === 'function') {
         mkBuilder.Add(iw);
+        if (!mkBuilder.IsDone()) {
+          throw new Error('rebuildFacePreservingHoles: 補回原始內孔線框後重建面失敗。');
+        }
       }
     }
 

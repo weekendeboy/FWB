@@ -94,7 +94,15 @@ function measureShapeProps(
   const isValid = analyzer.IsValid_2();
 
   const bnd = scope.track(new oc.Bnd_Box_1());
-  oc.BRepBndLib.Add(shape, bnd, false);
+  const bndLib = oc.BRepBndLib as unknown as {
+    Add: (s: TopoDS_Shape, b: unknown, useTri?: boolean) => void;
+    AddOptimal?: (s: TopoDS_Shape, b: unknown, useTri?: boolean, useShapeTol?: boolean) => void;
+  };
+  if (typeof bndLib.AddOptimal === 'function') {
+    bndLib.AddOptimal(shape, bnd, false, false);
+  } else {
+    bndLib.Add(shape, bnd, false);
+  }
   const cMin = scope.track(bnd.CornerMin());
   const cMax = scope.track(bnd.CornerMax());
 
