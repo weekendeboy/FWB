@@ -3,8 +3,13 @@
  */
 
 import {
+  VARIABLE_SETBACK_UNLOCKED,
   FilletFeature,
+  FilletMode,
+  FilletSpecGuardResult,
+  SetbackPatchContinuity,
   SetbackVertexSpec,
+  VariableFilletEdgeSpec,
   ChamferFeature,
   ThickSolidFeature,
   ThickSolidFaceOverride,
@@ -15,6 +20,7 @@ import {
   SplitBodyChunkMetadata,
   EmbossWrapFeature,
 } from '../../../types/features';
+import type { OpenCascadeInstance, TopoDS_Edge, TopoDS_Shape } from '../../../types/occ';
 import {
   DAGRepairedFeatureUpdate,
   EvaluatedDatumLinePose,
@@ -22,8 +28,27 @@ import {
 } from '../../../types/worker-rpc';
 import { TopoFingerprint, TopoSubShapeRef } from '../../../types/tnp';
 import type { Vector3D } from '../../../types/math';
+import { validateFilletSpecGuard } from '../../../ui/LeftPanel/components/setbackUiUtils';
+import type { OCCTScope } from '../OCCTScope';
 import { makeFilletChamfer } from '../operations/makeFilletChamfer';
 import { makeSetbackFillet } from '../operations/makeSetbackFillet';
+import {
+  type FilletRadiusLaw,
+  alignFilletRadiusLawToEdge,
+  evalFilletRadiusAt,
+  filletRadiusLawFromSpec,
+} from '../operations/filletChamfer/filletRadiusLaw';
+import { findEdgeIndexInSubIndex } from '../operations/filletChamfer/filletEdgeRemapper';
+import {
+  type FilletEdgePrecheckTarget,
+  type FilletLocalClearanceReport,
+  type G2VerificationStatus,
+  type MakeSetbackFilletResult,
+  FilletLocalClearanceError,
+  G2_UNSUPPORTED_MESSAGE,
+  getEdgeEndpointsAndLength,
+  precheckFilletLocalClearance,
+} from '../operations/setbackFillet/setbackValidation';
 import { makeThickSolid } from '../operations/makeThickSolid';
 import { makeDraft } from '../operations/makeDraft';
 import { makeRib, makeRibToolShape } from '../operations/makeRib';
@@ -37,6 +62,7 @@ import { makeEmbossWrap } from '../operations/makeEmbossWrap';
 import { prepareWorkingShapeWithSubShapes } from '../operations/featureInputGuard';
 import {
   requireMatchingSubShape,
+  resolveSubShapeRef,
 } from '../TNPEngine';
 import {
   syncRegistryFromCompoundFallback,
@@ -174,6 +200,461 @@ function isTopoSubShapeRefObj(value: string | TopoSubShapeRef | undefined): valu
   return typeof value === 'object' && value !== null && 'subType' in value;
 }
 
+export interface SharedFilletValidationOptions {
+  baseShape: TopoDS_Shape;
+  mode?: FilletMode;
+  radius: number;
+  targetEdges: readonly TopoSubShapeRef[];
+  variableSpecs?: readonly VariableFilletEdgeSpec[];
+  setbackVertices?: readonly SetbackVertexSpec[];
+  scope: OCCTScope;
+  prefix: string;
+  /** Preview 路徑可啟用容錯 TNP 參照解析（僅作用於克隆副本，不回寫呼叫端） */
+  resolveTnpRefs?: boolean;
+}
+
+export interface SharedFilletValidationResult {
+  isVariable: boolean;
+  hasSetbackVertices: boolean;
+  guardResult: FilletSpecGuardResult;
+  radiusLaws: Array<{ spec: VariableFilletEdgeSpec; law: FilletRadiusLaw }>;
+  clearanceReport: FilletLocalClearanceReport;
+  edgeLengths: Record<string, number>;
+  resolvedEdges: TopoSubShapeRef[];
+  resolvedVariableSpecs?: VariableFilletEdgeSpec[];
+  resolvedSetbackVertices?: SetbackVertexSpec[];
+}
+
+export interface FilletContinuityDiagnosticsSummary {
+  passed: boolean;
+  passedG0: boolean;
+  passedG1: boolean;
+  passedG2: boolean;
+  maxG0GapMm: number;
+  maxG1AngleDeg: number;
+  g2Status: G2VerificationStatus;
+  g2Message?: string;
+  failureReasons: string[];
+  warnings: string[];
+  summaryMessage?: string;
+}
+
+function formatFilletGuardErrorMessage(
+  prefix: string,
+  code?: string,
+  message?: string
+): string {
+  return `${prefix} [${code ?? 'INVALID_FILLET_SPEC'}]: ${message ?? '圓角參數不合法或包含尚未支援的組合。'}`;
+}
+
+function cloneVariableSpec(spec: VariableFilletEdgeSpec): VariableFilletEdgeSpec {
+  return {
+    ...spec,
+    edgeRef: cloneTopoSubShapeRef(spec.edgeRef),
+    ...(spec.controlPoints
+      ? { controlPoints: spec.controlPoints.map((cp) => ({ ...cp })) }
+      : {}),
+  };
+}
+
+function cloneSetbackVertexSpec(sv: SetbackVertexSpec): SetbackVertexSpec {
+  return {
+    ...sv,
+    vertexRef: cloneTopoSubShapeRef(sv.vertexRef),
+    edgeDistances: sv.edgeDistances.map((ed) => ({
+      ...ed,
+      edgeRef: cloneTopoSubShapeRef(ed.edgeRef),
+    })),
+  };
+}
+
+function recordMeasuredEdgeLength(
+  edgeLengths: Record<string, number>,
+  edgeRef: TopoSubShapeRef,
+  length: number
+): void {
+  if (!Number.isFinite(length) || length <= 0) return;
+  if (edgeRef.persistentId) {
+    edgeLengths[edgeRef.persistentId] = length;
+  }
+  if (edgeRef.sourceFeatureId) {
+    edgeLengths[`${edgeRef.sourceFeatureId}:${edgeRef.localIndex}`] = length;
+  }
+}
+
+/**
+ * 預覽（previewPrimaryGenerator.ts）與正式運算（dressupModifyExecutor.ts）共用之單一驗證入口：
+ * 1. S4-1 參數與 F01 旗標檢查（強制讀取 VARIABLE_SETBACK_UNLOCKED，禁止無聲降級）
+ * 2. S4-2 半徑法則建構（filletRadiusLawFromSpec + alignFilletRadiusLawToEdge）
+ * 3. 真實 OCCT 邊長回填後二次執行 S4-1（攔截單端／雙端退縮距離 >= 邊長）
+ * 4. S4-4 局部空間預檢（precheckFilletLocalClearance，不縮減使用者指定半徑）
+ */
+export function validateAndPrecheckFilletInput(
+  oc: OpenCascadeInstance,
+  options: SharedFilletValidationOptions
+): SharedFilletValidationResult {
+  const { baseShape, scope, prefix, resolveTnpRefs = false } = options;
+  if (!baseShape || baseShape.IsNull()) {
+    throw new Error(`${prefix}: 找不到有效的基底實體形體。`);
+  }
+
+  const clonedEdges = options.targetEdges.map((e) => cloneTopoSubShapeRef(e));
+  const clonedVarSpecs = options.variableSpecs?.map((s) => cloneVariableSpec(s));
+  const clonedSetbacks = options.setbackVertices?.map((sv) => cloneSetbackVertexSpec(sv));
+
+  const isVariable =
+    options.mode === 'VARIABLE' || Boolean(clonedVarSpecs && clonedVarSpecs.length > 0);
+  const hasSetbackVertices = Boolean(clonedSetbacks && clonedSetbacks.length > 0);
+
+  // Step 1: Pre-OCCT S4-1 參數與 F01 守衛（嚴禁繞過或自動降級）
+  const rawGuard = validateFilletSpecGuard({
+    mode: options.mode,
+    radius: options.radius,
+    variableSpecs: clonedVarSpecs,
+    setbackVertices: clonedSetbacks,
+    variableSetbackUnlocked: VARIABLE_SETBACK_UNLOCKED,
+  });
+  if (!rawGuard.valid) {
+    throw new Error(formatFilletGuardErrorMessage(prefix, rawGuard.code, rawGuard.message));
+  }
+
+  if (isVariable && (!clonedVarSpecs || clonedVarSpecs.length === 0)) {
+    throw new Error(
+      formatFilletGuardErrorMessage(
+        prefix,
+        'INVALID_NON_POSITIVE_VALUE',
+        '變化半徑圓角 (VARIABLE) 至少需指定一條邊線與半徑規格。'
+      )
+    );
+  }
+  if (!isVariable && !hasSetbackVertices && clonedEdges.length === 0) {
+    throw new Error(`${prefix}: 至少需選取一條欲倒圓角之邊線。`);
+  }
+
+  // Step 2: S4-2 共用半徑法則驗證與建構
+  const radiusLaws: Array<{ spec: VariableFilletEdgeSpec; law: FilletRadiusLaw }> = [];
+  if (clonedVarSpecs && clonedVarSpecs.length > 0) {
+    for (let i = 0; i < clonedVarSpecs.length; i++) {
+      const spec = clonedVarSpecs[i];
+      radiusLaws.push({
+        spec,
+        law: filletRadiusLawFromSpec(spec, {
+          edgeLabel: `第 ${i + 1} 條邊線`,
+        }),
+      });
+    }
+  }
+
+  const precheckScope = scope.createChildScope();
+  try {
+    const subIndex = buildSubShapeIndex(oc, baseShape, precheckScope);
+    const edgeLengths: Record<string, number> = {};
+    const precheckTargets: FilletEdgePrecheckTarget[] = [];
+    const seenEdgeIndices = new Set<number>();
+
+    const resolveEdgeShape = (
+      edgeRef: TopoSubShapeRef
+    ): { edge: TopoDS_Edge; edgeIdx: number } | null => {
+      if (resolveTnpRefs) {
+        const res = resolveSubShapeRef(oc, baseShape, cloneTopoSubShapeRef(edgeRef), precheckScope);
+        if (res && res.resolvedShape && !res.resolvedShape.IsNull()) {
+          const edge = precheckScope.track(oc.TopoDS.Edge_1(res.resolvedShape));
+          if (!edge.IsNull()) {
+            const foundIdx = findEdgeIndexInSubIndex(subIndex, res.resolvedShape);
+            const resolvedIdx = foundIdx >= 0 ? foundIdx : res.resolvedIndex;
+            edgeRef.localIndex = resolvedIdx;
+            if (res.updatedRef?.fingerprint) {
+              edgeRef.fingerprint = cloneTopoFingerprint(res.updatedRef.fingerprint);
+            }
+            return { edge, edgeIdx: resolvedIdx };
+          }
+        }
+        return null;
+      }
+
+      if (edgeRef.localIndex >= 0 && edgeRef.localIndex < subIndex.edgeCount) {
+        const rawEdge = getSubShape(oc, subIndex, 'EDGE', edgeRef.localIndex);
+        if (rawEdge && !rawEdge.IsNull()) {
+          const edge = precheckScope.track(oc.TopoDS.Edge_1(rawEdge));
+          if (!edge.IsNull()) {
+            return { edge, edgeIdx: edgeRef.localIndex };
+          }
+        }
+      }
+      return null;
+    };
+
+    if (isVariable && radiusLaws.length > 0) {
+      for (const entry of radiusLaws) {
+        const origKeyRef = cloneTopoSubShapeRef(entry.spec.edgeRef);
+        const resolved = resolveEdgeShape(entry.spec.edgeRef);
+        if (!resolved) continue;
+        const meta = getEdgeEndpointsAndLength(oc, resolved.edge, precheckScope);
+        recordMeasuredEdgeLength(edgeLengths, origKeyRef, meta.length);
+        recordMeasuredEdgeLength(edgeLengths, entry.spec.edgeRef, meta.length);
+
+        if (seenEdgeIndices.has(resolved.edgeIdx)) continue;
+        seenEdgeIndices.add(resolved.edgeIdx);
+
+        const { alignedLaw } = alignFilletRadiusLawToEdge(oc, resolved.edge, entry.law);
+        let maxR = Math.max(alignedLaw.startRadius, alignedLaw.endRadius);
+        for (const cp of alignedLaw.controlPoints) {
+          if (cp.radius > maxR) maxR = cp.radius;
+        }
+        precheckTargets.push({
+          edge: resolved.edge,
+          edgeId:
+            entry.spec.edgeRef.persistentId || `Edge:${resolved.edgeIdx}`,
+          edgeIndex: resolved.edgeIdx,
+          radius: maxR,
+          maxRadiusHint: maxR,
+          controlPointUs: alignedLaw.controlPoints.map((cp) => cp.u),
+          variableRadiusAt: (t: number) => evalFilletRadiusAt(alignedLaw, t),
+        });
+      }
+    } else {
+      for (const edgeRef of clonedEdges) {
+        if (edgeRef.subType === 'FACE') {
+          const faceRes = resolveTnpRefs
+            ? resolveSubShapeRef(oc, baseShape, cloneTopoSubShapeRef(edgeRef), precheckScope)
+            : null;
+          const faceShape =
+            faceRes?.resolvedShape ??
+            (edgeRef.localIndex >= 0 && edgeRef.localIndex < subIndex.faceCount
+              ? getSubShape(oc, subIndex, 'FACE', edgeRef.localIndex)
+              : undefined);
+          if (!faceShape || faceShape.IsNull()) continue;
+          const fExp = precheckScope.track(
+            new oc.TopExp_Explorer_2(
+              faceShape,
+              oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+              oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+            )
+          );
+          while (fExp.More()) {
+            const curE = precheckScope.track(oc.TopoDS.Edge_1(precheckScope.track(fExp.Current())));
+            const eIdx = findEdgeIndexInSubIndex(subIndex, curE);
+            if (eIdx >= 0 && !seenEdgeIndices.has(eIdx)) {
+              seenEdgeIndices.add(eIdx);
+              precheckTargets.push({
+                edge: curE,
+                edgeId: `${edgeRef.sourceFeatureId || 'solid'}:Edge:${eIdx}`,
+                edgeIndex: eIdx,
+                radius: options.radius,
+                maxRadiusHint: options.radius,
+              });
+            }
+            fExp.Next();
+          }
+          continue;
+        }
+
+        const origKeyRef = cloneTopoSubShapeRef(edgeRef);
+        const resolved = resolveEdgeShape(edgeRef);
+        if (!resolved) continue;
+        const meta = getEdgeEndpointsAndLength(oc, resolved.edge, precheckScope);
+        recordMeasuredEdgeLength(edgeLengths, origKeyRef, meta.length);
+        recordMeasuredEdgeLength(edgeLengths, edgeRef, meta.length);
+
+        if (seenEdgeIndices.has(resolved.edgeIdx)) continue;
+        seenEdgeIndices.add(resolved.edgeIdx);
+        precheckTargets.push({
+          edge: resolved.edge,
+          edgeId: edgeRef.persistentId || `Edge:${resolved.edgeIdx}`,
+          edgeIndex: resolved.edgeIdx,
+          radius: options.radius,
+          maxRadiusHint: options.radius,
+        });
+      }
+    }
+
+    // 回填退縮頂點關聯邊之真實 OCCT 邊長，確保單端／雙端退縮距離重疊檢查不依賴舊指紋
+    if (clonedSetbacks && clonedSetbacks.length > 0) {
+      for (const sv of clonedSetbacks) {
+        if (resolveTnpRefs) {
+          const vRes = resolveSubShapeRef(
+            oc,
+            baseShape,
+            cloneTopoSubShapeRef(sv.vertexRef),
+            precheckScope
+          );
+          if (vRes && vRes.resolvedShape && !vRes.resolvedShape.IsNull()) {
+            sv.vertexRef.localIndex = vRes.resolvedIndex;
+            if (vRes.updatedRef?.fingerprint) {
+              sv.vertexRef.fingerprint = cloneTopoFingerprint(vRes.updatedRef.fingerprint);
+            }
+          }
+        }
+        for (const ed of sv.edgeDistances) {
+          const origKeyRef = cloneTopoSubShapeRef(ed.edgeRef);
+          const resolved = resolveEdgeShape(ed.edgeRef);
+          if (!resolved) continue;
+          const meta = getEdgeEndpointsAndLength(oc, resolved.edge, precheckScope);
+          recordMeasuredEdgeLength(edgeLengths, origKeyRef, meta.length);
+          recordMeasuredEdgeLength(edgeLengths, ed.edgeRef, meta.length);
+
+          if (!seenEdgeIndices.has(resolved.edgeIdx)) {
+            seenEdgeIndices.add(resolved.edgeIdx);
+            precheckTargets.push({
+              edge: resolved.edge,
+              edgeId: ed.edgeRef.persistentId || `Edge:${resolved.edgeIdx}`,
+              edgeIndex: resolved.edgeIdx,
+              radius: options.radius,
+              maxRadiusHint: options.radius,
+            });
+          }
+        }
+      }
+    }
+
+    // Step 3: 使用真實 OCCT 邊長再執行一次 S4-1 守衛
+    const finalGuard = validateFilletSpecGuard({
+      mode: options.mode,
+      radius: options.radius,
+      variableSpecs: clonedVarSpecs,
+      setbackVertices: clonedSetbacks,
+      edgeLengths,
+      variableSetbackUnlocked: VARIABLE_SETBACK_UNLOCKED,
+    });
+    if (!finalGuard.valid) {
+      throw new Error(formatFilletGuardErrorMessage(prefix, finalGuard.code, finalGuard.message));
+    }
+
+    // Step 4: S4-4 局部空間預檢（衝突時顯式拒絕並回報建議半徑上限，禁止自動縮小半徑）
+    const clearanceReport = precheckFilletLocalClearance(oc, {
+      baseShape,
+      targets: precheckTargets,
+      subIndex,
+      protectHolesAndSteps: true,
+    });
+    if (!clearanceReport.valid) {
+      throw new FilletLocalClearanceError(clearanceReport, prefix);
+    }
+
+    return {
+      isVariable,
+      hasSetbackVertices,
+      guardResult: finalGuard,
+      radiusLaws,
+      clearanceReport,
+      edgeLengths,
+      resolvedEdges: clonedEdges,
+      resolvedVariableSpecs: clonedVarSpecs,
+      resolvedSetbackVertices: clonedSetbacks,
+    };
+  } finally {
+    precheckScope.dispose();
+  }
+}
+
+/**
+ * 彙整預覽與正式運算共用之退縮圓角 G0/G1/G2 連續性與閉合驗證診斷結果。
+ * 嚴禁僅憑 G1 達標放行 G2。
+ */
+export function summarizeSetbackContinuityDiagnostics(
+  result: MakeSetbackFilletResult,
+  requestedContinuities: readonly SetbackPatchContinuity[],
+  options?: { previewMode?: boolean }
+): FilletContinuityDiagnosticsSummary {
+  const previewMode = Boolean(options?.previewMode);
+  const warnings = [...result.warnings];
+  const failureReasons: string[] = [];
+
+  let passedG0 = true;
+  let passedG1 = true;
+  let passedG2 = true;
+  let maxG0GapMm = 0;
+  let maxG1AngleDeg = 0;
+  let g2Status: G2VerificationStatus = 'VERIFIED';
+  let g2Message: string | undefined;
+  let anyRequestedG2 = false;
+
+  for (let i = 0; i < result.vertexReports.length; i++) {
+    const rep = result.vertexReports[i];
+    const reqCont = requestedContinuities[i] ?? 'G1';
+    const post = rep.postHealVerification;
+
+    const g0Gap = post ? post.maxG0GapMm : rep.continuity.maxG0GapMm;
+    const g1Deg = post ? post.maxG1AngleDeg : rep.continuity.maxG1AngleDeg;
+    if (Number.isFinite(g0Gap) && g0Gap > maxG0GapMm) maxG0GapMm = g0Gap;
+    if (Number.isFinite(g1Deg) && g1Deg > maxG1AngleDeg) maxG1AngleDeg = g1Deg;
+
+    if (post ? !post.passedG0 : !rep.continuity.passedG0) {
+      passedG0 = false;
+      failureReasons.push(
+        `頂點 #${i + 1} G0 間隙=${g0Gap.toFixed(4)} mm`
+      );
+    }
+    if (post ? !post.passedG1 : !rep.continuity.passedG1) {
+      passedG1 = false;
+      failureReasons.push(
+        `頂點 #${i + 1} G1 偏差=${g1Deg.toFixed(3)}°`
+      );
+    }
+    if (post && !post.passedClosureAndCavity) {
+      failureReasons.push(...post.failureReasons);
+    }
+
+    if (reqCont === 'G2') {
+      anyRequestedG2 = true;
+      const curG2Status: G2VerificationStatus =
+        post?.g2Status ?? rep.continuity.g2Status ?? 'UNSUPPORTED';
+      const curG2Passed = Boolean(post?.passedG2 ?? rep.continuity.passedG2);
+      const curG2Msg =
+        post?.g2Message ?? rep.continuity.g2Message ?? G2_UNSUPPORTED_MESSAGE;
+      if (!curG2Passed || curG2Status !== 'VERIFIED') {
+        passedG2 = false;
+        g2Message = curG2Msg;
+        if (curG2Status === 'FAILED') {
+          g2Status = 'FAILED';
+        } else if (g2Status !== 'FAILED') {
+          g2Status = 'UNSUPPORTED';
+        }
+        failureReasons.push(curG2Msg);
+      }
+    }
+  }
+
+  const passed =
+    result.shape !== null &&
+    result.shape !== undefined &&
+    !result.shape.IsNull() &&
+    passedG0 &&
+    passedG1 &&
+    (!anyRequestedG2 || passedG2) &&
+    failureReasons.length === 0;
+
+  let summaryMessage: string | undefined;
+  if (!passed) {
+    const parts: string[] = [];
+    if (!passedG0) parts.push(`G0 間隙=${maxG0GapMm.toFixed(4)} mm`);
+    if (!passedG1) parts.push(`G1 偏差=${maxG1AngleDeg.toFixed(3)}°`);
+    if (anyRequestedG2 && !passedG2) {
+      parts.push(g2Message ?? G2_UNSUPPORTED_MESSAGE);
+    }
+    if (parts.length === 0 && failureReasons.length > 0) {
+      parts.push(failureReasons.join('；'));
+    }
+    summaryMessage =
+      `${previewMode ? '圓角預覽' : '圓角運算'}連續性／幾何驗證未通過：` +
+      parts.join('；');
+  }
+
+  return {
+    passed,
+    passedG0,
+    passedG1,
+    passedG2: anyRequestedG2 ? passedG2 : true,
+    maxG0GapMm,
+    maxG1AngleDeg,
+    g2Status: anyRequestedG2 ? g2Status : 'VERIFIED',
+    g2Message,
+    failureReasons,
+    warnings,
+    summaryMessage,
+  };
+}
+
 export function executeDressupModifyFeature(ctx: FeatureExecutionContext): FeatureExecutionResult | undefined {
   const {
     oc, feat, allFeatures, currentSolid, evaluatedSketchPlanes, evaluatedDatumPlanes,
@@ -188,6 +669,41 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
         throw new Error(`FILLET ${fil.id}: No solid shape exists for fillet`);
       }
 
+      // 1. 非 UI 入口（開檔重算／編輯上游／直接呼叫）最前置執行 S4-1 守衛與 F01 旗標攔截
+      const entryGuard = validateFilletSpecGuard({
+        mode: fil.mode,
+        radius: fil.radius,
+        variableSpecs: fil.variableSpecs,
+        setbackVertices: fil.setbackVertices,
+        variableSetbackUnlocked: VARIABLE_SETBACK_UNLOCKED,
+      });
+      if (!entryGuard.valid) {
+        throw new Error(
+          formatFilletGuardErrorMessage(
+            `FILLET ${fil.id}`,
+            entryGuard.code,
+            entryGuard.message
+          )
+        );
+      }
+
+      const isVariable =
+        fil.mode === 'VARIABLE' || (Array.isArray(fil.variableSpecs) && fil.variableSpecs.length > 0);
+      const hasRawSetbacks = Array.isArray(fil.setbackVertices) && fil.setbackVertices.length > 0;
+      if (isVariable && (!fil.variableSpecs || fil.variableSpecs.length === 0)) {
+        throw new Error(
+          formatFilletGuardErrorMessage(
+            `FILLET ${fil.id}`,
+            'INVALID_NON_POSITIVE_VALUE',
+            '變化半徑圓角 (VARIABLE) 至少需指定一條邊線與半徑規格。'
+          )
+        );
+      }
+      if (!isVariable && !hasRawSetbacks && fil.targetEdges.length === 0) {
+        throw new Error(`FILLET ${fil.id}: 至少需選取一條欲倒圓角之邊線。`);
+      }
+
+      // 2. 在本地克隆副本上解析 TNP 參照；尚未通過成品驗證前絕不回寫 repairedFeature 或 mutating fil
       const resolvedEdges: TopoSubShapeRef[] = [];
       let needsTargetEdgesRepair = false;
       let needsVariableSpecsRepair = false;
@@ -211,8 +727,6 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
         resolvedEdges.push(candidate);
       }
 
-      const isVariable =
-        fil.mode === 'VARIABLE' || (Array.isArray(fil.variableSpecs) && fil.variableSpecs.length > 0);
       const resolvedVariableSpecs = fil.variableSpecs
         ? fil.variableSpecs.map((spec) => {
             const originalSpecRef = cloneTopoSubShapeRef(spec.edgeRef);
@@ -239,8 +753,8 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
         : undefined;
 
       const resolvedSetbackVertices: SetbackVertexSpec[] | undefined =
-        Array.isArray(fil.setbackVertices) && fil.setbackVertices.length > 0
-          ? fil.setbackVertices.map((sv) => {
+        hasRawSetbacks
+          ? fil.setbackVertices!.map((sv) => {
               const originalVertRef = cloneTopoSubShapeRef(sv.vertexRef);
               const vMatch = requireMatchingSubShape(
                 oc,
@@ -287,6 +801,7 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
 
       const hasSetbackVertices = Boolean(resolvedSetbackVertices && resolvedSetbackVertices.length > 0);
       let resultSolid: typeof currentSolid | null = null;
+      let setbackResult: MakeSetbackFilletResult | null = null;
 
       // Isolate target solid(s) in multi-solid compounds so untouched solids bypass BRepFilletAPI_MakeFillet
       if (!isVariable && !hasSetbackVertices && resolvedEdges.length > 0) {
@@ -372,6 +887,17 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
                 [],
                 false
               );
+              // 共用 S4-1 / S4-2 / S4-4 空間預檢（衝突即拋出，絕不影響無關實體或回寫 TNP）
+              validateAndPrecheckFilletInput(oc, {
+                baseShape: targetWorkSolid,
+                mode: fil.mode,
+                radius: fil.radius,
+                targetEdges: remappedEdges,
+                variableSpecs: resolvedVariableSpecs,
+                scope,
+                prefix: `FILLET ${fil.id}`,
+                resolveTnpRefs: false,
+              });
               const filletedTarget = scope.track(
                 makeFilletChamfer(
                   oc,
@@ -387,6 +913,9 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
                   scope
                 )
               );
+              if (!filletedTarget || filletedTarget.IsNull()) {
+                throw new Error(`FILLET ${fil.id}: 目標實體圓角運算結果為空。`);
+              }
               resultSolid = combineShapesIntoCompound(
                 oc,
                 [filletedTarget, ...untouchedSolids],
@@ -405,32 +934,71 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
           [],
           false
         );
-        resultSolid = hasSetbackVertices
-          ? makeSetbackFillet(oc, {
+        // 共用 S4-1（含真實邊長）/ S4-2 半徑法則 / S4-4 空間預檢
+        validateAndPrecheckFilletInput(oc, {
+          baseShape: filletBaseSolid,
+          mode: fil.mode,
+          radius: fil.radius,
+          targetEdges: resolvedEdges,
+          variableSpecs: resolvedVariableSpecs,
+          setbackVertices: resolvedSetbackVertices,
+          scope,
+          prefix: `FILLET ${fil.id}`,
+          resolveTnpRefs: false,
+        });
+
+        if (hasSetbackVertices) {
+          setbackResult = makeSetbackFillet(oc, {
+            baseShape: filletBaseSolid,
+            mode: fil.mode,
+            radius: fil.radius,
+            targetEdges: resolvedEdges,
+            variableSpecs: resolvedVariableSpecs,
+            tangentPropagation: fil.tangentPropagation,
+            setbackVertices: resolvedSetbackVertices!,
+          });
+          resultSolid = setbackResult.shape;
+        } else {
+          resultSolid = makeFilletChamfer(
+            oc,
+            {
+              type: 'FILLET',
               baseShape: filletBaseSolid,
               mode: fil.mode,
-              radius: fil.radius,
               targetEdges: resolvedEdges,
+              radius: fil.radius,
               variableSpecs: resolvedVariableSpecs,
               tangentPropagation: fil.tangentPropagation,
-              setbackVertices: resolvedSetbackVertices!,
-            }).shape
-          : makeFilletChamfer(
-              oc,
-              {
-                type: 'FILLET',
-                baseShape: filletBaseSolid,
-                mode: fil.mode,
-                targetEdges: resolvedEdges,
-                radius: fil.radius,
-                variableSpecs: resolvedVariableSpecs,
-                tangentPropagation: fil.tangentPropagation,
-              },
-              scope
-            );
-        if (!hasSetbackVertices) {
-          scope.untrack(resultSolid);
+            },
+            scope
+          );
         }
+      }
+
+      // 3. 成品驗證守衛：僅於形體有效且通過 G0/G1/G2 與閉合驗證後，才回寫 TNP 參照與更新快取
+      if (!resultSolid || resultSolid.IsNull()) {
+        throw new Error(`FILLET ${fil.id}: 圓角運算結果為空，保留原始參照與半徑。`);
+      }
+
+      if (setbackResult && resolvedSetbackVertices) {
+        const requestedContinuities = resolvedSetbackVertices.map(
+          (sv) => sv.continuity ?? 'G1'
+        );
+        const continuityDiag = summarizeSetbackContinuityDiagnostics(
+          setbackResult,
+          requestedContinuities,
+          { previewMode: false }
+        );
+        if (!continuityDiag.passed) {
+          // 失敗時將未托管之 setbackResult.shape 納入 scope 以免 WASM 記憶體洩漏
+          scope.track(resultSolid);
+          throw new Error(
+            continuityDiag.summaryMessage ??
+              `FILLET ${fil.id}: 退縮圓角連續性／閉合驗證未通過。`
+          );
+        }
+      } else {
+        scope.untrack(resultSolid);
       }
 
       let repairedFeature: DAGRepairedFeatureUpdate | undefined;

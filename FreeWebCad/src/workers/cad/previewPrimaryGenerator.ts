@@ -34,6 +34,10 @@ import {
   resolveExtrudeToolPrism,
   resolveFeatureProfileShape,
 } from './dagFeatureExecutor';
+import {
+  summarizeSetbackContinuityDiagnostics,
+  validateAndPrecheckFilletInput,
+} from './executors/dressupModifyExecutor';
 import type { FeaturePreviewContext, FeaturePreviewOutcome } from './previewContext';
 
 export function generatePrimaryFeaturePreview(ctx: FeaturePreviewContext): FeaturePreviewOutcome {
@@ -332,65 +336,51 @@ export function generatePrimaryFeaturePreview(ctx: FeaturePreviewContext): Featu
         } else if (activeFeature.type === 'FILLET') {
           const fillet = activeFeature as FilletFeature;
           const baseShape = resolveCleanBaseSolid(activeFeature.id);
-          const isVariable =
-            fillet.mode === 'VARIABLE' ||
-            (Array.isArray(fillet.variableSpecs) && fillet.variableSpecs.length > 0);
-          const hasSetbackVertices =
-            Array.isArray(fillet.setbackVertices) && fillet.setbackVertices.length > 0;
           if (!baseShape || baseShape.IsNull()) {
             return { handled: true, previewShape: null };
           }
-          if (isVariable) {
-            if (!fillet.variableSpecs || fillet.variableSpecs.length === 0) {
-              return { handled: true, previewShape: null };
-            }
-            const allValid = fillet.variableSpecs.every(
-              (s) =>
-                Number.isFinite(s.startRadius) &&
-                s.startRadius > 0 &&
-                Number.isFinite(s.endRadius) &&
-                s.endRadius > 0 &&
-                (!s.controlPoints ||
-                  s.controlPoints.every(
-                    (cp) =>
-                      Number.isFinite(cp.u) &&
-                      cp.u > 0 &&
-                      cp.u < 1 &&
-                      Number.isFinite(cp.radius) &&
-                      cp.radius > 0
-                  ))
-            );
-            if (!allValid) {
-              return { handled: true, previewShape: null };
-            }
-          } else if (
-            !hasSetbackVertices &&
-            (!fillet.targetEdges || fillet.targetEdges.length === 0 || fillet.radius <= 0)
-          ) {
-            return { handled: true, previewShape: null };
-          }
-          if (hasSetbackVertices) {
+
+          // 共用 S4-1（含 F01 旗標與真實邊長）/ S4-2 半徑法則 / S4-4 空間預檢，徹底杜絕預覽繞過驗證或無聲降級
+          const validated = validateAndPrecheckFilletInput(oc, {
+            baseShape,
+            mode: fillet.mode,
+            radius: fillet.radius,
+            targetEdges: fillet.targetEdges,
+            variableSpecs: fillet.variableSpecs,
+            setbackVertices: fillet.setbackVertices,
+            scope: previewScope,
+            prefix: 'generateFeaturePreview',
+            resolveTnpRefs: true,
+          });
+
+          if (validated.hasSetbackVertices && validated.resolvedSetbackVertices) {
             const setbackRes = makeSetbackFillet(oc, {
               baseShape,
               mode: fillet.mode,
               radius: fillet.radius,
-              targetEdges: fillet.targetEdges.map((e) => ({ ...e })),
-              variableSpecs: fillet.variableSpecs?.map((s) => ({
-                ...s,
-                edgeRef: { ...s.edgeRef },
-                controlPoints: s.controlPoints?.map((cp) => ({ ...cp })),
-              })),
+              targetEdges: validated.resolvedEdges,
+              variableSpecs: validated.resolvedVariableSpecs,
               tangentPropagation: fillet.tangentPropagation,
-              setbackVertices: fillet.setbackVertices!.map((sv) => ({
-                ...sv,
-                vertexRef: { ...sv.vertexRef },
-                edgeDistances: sv.edgeDistances.map((ed) => ({
-                  ...ed,
-                  edgeRef: { ...ed.edgeRef },
-                })),
-              })),
+              setbackVertices: validated.resolvedSetbackVertices,
               previewMode: true,
             });
+            const requestedContinuities = validated.resolvedSetbackVertices.map(
+              (sv) => sv.continuity ?? 'G1'
+            );
+            const continuityDiag = summarizeSetbackContinuityDiagnostics(
+              setbackRes,
+              requestedContinuities,
+              { previewMode: true }
+            );
+            if (!continuityDiag.passed && continuityDiag.summaryMessage) {
+              console.warn(continuityDiag.summaryMessage);
+            }
+            if (!setbackRes.shape || setbackRes.shape.IsNull()) {
+              throw new Error(
+                continuityDiag.summaryMessage ??
+                  'generateFeaturePreview: 退縮圓角預覽結果為空。'
+              );
+            }
             previewShape = previewScope.track(setbackRes.shape);
           } else {
             previewShape = previewScope.track(
@@ -401,12 +391,8 @@ export function generatePrimaryFeaturePreview(ctx: FeaturePreviewContext): Featu
                   baseShape,
                   mode: fillet.mode,
                   radius: fillet.radius,
-                  targetEdges: fillet.targetEdges.map((e) => ({ ...e })),
-                  variableSpecs: fillet.variableSpecs?.map((s) => ({
-                    ...s,
-                    edgeRef: { ...s.edgeRef },
-                    controlPoints: s.controlPoints?.map((cp) => ({ ...cp })),
-                  })),
+                  targetEdges: validated.resolvedEdges,
+                  variableSpecs: validated.resolvedVariableSpecs,
                   tangentPropagation: fillet.tangentPropagation,
                 },
                 previewScope

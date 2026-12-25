@@ -23,9 +23,24 @@ import type {
   TopoDS_Vertex,
   BRep_Builder,
 } from '../../../types/occ';
+import type { VariableFilletEdgeSpec } from '../../../types/features';
+import { validateFilletSpecGuard } from '../../../ui/LeftPanel/components/setbackUiUtils';
 import { OCCTScope } from '../OCCTScope';
 import { buildSubShapeIndex } from './tesselate';
 import { ensureCompoundConstructors } from './makeTransform';
+import {
+  FILLET_RADIUS_VALUE_EPS,
+  type FilletRadiusLaw,
+  type SetbackIntervalResult,
+  alignFilletRadiusLawToEdge,
+  buildFilletRadiusLaw,
+  evalFilletRadiusAt,
+  filletRadiusLawFromSpec,
+  invertSetbackDistancesToInterval,
+  resampleRadiusLawOnSubInterval,
+  reverseFilletRadiusLaw,
+  sampleFilletRadiusLawForOCCT,
+} from './filletChamfer/filletRadiusLaw';
 import {
   type EdgeConvexity,
   type VertexCornerConvexity,
@@ -44,6 +59,25 @@ import {
   type SetbackVertexPatchReport,
   type MakeSetbackFilletOptions,
   type MakeSetbackFilletResult,
+  type G2VerificationStatus,
+  type G2CurvatureCapabilityReport,
+  type SeamCurveTangentSample,
+  type SeamAdaptiveSamplePlanInput,
+  type SeamAdaptiveSamplePlan,
+  type SeamContinuitySampleMeasurement,
+  type RelocatedSeamContinuityResult,
+  type SolidClosureAndCavityOptions,
+  type SolidClosureAndCavityReport,
+  type ValidatePostHealSeamContinuityOptions,
+  type PostHealContinuityValidationReport,
+  DEFAULT_SEAM_G0_TOL_MM,
+  DEFAULT_SEAM_G1_TOL_DEG,
+  DEFAULT_SEAM_MIN_INTERIOR_SAMPLES,
+  G2_UNSUPPORTED_MESSAGE,
+  probeReliableG2CurvatureCapability,
+  buildSeamAdaptiveSampleParams,
+  verifySolidClosureAndCavity,
+  validatePostHealSeamContinuity,
   getNumericEnum,
   addVec,
   subVec,
@@ -61,6 +95,13 @@ import {
   computeNaturalStopDistanceOnFace,
   validateVertexSetbackDistances,
 } from './setbackFillet/setbackValidation';
+import {
+  type SeamEdgeDescriptor,
+  type RelocateSeamEdgesOptions,
+  type RelocatedSeamEdgeResult,
+  captureSeamEdgeDescriptors,
+  relocateSeamEdgesOnFinalShape,
+} from './filletRecovery/filletShapeHealer';
 import {
   computeCubicBezierBridge2D,
   computeSetbackCenterGuidePoint,
@@ -95,6 +136,30 @@ export {
   type SetbackVertexPatchReport,
   type MakeSetbackFilletOptions,
   type MakeSetbackFilletResult,
+  type G2VerificationStatus,
+  type G2CurvatureCapabilityReport,
+  type SeamCurveTangentSample,
+  type SeamAdaptiveSamplePlanInput,
+  type SeamAdaptiveSamplePlan,
+  type SeamContinuitySampleMeasurement,
+  type RelocatedSeamContinuityResult,
+  type SolidClosureAndCavityOptions,
+  type SolidClosureAndCavityReport,
+  type ValidatePostHealSeamContinuityOptions,
+  type PostHealContinuityValidationReport,
+  type SeamEdgeDescriptor,
+  type RelocateSeamEdgesOptions,
+  type RelocatedSeamEdgeResult,
+  DEFAULT_SEAM_G0_TOL_MM,
+  DEFAULT_SEAM_G1_TOL_DEG,
+  DEFAULT_SEAM_MIN_INTERIOR_SAMPLES,
+  G2_UNSUPPORTED_MESSAGE,
+  probeReliableG2CurvatureCapability,
+  buildSeamAdaptiveSampleParams,
+  verifySolidClosureAndCavity,
+  validatePostHealSeamContinuity,
+  captureSeamEdgeDescriptors,
+  relocateSeamEdgesOnFinalShape,
   resolveSetbackFilletRuntimeApis,
   computeNaturalStopDistanceOnFace,
   validateVertexSetbackDistances,
@@ -117,6 +182,51 @@ export function makeSetbackFillet(
   if (!options.setbackVertices || options.setbackVertices.length === 0) {
     throw new Error('makeSetbackFillet: 至少需指定一個頂點縮進設定。');
   }
+
+  const guardResult = validateFilletSpecGuard({
+    mode: options.mode,
+    radius: options.radius,
+    variableSpecs: options.variableSpecs,
+    setbackVertices: options.setbackVertices,
+  });
+  if (!guardResult.valid) {
+    throw new Error(
+      `makeSetbackFillet [${guardResult.code ?? 'INVALID_FILLET_SPEC'}]: ${guardResult.message ?? '圓角參數不合法。'}`
+    );
+  }
+  if (options.mode === 'VARIABLE' && (!options.variableSpecs || options.variableSpecs.length === 0)) {
+    throw new Error('makeSetbackFillet: 變化半徑模式 (VARIABLE) 至少需要指定一條邊線與半徑規格。');
+  }
+
+  const normalizedVariableLaws: Array<{ spec: VariableFilletEdgeSpec; law: FilletRadiusLaw }> = [];
+  if (options.variableSpecs && options.variableSpecs.length > 0) {
+    for (let i = 0; i < options.variableSpecs.length; i++) {
+      const spec = options.variableSpecs[i];
+      normalizedVariableLaws.push({
+        spec,
+        law: filletRadiusLawFromSpec(spec, {
+          edgeLabel: `第 ${i + 1} 條邊線`,
+        }),
+      });
+    }
+  }
+
+  const isAlongEdgeVariableLaw = (law: FilletRadiusLaw): boolean => {
+    if (Math.abs(law.startRadius - law.endRadius) > FILLET_RADIUS_VALUE_EPS) {
+      return true;
+    }
+    return law.controlPoints.some(
+      (cp) => Math.abs(cp.radius - law.startRadius) > FILLET_RADIUS_VALUE_EPS
+    );
+  };
+
+  const computeMaxLawRadius = (law: FilletRadiusLaw): number => {
+    let maxR = Math.max(law.startRadius, law.endRadius);
+    for (const cp of law.controlPoints) {
+      if (cp.radius > maxR) maxR = cp.radius;
+    }
+    return maxR;
+  };
 
   const apis = resolveSetbackFilletRuntimeApis(oc);
   const previewMode = Boolean(options.previewMode);
@@ -187,33 +297,104 @@ export function makeSetbackFillet(
       copyShapeClean(oc, origSolids[isolatedSolidIndex], apis.hasCopy2, opScope)
     );
 
-    // 建構半徑查詢輔助（依原始邊 localIndex 或中點位置匹配）
-    const resolveEdgeRadius = (edgeMeta: {
+    // 建構半徑曲線查詢輔助（嚴格保留完整 FilletRadiusLaw，禁止將變半徑降級為 startRadius 常數）
+    const resolveEdgeRadiusLaw = (edgeMeta: {
       start: Vector3D;
       end: Vector3D;
       midpoint: Vector3D;
-    }): { filletRadius: number; isFilleted: boolean } => {
-      if (options.mode === 'VARIABLE' && options.variableSpecs) {
-        for (const sp of options.variableSpecs) {
-          if (sp.edgeRef.localIndex >= 0 && sp.edgeRef.localIndex < baseSub.edgeCount) {
-            const origE = opScope.track(oc.TopoDS.Edge_1(baseSub.edges[sp.edgeRef.localIndex]));
-            const om = getEdgeEndpointsAndLength(oc, origE, opScope);
-            if (vecDist(om.midpoint, edgeMeta.midpoint) < 1e-2) {
-              return { filletRadius: sp.startRadius, isFilleted: true };
+    }): { law: FilletRadiusLaw | null; isFilleted: boolean } => {
+      const localScope = new OCCTScope();
+      try {
+        if (normalizedVariableLaws.length > 0) {
+          for (const entry of normalizedVariableLaws) {
+            const sp = entry.spec;
+            if (sp.edgeRef.localIndex >= 0 && sp.edgeRef.localIndex < baseSub.edgeCount) {
+              const origE = localScope.track(oc.TopoDS.Edge_1(baseSub.edges[sp.edgeRef.localIndex]));
+              const om = getEdgeEndpointsAndLength(oc, origE, localScope);
+              if (vecDist(om.midpoint, edgeMeta.midpoint) < 1e-2) {
+                const sameTopoDir =
+                  vecDist(om.start, edgeMeta.start) <= vecDist(om.start, edgeMeta.end);
+                return {
+                  law: sameTopoDir ? entry.law : reverseFilletRadiusLaw(entry.law),
+                  isFilleted: true,
+                };
+              }
             }
           }
         }
-      }
-      for (const er of options.targetEdges) {
-        if (er.localIndex >= 0 && er.localIndex < baseSub.edgeCount) {
-          const origE = opScope.track(oc.TopoDS.Edge_1(baseSub.edges[er.localIndex]));
-          const om = getEdgeEndpointsAndLength(oc, origE, opScope);
-          if (vecDist(om.midpoint, edgeMeta.midpoint) < 1e-2) {
-            return { filletRadius: options.radius, isFilleted: true };
+        for (const er of options.targetEdges) {
+          if (er.localIndex >= 0 && er.localIndex < baseSub.edgeCount) {
+            const origE = localScope.track(oc.TopoDS.Edge_1(baseSub.edges[er.localIndex]));
+            const om = getEdgeEndpointsAndLength(oc, origE, localScope);
+            if (vecDist(om.midpoint, edgeMeta.midpoint) < 1e-2) {
+              return {
+                law: buildFilletRadiusLaw({
+                  startRadius: options.radius,
+                  endRadius: options.radius,
+                }),
+                isFilleted: true,
+              };
+            }
           }
         }
+        return { law: null, isFilleted: false };
+      } finally {
+        localScope.dispose();
       }
-      return { filletRadius: 0, isFilleted: false };
+    };
+
+    const resolveSetbackDistanceForVertex = (
+      targetSv: (typeof options.setbackVertices)[number],
+      edgeMeta: { midpoint: Vector3D }
+    ): number | undefined => {
+      const localScope = new OCCTScope();
+      try {
+        for (const ed of targetSv.edgeDistances) {
+          if (ed.edgeRef.localIndex >= 0 && ed.edgeRef.localIndex < baseSub.edgeCount) {
+            const origE = localScope.track(oc.TopoDS.Edge_1(baseSub.edges[ed.edgeRef.localIndex]));
+            const om = getEdgeEndpointsAndLength(oc, origE, localScope);
+            if (vecDist(om.midpoint, edgeMeta.midpoint) < 1e-2) {
+              return ed.setbackDistance;
+            }
+          }
+        }
+        return undefined;
+      } finally {
+        localScope.dispose();
+      }
+    };
+
+    const resolveFarEndSetbackForEdge = (
+      currentSv: (typeof options.setbackVertices)[number],
+      farPt: Vector3D,
+      edgeMeta: { midpoint: Vector3D }
+    ): number => {
+      const localScope = new OCCTScope();
+      try {
+        for (const otherSv of options.setbackVertices) {
+          if (otherSv === currentSv) continue;
+          let otherPt: Vector3D | null = null;
+          if (
+            otherSv.vertexRef.localIndex >= 0 &&
+            otherSv.vertexRef.localIndex < baseSub.vertexCount
+          ) {
+            const ov = localScope.track(oc.TopoDS.Vertex_1(baseSub.vertices[otherSv.vertexRef.localIndex]));
+            const og = localScope.track(oc.BRep_Tool.Pnt(ov));
+            otherPt = { x: og.X(), y: og.Y(), z: og.Z() };
+          } else if (otherSv.vertexRef.fingerprint?.centroid) {
+            otherPt = otherSv.vertexRef.fingerprint.centroid;
+          }
+          if (otherPt && vecDist(otherPt, farPt) <= 1e-2) {
+            const farDist = resolveSetbackDistanceForVertex(otherSv, edgeMeta);
+            if (farDist !== undefined && Number.isFinite(farDist) && farDist > 0) {
+              return farDist;
+            }
+          }
+        }
+        return 0;
+      } finally {
+        localScope.dispose();
+      }
     };
 
     const vertexReports: SetbackVertexPatchReport[] = [];
@@ -287,32 +468,29 @@ export function makeSetbackFillet(
           }
         }
 
-        // 篩選所有匯聚於 targetVertex 的邊
+        // 篩選所有匯聚於 targetVertex 的邊，並以真實弧長反求 [uStart, uEnd] 與切點半徑
         interface RawIncident {
           edgeIdx: number;
           edge: TopoDS_Edge;
           edgeLength: number;
           outgoingTan: Vector3D;
+          farEndPoint: Vector3D;
           adjFaces: number[];
+          topoLaw: FilletRadiusLaw;
+          alignedFullLaw: FilletRadiusLaw;
+          subIntervalLaw: FilletRadiusLaw;
+          interval: SetbackIntervalResult;
+          cutParam: number;
+          radiusAtSetback: number;
+          radiusAtFarCut: number;
+          hasVariableProfile: boolean;
+          maxLawRadius: number;
           filletRadius: number;
           setbackDistance: number;
+          oppositeEndSetback: number;
           isFilleted: boolean;
         }
         const rawIncidents: RawIncident[] = [];
-
-        const resolveUserSetbackForEdge = (ei: number, meta: { midpoint: Vector3D; length: number }, r: number): number => {
-          for (const ed of sv.edgeDistances) {
-            if (ed.edgeRef.localIndex >= 0 && ed.edgeRef.localIndex < baseSub.edgeCount) {
-              const origE = svScope.track(oc.TopoDS.Edge_1(baseSub.edges[ed.edgeRef.localIndex]));
-              const om = getEdgeEndpointsAndLength(oc, origE, svScope);
-              if (vecDist(om.midpoint, meta.midpoint) < 1e-2) {
-                return ed.setbackDistance;
-              }
-            }
-          }
-          void ei;
-          return r * 2.2;
-        };
 
         for (let ei = 0; ei < solidEdges.length; ei++) {
           const m = solidEdgeMetas[ei];
@@ -323,19 +501,62 @@ export function makeSetbackFillet(
           const adjFaces = edgeToFaceIndices.get(ei) ?? [];
           if (adjFaces.length !== 2) continue;
 
-          const { filletRadius, isFilleted } = resolveEdgeRadius(m);
-          if (!isFilleted) continue;
+          const { law: topoLaw, isFilleted } = resolveEdgeRadiusLaw(m);
+          if (!isFilleted || !topoLaw) continue;
+
+          const edgeAlign = alignFilletRadiusLawToEdge(oc, solidEdges[ei], topoLaw);
+          const atTopoStart =
+            vecDist(edgeAlign.topoStart, vertexPoint) <= vecDist(edgeAlign.topoEnd, vertexPoint);
+          const farEndPoint = atTopoStart ? edgeAlign.topoEnd : edgeAlign.topoStart;
+
+          const fallbackRadius = atTopoStart ? topoLaw.startRadius : topoLaw.endRadius;
+          const nearSetback =
+            resolveSetbackDistanceForVertex(sv, m) ?? fallbackRadius * 2.2;
+          const farSetback = resolveFarEndSetbackForEdge(sv, farEndPoint, m);
+
+          const topoStartSetback = atTopoStart ? nearSetback : farSetback;
+          const topoEndSetback = atTopoStart ? farSetback : nearSetback;
+
+          const interval = invertSetbackDistancesToInterval(
+            oc,
+            solidEdges[ei],
+            topoStartSetback,
+            topoEndSetback,
+            { respectOrientation: true }
+          );
+
+          const uCutNear = atTopoStart ? interval.uStart : interval.uEnd;
+          const uCutFar = atTopoStart ? interval.uEnd : interval.uStart;
+          const cutParam = atTopoStart ? interval.tStart : interval.tEnd;
+
+          const radiusAtSetback = evalFilletRadiusAt(topoLaw, uCutNear);
+          const radiusAtFarCut = evalFilletRadiusAt(topoLaw, uCutFar);
+          const subIntervalLaw = resampleRadiusLawOnSubInterval(
+            topoLaw,
+            interval.uStart,
+            interval.uEnd
+          );
 
           const outTan = atStart ? m.startTan : scaleVec(m.endTan, -1);
-          const sbDist = resolveUserSetbackForEdge(ei, m, filletRadius);
           rawIncidents.push({
             edgeIdx: ei,
             edge: solidEdges[ei],
-            edgeLength: m.length,
+            edgeLength: interval.totalLength,
             outgoingTan: normalizeVec(outTan),
+            farEndPoint,
             adjFaces,
-            filletRadius,
-            setbackDistance: sbDist,
+            topoLaw,
+            alignedFullLaw: edgeAlign.alignedLaw,
+            subIntervalLaw,
+            interval,
+            cutParam,
+            radiusAtSetback,
+            radiusAtFarCut,
+            hasVariableProfile: isAlongEdgeVariableLaw(topoLaw),
+            maxLawRadius: computeMaxLawRadius(topoLaw),
+            filletRadius: radiusAtSetback,
+            setbackDistance: nearSetback,
+            oppositeEndSetback: farSetback,
             isFilleted,
           });
         }
@@ -412,7 +633,21 @@ export function makeSetbackFillet(
           return subVec({ x: cm.X(), y: cm.Y(), z: cm.Z() }, edgeMeta.midpoint);
         };
 
-        const incidentRecords: IncidentEdgeRecord[] = orderedEdgesRaw.map((inc, k) => {
+        interface ResolvedIncidentRecord extends IncidentEdgeRecord {
+          farEndPoint: Vector3D;
+          topoLaw: FilletRadiusLaw;
+          alignedFullLaw: FilletRadiusLaw;
+          subIntervalLaw: FilletRadiusLaw;
+          interval: SetbackIntervalResult;
+          cutParam: number;
+          radiusAtSetback: number;
+          radiusAtFarCut: number;
+          hasVariableProfile: boolean;
+          maxLawRadius: number;
+          oppositeEndSetback: number;
+        }
+
+        const incidentRecords: ResolvedIncidentRecord[] = orderedEdgesRaw.map((inc, k) => {
           const leftFaceIdx = orderedFaceIndices[(k - 1 + nValence) % nValence];
           const rightFaceIdx = orderedFaceIndices[k];
           const fL = solidFaces[leftFaceIdx];
@@ -444,13 +679,25 @@ export function makeSetbackFillet(
             edge: inc.edge,
             edgeLength: inc.edgeLength,
             outgoingTangent: inc.outgoingTan,
+            farEndPoint: inc.farEndPoint,
             leftFaceIndex: leftFaceIdx,
             rightFaceIndex: rightFaceIdx,
             internalDihedralRad: dihedral,
             convexity,
-            filletRadius: inc.filletRadius,
+            // 傳遞退縮切點處之精確半徑（非原端點半徑）予自然停止檢核與後續補片流程
+            filletRadius: inc.radiusAtSetback,
             setbackDistance: inc.setbackDistance,
+            oppositeEndSetback: inc.oppositeEndSetback,
             isFilleted: true,
+            topoLaw: inc.topoLaw,
+            alignedFullLaw: inc.alignedFullLaw,
+            subIntervalLaw: inc.subIntervalLaw,
+            interval: inc.interval,
+            cutParam: inc.cutParam,
+            radiusAtSetback: inc.radiusAtSetback,
+            radiusAtFarCut: inc.radiusAtFarCut,
+            hasVariableProfile: inc.hasVariableProfile,
+            maxLawRadius: inc.maxLawRadius,
           };
         });
 
@@ -468,14 +715,15 @@ export function makeSetbackFillet(
               ? 'ALL_CONCAVE'
               : 'ALL_CONVEX';
 
-        // ---- 階段 2：自然停止距離與雙端總長預檢 ----
+        // ---- 階段 2：自然停止距離與雙端總長預檢（採用退縮切點精確半徑） ----
         const distReport = validateVertexSetbackDistances(
           incidentRecords.map((rec) => ({
             edgeIndex: rec.edgeIndexInSolid,
             edgeLength: rec.edgeLength,
-            filletRadius: rec.filletRadius,
+            filletRadius: rec.radiusAtSetback,
             internalDihedralRad: rec.internalDihedralRad,
             requestedSetback: rec.setbackDistance,
+            oppositeEndSetback: rec.oppositeEndSetback,
           })),
           inFaceAnglesRad,
           0.05
@@ -511,27 +759,57 @@ export function makeSetbackFillet(
           const rec = incidentRecords[i];
           const stripScope = new OCCTScope();
           try {
+            const stripShapeEnum =
+              rec.hasVariableProfile && rec.alignedFullLaw.transitionMode === 'LINEAR'
+                ? (oc.ChFi3d_FilletShape.ChFi3d_Polynomial ??
+                    oc.ChFi3d_FilletShape.ChFi3d_QuasiAngular ??
+                    oc.ChFi3d_FilletShape.ChFi3d_Rational)
+                : oc.ChFi3d_FilletShape.ChFi3d_Rational;
             const mkSingle = stripScope.track(
-              new oc.BRepFilletAPI_MakeFillet(workingSolid, oc.ChFi3d_FilletShape.ChFi3d_Rational)
+              new oc.BRepFilletAPI_MakeFillet(workingSolid, stripShapeEnum)
             );
-            mkSingle.Add_2(rec.filletRadius, rec.edge);
+            if (!rec.hasVariableProfile) {
+              mkSingle.Add_2(rec.alignedFullLaw.startRadius, rec.edge);
+            } else if (rec.alignedFullLaw.controlPoints.length === 0) {
+              mkSingle.Add_3(
+                rec.alignedFullLaw.startRadius,
+                rec.alignedFullLaw.endRadius,
+                rec.edge
+              );
+            } else {
+              const stations = sampleFilletRadiusLawForOCCT(rec.alignedFullLaw, 21);
+              const arr = stripScope.track(new oc.TColgp_Array1OfPnt2d_2(1, stations.length));
+              for (let sIdx = 0; sIdx < stations.length; sIdx++) {
+                const p2d = stripScope.track(
+                  new oc.gp_Pnt2d_3(stations[sIdx].u, stations[sIdx].radius)
+                );
+                arr.SetValue(sIdx + 1, p2d);
+              }
+              mkSingle.Add_5(arr, rec.edge);
+            }
             mkSingle.Build();
             if (!mkSingle.IsDone()) {
-              throw new Error(`單邊圓角條帶建構失敗 (邊 #${rec.edgeIndexInSolid}, R=${rec.filletRadius})。`);
+              throw new Error(
+                rec.hasVariableProfile
+                  ? `單邊變半徑圓角條帶建構失敗 (邊 #${rec.edgeIndexInSolid}, R_cut=${rec.radiusAtSetback.toFixed(3)}, R=[${rec.alignedFullLaw.startRadius.toFixed(3)}..${rec.alignedFullLaw.endRadius.toFixed(3)}])。`
+                  : `單邊圓角條帶建構失敗 (邊 #${rec.edgeIndexInSolid}, R=${rec.filletRadius})。`
+              );
             }
             const filShape = stripScope.track(mkSingle.Shape());
             const filFaces = collectFacesOfShape(oc, filShape, stripScope);
+
+            const makeScopedVertex = (pt: Vector3D): TopoDS_Vertex => {
+              const gp = stripScope.track(new oc.gp_Pnt_3(pt.x, pt.y, pt.z));
+              const maker = stripScope.track(new oc.BRepBuilderAPI_MakeVertex(gp));
+              return stripScope.track(maker.Vertex());
+            };
 
             // 選出沿 rec.edge 新生成的滾球圓角面：
             // 1) 排除所有與原實體某張平面共面之修剪平面（含貫穿內孔之原面，徹底避免內孔質心落空）
             // 2) 排除與圓角邊中點過遠或同軸同半徑之既有圓柱孔壁面
             // 3) 於其餘候選曲面中取質心距離原表面最遠者
             const recMeta = getEdgeEndpointsAndLength(oc, rec.edge, stripScope);
-            const recMidVtx = stripScope.track(
-              new oc.BRepBuilderAPI_MakeVertex(
-                stripScope.track(new oc.gp_Pnt_3(recMeta.midpoint.x, recMeta.midpoint.y, recMeta.midpoint.z))
-              ).Vertex()
-            );
+            const recMidVtx = makeScopedVertex(recMeta.midpoint);
             const isFaceCoincidentWithOriginal = (candFace: TopoDS_Face): boolean => {
               const adC = stripScope.track(new oc.BRepAdaptor_Surface_2(candFace, true));
               const cType = getNumericEnum(adC.GetType());
@@ -599,16 +877,12 @@ export function makeSetbackFillet(
             for (const ff of filFaces) {
               if (isFaceCoincidentWithOriginal(ff)) continue;
               const dEdge = measureShapePairDist(oc, recMidVtx, ff, stripScope);
-              if (dEdge !== null && dEdge > Math.max(rec.filletRadius * 4, 2.0)) continue;
+              if (dEdge !== null && dEdge > Math.max(rec.maxLawRadius * 4, 2.0)) continue;
               const gp = stripScope.track(new oc.GProp_GProps_1());
               oc.BRepGProp.SurfaceProperties_1(ff, gp, false, false);
               const cm = stripScope.track(gp.CentreOfMass());
               const cPt: Vector3D = { x: cm.X(), y: cm.Y(), z: cm.Z() };
-              const vtx = stripScope.track(
-                new oc.BRepBuilderAPI_MakeVertex(
-                  stripScope.track(new oc.gp_Pnt_3(cPt.x, cPt.y, cPt.z))
-                ).Vertex()
-              );
+              const vtx = makeScopedVertex(cPt);
               let minDistToOrigFace = Infinity;
               for (const oface of solidFaces) {
                 const d = measureShapePairDist(oc, vtx, oface, stripScope);
@@ -623,21 +897,38 @@ export function makeSetbackFillet(
               throw new Error(`無法定位邊 #${rec.edgeIndexInSolid} 之滾球圓角面。`);
             }
 
-            const cutPos = getEdgePointAtArcDistanceFromVertex(
-              oc,
-              rec.edge,
-              vertexPoint,
-              rec.setbackDistance,
-              stripScope
-            );
-            const farAnchor = addVec(vertexPoint, scaleVec(rec.outgoingTangent, rec.edgeLength));
+            const cutCurve = stripScope.track(new oc.BRepAdaptor_Curve_2(rec.edge));
+            const cutGp = stripScope.track(cutCurve.Value(rec.cutParam));
+            const cutOrigin: Vector3D = { x: cutGp.X(), y: cutGp.Y(), z: cutGp.Z() };
+            let cutDir: Vector3D = rec.outgoingTangent;
+            if (typeof cutCurve.D1 === 'function') {
+              const pTmp = stripScope.track(new oc.gp_Pnt_1());
+              const vTmp = stripScope.track(new oc.gp_Vec_1());
+              cutCurve.D1(rec.cutParam, pTmp, vTmp);
+              const mag = vTmp.Magnitude();
+              if (Number.isFinite(mag) && mag > 1e-12) {
+                const rawDir: Vector3D = {
+                  x: vTmp.X() / mag,
+                  y: vTmp.Y() / mag,
+                  z: vTmp.Z() / mag,
+                };
+                const t0 = cutCurve.FirstParameter();
+                const t1 = cutCurve.LastParameter();
+                const p0 = stripScope.track(cutCurve.Value(t0));
+                const p1 = stripScope.track(cutCurve.Value(t1));
+                const nearT0 =
+                  vecDist({ x: p0.X(), y: p0.Y(), z: p0.Z() }, vertexPoint) <=
+                  vecDist({ x: p1.X(), y: p1.Y(), z: p1.Z() }, vertexPoint);
+                cutDir = nearT0 ? rawDir : scaleVec(rawDir, -1);
+              }
+            }
 
             const { truncatedFace, cutArcEdge } = splitFilletStripByOrthogonalPlane(
               oc,
               rawStripFace,
-              cutPos.point,
-              rec.outgoingTangent,
-              farAnchor,
+              cutOrigin,
+              cutDir,
+              rec.farEndPoint,
               svScope
             );
 
@@ -664,11 +955,7 @@ export function makeSetbackFillet(
 
             const distEdgeToFace = (e: TopoDS_Edge, face: TopoDS_Face): number => {
               const md = getEdgeEndpointsAndLength(oc, e, stripScope).midpoint;
-              const v = stripScope.track(
-                new oc.BRepBuilderAPI_MakeVertex(
-                  stripScope.track(new oc.gp_Pnt_3(md.x, md.y, md.z))
-                ).Vertex()
-              );
+              const v = makeScopedVertex(md);
               return measureShapePairDist(oc, v, face, stripScope) ?? Infinity;
             };
 
@@ -750,13 +1037,7 @@ export function makeSetbackFillet(
             let bestFarFaceD = Infinity;
             for (let fi = 0; fi < solidFaces.length; fi++) {
               if (fi === rec.leftFaceIndex || fi === rec.rightFaceIndex) continue;
-              const v = stripScope.track(
-                new oc.BRepBuilderAPI_MakeVertex(
-                  stripScope.track(
-                    new oc.gp_Pnt_3(farMeta.midpoint.x, farMeta.midpoint.y, farMeta.midpoint.z)
-                  )
-                ).Vertex()
-              );
+              const v = makeScopedVertex(farMeta.midpoint);
               const d = measureShapePairDist(oc, v, solidFaces[fi], stripScope) ?? Infinity;
               if (d < bestFarFaceD) {
                 bestFarFaceD = d;
@@ -823,6 +1104,22 @@ export function makeSetbackFillet(
           bridgeResults.push(bRes);
         }
 
+        // 縫合與修復前僅擷取純幾何接縫描述（不保留修復前拓撲索引）
+        const preSewSeamEdges: TopoDS_Edge[] = [];
+        const preSewSeamLabels: string[] = [];
+        for (let k = 0; k < nValence; k++) {
+          preSewSeamEdges.push(strips[k].cutArcEdge);
+          preSewSeamLabels.push(`cutArc_${k}`);
+          preSewSeamEdges.push(bridgeResults[k].edge);
+          preSewSeamLabels.push(`bridge_${k}`);
+        }
+        const preSewSeamDescriptors = captureSeamEdgeDescriptors(
+          oc,
+          preSewSeamEdges,
+          svScope,
+          preSewSeamLabels
+        );
+
         const stage57Res = runSetbackVertexStage5To7({
           oc, apis, svScope, opScope, solidFaces, solidEdges, origFaceOutwardNormals,
           faceIndexSetInNeighborhood, orderedFaceIndices, orderedFaces,
@@ -831,6 +1128,49 @@ export function makeSetbackFillet(
         });
         workingSolid = stage57Res.workingSolid;
         sewingToleranceUsed = stage57Res.sewingToleranceUsed;
+
+        // 縫合與修復完成後，於最終成品拓撲重新定位接縫並執行獨立 G0/G1/G2 + 閉合/內腔驗證
+        const requestedCont = sv.continuity ?? 'G1';
+        const postHealReport = validatePostHealSeamContinuity(
+          oc,
+          workingSolid,
+          preSewSeamDescriptors,
+          {
+            requiredContinuity: requestedCont,
+            g0TolMm: DEFAULT_SEAM_G0_TOL_MM,
+            g1TolDeg: DEFAULT_SEAM_G1_TOL_DEG,
+            minInteriorSamples: DEFAULT_SEAM_MIN_INTERIOR_SAMPLES,
+            expectedSolidCount: 1,
+            referenceShape: origSolids[isolatedSolidIndex],
+          }
+        );
+
+        stage57Res.report.postHealVerification = postHealReport;
+        stage57Res.report.continuity = {
+          ...stage57Res.report.continuity,
+          g2Status: postHealReport.g2Status,
+          passedG2: postHealReport.passedG2,
+          g2Message: postHealReport.g2Message,
+          ...(postHealReport.maxG2CurvatureDiff !== undefined
+            ? { maxG2CurvatureDiff: postHealReport.maxG2CurvatureDiff }
+            : {}),
+        };
+
+        if (requestedCont === 'G2' && !postHealReport.passedG2) {
+          warnings.push(postHealReport.g2Message);
+          stage57Res.report.warnings.push(postHealReport.g2Message);
+          if (!previewMode) {
+            throw new Error(`makeSetbackFillet: ${postHealReport.g2Message}`);
+          }
+        } else if (!postHealReport.passed) {
+          const summaryMsg = `makeSetbackFillet: 縫合後接縫重定位與獨立幾何驗證未通過：${postHealReport.failureReasons.join('；')}`;
+          warnings.push(summaryMsg);
+          stage57Res.report.warnings.push(summaryMsg);
+          if (!previewMode) {
+            throw new Error(summaryMsg);
+          }
+        }
+
         vertexReports.push(stage57Res.report);
       } finally {
         svScope.dispose();

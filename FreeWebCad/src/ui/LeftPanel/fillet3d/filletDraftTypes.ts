@@ -103,13 +103,19 @@ export function evaluateSetbackSpecs(
   getEdgeRadius: (edgeRef: TopoSubShapeRef) => number,
   variableMap: Record<string, number>
 ): ParsedSetbackSpecsResult {
+    const SETBACK_OVERLAP_EPS = 1e-4;
     const specs: SetbackVertexSpec[] = [];
     const warnings: string[] = [];
     const dMinByVertexEdge: Record<string, { dMin: number; edgeLength: number }> = {};
-    const edgeDistanceSum = new Map<string, { sum: number; length: number; localIndex: number }>();
+    const edgeDistanceSum = new Map<
+      string,
+      { sum: number; length: number; localIndex: number; vertexKeys: Set<string> }
+    >();
     let validationError: string | null = null;
 
     for (const sv of setbackDrafts) {
+      const vertexKey = sv.vertexRef.persistentId || `v:${sv.vertexRef.localIndex}`;
+      const seenEdgesInVertex = new Set<string>();
       const candidates =
         vertexIncidentCandidates.get(sv.vertexRef.persistentId) ??
         sv.edgeDistances.map((ed) => ({
@@ -135,17 +141,27 @@ export function evaluateSetbackSpecs(
         const mapKey = `${sv.vertexRef.persistentId}::${ed.edgeRef.persistentId}`;
         dMinByVertexEdge[mapKey] = { dMin, edgeLength };
 
-        const dRes = parseMathExpression(ed.distanceExpr, 'mm', variableMap);
-        if (!dRes.success || dRes.value <= 0) {
+        const edgeKey = ed.edgeRef.sourceFeatureId
+          ? `${ed.edgeRef.sourceFeatureId}:${ed.edgeRef.localIndex}`
+          : ed.edgeRef.persistentId;
+        if (seenEdgesInVertex.has(edgeKey)) {
           validationError =
             validationError ??
-            `頂點 <${sv.vertexRef.localIndex}> 邊線 <${ed.edgeRef.localIndex}> 縮進距離必須大於 0`;
+            `頂點 <${sv.vertexRef.localIndex}> 對邊線 <${ed.edgeRef.localIndex}> 重複設定退縮距離`;
+        }
+        seenEdgesInVertex.add(edgeKey);
+
+        const dRes = parseMathExpression(ed.distanceExpr, 'mm', variableMap);
+        if (!dRes.success || !Number.isFinite(dRes.value) || dRes.value <= 0) {
+          validationError =
+            validationError ??
+            `頂點 <${sv.vertexRef.localIndex}> 邊線 <${ed.edgeRef.localIndex}> 縮進距離必須為大於 0 之有限正數`;
           continue;
         }
-        if (edgeLength > 0 && dRes.value >= edgeLength - 1e-3) {
+        if (edgeLength > 0 && dRes.value >= edgeLength - SETBACK_OVERLAP_EPS) {
           validationError =
             validationError ??
-            `頂點 <${sv.vertexRef.localIndex}> 邊線 <${ed.edgeRef.localIndex}> 縮進距離 (${dRes.value.toFixed(2)} mm) 不得超過邊長 (${edgeLength.toFixed(2)} mm)`;
+            `頂點 <${sv.vertexRef.localIndex}> 邊線 <${ed.edgeRef.localIndex}> 縮進距離 (${dRes.value.toFixed(2)} mm) 大於或等於邊長 (${edgeLength.toFixed(2)} mm)`;
         }
         if (dRes.value < dMin) {
           warnings.push(
@@ -153,16 +169,17 @@ export function evaluateSetbackSpecs(
           );
         }
 
-        const edgeKey = `${ed.edgeRef.sourceFeatureId}:${ed.edgeRef.localIndex}`;
         const acc = edgeDistanceSum.get(edgeKey);
         if (acc) {
           acc.sum += dRes.value;
           acc.length = Math.max(acc.length, edgeLength);
+          acc.vertexKeys.add(vertexKey);
         } else {
           edgeDistanceSum.set(edgeKey, {
             sum: dRes.value,
             length: edgeLength,
             localIndex: ed.edgeRef.localIndex,
+            vertexKeys: new Set([vertexKey]),
           });
         }
 
@@ -184,8 +201,8 @@ export function evaluateSetbackSpecs(
     }
 
     for (const acc of edgeDistanceSum.values()) {
-      if (acc.length > 0 && acc.sum >= acc.length - 1e-2) {
-        const msg = `邊線 <${acc.localIndex}> 雙端頂點縮進距離總和 (${acc.sum.toFixed(2)} mm) 不得超過邊長 (${acc.length.toFixed(2)} mm)`;
+      if (acc.vertexKeys.size >= 2 && acc.length > 0 && acc.sum >= acc.length - SETBACK_OVERLAP_EPS) {
+        const msg = `邊線 <${acc.localIndex}> 雙端頂點縮進距離總和 (${acc.sum.toFixed(2)} mm) 重疊或超過邊長 (${acc.length.toFixed(2)} mm)`;
         validationError = validationError ?? msg;
         warnings.push(msg);
       }

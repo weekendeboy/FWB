@@ -8,10 +8,12 @@
 import type { TopoSubShapeRef } from '../../../types/tnp';
 import type { TransferableMeshPayload } from '../../../types/worker-rpc';
 import type { Vector3D } from '../../../types/math';
-import type {
-  FilletSpecGuardInput,
-  FilletSpecGuardResult,
-  VariableFilletEdgeSpec,
+import {
+  VARIABLE_SETBACK_UNLOCKED,
+  type FilletRadiusProfileKind,
+  type FilletSpecGuardInput,
+  type FilletSpecGuardResult,
+  type VariableFilletEdgeSpec,
 } from '../../../types/features';
 
 export interface IncidentEdgeCandidate {
@@ -223,25 +225,49 @@ const STATION_EPS = 1e-6;
 const SETBACK_OVERLAP_EPS = 1e-4;
 
 /**
- * 判斷單條變半徑邊線規格是否為「同邊真變半徑」：
- * - 起終點半徑差 |startRadius - endRadius| > 1e-6，或
- * - 任一中間控制站點半徑與 startRadius 差 > 1e-6
- *
- * 若 startRadius === endRadius 且無異值控制站點（例如各邊分別固定 R3 / R5 / R8），
- * 屬於「每邊固定常數半徑」（回傳 false），可繼續合法搭配退縮接角。
+ * 將單條變半徑邊線規格分類為：
+ * - `'ALONG_EDGE_VARIABLE'`：起終點半徑差 > 1e-6，或任一控制站點半徑與 startRadius 差 > 1e-6
+ * - `'PER_EDGE_CONSTANT'`：startRadius === endRadius 且無異值控制站點（各邊分別固定常數半徑，如 R3 / R5 / R8）
  */
-export function isTrueAlongEdgeVariableSpec(spec: VariableFilletEdgeSpec): boolean {
+export function classifyFilletEdgeRadiusProfile(
+  spec: VariableFilletEdgeSpec
+): FilletRadiusProfileKind {
   if (Math.abs(spec.startRadius - spec.endRadius) > RADIUS_EPS) {
-    return true;
+    return 'ALONG_EDGE_VARIABLE';
   }
   if (spec.controlPoints && spec.controlPoints.length > 0) {
     for (const cp of spec.controlPoints) {
       if (Math.abs(cp.radius - spec.startRadius) > RADIUS_EPS) {
-        return true;
+        return 'ALONG_EDGE_VARIABLE';
       }
     }
   }
-  return false;
+  return 'PER_EDGE_CONSTANT';
+}
+
+/**
+ * 將整組變半徑邊線規格分類為 `'PER_EDGE_CONSTANT'` 或 `'ALONG_EDGE_VARIABLE'`。
+ */
+export function classifyFilletRadiusProfile(
+  variableSpecs?: VariableFilletEdgeSpec[]
+): FilletRadiusProfileKind {
+  if (!variableSpecs || variableSpecs.length === 0) {
+    return 'PER_EDGE_CONSTANT';
+  }
+  return variableSpecs.some(
+    (spec) => classifyFilletEdgeRadiusProfile(spec) === 'ALONG_EDGE_VARIABLE'
+  )
+    ? 'ALONG_EDGE_VARIABLE'
+    : 'PER_EDGE_CONSTANT';
+}
+
+/**
+ * 判斷單條變半徑邊線規格是否為「同邊真變半徑」。
+ * 若 startRadius === endRadius 且無異值控制站點（例如各邊分別固定 R3 / R5 / R8），
+ * 屬於「每邊固定常數半徑」（回傳 false），可繼續合法搭配退縮接角。
+ */
+export function isTrueAlongEdgeVariableSpec(spec: VariableFilletEdgeSpec): boolean {
+  return classifyFilletEdgeRadiusProfile(spec) === 'ALONG_EDGE_VARIABLE';
 }
 
 /**
@@ -250,8 +276,7 @@ export function isTrueAlongEdgeVariableSpec(spec: VariableFilletEdgeSpec): boole
 export function hasTrueAlongEdgeVariableSpecs(
   variableSpecs?: VariableFilletEdgeSpec[]
 ): boolean {
-  if (!variableSpecs || variableSpecs.length === 0) return false;
-  return variableSpecs.some(isTrueAlongEdgeVariableSpec);
+  return classifyFilletRadiusProfile(variableSpecs) === 'ALONG_EDGE_VARIABLE';
 }
 
 function getEdgeCanonicalKey(edgeRef: TopoSubShapeRef): string {
@@ -298,14 +323,20 @@ export function validateFilletSpecGuard(
 ): FilletSpecGuardResult {
   const variableSpecs = input.variableSpecs ?? [];
   const setbackVertices = input.setbackVertices ?? [];
+  const variableSetbackUnlocked =
+    input.variableSetbackUnlocked ?? VARIABLE_SETBACK_UNLOCKED;
 
-  // 1. 同邊真變半徑＋退縮接角明確攔截（每邊固定不同常數半徑允許放行）
-  if (setbackVertices.length > 0 && hasTrueAlongEdgeVariableSpecs(variableSpecs)) {
+  // 1. 同邊真變半徑＋退縮接角明確攔截（F01 驗收通過前停用；每邊固定不同常數半徑允許放行）
+  if (
+    !variableSetbackUnlocked &&
+    setbackVertices.length > 0 &&
+    hasTrueAlongEdgeVariableSpecs(variableSpecs)
+  ) {
     return {
       valid: false,
       code: 'UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK',
       message:
-        '同邊變半徑與退縮接角組合尚未啟用（每邊固定常數半徑仍可搭配退縮接角）。',
+        '同邊變半徑與退縮接角組合尚未啟用（F01 驗收通過前已停用；每邊固定常數半徑仍可搭配退縮接角）。',
     };
   }
 
@@ -438,8 +469,6 @@ export function validateFilletSpecGuard(
 
   for (const entries of edgeAccumulators.values()) {
     const distinctVertices = new Set(entries.map((e) => e.vertexKey));
-    if (distinctVertices.size < 2) continue;
-
     const edgeRef = entries[0].edgeRef;
     const edgeLength = lookupEdgeLength(edgeRef, input.edgeLengths);
     if (edgeLength === undefined) continue;
@@ -449,7 +478,10 @@ export function validateFilletSpecGuard(
       return {
         valid: false,
         code: 'SETBACK_OVERLAP_OR_DUPLICATE',
-        message: `邊線 <${entries[0].edgeLocalIndex}> 兩端退縮距離總和 (${totalDistance.toFixed(2)} mm) 重疊或超過邊長 (${edgeLength.toFixed(2)} mm)。`,
+        message:
+          distinctVertices.size >= 2
+            ? `邊線 <${entries[0].edgeLocalIndex}> 兩端退縮距離總和 (${totalDistance.toFixed(2)} mm) 重疊或超過邊長 (${edgeLength.toFixed(2)} mm)。`
+            : `頂點 <${entries[0].vertexLocalIndex}> 邊線 <${entries[0].edgeLocalIndex}> 退縮距離 (${totalDistance.toFixed(2)} mm) 大於或等於邊長 (${edgeLength.toFixed(2)} mm)。`,
       };
     }
   }

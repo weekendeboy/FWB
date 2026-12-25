@@ -421,6 +421,10 @@ export class DAGEngine {
   public featureToolRegistry = new FeatureToolRegistry();
   public solidRegistry = new SolidIdentityRegistry();
   private featureFingerprints = new Map<string, string>();
+  private featurePreRepairEntries = new Map<
+    string,
+    { fp: string; repair: DAGRepairedFeatureUpdate }
+  >();
   private openSketchIds = new Set<string>();
   private bodyEffectiveSignatures = new Map<string, string>();
   private recomputedThisRun = new Set<string>();
@@ -484,6 +488,7 @@ export class DAGEngine {
 
   public clearFingerprints(options?: { preservePrecomputedShells?: boolean }): void {
     this.featureFingerprints.clear();
+    this.featurePreRepairEntries.clear();
     this.openSketchIds.clear();
     this.solidRegistry.clearAll();
     this.bodyEffectiveSignatures.clear();
@@ -513,6 +518,7 @@ export class DAGEngine {
     }
     if (!targetFeatures || targetFeatures.length === 0) {
       this.featureFingerprints.delete(featureId);
+      this.featurePreRepairEntries.delete(featureId);
       if (affectedBodyId) {
         this.tipMeshCache.delete(affectedBodyId);
       }
@@ -524,6 +530,7 @@ export class DAGEngine {
     const invalidated: string[] = [];
     for (const id of affectedSet) {
       this.featureFingerprints.delete(id);
+      this.featurePreRepairEntries.delete(id);
       invalidated.push(id);
     }
     if (affectedBodyId && invalidated.length > 0) {
@@ -1004,13 +1011,20 @@ export class DAGEngine {
       if (!validIds.has(key)) {
         this.shapeRegistry.delete(key);
         this.featureFingerprints.delete(key);
+        this.featurePreRepairEntries.delete(key);
         this.openSketchIds.delete(key);
       }
     }
     for (const key of Array.from(this.openSketchIds)) {
       if (!validIds.has(key)) {
         this.featureFingerprints.delete(key);
+        this.featurePreRepairEntries.delete(key);
         this.openSketchIds.delete(key);
+      }
+    }
+    for (const key of Array.from(this.featurePreRepairEntries.keys())) {
+      if (!validIds.has(key)) {
+        this.featurePreRepairEntries.delete(key);
       }
     }
     for (const key of Array.from(this.featureToolRegistry.keys())) {
@@ -1181,6 +1195,9 @@ export class DAGEngine {
 
         const currentFp = this.computeFingerprint(feat, upstreamRefFp);
         const cachedFp = this.featureFingerprints.get(feat.id);
+        const cachedPreRepair = this.featurePreRepairEntries.get(feat.id);
+        const isPreRepairHit =
+          cachedFp !== currentFp && cachedPreRepair?.fp === currentFp;
         const hasDirtyUpstream = upstreamDeps.some((uId) => dirtyFeatureIds.has(uId));
 
         const isNonShapeDatum =
@@ -1192,7 +1209,7 @@ export class DAGEngine {
         const isCached =
           !hasDirtyUpstream &&
           !hasSuppressedExplicitRef(feat, featureById) &&
-          cachedFp === currentFp &&
+          (cachedFp === currentFp || isPreRepairHit) &&
           (isNonShapeDatum ||
             this.shapeRegistry.has(feat.id) ||
             (feat.type === 'SKETCH' && this.openSketchIds.has(feat.id)));
@@ -1200,6 +1217,14 @@ export class DAGEngine {
         if (isCached) {
           this.stats.cacheHitCount++;
           featureStatuses[feat.id] = 'SUCCESS';
+          if (isPreRepairHit && cachedPreRepair) {
+            const preSnap = snapshotFeatureRefs(feat);
+            if (hasSubstantiveRepairUpdate(preSnap, cachedPreRepair.repair)) {
+              repairedFeatures.push(
+                JSON.parse(JSON.stringify(cachedPreRepair.repair)) as DAGRepairedFeatureUpdate
+              );
+            }
+          }
           if (isKernelProfilerEnabled()) {
             recordCacheEvent('dagFeatureCache', true);
             const profiler = getKernelProfiler();
@@ -1260,7 +1285,7 @@ export class DAGEngine {
               }
               currentSolid = cachedShape;
               lastSolidId = feat.id;
-              upstreamSolidFingerprint = currentFp;
+              upstreamSolidFingerprint = cachedFp ?? currentFp;
             }
           }
           continue;
@@ -1334,6 +1359,7 @@ export class DAGEngine {
         const prevUpstreamSolidFingerprint = upstreamSolidFingerprint;
         const prevOpenSketchHad = this.openSketchIds.has(feat.id);
         const prevFeatureFingerprint = this.featureFingerprints.get(feat.id);
+        const prevPreRepairEntry = this.featurePreRepairEntries.get(feat.id);
         const prevRepairedCount = repairedFeatures.length;
         // 僅複製 JSON 參照欄位之修改前快照（絕不複製 WASM Shape），供修復實質差異比對與失敗原子回滾
         const beforeRefSnapshot = snapshotFeatureRefs(feat);
@@ -1507,6 +1533,14 @@ export class DAGEngine {
 
           featureStatuses[feat.id] = 'SUCCESS';
           this.featureFingerprints.set(feat.id, finalFp);
+          if (filteredRepair) {
+            this.featurePreRepairEntries.set(feat.id, {
+              fp: currentFp,
+              repair: JSON.parse(JSON.stringify(filteredRepair)) as DAGRepairedFeatureUpdate,
+            });
+          } else {
+            this.featurePreRepairEntries.delete(feat.id);
+          }
           dirtyFeatureIds.add(feat.id);
           if (isSolidFeature(feat)) {
             upstreamSolidFingerprint = finalFp;
@@ -1551,14 +1585,21 @@ export class DAGEngine {
           }
           if (feat.id !== lastSolidId) {
             this.featureFingerprints.delete(feat.id);
+            this.featurePreRepairEntries.delete(feat.id);
             const rolledBackFeatShape = this.shapeRegistry.get(feat.id);
             if (rolledBackFeatShape && rolledBackFeatShape !== prevCurrentSolid) {
               this.shapeRegistry.delete(feat.id);
             }
           } else if (prevFeatureFingerprint !== undefined) {
             this.featureFingerprints.set(feat.id, prevFeatureFingerprint);
+            if (prevPreRepairEntry !== undefined) {
+              this.featurePreRepairEntries.set(feat.id, prevPreRepairEntry);
+            } else {
+              this.featurePreRepairEntries.delete(feat.id);
+            }
           } else {
             this.featureFingerprints.delete(feat.id);
+            this.featurePreRepairEntries.delete(feat.id);
           }
           this.tipMeshCache.delete(body.id);
 

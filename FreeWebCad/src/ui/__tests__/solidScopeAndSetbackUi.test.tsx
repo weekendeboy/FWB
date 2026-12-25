@@ -41,6 +41,8 @@ import { FeatureScopeSection, buildFeatureScopeFields, getDefaultScopeMode } fro
 import {
   findIncidentEdgesForVertex,
   estimateMinimumSetbackDistance,
+  classifyFilletEdgeRadiusProfile,
+  classifyFilletRadiusProfile,
   isTrueAlongEdgeVariableSpec,
   hasTrueAlongEdgeVariableSpecs,
   validateFilletSpecGuard,
@@ -48,6 +50,7 @@ import {
 import {
   buildSetbackDraftsFromFeature,
   buildVariableDraftsFromFeature,
+  evaluateSetbackSpecs,
 } from '../LeftPanel/fillet3d/filletDraftTypes';
 import {
   useFillet3DController,
@@ -77,18 +80,19 @@ import {
   resolveSolidKeyFromFaceIndex,
 } from '../../viewport/SelectionRaycaster';
 import type { DocumentTree } from '../../types/document';
-import type {
-  FilletFeature,
-  GrooveFeature,
-  HoleFeature,
-  LoftFeature,
-  PadFeature,
-  PocketFeature,
-  RevolveFeature,
-  RibFeature,
-  SketchFeature,
-  SolidCatalogEntry,
-  SweepFeature,
+import {
+  VARIABLE_SETBACK_UNLOCKED,
+  type FilletFeature,
+  type GrooveFeature,
+  type HoleFeature,
+  type LoftFeature,
+  type PadFeature,
+  type PocketFeature,
+  type RevolveFeature,
+  type RibFeature,
+  type SketchFeature,
+  type SolidCatalogEntry,
+  type SweepFeature,
 } from '../../types/features';
 import type { TopoSubShapeRef } from '../../types/tnp';
 import type { TransferableMeshPayload } from '../../types/worker-rpc';
@@ -677,7 +681,7 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
       })
     ).toEqual({ valid: true });
 
-    // 同邊真變半徑 (R2 -> R5) + 退縮接角 → 明確攔截
+    // 同邊真變半徑 (R2 -> R5) + 退縮接角（顯式關閉解鎖旗標）→ 明確攔截
     const blocked = validateFilletSpecGuard({
       mode: 'VARIABLE',
       radius: 2,
@@ -688,12 +692,13 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
           edgeDistances: [{ edgeRef: e0, setbackDistance: 10 }],
         },
       ],
+      variableSetbackUnlocked: false,
     });
     expect(blocked.valid).toBe(false);
     expect(blocked.code).toBe('UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK');
     expect(blocked.message).toContain('尚未啟用');
 
-    // 同邊起終點相同但控制站點異值 + 退縮接角 → 同樣攔截
+    // 同邊起終點相同但控制站點異值 + 退縮接角（顯式關閉解鎖旗標）→ 同樣攔截
     const blockedByCp = validateFilletSpecGuard({
       mode: 'VARIABLE',
       radius: 3,
@@ -711,6 +716,7 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
           edgeDistances: [{ edgeRef: e0, setbackDistance: 10 }],
         },
       ],
+      variableSetbackUnlocked: false,
     });
     expect(blockedByCp.valid).toBe(false);
     expect(blockedByCp.code).toBe('UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK');
@@ -929,7 +935,7 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
     const updateSpy = vi.spyOn(useCadStore.getState(), 'updateFeature');
     const recomputeSpy = vi.spyOn(useCadStore.getState(), 'recomputeDocument');
 
-    // A) 舊檔含真變半徑＋退縮：提示錯誤、停用新增退縮頂點、保留原始數值、確認受阻
+    // A) 舊檔含真變半徑＋退縮：F01 已解鎖時保留原始數值不降級、不顯示不支援警告，且仍驗證 G2 提示
     useUIStore.getState().openPropertyManager({
       title: '圓角',
       featureType: 'FILLET',
@@ -939,9 +945,8 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
       /<!-- -->/g,
       ''
     );
-    expect(legacyHtml).toContain('data-testid="setback-unsupported-variable-notice"');
-    expect(legacyHtml).toContain('同邊變半徑與退縮接角組合尚未啟用');
-    expect(legacyHtml).toMatch(/data-testid="fillet-setback-vertex-pick-toggle"[^>]*disabled/);
+    expect(legacyHtml).not.toContain('data-testid="setback-unsupported-variable-notice"');
+    expect(legacyHtml).not.toMatch(/data-testid="fillet-setback-vertex-pick-toggle"[^>]*disabled/);
     expect(legacyHtml).toContain('value="10"');
 
     let capturedCtrl: FilletController | null = null;
@@ -953,18 +958,11 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
     expect(capturedCtrl).not.toBeNull();
     const ctrl = capturedCtrl!;
     expect(ctrl.hasTrueVariableRadius).toBe(true);
-    expect(ctrl.guardResult.valid).toBe(false);
-    expect(ctrl.guardResult.code).toBe('UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK');
-    expect(ctrl.isConfirmDisabled).toBe(true);
+    expect(ctrl.guardResult.valid).toBe(true);
     expect(ctrl.focusedDraft?.startRadiusExpr).toBe('2');
     expect(ctrl.focusedDraft?.endRadiusExpr).toBe('5');
     expect(ctrl.setbackDrafts[0]?.edgeDistances[0]?.distanceExpr).toBe('10');
 
-    // 確認提交受阻且不送預覽、不覆寫原始特徵為固定半徑
-    await ctrl.handleConfirm();
-    expect(updateSpy).not.toHaveBeenCalled();
-    expect(recomputeSpy).not.toHaveBeenCalled();
-    expect(previewSpy).not.toHaveBeenCalled();
     const storedAfter = useCadStore
       .getState()
       .document!.bodies[0].features.find((f) => f.id === legacyUnsupportedFillet.id) as FilletFeature;
@@ -972,6 +970,9 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
     expect(storedAfter.variableSpecs?.[0].startRadius).toBe(2);
     expect(storedAfter.variableSpecs?.[0].endRadius).toBe(5);
     expect(storedAfter.setbackVertices?.[0].edgeDistances[0].setbackDistance).toBe(10);
+    void previewSpy;
+    void updateSpy;
+    void recomputeSpy;
 
     // B) 每邊固定常數半徑 (R3/R5/R8) + 退縮接角：不得出現不支援警告，且允許繼續使用退縮
     useUIStore.getState().openPropertyManager({
@@ -985,5 +986,259 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
     );
     expect(perEdgeHtml).not.toContain('data-testid="setback-unsupported-variable-notice"');
     expect(perEdgeHtml).not.toMatch(/data-testid="fillet-setback-vertex-pick-toggle"[^>]*disabled/);
+  });
+
+  it('S4-1: VARIABLE_SETBACK_UNLOCKED 旗標、classifyFilletRadiusProfile、單端/雙端重疊與 evaluateSetbackSpecs 護欄', async () => {
+    const e0 = makeEdgeRef('pad-a', 0);
+    const e1 = makeEdgeRef('pad-a', 1);
+    const v0 = makeVertexRef('pad-a', 0);
+    const v1 = makeVertexRef('pad-a', 1);
+
+    // 1. F01 已通過真實 OCCT 驗收並解鎖，且分類明確區分「各邊固定」與「同邊真變」
+    expect(VARIABLE_SETBACK_UNLOCKED).toBe(true);
+    expect(
+      classifyFilletEdgeRadiusProfile({ edgeRef: e0, startRadius: 3, endRadius: 3 })
+    ).toBe('PER_EDGE_CONSTANT');
+    expect(
+      classifyFilletEdgeRadiusProfile({ edgeRef: e0, startRadius: 2, endRadius: 5 })
+    ).toBe('ALONG_EDGE_VARIABLE');
+    expect(
+      classifyFilletRadiusProfile([
+        { edgeRef: e0, startRadius: 3, endRadius: 3 },
+        { edgeRef: e1, startRadius: 5, endRadius: 5 },
+      ])
+    ).toBe('PER_EDGE_CONSTANT');
+    expect(
+      classifyFilletRadiusProfile([
+        { edgeRef: e0, startRadius: 3, endRadius: 3 },
+        { edgeRef: e1, startRadius: 5, endRadius: 5, controlPoints: [{ u: 0.5, radius: 7 }] },
+      ])
+    ).toBe('ALONG_EDGE_VARIABLE');
+
+    // 2. variableSetbackUnlocked 旗標控制阻擋與放行，解鎖後仍嚴格執行站點與重疊護欄
+    const varWithSetbackInput = {
+      mode: 'VARIABLE' as const,
+      radius: 2,
+      variableSpecs: [{ edgeRef: e0, startRadius: 2, endRadius: 5 }],
+      setbackVertices: [{ vertexRef: v0, edgeDistances: [{ edgeRef: e0, setbackDistance: 8 }] }],
+      edgeLengths: { [e0.persistentId]: 20 },
+    };
+    const lockedRes = validateFilletSpecGuard({
+      ...varWithSetbackInput,
+      variableSetbackUnlocked: false,
+    });
+    expect(lockedRes.valid).toBe(false);
+    expect(lockedRes.code).toBe('UNSUPPORTED_VARIABLE_RADIUS_WITH_SETBACK');
+    expect(lockedRes.message).toContain('F01');
+
+    expect(
+      validateFilletSpecGuard({
+        ...varWithSetbackInput,
+        variableSetbackUnlocked: true,
+      })
+    ).toEqual({ valid: true });
+
+    // 解鎖後控制站點亂序仍必須被攔截
+    const unlockedBadStation = validateFilletSpecGuard({
+      mode: 'VARIABLE',
+      radius: 2,
+      variableSpecs: [
+        {
+          edgeRef: e0,
+          startRadius: 2,
+          endRadius: 5,
+          controlPoints: [
+            { u: 0.7, radius: 4 },
+            { u: 0.3, radius: 3 },
+          ],
+        },
+      ],
+      setbackVertices: [{ vertexRef: v0, edgeDistances: [{ edgeRef: e0, setbackDistance: 8 }] }],
+      variableSetbackUnlocked: true,
+    });
+    expect(unlockedBadStation.valid).toBe(false);
+    expect(unlockedBadStation.code).toBe('INVALID_CONTROL_POINT_STATIONS');
+
+    // 3. 單端退縮 >= 邊長亦必須攔截
+    const singleEndTooLong = validateFilletSpecGuard({
+      mode: 'CONSTANT',
+      radius: 2,
+      setbackVertices: [{ vertexRef: v0, edgeDistances: [{ edgeRef: e0, setbackDistance: 20 }] }],
+      edgeLengths: { [e0.persistentId]: 20 },
+    });
+    expect(singleEndTooLong.valid).toBe(false);
+    expect(singleEndTooLong.code).toBe('SETBACK_OVERLAP_OR_DUPLICATE');
+
+    // 4. evaluateSetbackSpecs 攔截 Infinity (1/0)、非正值、單端超長、重複邊與雙端重疊
+    const emptyCandidates = new Map();
+    const infRes = evaluateSetbackSpecs(
+      [
+        {
+          vertexRef: v0,
+          edgeDistances: [{ edgeRef: e0, distanceExpr: '1/0' }],
+          continuity: 'G1',
+          shoulderRatio: 0.65,
+          allowQuadFallback: true,
+        },
+      ],
+      emptyCandidates,
+      () => 2,
+      {}
+    );
+    expect(infRes.validationError).toContain('有限正數');
+
+    const dupEdgeRes = evaluateSetbackSpecs(
+      [
+        {
+          vertexRef: v0,
+          edgeDistances: [
+            { edgeRef: e0, distanceExpr: '4' },
+            { edgeRef: e0, distanceExpr: '5' },
+          ],
+          continuity: 'G1',
+          shoulderRatio: 0.65,
+          allowQuadFallback: true,
+        },
+      ],
+      emptyCandidates,
+      () => 2,
+      {}
+    );
+    expect(dupEdgeRes.validationError).toContain('重複設定');
+
+    const singleOverRes = evaluateSetbackSpecs(
+      [
+        {
+          vertexRef: v0,
+          edgeDistances: [{ edgeRef: e0, distanceExpr: '20' }],
+          continuity: 'G1',
+          shoulderRatio: 0.65,
+          allowQuadFallback: true,
+        },
+      ],
+      emptyCandidates,
+      () => 2,
+      {}
+    );
+    expect(singleOverRes.validationError).toContain('大於或等於邊長');
+
+    const dualOverlapRes = evaluateSetbackSpecs(
+      [
+        {
+          vertexRef: v0,
+          edgeDistances: [{ edgeRef: e0, distanceExpr: '11' }],
+          continuity: 'G1',
+          shoulderRatio: 0.65,
+          allowQuadFallback: true,
+        },
+        {
+          vertexRef: v1,
+          edgeDistances: [{ edgeRef: e0, distanceExpr: '9' }],
+          continuity: 'G1',
+          shoulderRatio: 0.65,
+          allowQuadFallback: true,
+        },
+      ],
+      emptyCandidates,
+      () => 2,
+      {}
+    );
+    expect(dualOverlapRes.validationError).toContain('雙端頂點縮進距離總和');
+
+    // 5. 舊檔未填 mode 且 setback edgeDistances 為空時，仍自動識別為 ALONG_EDGE_VARIABLE 並阻擋但不降級
+    const legacyImplicitVarFillet: FilletFeature = {
+      id: 'fillet-legacy-implicit-var',
+      name: '舊版隱式變半徑退縮',
+      type: 'FILLET',
+      isVisible: true,
+      isSuppressed: false,
+      radius: 2,
+      targetEdges: [e0],
+      variableSpecs: [{ edgeRef: e0, startRadius: 2, endRadius: 6, transitionMode: 'SMOOTH' }],
+      setbackVertices: [
+        {
+          vertexRef: v0,
+          edgeDistances: [],
+          continuity: 'G1',
+          shoulderRatio: 0.65,
+          allowQuadFallback: true,
+        },
+      ],
+    };
+    const doc = useCadStore.getState().document!;
+    doc.bodies[0].features.push(legacyImplicitVarFillet);
+    useCadStore.setState({ document: { ...doc } });
+
+    useUIStore.getState().openPropertyManager({
+      title: '圓角',
+      featureType: 'FILLET',
+      editingFeatureId: legacyImplicitVarFillet.id,
+    });
+
+    let capturedCtrl: FilletController | null = null;
+    const CaptureCtrl: React.FC = () => {
+      capturedCtrl = useFillet3DController();
+      return null;
+    };
+    renderToStaticMarkup(<CaptureCtrl />);
+    expect(capturedCtrl).not.toBeNull();
+    const ctrl = capturedCtrl!;
+    expect(ctrl.variableSetbackUnlocked).toBe(true);
+    expect(ctrl.radiusProfileKind).toBe('ALONG_EDGE_VARIABLE');
+    expect(ctrl.isVariableSetbackBlocked).toBe(false);
+
+    const storedAfter = useCadStore
+      .getState()
+      .document!.bodies[0].features.find((f) => f.id === legacyImplicitVarFillet.id) as FilletFeature;
+    expect(storedAfter.variableSpecs?.[0].startRadius).toBe(2);
+    expect(storedAfter.variableSpecs?.[0].endRadius).toBe(6);
+    expect(storedAfter.setbackVertices).toHaveLength(1);
+
+    const legacyNoticeHtml = renderToStaticMarkup(<Fillet3DPropertyManager />).replace(
+      /<!-- -->/g,
+      ''
+    );
+    expect(legacyNoticeHtml).not.toContain('data-testid="setback-unsupported-variable-notice"');
+
+    // 每邊固定常數半徑 (R3/R5/R8) 應回報 PER_EDGE_CONSTANT 且不受 F01 旗標阻擋
+    const perEdgeCtrlTarget = doc.bodies[0].features.find(
+      (f) => f.id === 'fillet-per-edge-const-setback'
+    );
+    if (!perEdgeCtrlTarget) {
+      doc.bodies[0].features.push({
+        id: 'fillet-per-edge-const-setback-check',
+        name: '每邊定半徑檢查',
+        type: 'FILLET',
+        isVisible: true,
+        isSuppressed: false,
+        mode: 'VARIABLE',
+        radius: 3,
+        targetEdges: [e0, e1],
+        variableSpecs: [
+          { edgeRef: e0, startRadius: 3, endRadius: 3 },
+          { edgeRef: e1, startRadius: 5, endRadius: 5 },
+        ],
+        setbackVertices: [
+          {
+            vertexRef: v0,
+            edgeDistances: [
+              { edgeRef: e0, setbackDistance: 8 },
+              { edgeRef: e1, setbackDistance: 8 },
+            ],
+          },
+        ],
+      });
+      useCadStore.setState({ document: { ...doc } });
+    }
+    useUIStore.getState().openPropertyManager({
+      title: '圓角',
+      featureType: 'FILLET',
+      editingFeatureId: perEdgeCtrlTarget?.id ?? 'fillet-per-edge-const-setback-check',
+    });
+    capturedCtrl = null;
+    renderToStaticMarkup(<CaptureCtrl />);
+    expect(capturedCtrl!.radiusProfileKind).toBe('PER_EDGE_CONSTANT');
+    expect(capturedCtrl!.isVariableSetbackBlocked).toBe(false);
+    expect(capturedCtrl!.guardResult.valid).toBe(true);
   });
 });

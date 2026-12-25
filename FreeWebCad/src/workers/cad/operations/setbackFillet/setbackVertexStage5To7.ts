@@ -34,6 +34,7 @@ import {
 import {
   computeSetbackCenterGuidePoint,
   measurePatchBoundaryContinuity,
+  measureMultiPatchBoundaryContinuity,
 } from './setbackUVAndBridge';
 import {
   computeFaceOutwardNormalAtPoint,
@@ -45,6 +46,13 @@ import {
   build2NSetbackFillingPatch,
   buildQuadRadialFallbackPatches,
 } from './setbackPatchBuilder';
+
+export interface SetbackIncidentRecord extends IncidentEdgeRecord {
+  farEndPoint?: Vector3D;
+  radiusAtSetback?: number;
+  radiusAtFarCut?: number;
+  cutParam?: number;
+}
 
 export interface TruncatedStripInfo {
   truncatedFace: TopoDS_Face;
@@ -75,7 +83,7 @@ export function runSetbackVertexStage5To7(params: {
   faceIndexSetInNeighborhood: Set<number>;
   orderedFaceIndices: number[];
   orderedFaces: TopoDS_Face[];
-  incidentRecords: IncidentEdgeRecord[];
+  incidentRecords: SetbackIncidentRecord[];
   strips: TruncatedStripInfo[];
   bridgeResults: SetbackBridgeEdgeResult[];
   vertexPoint: Vector3D;
@@ -91,13 +99,50 @@ export function runSetbackVertexStage5To7(params: {
     incidentRecords, strips, bridgeResults, vertexPoint, cornerConvexity,
     nValence, sv, previewMode, warnings,
   } = params;
+  if (
+    nValence < 3 ||
+    incidentRecords.length !== nValence ||
+    orderedFaceIndices.length !== nValence ||
+    orderedFaces.length !== nValence ||
+    strips.length !== nValence ||
+    bridgeResults.length !== nValence
+  ) {
+    throw new Error('runSetbackVertexStage5To7: 頂點環狀鄰接資料長度不一致或匯聚邊少於 3 條。');
+  }
+
+  const getCutRadiusForIncident = (rec: SetbackIncidentRecord): number => {
+    if (
+      typeof rec.radiusAtSetback === 'number' &&
+      Number.isFinite(rec.radiusAtSetback) &&
+      rec.radiusAtSetback > 0
+    ) {
+      return rec.radiusAtSetback;
+    }
+    return rec.filletRadius;
+  };
+
+  const getFarEndPointForIncident = (rec: SetbackIncidentRecord): Vector3D => {
+    if (rec.farEndPoint) {
+      return rec.farEndPoint;
+    }
+    const localScope = new OCCTScope();
+    try {
+      const meta = getEdgeEndpointsAndLength(oc, rec.edge, localScope);
+      return vecDist(meta.start, vertexPoint) <= vecDist(meta.end, vertexPoint)
+        ? meta.end
+        : meta.start;
+    } finally {
+      localScope.dispose();
+    }
+  };
+
   let workingSolid: TopoDS_Shape;
   let sewingToleranceUsed = 1e-4;
   const vertexReports: SetbackVertexPatchReport[] = [];
         // ---- 階段 5：於原始未倒圓面重建裁切面（零 0° 尖點 + 100% 保留內孔）及更新遠端端蓋面 ----
         // 追蹤每張原始面受哪些遠端凸條帶裁切或凹條帶增料端蓋切點影響
-        const farEndEditsByFaceIdx = new Map<number, Array<{ stripIdx: number; rec: IncidentEdgeRecord; strip: TruncatedStripInfo }>>();
-        const concaveFarGussets: Array<{ rec: IncidentEdgeRecord; strip: TruncatedStripInfo }> = [];
+        const farEndEditsByFaceIdx = new Map<number, Array<{ stripIdx: number; rec: SetbackIncidentRecord; strip: TruncatedStripInfo }>>();
+        const concaveFarGussets: Array<{ rec: SetbackIncidentRecord; strip: TruncatedStripInfo }> = [];
         for (let i = 0; i < nValence; i++) {
           const st = strips[i];
           const rec = incidentRecords[i];
@@ -206,8 +251,8 @@ export function runSetbackVertexStage5To7(params: {
           const stripNext = strips[(k + 1) % nValence];
           const bridgeEdge = bridgeResults[k].edge;
 
-          const farOtherCurr = addVec(vertexPoint, scaleVec(recCurr.outgoingTangent, recCurr.edgeLength));
-          const farOtherNext = addVec(vertexPoint, scaleVec(recNext.outgoingTangent, recNext.edgeLength));
+          const farOtherCurr = getFarEndPointForIncident(recCurr);
+          const farOtherNext = getFarEndPointForIncident(recNext);
 
           const cornerReps: Parameters<typeof trimOuterEdgesWithCornerCuts>[1] = [
             {
@@ -233,55 +278,68 @@ export function runSetbackVertexStage5To7(params: {
         // 5B. 重建遠端受凸圓角條帶觸及之其餘面 + 凹圓角遠端角板增料與切邊分割 + 原樣保留未受影響面
         const concaveSplitPtsByFaceIdx = new Map<number, Vector3D[]>();
         for (const { rec, strip } of concaveFarGussets) {
-          const farVertexPt = addVec(vertexPoint, scaleVec(rec.outgoingTangent, rec.edgeLength));
+          const farVertexPt = getFarEndPointForIncident(rec);
           const farCenter = scaleVec(
             addVec(addVec(farVertexPt, strip.farSpringPtLeft), strip.farSpringPtRight),
             1 / 3
           );
           // 建構凹圓角遠端三角扇形端蓋 [farVertexPt -> farSpringPtLeft, farEndEdge, farSpringPtRight -> farVertexPt]
-          const gpV = svScope.track(new oc.gp_Pnt_3(farVertexPt.x, farVertexPt.y, farVertexPt.z));
-          const gpL = svScope.track(
-            new oc.gp_Pnt_3(strip.farSpringPtLeft.x, strip.farSpringPtLeft.y, strip.farSpringPtLeft.z)
-          );
-          const gpR = svScope.track(
-            new oc.gp_Pnt_3(strip.farSpringPtRight.x, strip.farSpringPtRight.y, strip.farSpringPtRight.z)
-          );
-          const eVL = svScope.track(new oc.BRepBuilderAPI_MakeEdge_3(gpV, gpL).Edge());
-          const eRV = svScope.track(new oc.BRepBuilderAPI_MakeEdge_3(gpR, gpV).Edge());
-          const gussetWire = buildOrderedClosedWireFromEdges(
-            oc,
-            [eVL, strip.farEndEdge, eRV],
-            1e-3,
-            svScope
-          );
-          const mkGusset = svScope.track(new oc.BRepBuilderAPI_MakeFace_15(gussetWire, true));
-          if (mkGusset.IsDone()) {
-            let gussetFace = svScope.track(mkGusset.Face());
-            const gN = computeFaceOutwardNormalAtPoint(oc, gussetFace, farCenter, svScope);
-            if (dotVec(gN, rec.outgoingTangent) < 0 && typeof gussetFace.Reversed === 'function') {
-              gussetFace = svScope.track(oc.TopoDS.Face_1(svScope.track(gussetFace.Reversed())));
-            }
-            rebuiltSolidFaces.push(gussetFace);
-          }
-
-          // 標記需在 farSpringPtLeft / farSpringPtRight 處細分共面原邊的非鄰接遠端面（消除 T 型懸點）
-          for (const splitPt of [strip.farSpringPtLeft, strip.farSpringPtRight]) {
-            const spVtx = svScope.track(
-              new oc.BRepBuilderAPI_MakeVertex(
-                svScope.track(new oc.gp_Pnt_3(splitPt.x, splitPt.y, splitPt.z))
-              ).Vertex()
+          const gussetScope = new OCCTScope();
+          try {
+            const gpV = gussetScope.track(new oc.gp_Pnt_3(farVertexPt.x, farVertexPt.y, farVertexPt.z));
+            const gpL = gussetScope.track(
+              new oc.gp_Pnt_3(strip.farSpringPtLeft.x, strip.farSpringPtLeft.y, strip.farSpringPtLeft.z)
             );
-            for (let fi = 0; fi < solidFaces.length; fi++) {
-              if (fi === rec.leftFaceIndex || fi === rec.rightFaceIndex || faceIndexSetInNeighborhood.has(fi)) {
-                continue;
-              }
-              const d = measureShapePairDist(oc, spVtx, solidFaces[fi], svScope);
-              if (d !== null && d < 0.05) {
-                const arr = concaveSplitPtsByFaceIdx.get(fi) ?? [];
-                arr.push(splitPt);
-                concaveSplitPtsByFaceIdx.set(fi, arr);
+            const gpR = gussetScope.track(
+              new oc.gp_Pnt_3(strip.farSpringPtRight.x, strip.farSpringPtRight.y, strip.farSpringPtRight.z)
+            );
+            const mkEVL = gussetScope.track(new oc.BRepBuilderAPI_MakeEdge_3(gpV, gpL));
+            const mkERV = gussetScope.track(new oc.BRepBuilderAPI_MakeEdge_3(gpR, gpV));
+            if (!mkEVL.IsDone() || !mkERV.IsDone()) {
+              throw new Error(`concaveFarGussets: 凹圓角遠端角板邊建立失敗 (邊 #${rec.edgeIndexInSolid})。`);
+            }
+            const eVL = gussetScope.track(mkEVL.Edge());
+            const eRV = gussetScope.track(mkERV.Edge());
+            const gussetWire = buildOrderedClosedWireFromEdges(
+              oc,
+              [eVL, strip.farEndEdge, eRV],
+              1e-3,
+              gussetScope
+            );
+            const mkGusset = gussetScope.track(new oc.BRepBuilderAPI_MakeFace_15(gussetWire, true));
+            if (!mkGusset.IsDone()) {
+              throw new Error(`concaveFarGussets: 凹圓角遠端角板面建立失敗 (邊 #${rec.edgeIndexInSolid})。`);
+            }
+            let gussetFace = gussetScope.track(mkGusset.Face());
+            const gN = computeFaceOutwardNormalAtPoint(oc, gussetFace, farCenter, gussetScope);
+            if (dotVec(gN, rec.outgoingTangent) < 0 && typeof gussetFace.Reversed === 'function') {
+              gussetFace = gussetScope.track(oc.TopoDS.Face_1(gussetScope.track(gussetFace.Reversed())));
+            }
+            rebuiltSolidFaces.push(
+              svScope.track(oc.TopoDS.Face_1(copyShapeClean(oc, gussetFace, apis.hasCopy2, gussetScope)))
+            );
+
+            // 標記需在 farSpringPtLeft / farSpringPtRight 處細分共面原邊的非鄰接遠端面（消除 T 型懸點）
+            for (const splitPt of [strip.farSpringPtLeft, strip.farSpringPtRight]) {
+              const spVtx = gussetScope.track(
+                new oc.BRepBuilderAPI_MakeVertex(
+                  gussetScope.track(new oc.gp_Pnt_3(splitPt.x, splitPt.y, splitPt.z))
+                ).Vertex()
+              );
+              for (let fi = 0; fi < solidFaces.length; fi++) {
+                if (fi === rec.leftFaceIndex || fi === rec.rightFaceIndex || faceIndexSetInNeighborhood.has(fi)) {
+                  continue;
+                }
+                const d = measureShapePairDist(oc, spVtx, solidFaces[fi], gussetScope);
+                if (d !== null && d < 0.05) {
+                  const arr = concaveSplitPtsByFaceIdx.get(fi) ?? [];
+                  arr.push(splitPt);
+                  concaveSplitPtsByFaceIdx.set(fi, arr);
+                }
               }
             }
+          } finally {
+            gussetScope.dispose();
           }
         }
 
@@ -344,7 +402,7 @@ export function runSetbackVertexStage5To7(params: {
             let modified = false;
             if (farEdits) {
               for (const { rec, strip } of farEdits) {
-                const farVertexPt = addVec(vertexPoint, scaleVec(rec.outgoingTangent, rec.edgeLength));
+                const farVertexPt = getFarEndPointForIncident(rec);
                 const isTouchStart = vecDist(newStart, farVertexPt) < 0.05;
                 const isTouchEnd = vecDist(newEnd, farVertexPt) < 0.05;
                 if (isTouchStart || isTouchEnd) {
@@ -404,6 +462,7 @@ export function runSetbackVertexStage5To7(params: {
         const boundaryKeypoints: Vector3D[] = [];
         for (let k = 0; k < nValence; k++) {
           boundaryKeypoints.push(strips[k].arcMidpoint);
+          boundaryKeypoints.push(strips[k].leftSpringPt);
           boundaryKeypoints.push(strips[k].rightSpringPt);
         }
         const centerGuide = computeSetbackCenterGuidePoint({
@@ -426,11 +485,37 @@ export function runSetbackVertexStage5To7(params: {
           });
         }
 
+        // 校驗 2N 邊環狀拓撲連續性（含「兩凸一凹」鞍形交點）
+        const topoCheckScope = new OCCTScope();
+        try {
+          const metas2N = loop2N.map((item) => getEdgeEndpointsAndLength(oc, item.edge, topoCheckScope));
+          for (let idx = 0; idx < metas2N.length; idx++) {
+            const cur = metas2N[idx];
+            const nxt = metas2N[(idx + 1) % metas2N.length];
+            const minConnGap = Math.min(
+              vecDist(cur.start, nxt.start),
+              vecDist(cur.start, nxt.end),
+              vecDist(cur.end, nxt.start),
+              vecDist(cur.end, nxt.end)
+            );
+            if (minConnGap > 0.25) {
+              throw new Error(
+                `runSetbackVertexStage5To7: 2N 接角邊界拓撲於第 ${idx} -> ${(idx + 1) % metas2N.length} 段斷開（間隙=${minConnGap.toFixed(4)} mm）。`
+              );
+            }
+          }
+        } finally {
+          topoCheckScope.dispose();
+        }
+
         const setbacks = incidentRecords.map((r) => r.setbackDistance);
-        const anisotropie = Math.max(...setbacks) / Math.max(1e-4, Math.min(...setbacks)) > 2.5;
+        const cutRadii = incidentRecords.map((r) => getCutRadiusForIncident(r));
+        const setbackRatio = Math.max(...setbacks) / Math.max(1e-4, Math.min(...setbacks));
+        const radiusRatio = Math.max(...cutRadii) / Math.max(1e-4, Math.min(...cutRadii));
+        const anisotropie = setbackRatio > 2.5 || radiusRatio > 2.5;
         const requestedCont: SetbackPatchContinuity = sv.continuity ?? 'G1';
 
-        let patchFaces: TopoDS_Face[] = [];
+        const patchFaces: TopoDS_Face[] = [];
         let strategyUsed: SetbackPatchStrategy =
           requestedCont === 'G2' && !previewMode ? 'VARIATIONAL_2N_G2' : 'VARIATIONAL_2N_G1';
         let continuityReport: PatchBoundaryContinuityReport = {
@@ -443,7 +528,13 @@ export function runSetbackVertexStage5To7(params: {
         };
 
         let needQuadFallback = false;
+        let singlePatchAttemptErr: unknown = null;
+        const maxAllowedG1Deg = 0.5;
+
+        // 每個補片候選方案各自使用獨立 OCCTScope，失敗或被汰換之中間體立即釋放
+        const singleScope = new OCCTScope();
         try {
+          let activePatchFace: TopoDS_Face;
           let singleRes = build2NSetbackFillingPatch(
             oc,
             loop2N,
@@ -451,73 +542,215 @@ export function runSetbackVertexStage5To7(params: {
             requestedCont,
             anisotropie,
             previewMode,
-            svScope
+            singleScope
           );
-          patchFaces = [singleRes.patchFace];
+          activePatchFace = singleRes.patchFace;
           strategyUsed = singleRes.strategy;
           continuityReport = measurePatchBoundaryContinuity(
             oc,
-            singleRes.patchFace,
+            activePatchFace,
             loop2N,
-            7,
-            svScope
+            11,
+            singleScope,
+            { maxG0TolMm: 0.01, maxG1TolDeg: maxAllowedG1Deg }
           );
-          if (!previewMode && (!continuityReport.passedG0 || continuityReport.maxG1AngleDeg > 0.8)) {
-            try {
-              const refinedRes = build2NSetbackFillingPatch(
-                oc,
-                loop2N,
-                centerGuide,
-                requestedCont,
-                anisotropie,
-                false,
-                svScope,
-                true
-              );
-              const refinedCont = measurePatchBoundaryContinuity(
-                oc,
-                refinedRes.patchFace,
-                loop2N,
-                7,
-                svScope
-              );
-              if (
-                refinedCont.maxG0GapMm <= Math.max(continuityReport.maxG0GapMm, 0.01) &&
-                refinedCont.maxG1AngleDeg < continuityReport.maxG1AngleDeg
-              ) {
-                singleRes = refinedRes;
-                patchFaces = [refinedRes.patchFace];
-                strategyUsed = refinedRes.strategy;
-                continuityReport = refinedCont;
+
+          if (!previewMode && (!continuityReport.passedG0 || continuityReport.maxG1AngleDeg > 0.45)) {
+            const bndLib = oc.BRepBndLib as unknown as {
+              Add: (s: TopoDS_Shape, b: unknown, useTri?: boolean) => void;
+              AddOptimal?: (
+                s: TopoDS_Shape,
+                b: unknown,
+                useTri?: boolean,
+                useShapeTol?: boolean
+              ) => void;
+            };
+            const measureBox = (shapes: readonly TopoDS_Shape[], sc: OCCTScope) => {
+              const bx = sc.track(new oc.Bnd_Box_1());
+              for (const sh of shapes) {
+                if (typeof bndLib.AddOptimal === 'function') {
+                  bndLib.AddOptimal(sh, bx, false, false);
+                } else {
+                  bndLib.Add(sh, bx, false);
+                }
               }
-            } catch {
-              // 維持初步 MakeFilling 結果並依既有門檻決定是否降級四邊形細分
+              const mn = sc.track(bx.CornerMin());
+              const mx = sc.track(bx.CornerMax());
+              return {
+                minX: mn.X(),
+                minY: mn.Y(),
+                minZ: mn.Z(),
+                maxX: mx.X(),
+                maxY: mx.Y(),
+                maxZ: mx.Z(),
+              };
+            };
+            const solidBBox = measureBox(solidFaces, singleScope);
+            const isBBoxOvershooting = (face: TopoDS_Face, sc: OCCTScope): boolean => {
+              if (cornerConvexity !== 'MIXED_SADDLE') return false;
+              const fBox = measureBox([face], sc);
+              const pad = 0.05;
+              return (
+                fBox.minX < solidBBox.minX - pad ||
+                fBox.maxX > solidBBox.maxX + pad ||
+                fBox.minY < solidBBox.minY - pad ||
+                fBox.maxY > solidBBox.maxY + pad ||
+                fBox.minZ < solidBBox.minZ - pad ||
+                fBox.maxZ > solidBBox.maxZ + pad
+              );
+            };
+            const centerCandidates: Array<boolean | undefined> = centerGuide.useCenterPoint
+              ? [true, false]
+              : cornerConvexity === 'MIXED_SADDLE'
+              ? [false]
+              : [true, false];
+            const levels: Array<1 | 2> = [1, 2];
+            for (const level of levels) {
+              for (const useCenterOpt of centerCandidates) {
+                const refinedScope = new OCCTScope();
+                try {
+                  const refinedRes = build2NSetbackFillingPatch(
+                    oc,
+                    loop2N,
+                    centerGuide,
+                    requestedCont,
+                    anisotropie,
+                    false,
+                    refinedScope,
+                    level,
+                    useCenterOpt
+                  );
+                  if (isBBoxOvershooting(refinedRes.patchFace, refinedScope)) {
+                    continue;
+                  }
+                  const refinedCont = measurePatchBoundaryContinuity(
+                    oc,
+                    refinedRes.patchFace,
+                    loop2N,
+                    11,
+                    refinedScope,
+                    { maxG0TolMm: 0.01, maxG1TolDeg: maxAllowedG1Deg }
+                  );
+                  const curOvershoot = isBBoxOvershooting(activePatchFace, singleScope);
+                  const curOk = continuityReport.passedG0 && !curOvershoot;
+                  const newOk = refinedCont.passedG0;
+                  const improved =
+                    (newOk && !curOk) ||
+                    (newOk === curOk && refinedCont.maxG1AngleDeg < continuityReport.maxG1AngleDeg);
+                  if (improved) {
+                    activePatchFace = singleScope.track(
+                      oc.TopoDS.Face_1(
+                        copyShapeClean(oc, refinedRes.patchFace, apis.hasCopy2, refinedScope)
+                      )
+                    );
+                    strategyUsed = refinedRes.strategy;
+                    continuityReport = refinedCont;
+                  }
+                } catch {
+                  // 維持目前最佳 MakeFilling 結果並依既有門檻決定是否退避四邊分片
+                } finally {
+                  refinedScope.dispose();
+                }
+                if (continuityReport.passedG0 && continuityReport.maxG1AngleDeg <= 0.45) {
+                  break;
+                }
+              }
+              if (continuityReport.passedG0 && continuityReport.maxG1AngleDeg <= 0.45) {
+                break;
+              }
             }
           }
-          if (!continuityReport.passedG0 || !continuityReport.passedG1) {
-            if (sv.allowQuadFallback !== false && !previewMode && continuityReport.maxG1AngleDeg > 1.0) {
+
+          const failedNSidedContinuity =
+            !previewMode &&
+            (!continuityReport.passedG0 || continuityReport.maxG1AngleDeg > maxAllowedG1Deg);
+
+          if (failedNSidedContinuity) {
+            if (sv.allowQuadFallback !== false) {
               needQuadFallback = true;
+              warnings.push(
+                `2N MakeFilling 連續性未達標 (G0=${continuityReport.maxG0GapMm.toFixed(4)} mm, G1=${continuityReport.maxG1AngleDeg.toFixed(3)}°)，嘗試 2N 四邊形放射退避。`
+              );
+            } else {
+              throw new Error(
+                `makeSetbackFillet: 多邊補片未達 ${requestedCont} 連續性要求 (G0=${continuityReport.maxG0GapMm.toFixed(4)} mm, G1=${continuityReport.maxG1AngleDeg.toFixed(3)}°)，且 allowQuadFallback=false 禁止退避。`
+              );
             }
+          } else {
+            const copiedSingle = svScope.track(
+              oc.TopoDS.Face_1(copyShapeClean(oc, activePatchFace, apis.hasCopy2, singleScope))
+            );
+            patchFaces.push(copiedSingle);
           }
         } catch (err) {
+          singlePatchAttemptErr = err;
           if (sv.allowQuadFallback !== false) {
             needQuadFallback = true;
             warnings.push(`2N MakeFilling 切換為 2N 四邊形放射細分：${String(err)}`);
           } else {
             throw err;
           }
+        } finally {
+          singleScope.dispose();
         }
 
         if (needQuadFallback) {
-          const quadRes = buildQuadRadialFallbackPatches(
-            oc,
-            loop2N,
-            centerGuide.centerPoint,
-            centerGuide.averageNormal,
-            svScope
-          );
-          patchFaces = quadRes.faces;
-          strategyUsed = quadRes.strategy;
+          if (sv.allowQuadFallback === false) {
+            throw singlePatchAttemptErr instanceof Error
+              ? singlePatchAttemptErr
+              : new Error('makeSetbackFillet: 多邊補片失敗且 allowQuadFallback=false 禁止四邊分片退避。');
+          }
+          const quadScope = new OCCTScope();
+          try {
+            const quadRes = buildQuadRadialFallbackPatches(
+              oc,
+              loop2N,
+              centerGuide.centerPoint,
+              centerGuide.averageNormal,
+              quadScope,
+              {
+                continuity: requestedCont,
+                previewMode,
+                cornerConvexity,
+                anisotropie,
+              }
+            );
+            if (
+              requestedCont === 'G2' &&
+              !previewMode &&
+              quadRes.strategy === 'QUAD_RADIAL_COONS_FALLBACK'
+            ) {
+              throw new Error(
+                'makeSetbackFillet: 四邊分片退避落入僅 C0 之 Coons 曲面，無法滿足指定之 G2 連續性要求。'
+              );
+            }
+            const quadContinuity = measureMultiPatchBoundaryContinuity(
+              oc,
+              quadRes.quadConstraints,
+              quadRes.internalSeams,
+              7,
+              quadScope,
+              { maxG0TolMm: 0.01, maxG1TolDeg: maxAllowedG1Deg }
+            );
+            if (!previewMode && (!quadContinuity.passedG0 || !quadContinuity.passedG1)) {
+              throw new Error(
+                `makeSetbackFillet: 四邊分片退避結果未通過指定 ${requestedCont} 連續性要求 (G0=${quadContinuity.maxG0GapMm.toFixed(4)} mm, G1=${quadContinuity.maxG1AngleDeg.toFixed(3)}°)。`
+              );
+            }
+            for (const qf of quadRes.faces) {
+              patchFaces.push(
+                svScope.track(oc.TopoDS.Face_1(copyShapeClean(oc, qf, apis.hasCopy2, quadScope)))
+              );
+            }
+            strategyUsed = quadRes.strategy;
+            continuityReport = quadContinuity;
+          } finally {
+            quadScope.dispose();
+          }
+        }
+
+        if (patchFaces.length === 0) {
+          throw new Error('makeSetbackFillet: 補片建構未產生任何有效面片。');
         }
 
         let patchAreaMm2 = 0;
@@ -538,32 +771,84 @@ export function runSetbackVertexStage5To7(params: {
         const attemptSewSolid = (
           sewTol: number
         ): { solid: TopoDS_Solid | null; freeEdges: number } => {
-          const sew = svScope.track(new MakeSewing(sewTol, true, true, true, false));
-          for (const rf of rebuiltSolidFaces) sew.Add(rf);
-          const pi = createProgressRange(oc, svScope);
-          sew.Perform(pi);
-          const freeEdges = sew.NbFreeEdges();
-          if (freeEdges > 0) {
-            return { solid: null, freeEdges };
+          const sewScope = new OCCTScope();
+          try {
+            const sew = sewScope.track(new MakeSewing(sewTol, true, true, true, false));
+            for (const rf of rebuiltSolidFaces) sew.Add(rf);
+            const pi = createProgressRange(oc, sewScope);
+            sew.Perform(pi);
+            const freeEdges = sew.NbFreeEdges();
+            if (freeEdges > 0) {
+              return { solid: null, freeEdges };
+            }
+            const sewed = sewScope.track(sew.SewedShape());
+            const shells: TopoDS_Shape[] = [];
+            const shExp = sewScope.track(
+              new oc.TopExp_Explorer_2(
+                sewed,
+                oc.TopAbs_ShapeEnum.TopAbs_SHELL,
+                oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+              )
+            );
+            while (shExp.More()) {
+              const candSh = sewScope.track(shExp.Current());
+              shells.push(candSh);
+              shExp.Next();
+            }
+            if (shells.length === 0) return { solid: null, freeEdges: 1 };
+
+            let outerIdx = 0;
+            if (shells.length > 1) {
+              let maxBboxVol = -1;
+              for (let si = 0; si < shells.length; si++) {
+                const box = sewScope.track(new oc.Bnd_Box_1());
+                oc.BRepBndLib.Add(shells[si], box, false);
+                const bMin = sewScope.track(box.CornerMin());
+                const bMax = sewScope.track(box.CornerMax());
+                const bVol =
+                  Math.max(0, bMax.X() - bMin.X()) *
+                  Math.max(0, bMax.Y() - bMin.Y()) *
+                  Math.max(0, bMax.Z() - bMin.Z());
+                if (bVol > maxBboxVol) {
+                  maxBboxVol = bVol;
+                  outerIdx = si;
+                }
+              }
+            }
+
+            const outerShell = sewScope.track(oc.TopoDS.Shell_1(shells[outerIdx]));
+            const mkSolid = sewScope.track(new MakeSolid3(outerShell));
+            if (shells.length > 1 && typeof mkSolid.Add === 'function') {
+              for (let si = 0; si < shells.length; si++) {
+                if (si === outerIdx) continue;
+                const innerShell = sewScope.track(oc.TopoDS.Shell_1(shells[si]));
+                mkSolid.Add(innerShell);
+              }
+            }
+            if (!mkSolid.IsDone()) return { solid: null, freeEdges: 1 };
+            const sld = sewScope.track(oc.TopoDS.Solid_1(sewScope.track(mkSolid.Shape())));
+            try {
+              oc.BRepLib.OrientClosedSolid(sld);
+            } catch {
+              // 部分含拉伸 B-Spline 側面之封閉殼層於 OrientClosedSolid 會拋出 C++ 例外，
+              // 改以帶號體積檢查朝向並於負體積時反轉，後續仍須通過 BRepCheck 與接縫 G0/G1 驗收
+              try {
+                const orientVp = sewScope.track(new oc.GProp_GProps_1());
+                oc.BRepGProp.VolumeProperties_1(sld, orientVp, false, false, false);
+                if (orientVp.Mass() < 0 && typeof sld.Reverse === 'function') {
+                  sld.Reverse();
+                }
+              } catch {
+                // 交由後續 BRepCheck 與體積驗證判定
+              }
+            }
+            const cleanSolid = svScope.track(
+              oc.TopoDS.Solid_1(copyShapeClean(oc, sld, apis.hasCopy2, sewScope))
+            );
+            return { solid: cleanSolid, freeEdges: 0 };
+          } finally {
+            sewScope.dispose();
           }
-          const sewed = svScope.track(sew.SewedShape());
-          const shExp = svScope.track(
-            new oc.TopExp_Explorer_2(
-              sewed,
-              oc.TopAbs_ShapeEnum.TopAbs_SHELL,
-              oc.TopAbs_ShapeEnum.TopAbs_SHAPE
-            )
-          );
-          if (!shExp.More()) return { solid: null, freeEdges: 1 };
-          const mkSolid = svScope.track(
-            new MakeSolid3(
-              oc.TopoDS.Shell_1(svScope.track(shExp.Current()))
-            )
-          );
-          if (!mkSolid.IsDone()) return { solid: null, freeEdges: 1 };
-          const sld = svScope.track(oc.TopoDS.Solid_1(svScope.track(mkSolid.Shape())));
-          oc.BRepLib.OrientClosedSolid(sld);
-          return { solid: sld, freeEdges: 0 };
         };
 
         let sewRes = attemptSewSolid(1e-4);
@@ -579,23 +864,56 @@ export function runSetbackVertexStage5To7(params: {
         }
 
         let finalSolidShape: TopoDS_Shape = sewRes.solid;
-        const chk = svScope.track(new oc.BRepCheck_Analyzer(finalSolidShape, true));
-        if (!chk.IsValid_2() && !previewMode && apis.hasShapeFix2 && typeof oc.ShapeFix_Shape_2 === 'function') {
-          const sfs = svScope.track(new oc.ShapeFix_Shape_2(finalSolidShape));
-          sfs.SetPrecision?.(sewingToleranceUsed);
-          const sfsProg = createProgressRange(oc, svScope);
-          sfs.Perform(sfsProg);
-          const fixed = svScope.track(sfs.Shape());
-          if (fixed && !fixed.IsNull()) finalSolidShape = fixed;
-        }
+        const chkScope = new OCCTScope();
+        try {
+          const chk = chkScope.track(new oc.BRepCheck_Analyzer(finalSolidShape, true));
+          if (
+            !chk.IsValid_2() &&
+            !previewMode &&
+            apis.hasShapeFix2 &&
+            typeof oc.ShapeFix_Shape_2 === 'function'
+          ) {
+            const sfs = chkScope.track(new oc.ShapeFix_Shape_2(finalSolidShape));
+            sfs.SetPrecision?.(sewingToleranceUsed);
+            const sfsProg = createProgressRange(oc, chkScope);
+            sfs.Perform(sfsProg);
+            const fixed = chkScope.track(sfs.Shape());
+            if (fixed && !fixed.IsNull()) {
+              let fixedSolidCount = 0;
+              const fSolidExp = chkScope.track(
+                new oc.TopExp_Explorer_2(
+                  fixed,
+                  oc.TopAbs_ShapeEnum.TopAbs_SOLID,
+                  oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+                )
+              );
+              while (fSolidExp.More()) {
+                fixedSolidCount++;
+                fSolidExp.Next();
+              }
+              const fvp = chkScope.track(new oc.GProp_GProps_1());
+              oc.BRepGProp.VolumeProperties_1(fixed, fvp, false, false, false);
+              if (fixedSolidCount === 1 && Math.abs(fvp.Mass()) > 1e-6) {
+                const copiedFixed = copyShapeClean(oc, fixed, apis.hasCopy2, chkScope);
+                chkScope.transferOwnership(copiedFixed, svScope);
+                finalSolidShape = copiedFixed;
+              }
+            }
+          }
 
-        const vp = svScope.track(new oc.GProp_GProps_1());
-        oc.BRepGProp.VolumeProperties_1(finalSolidShape, vp, false, false, false);
-        if (Math.abs(vp.Mass()) <= 1e-6) {
-          throw new Error('makeSetbackFillet: 縫合後實體體積無效。');
+          const vp = chkScope.track(new oc.GProp_GProps_1());
+          oc.BRepGProp.VolumeProperties_1(finalSolidShape, vp, false, false, false);
+          if (Math.abs(vp.Mass()) <= 1e-6) {
+            throw new Error('makeSetbackFillet: 縫合後實體體積無效。');
+          }
+        } finally {
+          chkScope.dispose();
         }
 
         workingSolid = copyShapeClean(oc, finalSolidShape, apis.hasCopy2, opScope);
+        if (!workingSolid || workingSolid.IsNull()) {
+          throw new Error('makeSetbackFillet: 複製最終實體失敗。');
+        }
 
         vertexReports.push({
           vertexPoint,

@@ -31,6 +31,10 @@ import {
   getActiveImmutableSolidMetricsCache,
   measureSignedVolumeAndCentroid,
 } from './booleanOps/booleanTypesAndConfig';
+import {
+  precheckFilletLocalClearance,
+  type FilletLocalClearanceReport,
+} from './setbackFillet/setbackValidation';
 
 function isSameShape(a: TopoDS_Shape, b: TopoDS_Shape): boolean {
   return typeof a.IsSame === 'function' ? a.IsSame(b) : a === b;
@@ -754,7 +758,8 @@ export function trySeamRelocatedFillet(
   baseShape: TopoDS_Shape,
   targetEdges: TopoDS_Edge[],
   radius: number,
-  callerScope: OCCTScope
+  callerScope: OCCTScope,
+  onClearanceReport?: (report: FilletLocalClearanceReport) => void
 ): TopoDS_Shape | null {
   if (targetEdges.length === 0 || typeof oc.BRep_Tool.IsClosed_2 !== 'function') {
     return null;
@@ -851,6 +856,24 @@ export function trySeamRelocatedFillet(
       mappedEdges.push(bestEdge);
     }
 
+    // S4-4 局部空間預檢：維持使用者指定半徑不縮減，若空間不足或侵蝕受保護幾何則直接拒絕回報
+    const relClearance = precheckFilletLocalClearance(oc, {
+      baseShape: workingShape,
+      subIndex: relSub,
+      targets: mappedEdges.map((edge, idx) => ({
+        edge,
+        edgeId: `SeamRelocated:Edge:${idx}`,
+        edgeIndex: -1,
+        radius,
+        maxRadiusHint: radius,
+      })),
+      protectHolesAndSteps: true,
+    });
+    onClearanceReport?.(relClearance);
+    if (!relClearance.valid) {
+      return null;
+    }
+
     const rationalMode = oc.ChFi3d_FilletShape.ChFi3d_Rational;
     const polyMode =
       oc.ChFi3d_FilletShape.ChFi3d_Polynomial ??
@@ -868,11 +891,12 @@ export function trySeamRelocatedFillet(
         const res = mkFillet.Shape();
         if (!res || res.IsNull()) continue;
 
+        localScope.track(res);
         if (isFilletResultIntact(oc, workingShape, res, mappedEdges.length, localScope)) {
+          localScope.untrack(res);
           void callerScope;
           return res;
         }
-        localScope.track(res);
       } catch {
         // 繼續嘗試下一個圓角演算法模式
       }

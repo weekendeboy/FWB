@@ -21,6 +21,72 @@ import {
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
 import type { FilletController } from './useFillet3DController';
 
+export interface FilletKernelDiagnostics {
+  conflictEdge?: string;
+  conflictReason?: string;
+  collisionPoint?: string;
+  requestedRadiusMm?: string;
+  availableWidthMm?: string;
+  recommendedMaxRadiusMm?: string;
+  g0GapMm?: string;
+  g1DeviationDeg?: string;
+  isG2Unsupported: boolean;
+  rawMessage: string;
+}
+
+export function parseFilletKernelDiagnostics(
+  errorMessage: string | null | undefined
+): FilletKernelDiagnostics | null {
+  if (!errorMessage) return null;
+  const msg = errorMessage.trim();
+  if (!msg) return null;
+
+  const conflictEdgeMatch =
+    msg.match(/衝突邊[=：:]\s*([^\s，,；;]+)/) ??
+    msg.match(/邊線\s*<(\d+)>/);
+  const reasonMatch = msg.match(/原因[=：:]\s*([A-Z_]+)/);
+  const collisionMatch = msg.match(/碰撞座標[=：:]\s*\(([^)]+)\)/);
+  const reqRadiusMatch = msg.match(/指定半徑[=：:]\s*([0-9]+(?:\.[0-9]+)?)\s*mm/i);
+  const availWidthMatch = msg.match(/可用寬度[=：:]\s*([0-9]+(?:\.[0-9]+)?)\s*mm/i);
+  const maxRadiusMatch = msg.match(/建議半徑上限[=：:]\s*([0-9]+(?:\.[0-9]+)?)\s*mm/i);
+  const g0Match =
+    msg.match(/G0\s*(?:間隙|偏差|最大間隙)[=：:]\s*([0-9]+(?:\.[0-9]+)?)\s*mm/i);
+  const g1Match =
+    msg.match(/G1\s*(?:偏差|角度|最大偏差)[=：:]\s*([0-9]+(?:\.[0-9]+)?)\s*(?:°|deg)/i);
+  const isG2Unsupported =
+    /不支援\s*\/\s*未完成\s*G2|G2.*(?:不支援|未完成)|缺少可靠.*曲率|僅憑\s*G1\s*達標放行\s*G2/i.test(
+      msg
+    );
+
+  const hasStructuredField = Boolean(
+    conflictEdgeMatch ||
+      reasonMatch ||
+      collisionMatch ||
+      maxRadiusMatch ||
+      g0Match ||
+      g1Match ||
+      isG2Unsupported
+  );
+  if (!hasStructuredField) return null;
+
+  return {
+    conflictEdge: conflictEdgeMatch?.[1]
+      ? conflictEdgeMatch[0].startsWith('邊線')
+        ? `Edge:${conflictEdgeMatch[1]}`
+        : conflictEdgeMatch[1]
+      : undefined,
+    conflictReason: reasonMatch?.[1],
+    collisionPoint: collisionMatch?.[1],
+    requestedRadiusMm: reqRadiusMatch?.[1],
+    availableWidthMm: availWidthMatch?.[1],
+    recommendedMaxRadiusMm: maxRadiusMatch?.[1],
+    g0GapMm: g0Match?.[1],
+    g1DeviationDeg: g1Match?.[1],
+    isG2Unsupported,
+    rawMessage: msg,
+  };
+}
+
 export const FilletSetbackSection: React.FC<{ ctrl: FilletController }> = ({ ctrl }) => {
   const {
     setbackDrafts,
@@ -30,8 +96,9 @@ export const FilletSetbackSection: React.FC<{ ctrl: FilletController }> = ({ ctr
     parsedSetbackSpecs,
     variableMap,
     updateSetbackDraft,
-    hasTrueVariableRadius,
+    isVariableSetbackBlocked,
     guardResult,
+    errorMessage,
   } = ctrl;
   const setbackGuardError =
     !guardResult.valid &&
@@ -39,6 +106,15 @@ export const FilletSetbackSection: React.FC<{ ctrl: FilletController }> = ({ ctr
     guardResult.code !== 'INVALID_CONTROL_POINT_STATIONS'
       ? guardResult.message
       : null;
+  const kernelDiagnostics = parseFilletKernelDiagnostics(errorMessage);
+  const showKernelDiagnostics =
+    kernelDiagnostics !== null &&
+    (kernelDiagnostics.conflictReason !== undefined ||
+      kernelDiagnostics.recommendedMaxRadiusMm !== undefined ||
+      kernelDiagnostics.g0GapMm !== undefined ||
+      kernelDiagnostics.g1DeviationDeg !== undefined ||
+      kernelDiagnostics.isG2Unsupported ||
+      kernelDiagnostics.rawMessage !== setbackGuardError);
   return (
     <>
         {/* 縮進頂點（Setback Vertices）*/}
@@ -53,36 +129,36 @@ export const FilletSetbackSection: React.FC<{ ctrl: FilletController }> = ({ ctr
             </span>
           </div>
 
-          {hasTrueVariableRadius && (
+          {isVariableSetbackBlocked && (
             <div
               data-testid="setback-unsupported-variable-notice"
               className="p-2 rounded bg-rose-950/60 border border-rose-500/50 text-[10px] text-rose-200 leading-relaxed"
             >
-              同邊變半徑與退縮接角組合尚未啟用（每邊固定常數半徑仍可搭配退縮接角）。
+              同邊變半徑與退縮接角組合尚未啟用（F01 驗收通過前已停用；每邊固定常數半徑仍可搭配退縮接角）。載入之舊檔原始參數已完整保留，不會自動降級為固定半徑。
             </div>
           )}
 
           <button
             type="button"
             data-testid="fillet-setback-vertex-pick-toggle"
-            disabled={hasTrueVariableRadius}
+            disabled={isVariableSetbackBlocked}
             onClick={handleToggleSetbackVertexPicking}
             className={`w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded border text-[11px] transition-colors ${
-              hasTrueVariableRadius
+              isVariableSetbackBlocked
                 ? 'bg-slate-900/60 border-slate-700 text-slate-500 cursor-not-allowed opacity-60'
                 : isPickingSetbackVertex
                 ? 'bg-amber-950/60 border-amber-400 text-amber-200'
                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-750'
             }`}
             title={
-              hasTrueVariableRadius
-                ? '同邊變半徑與退縮接角組合尚未啟用'
+              isVariableSetbackBlocked
+                ? '同邊變半徑與退縮接角組合尚未啟用（F01 驗收通過前已停用）'
                 : '啟用頂點選取以指定縮進頂點（保留已選圓角邊線）'
             }
           >
             <Crosshair className="w-3.5 h-3.5 text-amber-400" />
             <span>
-              {hasTrueVariableRadius
+              {isVariableSetbackBlocked
                 ? '同邊變半徑尚未支援退縮頂點'
                 : isPickingSetbackVertex
                 ? '點選縮進頂點模式中 (點擊切回選邊)'
@@ -222,6 +298,15 @@ export const FilletSetbackSection: React.FC<{ ctrl: FilletController }> = ({ ctr
                     </div>
                   </div>
 
+                  {sv.continuity === 'G2' && (
+                    <div
+                      data-testid={`setback-g2-unsupported-notice-${sv.vertexRef.localIndex}`}
+                      className="p-1.5 rounded bg-amber-950/60 border border-amber-500/40 text-[10px] text-amber-200 leading-relaxed"
+                    >
+                      目前 WASM 核心不支援可靠 G2 曲率連續性驗證，正式運算不會僅憑 G1 達標放行 G2。
+                    </div>
+                  )}
+
                   {/* 肩比滑桿 (0.60 - 0.67) */}
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[10px] text-slate-400">
@@ -278,6 +363,56 @@ export const FilletSetbackSection: React.FC<{ ctrl: FilletController }> = ({ ctr
               className="p-2 rounded bg-rose-950/60 border border-rose-500/50 text-[10px] text-rose-200"
             >
               {setbackGuardError}
+            </div>
+          )}
+
+          {showKernelDiagnostics && kernelDiagnostics && (
+            <div
+              data-testid="setback-kernel-diagnostics"
+              className="p-2 rounded bg-rose-950/70 border border-rose-500/60 text-[10px] text-rose-100 space-y-1 leading-relaxed"
+            >
+              <div className="font-semibold text-rose-300">幾何核心診斷</div>
+              {kernelDiagnostics.conflictEdge && (
+                <div data-testid="setback-diagnostic-conflict-edge" className="font-mono">
+                  衝突邊：{kernelDiagnostics.conflictEdge}
+                  {kernelDiagnostics.conflictReason
+                    ? ` (${kernelDiagnostics.conflictReason})`
+                    : ''}
+                  {kernelDiagnostics.collisionPoint
+                    ? ` @ (${kernelDiagnostics.collisionPoint})`
+                    : ''}
+                </div>
+              )}
+              {kernelDiagnostics.recommendedMaxRadiusMm && (
+                <div data-testid="setback-diagnostic-max-radius" className="font-mono text-amber-200">
+                  建議半徑上限：{kernelDiagnostics.recommendedMaxRadiusMm} mm
+                  {kernelDiagnostics.requestedRadiusMm
+                    ? `（目前指定 ${kernelDiagnostics.requestedRadiusMm} mm`
+                    : ''}
+                  {kernelDiagnostics.availableWidthMm
+                    ? `，可用寬度 ${kernelDiagnostics.availableWidthMm} mm）`
+                    : kernelDiagnostics.requestedRadiusMm
+                    ? '）'
+                    : ''}
+                </div>
+              )}
+              {(kernelDiagnostics.g1DeviationDeg || kernelDiagnostics.g0GapMm) && (
+                <div data-testid="setback-diagnostic-g1-deviation" className="font-mono text-amber-200">
+                  {kernelDiagnostics.g1DeviationDeg
+                    ? `G1 偏差：${kernelDiagnostics.g1DeviationDeg}°`
+                    : ''}
+                  {kernelDiagnostics.g1DeviationDeg && kernelDiagnostics.g0GapMm ? ' / ' : ''}
+                  {kernelDiagnostics.g0GapMm ? `G0 間隙：${kernelDiagnostics.g0GapMm} mm` : ''}
+                </div>
+              )}
+              {kernelDiagnostics.isG2Unsupported && (
+                <div data-testid="setback-diagnostic-g2-unsupported" className="text-amber-200">
+                  G2 狀態：不支援／未完成可靠曲率連續性驗證（不會僅憑 G1 達標放行 G2）
+                </div>
+              )}
+              <div className="text-rose-200/80">
+                失敗時已保留原始半徑與選取狀態，且不影響無關實體。
+              </div>
             </div>
           )}
 

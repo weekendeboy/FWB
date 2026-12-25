@@ -221,6 +221,282 @@ export function summarizeEdge(
   };
 }
 
+/** 接縫邊的純幾何描述（不保留修復前拓撲索引，供縫合／ShapeFix／STEP Round-Trip 後重定位） */
+export interface SeamEdgeDescriptor {
+  label?: string;
+  length: number;
+  start: Vector3D;
+  mid: Vector3D;
+  end: Vector3D;
+  /** 嚴格位於參數域內部之取樣點 (0 < t < 1)，用以區分共端點或共中點之曲線接縫 */
+  interiorSamples: Vector3D[];
+}
+
+export interface RelocateSeamEdgesOptions {
+  /** 端點與內部取樣點幾何匹配容差 (mm)，預設 0.05 */
+  positionTolMm?: number;
+  /** 邊長容差比例與下限，預設 max(0.05, len * 0.05) */
+  lengthTolMm?: number;
+  /** 是否允許將一條接縫匹配到完全相符的同一條最終邊（預設 false，若出現候選衝突取最佳唯一匹配） */
+  allowDuplicateMatch?: boolean;
+}
+
+export interface RelocatedSeamEdgeResult {
+  descriptor: SeamEdgeDescriptor;
+  found: boolean;
+  edge: TopoDS_Edge | null;
+  /** 最終成品拓撲上重新掃描得出之 0-based 邊索引（非修復前索引） */
+  edgeIndexInFinalShape: number;
+  /** 幾何樣本與最終接縫邊之最大誤差 (mm) */
+  matchErrorMm: number;
+  lengthDiffMm: number;
+  /** 最終成品拓撲上與該接縫邊相鄰之面索引 */
+  adjacentFaceIndices: number[];
+  /** 明確標記此結果係於最終拓撲以幾何特徵重新定位 */
+  relocatedByGeometry: true;
+}
+
+const SEAM_DESCRIPTOR_INTERIOR_TS: readonly number[] = [0.15, 0.32, 0.5, 0.68, 0.85];
+
+function sampleEdgeCurvePoints(
+  oc: OpenCascadeInstance,
+  edge: TopoDS_Edge,
+  ts: readonly number[],
+  scope: OCCTScope
+): Vector3D[] {
+  const curve = scope.track(new oc.BRepAdaptor_Curve_2(edge));
+  const u1 = curve.FirstParameter();
+  const u2 = curve.LastParameter();
+  if (!Number.isFinite(u1) || !Number.isFinite(u2) || u2 <= u1) {
+    return [];
+  }
+  const pts: Vector3D[] = [];
+  for (const t of ts) {
+    const p = scope.track(curve.Value(u1 + (u2 - u1) * t));
+    pts.push({ x: p.X(), y: p.Y(), z: p.Z() });
+  }
+  return pts;
+}
+
+/**
+ * 於縫合與形狀修復前擷取接縫邊之純幾何描述（不保留任何邊索引或 C++ 指標）。
+ */
+export function captureSeamEdgeDescriptors(
+  oc: OpenCascadeInstance,
+  edges: readonly TopoDS_Edge[],
+  scope: OCCTScope,
+  labels?: readonly (string | undefined)[]
+): SeamEdgeDescriptor[] {
+  void scope;
+  const localScope = new OCCTScope();
+  try {
+    const descriptors: SeamEdgeDescriptor[] = [];
+    for (let i = 0; i < edges.length; i++) {
+      const edge = edges[i];
+      if (!edge || edge.IsNull()) continue;
+      const summary = summarizeEdge(oc, edge, localScope);
+      const interiorSamples = sampleEdgeCurvePoints(
+        oc,
+        edge,
+        SEAM_DESCRIPTOR_INTERIOR_TS,
+        localScope
+      );
+      descriptors.push({
+        ...(labels && labels[i] !== undefined ? { label: labels[i] } : {}),
+        length: summary.length,
+        start: summary.start,
+        mid: summary.mid,
+        end: summary.end,
+        interiorSamples,
+      });
+    }
+    return descriptors;
+  } finally {
+    localScope.dispose();
+  }
+}
+
+function measureMinDistanceToPolyline(pt: Vector3D, polyline: readonly Vector3D[]): number {
+  let best = Infinity;
+  for (let i = 0; i < polyline.length; i++) {
+    const d = vecDist(pt, polyline[i]);
+    if (d < best) best = d;
+  }
+  for (let i = 0; i < polyline.length - 1; i++) {
+    const a = polyline[i];
+    const b = polyline[i + 1];
+    const ab = vecSub(b, a);
+    const lenSq = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+    if (lenSq <= 1e-16) continue;
+    const ap = vecSub(pt, a);
+    const t = Math.max(0, Math.min(1, (ap.x * ab.x + ap.y * ab.y + ap.z * ab.z) / lenSq));
+    const proj = vecAdd(a, vecScale(ab, t));
+    const d = vecDist(pt, proj);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/**
+ * 經過縫合、ShapeFix 或 STEP Round-Trip 後，在最終成品拓撲上重新定位接縫邊。
+ * 絕不沿用修復前邊索引，並回傳最終拓撲上之相鄰面索引供後續獨立幾何驗證。
+ */
+export function relocateSeamEdgesOnFinalShape(
+  oc: OpenCascadeInstance,
+  finalShape: TopoDS_Shape,
+  descriptors: readonly SeamEdgeDescriptor[],
+  scope: OCCTScope,
+  options?: RelocateSeamEdgesOptions
+): RelocatedSeamEdgeResult[] {
+  if (!finalShape || finalShape.IsNull() || descriptors.length === 0) {
+    return descriptors.map((descriptor) => ({
+      descriptor,
+      found: false,
+      edge: null,
+      edgeIndexInFinalShape: -1,
+      matchErrorMm: Infinity,
+      lengthDiffMm: Infinity,
+      adjacentFaceIndices: [],
+      relocatedByGeometry: true,
+    }));
+  }
+
+  const posTol = options?.positionTolMm ?? 0.05;
+  const allowDuplicate = options?.allowDuplicateMatch ?? false;
+
+  const finalEdges = collectUniqueEdges(oc, finalShape, scope);
+  const finalFaces = collectFaces(oc, finalShape, scope);
+
+  const localScope = new OCCTScope();
+  try {
+    const summaries: EdgeGeometrySummary[] = finalEdges.map((e) =>
+      summarizeEdge(oc, e, localScope)
+    );
+    const cachedPolylines = new Map<number, Vector3D[]>();
+    const getCandidatePolyline = (edgeIdx: number): Vector3D[] => {
+      const existing = cachedPolylines.get(edgeIdx);
+      if (existing) return existing;
+      const pts: Vector3D[] = [];
+      const steps = 16;
+      const ts: number[] = [];
+      for (let k = 0; k <= steps; k++) {
+        ts.push(k / steps);
+      }
+      pts.push(...sampleEdgeCurvePoints(oc, finalEdges[edgeIdx], ts, localScope));
+      cachedPolylines.set(edgeIdx, pts);
+      return pts;
+    };
+
+    // 直接於最終成品拓撲上建立 Edge -> Adjacent Faces 對映表
+    const edgeToFaces: number[][] = finalEdges.map(() => []);
+    for (let fi = 0; fi < finalFaces.length; fi++) {
+      const fExp = localScope.track(
+        new oc.TopExp_Explorer_2(
+          finalFaces[fi],
+          oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (fExp.More()) {
+        const fEdge = localScope.track(oc.TopoDS.Edge_1(localScope.track(fExp.Current())));
+        for (let ei = 0; ei < finalEdges.length; ei++) {
+          if (isSameShape(fEdge, finalEdges[ei])) {
+            if (!edgeToFaces[ei].includes(fi)) {
+              edgeToFaces[ei].push(fi);
+            }
+            break;
+          }
+        }
+        fExp.Next();
+      }
+    }
+
+    const usedEdgeIndices = new Set<number>();
+    const results: RelocatedSeamEdgeResult[] = [];
+
+    for (const descriptor of descriptors) {
+      const lenTol = options?.lengthTolMm ?? Math.max(0.05, descriptor.length * 0.05);
+      const endpointTol = Math.max(posTol * 2, 0.05);
+
+      let bestIdx = -1;
+      let bestScore = Infinity;
+      let bestMaxSampleErr = Infinity;
+      let bestLenDiff = Infinity;
+
+      for (let ei = 0; ei < summaries.length; ei++) {
+        if (!allowDuplicate && usedEdgeIndices.has(ei)) continue;
+        const cand = summaries[ei];
+        const lenDiff = Math.abs(cand.length - descriptor.length);
+        if (!Number.isFinite(cand.length) || lenDiff > lenTol) continue;
+
+        const fwdEndErr = Math.max(
+          vecDist(cand.start, descriptor.start),
+          vecDist(cand.end, descriptor.end)
+        );
+        const revEndErr = Math.max(
+          vecDist(cand.start, descriptor.end),
+          vecDist(cand.end, descriptor.start)
+        );
+        const endpointErr = Math.min(fwdEndErr, revEndErr);
+        const midErr = vecDist(cand.mid, descriptor.mid);
+        if (endpointErr > endpointTol || midErr > endpointTol) continue;
+
+        // 進一步以內部樣本點驗證曲線幾何一致性（防範共端點／共中點誤配）
+        const poly = getCandidatePolyline(ei);
+        let maxSampleErr = midErr;
+        if (poly.length >= 2 && descriptor.interiorSamples.length > 0) {
+          maxSampleErr = 0;
+          for (const sp of descriptor.interiorSamples) {
+            const dPoly = measureMinDistanceToPolyline(sp, poly);
+            if (dPoly > maxSampleErr) maxSampleErr = dPoly;
+          }
+        }
+        if (maxSampleErr > posTol) continue;
+
+        // 若有 BRepExtrema，僅在接近門檻時以精確距離確認避免折線誤差誤殺
+        const score = maxSampleErr * 4 + endpointErr + lenDiff * 0.5;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = ei;
+          bestMaxSampleErr = maxSampleErr;
+          bestLenDiff = lenDiff;
+        }
+      }
+
+      if (bestIdx >= 0) {
+        if (!allowDuplicate) {
+          usedEdgeIndices.add(bestIdx);
+        }
+        results.push({
+          descriptor,
+          found: true,
+          edge: finalEdges[bestIdx],
+          edgeIndexInFinalShape: bestIdx,
+          matchErrorMm: bestMaxSampleErr,
+          lengthDiffMm: bestLenDiff,
+          adjacentFaceIndices: [...edgeToFaces[bestIdx]],
+          relocatedByGeometry: true,
+        });
+      } else {
+        results.push({
+          descriptor,
+          found: false,
+          edge: null,
+          edgeIndexInFinalShape: -1,
+          matchErrorMm: Infinity,
+          lengthDiffMm: Infinity,
+          adjacentFaceIndices: [],
+          relocatedByGeometry: true,
+        });
+      }
+    }
+
+    return results;
+  } finally {
+    localScope.dispose();
+  }
+}
+
 export function measureFaceAreaAndCentroid(
   oc: OpenCascadeInstance,
   face: TopoDS_Face,
@@ -316,8 +592,11 @@ export function healShapeWithShapeFix(
     const prog = createProgressIndicator(oc, scope);
     sfs.Perform(prog);
     const fixed = sfs.Shape();
-    if (fixed && !fixed.IsNull()) {
-      return scope.track(fixed);
+    if (fixed) {
+      scope.track(fixed);
+      if (!fixed.IsNull()) {
+        return fixed;
+      }
     }
   } catch {
     // 忽略修復失敗並保留原形體
@@ -804,16 +1083,18 @@ export function removeDegenerateZeroAreaFilletFaces(
             fixer.SetMaxTolerance?.(adaptiveMaxTol);
             fixer.Perform();
             const fixed = fixer.FixShape();
-            if (fixed && !fixed.IsNull()) {
+            if (fixed) {
               if (fixed !== copied) {
                 localScope.track(fixed);
               }
-              const candMetrics = validateCandidate(fixed);
-              if (candMetrics.valid) {
-                const out = copyIndependentResult(fixed);
-                if (out) {
-                  seedCopiedResultMetrics(out, candMetrics);
-                  return out;
+              if (!fixed.IsNull()) {
+                const candMetrics = validateCandidate(fixed);
+                if (candMetrics.valid) {
+                  const out = copyIndependentResult(fixed);
+                  if (out) {
+                    seedCopiedResultMetrics(out, candMetrics);
+                    return out;
+                  }
                 }
               }
             }
@@ -1335,23 +1616,14 @@ export function tryPreconditionedNativeFillet(
     } else if (typeof oc.ShapeFix_Shape_2 === 'function') {
       const healed = healShapeWithShapeFix(oc, baseShape, internalScope);
       if (healed !== baseShape) {
-        const healedEdges = collectUniqueEdges(oc, healed, internalScope).map((e) =>
-          summarizeEdge(oc, e, internalScope)
-        );
+        const descriptors = captureSeamEdgeDescriptors(oc, activeEdges, internalScope);
+        const relocated = relocateSeamEdgesOnFinalShape(oc, healed, descriptors, internalScope, {
+          positionTolMm: 2e-2,
+          lengthTolMm: 5e-2,
+        });
         const mapped: TopoDS_Edge[] = [];
-        for (const srcEdge of activeEdges) {
-          const sInfo = summarizeEdge(oc, srcEdge, internalScope);
-          let best: EdgeGeometrySummary | null = null;
-          let bestDist = 2e-2;
-          for (const cand of healedEdges) {
-            if (Math.abs(cand.length - sInfo.length) > 5e-2) continue;
-            const d = vecDist(cand.mid, sInfo.mid);
-            if (d < bestDist) {
-              bestDist = d;
-              best = cand;
-            }
-          }
-          if (best) mapped.push(best.edge);
+        for (const item of relocated) {
+          if (item.found && item.edge) mapped.push(item.edge);
         }
         if (mapped.length === activeEdges.length) {
           workShape = healed;

@@ -17,6 +17,12 @@ import {
   findEdgeIndexInSubIndex,
   computeAllEdgeEndpointTangents,
 } from './filletEdgeRemapper';
+import {
+  type FilletRadiusLaw,
+  alignFilletRadiusLawToEdge,
+  filletRadiusLawFromSpec,
+  sampleFilletRadiusLawForOCCT,
+} from './filletRadiusLaw';
 import type { OpenCascadeInstance, TopoDS_Shape, TopoDS_Edge } from '../../../../types/occ';
 import type { Vector3D } from '../../../../types/math';
 
@@ -31,47 +37,30 @@ export function executeVariableFillet(
     throw new Error('變化半徑圓角 (Variable Fillet) 至少需要指定一條邊線與半徑規格。');
   }
 
-  // 1. 參數護欄檢核
+  // 1. 透過共用半徑曲線模組驗證並正規化參數（非正值、非有限值、u 範圍與重複/亂序站點）
+  const normalizedLaws: FilletRadiusLaw[] = [];
   for (let i = 0; i < variableSpecs.length; i++) {
-    const spec = variableSpecs[i];
-    if (!Number.isFinite(spec.startRadius) || spec.startRadius <= 0) {
-      throw new Error(
-        `變化半徑圓角第 ${i + 1} 條邊線起點半徑 (startRadius) 必須為大於 0 之有限正數（目前為 ${spec.startRadius} mm）。`
-      );
-    }
-    if (!Number.isFinite(spec.endRadius) || spec.endRadius <= 0) {
-      throw new Error(
-        `變化半徑圓角第 ${i + 1} 條邊線終點半徑 (endRadius) 必須為大於 0 之有限正數（目前為 ${spec.endRadius} mm）。`
-      );
-    }
-    if (spec.controlPoints && spec.controlPoints.length > 0) {
-      for (let k = 0; k < spec.controlPoints.length; k++) {
-        const cp = spec.controlPoints[k];
-        if (!Number.isFinite(cp.u) || cp.u <= 0 || cp.u >= 1) {
-          throw new Error(
-            `變化半徑圓角控制站點比例 u 必須嚴格介於 (0, 1) 之間（目前為 ${cp.u}）。`
-          );
-        }
-        if (!Number.isFinite(cp.radius) || cp.radius <= 0) {
-          throw new Error(
-            `變化半徑圓角控制站點半徑必須為大於 0 之有限正數（目前為 ${cp.radius} mm）。`
-          );
-        }
-      }
-    }
+    normalizedLaws.push(
+      filletRadiusLawFromSpec(variableSpecs[i], {
+        edgeLabel: `第 ${i + 1} 條邊線`,
+      })
+    );
   }
 
-  // 2. TNP 拓撲重定位解析每條邊線
+  // 2. TNP 拓撲重定位解析每條邊線，並將半徑曲線對齊至 OCCT MakeFillet 參數方向
   const subIndex = buildSubShapeIndex(oc, baseShape, scope);
   interface ResolvedVarSpec {
     spec: VariableFilletEdgeSpec;
     edge: TopoDS_Edge;
     edgeIndex: number;
+    alignedLaw: FilletRadiusLaw;
   }
   const resolvedList: ResolvedVarSpec[] = [];
   const usedEdgeIndices = new Set<number>();
 
-  for (const spec of variableSpecs) {
+  for (let i = 0; i < variableSpecs.length; i++) {
+    const spec = variableSpecs[i];
+    const law = normalizedLaws[i];
     let edgeShape: TopoDS_Shape | null = null;
     let resolvedIndex = -1;
     let updatedRef = spec.edgeRef;
@@ -107,13 +96,15 @@ export function executeVariableFillet(
       );
     }
 
+    const { alignedLaw } = alignFilletRadiusLawToEdge(oc, edge, law);
+
     if (resolvedIndex >= 0 && resolvedIndex < subIndex.edgeCount) {
       usedEdgeIndices.add(resolvedIndex);
     }
-    resolvedList.push({ spec, edge, edgeIndex: resolvedIndex });
+    resolvedList.push({ spec, edge, edgeIndex: resolvedIndex, alignedLaw });
   }
 
-  // 3. 若啟用相切傳播，自動為未納入之切線連鎖邊銜接鄰接端半徑
+  // 3. 若啟用相切傳播，以對齊至曲線參數方向之端點半徑銜接鄰接切線連鎖邊
   const chainedConstantEdges: Array<{ edge: TopoDS_Edge; radius: number }> = [];
   if (tangentPropagation && resolvedList.length > 0) {
     const endpointsList = computeAllEdgeEndpointTangents(oc, subIndex, scope);
@@ -121,8 +112,8 @@ export function executeVariableFillet(
       .filter((r) => r.edgeIndex >= 0)
       .map((r) => ({
         idx: r.edgeIndex,
-        rStart: r.spec.startRadius,
-        rEnd: r.spec.endRadius,
+        rStart: r.alignedLaw.startRadius,
+        rEnd: r.alignedLaw.endRadius,
       }));
 
     while (queue.length > 0) {
@@ -163,7 +154,7 @@ export function executeVariableFillet(
   }
 
   // 4. 依過渡模式決定 ChFi3d_FilletShape
-  const hasLinearMode = variableSpecs.some((s) => s.transitionMode === 'LINEAR');
+  const hasLinearMode = resolvedList.some((r) => r.alignedLaw.transitionMode === 'LINEAR');
   const filletShapeEnum = hasLinearMode
     ? (oc.ChFi3d_FilletShape.ChFi3d_Polynomial ??
         oc.ChFi3d_FilletShape.ChFi3d_QuasiAngular ??
@@ -174,36 +165,14 @@ export function executeVariableFillet(
     const populateVariableFillet = (
       builder: InstanceType<OpenCascadeInstance['BRepFilletAPI_MakeFillet']>
     ): void => {
-      for (const { spec, edge } of resolvedList) {
-        const cps = spec.controlPoints ?? [];
-        if (cps.length === 0) {
-          builder.Add_3(spec.startRadius, spec.endRadius, edge);
+      for (const { edge, alignedLaw } of resolvedList) {
+        if (alignedLaw.controlPoints.length === 0) {
+          builder.Add_3(alignedLaw.startRadius, alignedLaw.endRadius, edge);
         } else {
-          const sorted = [...cps].sort((a, b) => a.u - b.u);
-          const rawPts = [
-            { u: 0, radius: spec.startRadius },
-            ...sorted,
-            { u: 1, radius: spec.endRadius },
-          ];
-          const deduped: Array<{ u: number; radius: number }> = [];
-          for (const pt of rawPts) {
-            if (deduped.length === 0) {
-              deduped.push(pt);
-            } else {
-              const prev = deduped[deduped.length - 1];
-              if (Math.abs(pt.u - prev.u) < 1e-4) {
-                if (pt.u === 1) {
-                  deduped[deduped.length - 1] = pt;
-                }
-              } else {
-                deduped.push(pt);
-              }
-            }
-          }
-
-          const arr = scope.track(new oc.TColgp_Array1OfPnt2d_2(1, deduped.length));
-          for (let i = 0; i < deduped.length; i++) {
-            const p2d = scope.track(new oc.gp_Pnt2d_3(deduped[i].u, deduped[i].radius));
+          const stations = sampleFilletRadiusLawForOCCT(alignedLaw, 21);
+          const arr = scope.track(new oc.TColgp_Array1OfPnt2d_2(1, stations.length));
+          for (let i = 0; i < stations.length; i++) {
+            const p2d = scope.track(new oc.gp_Pnt2d_3(stations[i].u, stations[i].radius));
             arr.SetValue(i + 1, p2d);
           }
           builder.Add_5(arr, edge);

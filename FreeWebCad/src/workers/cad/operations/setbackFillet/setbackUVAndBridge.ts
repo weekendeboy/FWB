@@ -183,6 +183,26 @@ export function computeSetbackCenterGuidePoint(input: {
   }
 
   const apex = solve3x3Linear(M, rhs) ?? boundaryCentroid;
+  let maxKeypointSpan = 0;
+  for (const kp of boundaryKeypoints) {
+    const d = vecDist(kp, boundaryCentroid);
+    if (d > maxKeypointSpan) maxKeypointSpan = d;
+  }
+  if (
+    !Number.isFinite(apex.x) ||
+    !Number.isFinite(apex.y) ||
+    !Number.isFinite(apex.z) ||
+    (maxKeypointSpan > 1e-6 && vecDist(apex, boundaryCentroid) > maxKeypointSpan * 5)
+  ) {
+    return {
+      useCenterPoint: false,
+      centerPoint: boundaryCentroid,
+      boundaryCentroid,
+      averageNormal,
+      minNormalDot,
+      bijectiveProjectionSafe: false,
+    };
+  }
   const centerPoint = scaleVec(addVec(boundaryCentroid, apex), 0.5);
 
   return {
@@ -467,6 +487,11 @@ export function buildSetbackBridgeEdgeOnFace(
     const adaptor = inner.track(new oc.BRepAdaptor_Surface_2(face, true));
     const invA = invertSurfaceUVDampedLM(oc, adaptor, startPoint, inner);
     const invB = invertSurfaceUVDampedLM(oc, adaptor, endPoint, inner);
+    if (invA.residualMm > 0.1 || invB.residualMm > 0.1) {
+      throw new Error(
+        `buildSetbackBridgeEdgeOnFace: 橋接端點 UV 反算殘差過大 (start=${invA.residualMm.toFixed(4)} mm, end=${invB.residualMm.toFixed(4)} mm)。`
+      );
+    }
 
     const uA = invA.u;
     const vA = invA.v;
@@ -519,8 +544,14 @@ export function buildSetbackBridgeEdgeOnFace(
     const d1A = getD1(uA, vA);
     const d1B = getD1(uB, vB);
 
-    const tA_uv = map3DTangentToSurfaceUV(normalizeVec(startTangentTowardCorner), d1A.su, d1A.sv);
-    const tB_uv = map3DTangentToSurfaceUV(normalizeVec(endTangentTowardCorner), d1B.su, d1B.sv);
+    const rawTA = map3DTangentToSurfaceUV(normalizeVec(startTangentTowardCorner), d1A.su, d1A.sv);
+    const rawTB = map3DTangentToSurfaceUV(normalizeVec(endTangentTowardCorner), d1B.su, d1B.sv);
+    const chordU = uB - uA;
+    const chordV = vB - vA;
+    const tA_uv =
+      Math.hypot(rawTA.u, rawTA.v) > 1e-9 ? rawTA : { u: chordU, v: chordV };
+    const tB_uv =
+      Math.hypot(rawTB.u, rawTB.v) > 1e-9 ? rawTB : { u: -chordU, v: -chordV };
 
     const bez2d = computeCubicBezierBridge2D({
       p0: { u: uA, v: vA },
@@ -553,11 +584,14 @@ export function buildSetbackBridgeEdgeOnFace(
       throw new Error('buildSetbackBridgeEdgeOnFace: BRepBuilderAPI_MakeEdge_31 建立 PCurve 邊失敗。');
     }
 
-    const edge = scope.track(mkEdge.Edge());
+    const edge = inner.track(mkEdge.Edge());
     oc.BRepLib.BuildCurve3d(edge, 1e-5, oc.GeomAbs_Shape.GeomAbs_C1, 14, 0);
 
     // 驗證 3D 弧長與首尾 G1 切向誤差
     const edgeProps = getEdgeEndpointsAndLength(oc, edge, inner);
+    if (!Number.isFinite(edgeProps.length) || edgeProps.length <= 1e-6) {
+      throw new Error('buildSetbackBridgeEdgeOnFace: 建立之橋接邊弧長無效或退化。');
+    }
     const targetStartTan = normalizeVec(startTangentTowardCorner);
     const targetEndTan = scaleVec(normalizeVec(endTangentTowardCorner), -1);
     const cosStart = Math.max(-1, Math.min(1, dotVec(edgeProps.startTan, targetStartTan)));
@@ -565,6 +599,8 @@ export function buildSetbackBridgeEdgeOnFace(
     const startTangentErrorDeg = (Math.acos(cosStart) * 180) / Math.PI;
     const endTangentErrorDeg = (Math.acos(cosEnd) * 180) / Math.PI;
 
+    // 全數驗證成功後才將最終邊線移交予呼叫端 scope
+    inner.transferOwnership(edge, scope);
     return {
       edge,
       poles2d: bez2d.poles2d,
@@ -616,58 +652,91 @@ export function evaluateFaceUnitNormalAtPoint(
   }
 }
 
+export interface PatchBoundaryConstraintItem {
+  edge: TopoDS_Edge;
+  supportFace: TopoDS_Face;
+}
+
+export interface MultiPatchContinuityEntry {
+  patchFace: TopoDS_Face;
+  constraints: readonly PatchBoundaryConstraintItem[];
+}
+
+export interface PatchInternalSeamItem {
+  edge: TopoDS_Edge;
+  faceA: TopoDS_Face;
+  faceB: TopoDS_Face;
+}
+
+function measureSingleEdgePairContinuity(
+  oc: OpenCascadeInstance,
+  edge: TopoDS_Edge,
+  faceA: TopoDS_Face,
+  faceB: TopoDS_Face,
+  samplesPerEdge: number
+): { maxG0: number; maxG1: number } {
+  const n = Math.max(3, samplesPerEdge);
+  const inner = new OCCTScope();
+  try {
+    const ad = inner.track(new oc.BRepAdaptor_Curve_2(edge));
+    const u0 = ad.FirstParameter();
+    const u1 = ad.LastParameter();
+    let edgeMaxG0 = 0;
+    let edgeMaxG1 = 0;
+
+    for (let k = 0; k < n; k++) {
+      const frac = n === 1 ? 0.5 : k / (n - 1);
+      const u = u0 + (u1 - u0) * frac;
+      const gp = inner.track(ad.Value(u));
+      const pt: Vector3D = { x: gp.X(), y: gp.Y(), z: gp.Z() };
+
+      const pEval = evaluateFaceUnitNormalAtPoint(oc, faceA, pt);
+      const sEval = evaluateFaceUnitNormalAtPoint(oc, faceB, pt);
+      const g0 = Math.max(pEval.residualMm, sEval.residualMm);
+      if (g0 > edgeMaxG0) edgeMaxG0 = g0;
+
+      // 端點處略微避開奇異角點法向震盪，於 [0.02, 0.98] 內測 G1（對齊縫合後驗證之近端點密度）
+      if (frac >= 0.02 && frac <= 0.98) {
+        const absDot = Math.max(-1, Math.min(1, Math.abs(dotVec(pEval.normal, sEval.normal))));
+        const angDeg = (Math.acos(absDot) * 180) / Math.PI;
+        if (angDeg > edgeMaxG1) edgeMaxG1 = angDeg;
+      }
+    }
+
+    return { maxG0: edgeMaxG0, maxG1: edgeMaxG1 };
+  } finally {
+    inner.dispose();
+  }
+}
+
 export function measurePatchBoundaryContinuity(
   oc: OpenCascadeInstance,
   patchFace: TopoDS_Face,
-  boundaryConstraints: ReadonlyArray<{
-    edge: TopoDS_Edge;
-    supportFace: TopoDS_Face;
-  }>,
+  boundaryConstraints: ReadonlyArray<PatchBoundaryConstraintItem>,
   samplesPerEdge: number,
-  scope: OCCTScope
+  scope: OCCTScope,
+  tolerances?: { maxG0TolMm?: number; maxG1TolDeg?: number }
 ): PatchBoundaryContinuityReport {
   void scope;
-  const n = Math.max(3, samplesPerEdge);
+  const g0Tol = tolerances?.maxG0TolMm ?? 0.01;
+  const g1Tol = tolerances?.maxG1TolDeg ?? 0.5;
   const perEdgeMaxG0Mm: number[] = [];
   const perEdgeMaxG1Deg: number[] = [];
   let maxG0GapMm = 0;
   let maxG1AngleDeg = 0;
 
   for (const item of boundaryConstraints) {
-    const inner = new OCCTScope();
-    try {
-      const ad = inner.track(new oc.BRepAdaptor_Curve_2(item.edge));
-      const u0 = ad.FirstParameter();
-      const u1 = ad.LastParameter();
-      let edgeMaxG0 = 0;
-      let edgeMaxG1 = 0;
-
-      for (let k = 0; k < n; k++) {
-        const frac = n === 1 ? 0.5 : k / (n - 1);
-        const u = u0 + (u1 - u0) * frac;
-        const gp = inner.track(ad.Value(u));
-        const pt: Vector3D = { x: gp.X(), y: gp.Y(), z: gp.Z() };
-
-        const pEval = evaluateFaceUnitNormalAtPoint(oc, patchFace, pt);
-        const sEval = evaluateFaceUnitNormalAtPoint(oc, item.supportFace, pt);
-        const g0 = Math.max(pEval.residualMm, sEval.residualMm);
-        if (g0 > edgeMaxG0) edgeMaxG0 = g0;
-
-        // 端點處略微避開奇異角點法向震盪，於 [0.05, 0.95] 內測 G1
-        if (frac >= 0.05 && frac <= 0.95) {
-          const absDot = Math.max(-1, Math.min(1, Math.abs(dotVec(pEval.normal, sEval.normal))));
-          const angDeg = (Math.acos(absDot) * 180) / Math.PI;
-          if (angDeg > edgeMaxG1) edgeMaxG1 = angDeg;
-        }
-      }
-
-      perEdgeMaxG0Mm.push(edgeMaxG0);
-      perEdgeMaxG1Deg.push(edgeMaxG1);
-      maxG0GapMm = Math.max(maxG0GapMm, edgeMaxG0);
-      maxG1AngleDeg = Math.max(maxG1AngleDeg, edgeMaxG1);
-    } finally {
-      inner.dispose();
-    }
+    const res = measureSingleEdgePairContinuity(
+      oc,
+      item.edge,
+      patchFace,
+      item.supportFace,
+      samplesPerEdge
+    );
+    perEdgeMaxG0Mm.push(res.maxG0);
+    perEdgeMaxG1Deg.push(res.maxG1);
+    maxG0GapMm = Math.max(maxG0GapMm, res.maxG0);
+    maxG1AngleDeg = Math.max(maxG1AngleDeg, res.maxG1);
   }
 
   return {
@@ -675,8 +744,64 @@ export function measurePatchBoundaryContinuity(
     maxG1AngleDeg,
     perEdgeMaxG0Mm,
     perEdgeMaxG1Deg,
-    passedG0: maxG0GapMm <= 0.01,
-    passedG1: maxG1AngleDeg <= 0.5,
+    passedG0: maxG0GapMm <= g0Tol,
+    passedG1: maxG1AngleDeg <= g1Tol,
+  };
+}
+
+export function measureMultiPatchBoundaryContinuity(
+  oc: OpenCascadeInstance,
+  patchEntries: ReadonlyArray<MultiPatchContinuityEntry>,
+  internalSeams: ReadonlyArray<PatchInternalSeamItem>,
+  samplesPerEdge: number,
+  scope: OCCTScope,
+  tolerances?: { maxG0TolMm?: number; maxG1TolDeg?: number }
+): PatchBoundaryContinuityReport {
+  void scope;
+  const g0Tol = tolerances?.maxG0TolMm ?? 0.01;
+  const g1Tol = tolerances?.maxG1TolDeg ?? 0.5;
+  const perEdgeMaxG0Mm: number[] = [];
+  const perEdgeMaxG1Deg: number[] = [];
+  let maxG0GapMm = 0;
+  let maxG1AngleDeg = 0;
+
+  for (const entry of patchEntries) {
+    for (const item of entry.constraints) {
+      const res = measureSingleEdgePairContinuity(
+        oc,
+        item.edge,
+        entry.patchFace,
+        item.supportFace,
+        samplesPerEdge
+      );
+      perEdgeMaxG0Mm.push(res.maxG0);
+      perEdgeMaxG1Deg.push(res.maxG1);
+      maxG0GapMm = Math.max(maxG0GapMm, res.maxG0);
+      maxG1AngleDeg = Math.max(maxG1AngleDeg, res.maxG1);
+    }
+  }
+
+  for (const seam of internalSeams) {
+    const res = measureSingleEdgePairContinuity(
+      oc,
+      seam.edge,
+      seam.faceA,
+      seam.faceB,
+      samplesPerEdge
+    );
+    perEdgeMaxG0Mm.push(res.maxG0);
+    perEdgeMaxG1Deg.push(res.maxG1);
+    maxG0GapMm = Math.max(maxG0GapMm, res.maxG0);
+    maxG1AngleDeg = Math.max(maxG1AngleDeg, res.maxG1);
+  }
+
+  return {
+    maxG0GapMm,
+    maxG1AngleDeg,
+    perEdgeMaxG0Mm,
+    perEdgeMaxG1Deg,
+    passedG0: maxG0GapMm <= g0Tol,
+    passedG1: maxG1AngleDeg <= g1Tol,
   };
 }
 
