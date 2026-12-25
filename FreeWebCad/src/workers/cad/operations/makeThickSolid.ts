@@ -16,6 +16,7 @@ import {
   TopoDS_Shape,
   TopoDS_Face,
 } from '../../../types/occ';
+import type { ThickSolidFaceOverride } from '../../../types/features';
 import { OCCTScope } from '../OCCTScope';
 import {
   createBRepBuilder,
@@ -32,6 +33,10 @@ import {
 } from './booleanOps';
 import {
   type MakeThickSolidParams,
+  type ShellExecutionBudget,
+  createShellExecutionBudget,
+  remainingBudgetMs,
+  isBudgetExhausted,
   computeShapeVolume,
   canSolidAccommodateThickness,
   shellSingleSolidClosed,
@@ -39,6 +44,7 @@ import {
   collectFacesWithTopology,
   passesThickSolidSanityChecks,
   tryMakeThickSolidWithSanityCheck,
+  verifyFallbackShellGeometry,
 } from './thickSolid/thickSolidGeometryCheck';
 import {
   pruneThinExternalFlanges,
@@ -67,7 +73,8 @@ function applyCoreShellCavityBySubtraction(
   openFaces: TopoDS_Face[],
   effectiveOffset: number,
   closingTolerance: number,
-  scope: OCCTScope
+  scope: OCCTScope,
+  faceThicknessOverrides?: ThickSolidFaceOverride[]
 ): TopoDS_Shape | null {
   if (
     effectiveOffset >= 0 ||
@@ -280,6 +287,19 @@ function applyCoreShellCavityBySubtraction(
     return null;
   }
 
+  const gateB = verifyFallbackShellGeometry(
+    oc,
+    originalSolid,
+    unifiedCut,
+    openFaces,
+    effectiveOffset,
+    faceThicknessOverrides,
+    scope
+  );
+  if (!gateB.ok) {
+    return null;
+  }
+
   scope.untrack(unifiedCut);
   return unifiedCut;
 }
@@ -295,16 +315,19 @@ function shellSingleSolidOpen(
   closingTolerance: number,
   options?: {
     deadlineMs?: number;
+    budget?: ShellExecutionBudget;
     optionsBitmask?: number;
     openingFaceIndices?: number[];
+    faceThicknessOverrides?: ThickSolidFaceOverride[];
   }
 ): TopoDS_Shape {
   const internalScope = new OCCTScope();
   try {
-    const startMs = performance.now();
-    const budgetMs = options?.deadlineMs && options.deadlineMs > 0 ? options.deadlineMs : 0;
+    const budget = options?.budget ?? createShellExecutionBudget(options?.deadlineMs);
+    const startMs = budget ? budget.startedAtMs : performance.now();
+    const budgetMs = budget ? budget.totalBudgetMs : 0;
     const optionsBitmask = options?.optionsBitmask ?? 0;
-    const isOverBudget = (): boolean => budgetMs > 0 && performance.now() - startMs >= budgetMs;
+    let lastFallbackRejectReason: string | null = null;
 
     // 0. 若新版自編 WASM 已載入 FwcKernelFacade.ShellSolidV2Shape，優先走單一 C++ 預檢＋軟逾時管線
     if (
@@ -312,13 +335,19 @@ function shellSingleSolidOpen(
       oc.FwcKernelFacade &&
       typeof oc.FwcKernelFacade.ShellSolidV2Shape === 'function'
     ) {
+      if (isBudgetExhausted(budget, 150)) {
+        throw new Error(
+          `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded before ShellSolidV2Shape.`
+        );
+      }
+      const v2BudgetMs = budget ? Math.max(1, Math.floor(remainingBudgetMs(budget))) : 2800;
       const v2Res = internalScope.track(
         oc.FwcKernelFacade.ShellSolidV2Shape(
           solid,
           options.openingFaceIndices.join(','),
           effectiveOffset,
           closingTolerance,
-          budgetMs > 0 ? budgetMs : 2800,
+          v2BudgetMs,
           optionsBitmask
         )
       );
@@ -335,6 +364,11 @@ function shellSingleSolidOpen(
             `ThickSolid (Shell) aborted by ShellSolidV2 guard (status=${v2Res.StatusCode()})`
         );
       }
+      if (isBudgetExhausted(budget, 150)) {
+        throw new Error(
+          `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded after ShellSolidV2Shape.`
+        );
+      }
       console.warn('[makeThickSolid] ShellSolidV2Shape fallback to JS pipeline', {
         statusCode: v2Res.StatusCode(),
         riskFlags: v2Res.RiskFlags(),
@@ -347,6 +381,11 @@ function shellSingleSolidOpen(
     let workSolid = solid;
     let workOpeningFaces = solidOpeningFaces;
     if (optionsBitmask !== 0) {
+      if (isBudgetExhausted(budget, 150)) {
+        throw new Error(
+          `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded before normalization.`
+        );
+      }
       const normalized = normalizeSolidForShell(oc, solid, optionsBitmask, internalScope);
       if (normalized !== solid) {
         workSolid = normalized;
@@ -373,6 +412,11 @@ function shellSingleSolidOpen(
     }
 
     // 1. 快速路徑：優先僅以 GeomAbs_Arc 執行直接抽殼（避免對含薄凸緣實體預先耗費數秒跑 GeomAbs_Intersection）
+    if (isBudgetExhausted(budget, 150)) {
+      throw new Error(
+        `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded before fast Arc attempt.`
+      );
+    }
     const fastArc = tryMakeThickSolidWithSanityCheck(
       oc,
       workSolid,
@@ -380,10 +424,15 @@ function shellSingleSolidOpen(
       effectiveOffset,
       closingTolerance,
       internalScope,
-      [oc.GeomAbs_JoinType.GeomAbs_Arc]
+      [oc.GeomAbs_JoinType.GeomAbs_Arc],
+      budget
     );
     if (fastArc) {
       return fastArc;
+    }
+
+    if (budget) {
+      budget.nativeFastFailed = true;
     }
 
     // 1.5 快速路徑失敗後之高風險守衛（即使未設 deadlineMs 亦不進入 20 秒級 Defeature/Intersection 瀑布）
@@ -393,7 +442,8 @@ function shellSingleSolidOpen(
       );
     }
 
-    if (isOverBudget()) {
+    // 僅於原生快速失敗且預算未耗盡時才允許進入 Defeature / Pocket / Flange 替代法
+    if (isBudgetExhausted(budget, 150)) {
       throw new Error(
         `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded after fast Arc attempt.`
       );
@@ -421,8 +471,15 @@ function shellSingleSolidOpen(
         unified,
         unifiedOpen,
         Math.abs(effectiveOffset),
-        internalScope
+        internalScope,
+        budget
       );
+
+      if (isBudgetExhausted(budget, 150)) {
+        throw new Error(
+          `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded after flange pruning.`
+        );
+      }
 
       if (pruneRes.hasDefeaturedPrune) {
         const coreOpen = matchFacesOnShape(oc, pruneRes.coreSolid, unifiedOpen, internalScope);
@@ -432,16 +489,24 @@ function shellSingleSolidOpen(
           coreOpen,
           effectiveOffset,
           closingTolerance,
-          internalScope
+          internalScope,
+          undefined,
+          budget
         );
-        if (!coreRes) {
+        if (!coreRes && !isBudgetExhausted(budget, 150)) {
           coreRes = shellWithCollapsingFilletDefeatureFallback(
             oc,
             pruneRes.coreSolid,
             coreOpen,
             effectiveOffset,
             closingTolerance,
-            internalScope
+            internalScope,
+            budget
+          );
+        }
+        if (!coreRes && isBudgetExhausted(budget, 150)) {
+          throw new Error(
+            `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded during core shell fallback.`
           );
         }
 
@@ -451,6 +516,10 @@ function shellSingleSolidOpen(
             let fused: TopoDS_Shape = coreRes;
             let fuseDone = true;
             for (const fl of pruneRes.flanges) {
+              if (isBudgetExhausted(budget)) {
+                fuseDone = false;
+                break;
+              }
               const mkFuse = createConfiguredBooleanOp(
                 oc,
                 'FUSE',
@@ -483,10 +552,28 @@ function shellSingleSolidOpen(
                   workSolid
                 )
               ) {
-                internalScope.untrack(fused);
-                return fused;
+                const gateB = verifyFallbackShellGeometry(
+                  oc,
+                  workSolid,
+                  fused,
+                  workOpeningFaces,
+                  effectiveOffset,
+                  options?.faceThicknessOverrides,
+                  internalScope
+                );
+                if (gateB.ok) {
+                  internalScope.untrack(fused);
+                  return fused;
+                }
+                lastFallbackRejectReason = `flange-fuse rejected: ${gateB.reasons.join('; ')}`;
               }
             }
+          }
+
+          if (isBudgetExhausted(budget, 150)) {
+            throw new Error(
+              `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded before cavity subtraction.`
+            );
           }
 
           // 若 Cut(current, next) 因共面誤差失真或 Fuse 失敗，直接萃取 coreRes 內腔並從 unified 差集掏空
@@ -498,7 +585,8 @@ function shellSingleSolidOpen(
             unifiedOpen,
             effectiveOffset,
             closingTolerance,
-            internalScope
+            internalScope,
+            options?.faceThicknessOverrides
           );
           if (cavSubResult) {
             return cavSubResult;
@@ -507,7 +595,7 @@ function shellSingleSolidOpen(
       }
 
       // 3. 未觸發薄凸緣抽離或上述路徑未收斂時，補跑 GeomAbs_Intersection 與無凸緣容錯管線
-      if (isOverBudget()) {
+      if (isBudgetExhausted(budget, 150)) {
         throw new Error(
           `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded before Intersection fallback.`
         );
@@ -520,14 +608,29 @@ function shellSingleSolidOpen(
           effectiveOffset,
           closingTolerance,
           internalScope,
-          [oc.GeomAbs_JoinType.GeomAbs_Intersection]
+          [oc.GeomAbs_JoinType.GeomAbs_Intersection],
+          budget
         );
         if (fastInter) {
-          return fastInter;
+          internalScope.track(fastInter);
+          const gateB = verifyFallbackShellGeometry(
+            oc,
+            workSolid,
+            fastInter,
+            workOpeningFaces,
+            effectiveOffset,
+            options?.faceThicknessOverrides,
+            internalScope
+          );
+          if (gateB.ok) {
+            internalScope.untrack(fastInter);
+            return fastInter;
+          }
+          lastFallbackRejectReason = `intersection fallback rejected: ${gateB.reasons.join('; ')}`;
         }
       }
 
-      if (isOverBudget()) {
+      if (isBudgetExhausted(budget, 150)) {
         throw new Error(
           `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded before Pocket/Defeature fallback.`
         );
@@ -548,16 +651,23 @@ function shellSingleSolidOpen(
         effectiveOffset,
         closingTolerance,
         internalScope,
-        fallbackJoinTypes
+        fallbackJoinTypes,
+        budget
       );
-      if (!res) {
+      if (!res && !isBudgetExhausted(budget, 150)) {
         res = shellWithCollapsingFilletDefeatureFallback(
           oc,
           unified,
           unifiedOpen,
           effectiveOffset,
           closingTolerance,
-          internalScope
+          internalScope,
+          budget
+        );
+      }
+      if (!res && isBudgetExhausted(budget, 150)) {
+        throw new Error(
+          `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded during Pocket/Defeature fallback.`
         );
       }
       if (res) {
@@ -576,11 +686,28 @@ function shellSingleSolidOpen(
             workSolid
           )
         ) {
-          internalScope.untrack(out);
-          return out;
+          const gateB = verifyFallbackShellGeometry(
+            oc,
+            workSolid,
+            out,
+            workOpeningFaces,
+            effectiveOffset,
+            options?.faceThicknessOverrides,
+            internalScope
+          );
+          if (gateB.ok) {
+            internalScope.untrack(out);
+            return out;
+          }
+          lastFallbackRejectReason = `pocket/defeature fallback rejected: ${gateB.reasons.join('; ')}`;
         }
       }
     } else if (oc.GeomAbs_JoinType.GeomAbs_Intersection) {
+      if (isBudgetExhausted(budget, 150)) {
+        throw new Error(
+          `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded before outward Intersection fallback.`
+        );
+      }
       const fastInter = tryMakeThickSolidWithSanityCheck(
         oc,
         workSolid,
@@ -588,15 +715,32 @@ function shellSingleSolidOpen(
         effectiveOffset,
         closingTolerance,
         internalScope,
-        [oc.GeomAbs_JoinType.GeomAbs_Intersection]
+        [oc.GeomAbs_JoinType.GeomAbs_Intersection],
+        budget
       );
       if (fastInter) {
-        return fastInter;
+        internalScope.track(fastInter);
+        const gateB = verifyFallbackShellGeometry(
+          oc,
+          workSolid,
+          fastInter,
+          workOpeningFaces,
+          effectiveOffset,
+          options?.faceThicknessOverrides,
+          internalScope
+        );
+        if (gateB.ok) {
+          internalScope.untrack(fastInter);
+          return fastInter;
+        }
+        lastFallbackRejectReason = `outward intersection fallback rejected: ${gateB.reasons.join('; ')}`;
       }
     }
 
     throw new Error(
-      `ThickSolid (Shell) operation failed: thickness (${Math.abs(effectiveOffset)} mm) may exceed model dimensions or create self-intersections.`
+      lastFallbackRejectReason
+        ? `ThickSolid (Shell) operation failed verification: ${lastFallbackRejectReason}`
+        : `ThickSolid (Shell) operation failed: thickness (${Math.abs(effectiveOffset)} mm) may exceed model dimensions or create self-intersections.`
     );
   } finally {
     internalScope.dispose();
@@ -632,6 +776,9 @@ export function makeThickSolid(
   if (thickness === 0) {
     throw new Error('makeThickSolid: Shell thickness must not be zero.');
   }
+
+  // 單一不可重置預算實例：全流程（原生、逐組、整批、反向、口袋/凸緣退路、多實體迴圈）共用
+  const budget = createShellExecutionBudget(deadlineMs);
 
   // 計算有效偏移量：向內掏空傳入負值 -Math.abs(thickness)；向外增厚則為 +Math.abs(thickness)
   const effectiveOffset = isOutward ? Math.abs(thickness) : -Math.abs(thickness);
@@ -683,6 +830,15 @@ export function makeThickSolid(
     solidExp.Next();
   }
 
+  const shellOpenWithBudget = (
+    inst: OpenCascadeInstance,
+    target: TopoDS_Shape,
+    faces: TopoDS_Face[],
+    offset: number,
+    tol: number
+  ): TopoDS_Shape =>
+    shellSingleSolidOpen(inst, target, faces, offset, tol, { budget });
+
   try {
     if (solids.length <= 1) {
       const targetSolid = solids.length === 1 ? solids[0] : baseShape;
@@ -696,7 +852,7 @@ export function makeThickSolid(
             openingFaces: resolvedOpeningFaces,
             faceThicknessOverrides: activeOverrides,
             closingTolerance,
-            shellSingleSolidOpenFn: shellSingleSolidOpen,
+            shellSingleSolidOpenFn: shellOpenWithBudget,
           },
           scope
         );
@@ -707,7 +863,8 @@ export function makeThickSolid(
           targetSolid,
           effectiveOffset,
           closingTolerance,
-          scope
+          scope,
+          budget
         );
       }
       return shellSingleSolidOpen(
@@ -717,7 +874,7 @@ export function makeThickSolid(
         effectiveOffset,
         closingTolerance,
         {
-          deadlineMs,
+          budget,
           optionsBitmask,
           openingFaceIndices: resolvedOpeningIndices,
         }
@@ -729,6 +886,11 @@ export function makeThickSolid(
     let processedCount = 0;
 
     for (const solid of solids) {
+      if (isBudgetExhausted(budget, 150)) {
+        throw new Error(
+          `ThickSolid (Shell) soft deadline (${budget?.totalBudgetMs ?? 0} ms) exceeded during multi-solid loop.`
+        );
+      }
       const solidFaces: TopoDS_Shape[] = [];
       const faceExp = scope.track(
         new oc.TopExp_Explorer_2(
@@ -783,7 +945,7 @@ export function makeThickSolid(
                     openingFaces: solidOpeningFaces,
                     faceThicknessOverrides: solidOverrides,
                     closingTolerance,
-                    shellSingleSolidOpenFn: shellSingleSolidOpen,
+                    shellSingleSolidOpenFn: shellOpenWithBudget,
                   },
                   scope
                 )
@@ -792,7 +954,8 @@ export function makeThickSolid(
                   solid,
                   solidOpeningFaces,
                   effectiveOffset,
-                  closingTolerance
+                  closingTolerance,
+                  { budget }
                 )
           );
           resultSolids.push(shelled);
@@ -818,7 +981,7 @@ export function makeThickSolid(
                     openingFaces: [],
                     faceThicknessOverrides: solidOverrides,
                     closingTolerance,
-                    shellSingleSolidOpenFn: shellSingleSolidOpen,
+                    shellSingleSolidOpenFn: shellOpenWithBudget,
                   },
                   scope
                 )
@@ -827,7 +990,8 @@ export function makeThickSolid(
                   solid,
                   effectiveOffset,
                   closingTolerance,
-                  scope
+                  scope,
+                  budget
                 )
           );
           resultSolids.push(shelled);

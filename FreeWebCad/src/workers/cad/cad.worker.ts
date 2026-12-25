@@ -16,6 +16,7 @@ import {
   DAGRepairedFeatureUpdate,
   WorkerMemoryTelemetry,
   ShellSandboxInputPayload,
+  ShellSandboxFailureReason,
   ShellTransferFormat,
 } from '../../types/worker-rpc';
 import { DocumentTree, PartBody } from '../../types/document';
@@ -147,7 +148,23 @@ export function resolveBaseSolidShape(
 let latestPreviewSeq = 0;
 let workerRecomputeCount = 0;
 
-const cadWorkerAPI: CADWorkerAPI = {
+type ExtendedCADWorkerAPI = CADWorkerAPI & {
+  rehydrateDocument(
+    doc: DocumentTree,
+    options?: { preservePrecomputedShells?: boolean }
+  ): Promise<TransferableMeshPayload[]>;
+  setShellSandboxEnforced(enforced: boolean): Promise<void>;
+  injectPrecomputedShellResult(
+    featureId: string,
+    fingerprint: string,
+    shapeBuffer: ArrayBuffer | null,
+    format: ShellTransferFormat,
+    errorMessage?: string,
+    failureMeta?: { failureReason?: ShellSandboxFailureReason; timedOut?: boolean }
+  ): Promise<void>;
+};
+
+const cadWorkerAPI: ExtendedCADWorkerAPI = {
   /**
    * 初始化 OpenCASCADE WASM 核心
    */
@@ -199,12 +216,25 @@ const cadWorkerAPI: CADWorkerAPI = {
   /**
    * 雙 Worker 熱回收後之文件快速重水合
    */
-  async rehydrateDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]> {
-    dagEngine.clearFingerprints();
-    dagEngine.clearFeatureTools();
-    dagEngine.clearPrecomputedShellResults();
-    shapeRegistry.clear();
+  async rehydrateDocument(
+    doc: DocumentTree,
+    options?: { preservePrecomputedShells?: boolean }
+  ): Promise<TransferableMeshPayload[]> {
+    const preserve = Boolean(options?.preservePrecomputedShells);
+    if (!preserve) {
+      dagEngine.clearFingerprints();
+      dagEngine.clearFeatureTools();
+      dagEngine.clearPrecomputedShellResults();
+      shapeRegistry.clear();
+    }
     return this.recomputeDocument(doc);
+  },
+
+  /**
+   * 控制是否強制所有 THICK_SOLID 僅能透過隔離沙盒執行（啟用後主 Worker 嚴禁直呼 makeThickSolid）
+   */
+  async setShellSandboxEnforced(enforced: boolean): Promise<void> {
+    dagEngine.setShellSandboxEnforced(Boolean(enforced));
   },
 
   /**
@@ -524,7 +554,8 @@ const cadWorkerAPI: CADWorkerAPI = {
     fingerprint: string,
     shapeBuffer: ArrayBuffer | null,
     format: ShellTransferFormat,
-    errorMessage?: string
+    errorMessage?: string,
+    failureMeta?: { failureReason?: ShellSandboxFailureReason; timedOut?: boolean }
   ): Promise<void> {
     if (!isOCCTLoaded()) return;
     if (!shapeBuffer || shapeBuffer.byteLength === 0 || errorMessage) {
@@ -532,7 +563,8 @@ const cadWorkerAPI: CADWorkerAPI = {
         featureId,
         fingerprint,
         null,
-        errorMessage ?? '隔離抽殼沙盒未回傳有效幾何形體'
+        errorMessage ?? '隔離抽殼沙盒未回傳有效幾何形體',
+        failureMeta
       );
       return;
     }
@@ -544,7 +576,7 @@ const cadWorkerAPI: CADWorkerAPI = {
       dagEngine.setPrecomputedShellResult(featureId, fingerprint, shape);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      dagEngine.setPrecomputedShellResult(featureId, fingerprint, null, msg);
+      dagEngine.setPrecomputedShellResult(featureId, fingerprint, null, msg, failureMeta);
     } finally {
       scope.dispose();
     }

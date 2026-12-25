@@ -28,7 +28,14 @@ import type { TopoDS_Shape } from '../../types/occ';
 import { getOC } from './OCCTLoader';
 import { shapeRegistry } from './ShapeRegistry';
 import { OCCTScope } from './OCCTScope';
-import { DAGEngine, datumPlaneFeatureToSketchPlane } from './DAGEngine';
+import {
+  DAGEngine,
+  datumPlaneFeatureToSketchPlane,
+} from './DAGEngine';
+import {
+  isGlobalShellSandboxEnforced,
+  setGlobalShellSandboxEnforced,
+} from './shellSandboxGuard';
 import {
   evaluateDatumLine,
   evaluateDatumPoint,
@@ -57,6 +64,8 @@ export function runFeaturePreviewCore(
   const oc = getOC();
   ensureCompoundConstructors(oc);
   const previewScope = new OCCTScope();
+  const prevGlobalEnforced = isGlobalShellSandboxEnforced();
+  setGlobalShellSandboxEnforced(dagEngine.isShellSandboxEnforced());
   try {
     return runWithBooleanFillHistory(false, () => {
       const activeBody = doc.bodies.find((b) => b.id === doc.activeBodyId) ?? doc.bodies[0];
@@ -158,6 +167,7 @@ export function runFeaturePreviewCore(
       return transferMeshPayloadFn(payload);
     });
   } finally {
+    setGlobalShellSandboxEnforced(prevGlobalEnforced);
     previewScope.dispose();
   }
 }

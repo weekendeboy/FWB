@@ -39,6 +39,10 @@ import {
   EvaluatedDatumPointPose,
   EvaluatedCoordSystemPose,
   ShellSandboxInputPayload,
+  ShellSandboxFailureReason,
+  ShellTransferFaceAnchor,
+  ShellTransferSolidAnchor,
+  ShellTransferThicknessOverride,
 } from '../../types/worker-rpc';
 import { getCoordSystemAxesFromPlacement } from './operations/makeDatum';
 import { ShapeRegistry } from './ShapeRegistry';
@@ -82,7 +86,12 @@ import {
   queryEvolutionBackward,
 } from './TNPEngine';
 import { beginEvolutionTransaction } from './tnpEvolutionHistory';
-import { encodeShapeForSandboxTransfer } from './operations/thickSolid/shellBinTransfer';
+import {
+  encodeShapeForSandboxTransfer,
+  extractShellFaceAnchor,
+  extractShellSolidAnchor,
+} from './operations/thickSolid/shellBinTransfer';
+import { buildSubShapeIndex, getSubShape } from './operations/tesselate';
 import {
   getKernelProfiler,
   getOrAssignShapeIdentity,
@@ -167,6 +176,71 @@ function hasSuppressedExplicitRef(
   return false;
 }
 
+import {
+  isGlobalShellSandboxEnforced,
+  setGlobalShellSandboxEnforced,
+} from './shellSandboxGuard';
+export { isGlobalShellSandboxEnforced, setGlobalShellSandboxEnforced };
+
+function resolveTargetSolidAnchorForShell(
+  oc: OpenCascadeInstance,
+  baseSolid: TopoDS_Shape,
+  referencedFaceIndices: number[],
+  scope: OCCTScope
+): ShellTransferSolidAnchor | undefined {
+  const solids: TopoDS_Shape[] = [];
+  const exp = scope.track(
+    new oc.TopExp_Explorer_2(
+      baseSolid,
+      oc.TopAbs_ShapeEnum.TopAbs_SOLID,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    )
+  );
+  while (exp.More()) {
+    const cur = scope.track(exp.Current());
+    if (cur && !cur.IsNull()) {
+      const exists = solids.some((prev) => (prev.IsSame ? prev.IsSame(cur) : prev === cur));
+      if (!exists) {
+        solids.push(cur);
+      }
+    }
+    exp.Next();
+  }
+
+  if (solids.length <= 1) {
+    return extractShellSolidAnchor(oc, baseSolid, 0, scope);
+  }
+
+  if (referencedFaceIndices.length === 0) {
+    return undefined;
+  }
+
+  const baseSubIdx = buildSubShapeIndex(oc, baseSolid, scope);
+  let matchedSolidIdx: number | null = null;
+  for (let sIdx = 0; sIdx < solids.length; sIdx++) {
+    const solidSubIdx = buildSubShapeIndex(oc, solids[sIdx], scope);
+    let ownsAny = false;
+    let ownsAll = true;
+    for (const fIdx of referencedFaceIndices) {
+      const faceShape = getSubShape(oc, baseSubIdx, 'FACE', fIdx);
+      const owned = solidSubIdx.faces.some((sf) =>
+        sf.IsSame ? sf.IsSame(faceShape) : sf === faceShape
+      );
+      if (owned) ownsAny = true;
+      else ownsAll = false;
+    }
+    if (ownsAny && ownsAll) {
+      matchedSolidIdx = sIdx;
+      break;
+    }
+  }
+
+  if (matchedSolidIdx === null) {
+    return undefined;
+  }
+  return extractShellSolidAnchor(oc, baseSolid, matchedSolidIdx, scope);
+}
+
 export class DAGEngine {
   public shapeRegistry: ShapeRegistry;
   public featureToolRegistry = new FeatureToolRegistry();
@@ -194,8 +268,15 @@ export class DAGEngine {
   private lastEvolutionSteps: FeatureTopoEvolution[] = [];
   private precomputedShellResults = new Map<
     string,
-    { fingerprint: string; shape?: TopoDS_Shape; errorMessage?: string }
+    {
+      fingerprint: string;
+      shape?: TopoDS_Shape;
+      errorMessage?: string;
+      failureReason?: ShellSandboxFailureReason;
+      timedOut?: boolean;
+    }
   >();
+  private shellSandboxEnforced = false;
 
   constructor(shapeRegistry: ShapeRegistry) {
     this.shapeRegistry = shapeRegistry;
@@ -226,14 +307,24 @@ export class DAGEngine {
     this.recomputedThisRun.clear();
   }
 
-  public clearFingerprints(): void {
+  public clearFingerprints(options?: { preservePrecomputedShells?: boolean }): void {
     this.featureFingerprints.clear();
     this.openSketchIds.clear();
     this.solidRegistry.clearAll();
     this.bodyEffectiveSignatures.clear();
     this.tipMeshCache.clear();
     this.lastEvolutionSteps = [];
-    this.clearPrecomputedShellResults();
+    if (!options?.preservePrecomputedShells) {
+      this.clearPrecomputedShellResults();
+    }
+  }
+
+  public setShellSandboxEnforced(enforced: boolean): void {
+    this.shellSandboxEnforced = enforced;
+  }
+
+  public isShellSandboxEnforced(): boolean {
+    return this.shellSandboxEnforced;
   }
 
   /**
@@ -243,7 +334,8 @@ export class DAGEngine {
     featureId: string,
     fingerprint: string,
     shape: TopoDS_Shape | null,
-    errorMessage?: string
+    errorMessage?: string,
+    failureMeta?: { failureReason?: ShellSandboxFailureReason; timedOut?: boolean }
   ): void {
     const existing = this.precomputedShellResults.get(featureId);
     if (existing?.shape && existing.shape !== shape) {
@@ -253,6 +345,8 @@ export class DAGEngine {
       fingerprint,
       ...(shape && !shape.IsNull() ? { shape } : {}),
       ...(errorMessage ? { errorMessage } : {}),
+      ...(failureMeta?.failureReason ? { failureReason: failureMeta.failureReason } : {}),
+      ...(failureMeta?.timedOut !== undefined ? { timedOut: failureMeta.timedOut } : {}),
     });
   }
 
@@ -279,10 +373,6 @@ export class DAGEngine {
       return null;
     }
     const ts = targetFeature as ThickSolidFeature;
-    const hasFaceOverrides = Boolean(ts.faceThicknessOverrides && ts.faceThicknessOverrides.length > 0);
-    if (hasFaceOverrides) {
-      return null;
-    }
 
     const activeBodyId = doc.activeBodyId ?? doc.bodies[0]?.id;
     const targetBody =
@@ -297,7 +387,7 @@ export class DAGEngine {
     const existingIdx = effective.findIndex((f) => f.id === ts.id);
     const upstreamFeatures = existingIdx >= 0 ? effective.slice(0, existingIdx) : effective;
 
-    // 確認上游最後一個實體是否存在於 ShapeRegistry；若缺少則先同步執行上游前綴
+    // 找出上游最後一個未抑制實體特徵 ID
     let baseSolid: TopoDS_Shape | undefined;
     let baseSolidId: string | null = null;
     for (let i = upstreamFeatures.length - 1; i >= 0; i--) {
@@ -312,20 +402,109 @@ export class DAGEngine {
       }
     }
 
-    if (!baseSolid && baseSolidId) {
+    if (!baseSolidId) {
+      return null;
+    }
+
+    // 逐一核對上游前綴所有未抑制特徵（含草圖、基準幾何、擠出、圓角與更早之 THICK_SOLID）
+    // 只要任一上游節點缺快取或指紋過期，必須先同步重建上游前綴，確保取得最新且指紋完全對齊之 baseSolid
+    const upSketchPlanes = new Map<string, SketchPlaneDefinition>();
+    const upDatumPlanes = new Map<string, SketchPlaneDefinition>();
+    const upDatumLines = new Map<string, EvaluatedDatumLinePose>();
+    const upDatumPoints = new Map<string, EvaluatedDatumPointPose>();
+    const upCoordSystems = new Map<string, EvaluatedCoordSystemPose>();
+    for (const defaultPlane of getDefaultDatumPlanes()) {
+      upDatumPlanes.set(defaultPlane.id, datumPlaneFeatureToSketchPlane(defaultPlane));
+    }
+
+    const { upstreamMap: upMap } = this.buildDependencyGraph(upstreamFeatures);
+    let upstreamSolidFpCheck = '';
+    let upstreamNeedsRebuild = !baseSolid;
+    const simulatedDirtyIds = new Set<string>();
+
+    for (const uf of upstreamFeatures) {
+      if (uf.isSuppressed) continue;
+
+      const uDeps = upMap.get(uf.id) ?? [];
+      const uHasDirty = uDeps.some((dId) => simulatedDirtyIds.has(dId));
+      const uRefFp = buildUpstreamRefFingerprint({
+        feat: uf,
+        upstreamDeps: uDeps,
+        upstreamSolidFingerprint: upstreamSolidFpCheck,
+        featureFingerprints: this.featureFingerprints,
+        evaluatedSketchPlanes: upSketchPlanes,
+        evaluatedDatumPlanes: upDatumPlanes,
+        evaluatedDatumLines: upDatumLines,
+        evaluatedDatumPoints: upDatumPoints,
+        evaluatedCoordSystems: upCoordSystems,
+      });
+      const uCurrentFp = this.computeFingerprint(uf, uRefFp);
+      const uCachedFp = this.featureFingerprints.get(uf.id);
+
+      const isNonShapeDatum =
+        uf.type === 'DATUM_PLANE' ||
+        uf.type === 'DATUM_LINE' ||
+        uf.type === 'DATUM_POINT' ||
+        uf.type === 'COORDINATE_SYSTEM';
+      const hasCachedShape =
+        isNonShapeDatum ||
+        this.shapeRegistry.has(uf.id) ||
+        (uf.type === 'SKETCH' && this.openSketchIds.has(uf.id));
+
+      if (uHasDirty || upstreamNeedsRebuild || uCachedFp !== uCurrentFp || !hasCachedShape) {
+        upstreamNeedsRebuild = true;
+        simulatedDirtyIds.add(uf.id);
+        break;
+      }
+
+      if (uf.type === 'SKETCH') {
+        const sk = uf as SketchFeature;
+        upSketchPlanes.set(sk.id, sk.plane);
+      } else if (uf.type === 'DATUM_PLANE') {
+        const dp = uf as DatumPlaneFeature;
+        upDatumPlanes.set(dp.id, datumPlaneFeatureToSketchPlane(dp));
+      } else if (uf.type === 'DATUM_LINE') {
+        const dl = uf as DatumLineFeature;
+        upDatumLines.set(dl.id, {
+          origin: { ...dl.origin },
+          direction: { ...dl.direction },
+        });
+      } else if (uf.type === 'DATUM_POINT') {
+        const dpt = uf as DatumPointFeature;
+        upDatumPoints.set(dpt.id, {
+          position: { ...dpt.position },
+        });
+      } else if (uf.type === 'COORDINATE_SYSTEM') {
+        const cs = uf as CoordinateSystemFeature;
+        upCoordSystems.set(cs.id, getCoordSystemAxesFromPlacement(cs.placement));
+      } else if (isSolidFeature(uf)) {
+        const cachedSolid = this.shapeRegistry.get(uf.id);
+        if (!cachedSolid || cachedSolid.IsNull()) {
+          upstreamNeedsRebuild = true;
+          simulatedDirtyIds.add(uf.id);
+          break;
+        }
+        upstreamSolidFpCheck = uCurrentFp;
+      }
+    }
+
+    if (upstreamNeedsRebuild) {
+      const upstreamRollbackIndex = existingIdx >= 0 ? existingIdx - 1 : rIdx;
       const upstreamDoc: DocumentTree = {
         ...doc,
         activeBodyId: targetBody.id,
-        rollbackIndex: -1,
-        bodies: doc.bodies.map((b) =>
-          b.id === targetBody.id ? { ...b, features: upstreamFeatures } : b
-        ),
+        rollbackIndex: upstreamRollbackIndex,
       };
-      this.recomputeDocument(upstreamDoc, oc);
-      const refreshed = this.shapeRegistry.get(baseSolidId);
-      if (refreshed && !refreshed.IsNull()) {
-        baseSolid = refreshed;
+      const prevLastDoc = this.lastDocument;
+      const prevLastMeta = this.lastMetadata;
+      try {
+        this.recomputeDocumentImpl(upstreamDoc, oc, targetBody.id);
+      } finally {
+        this.lastDocument = prevLastDoc;
+        this.lastMetadata = prevLastMeta;
       }
+      const refreshed = this.shapeRegistry.get(baseSolidId);
+      baseSolid = refreshed && !refreshed.IsNull() ? refreshed : undefined;
     }
 
     if (!baseSolid || baseSolid.IsNull()) {
@@ -333,7 +512,7 @@ export class DAGEngine {
     }
 
     // 計算與 recomputeDocument 一致的指紋；若目標已在樹中且快取未失效則無需呼叫沙盒
-    const upstreamSolidFp = baseSolidId ? (this.featureFingerprints.get(baseSolidId) ?? '') : '';
+    const upstreamSolidFp = this.featureFingerprints.get(baseSolidId) ?? '';
     const featuresForGraph =
       existingIdx >= 0 ? effective.slice(0, existingIdx + 1) : [...upstreamFeatures, ts];
     const { upstreamMap } = this.buildDependencyGraph(featuresForGraph);
@@ -362,6 +541,7 @@ export class DAGEngine {
     const scope = new OCCTScope();
     try {
       const openingFaceIndices: number[] = [];
+      const openingFaceAnchors: ShellTransferFaceAnchor[] = [];
       for (const faceRef of ts.openingFaces) {
         const match = requireMatchingSubShape(
           oc,
@@ -371,18 +551,82 @@ export class DAGEngine {
           scope
         );
         openingFaceIndices.push(match.resolvedIndex);
+        openingFaceAnchors.push(
+          extractShellFaceAnchor(
+            oc,
+            baseSolid,
+            match.resolvedIndex,
+            match.updatedRef.persistentId ?? faceRef.persistentId,
+            scope
+          )
+        );
       }
+
+      let faceThicknessOverrides: ShellTransferThicknessOverride[] | undefined;
+      if (ts.faceThicknessOverrides && ts.faceThicknessOverrides.length > 0) {
+        const builtOverrides: ShellTransferThicknessOverride[] = [];
+        for (const ov of ts.faceThicknessOverrides) {
+          if (!ov.faces || ov.faces.length === 0) continue;
+          const faceIndices: number[] = [];
+          const faceAnchors: ShellTransferFaceAnchor[] = [];
+          for (const faceRef of ov.faces) {
+            const match = requireMatchingSubShape(
+              oc,
+              baseSolid,
+              faceRef,
+              ts.name || ts.id,
+              scope
+            );
+            faceIndices.push(match.resolvedIndex);
+            faceAnchors.push(
+              extractShellFaceAnchor(
+                oc,
+                baseSolid,
+                match.resolvedIndex,
+                match.updatedRef.persistentId ?? faceRef.persistentId,
+                scope
+              )
+            );
+          }
+          builtOverrides.push({
+            thickness: ov.thickness,
+            faceIndices,
+            faceAnchors,
+          });
+        }
+        if (builtOverrides.length > 0) {
+          faceThicknessOverrides = builtOverrides;
+        }
+      }
+
+      const referencedFaceIndices: number[] = [
+        ...openingFaceIndices,
+        ...(faceThicknessOverrides?.flatMap((ov) => ov.faceIndices) ?? []),
+      ];
+      const targetSolidAnchor = resolveTargetSolidAnchorForShell(
+        oc,
+        baseSolid,
+        referencedFaceIndices,
+        scope
+      );
+
       const encoded = encodeShapeForSandboxTransfer(oc, baseSolid, scope);
       const signedOffset = ts.isOutward ? Math.abs(ts.thickness) : -Math.abs(ts.thickness);
+      const hasFaceOverrides = Boolean(
+        faceThicknessOverrides && faceThicknessOverrides.length > 0
+      );
       return {
         featureId: ts.id,
         fingerprint: currentFp,
         shapeBuffer: encoded.buffer,
         format: encoded.format,
         openingFaceIndices,
+        openingFaceAnchors,
+        ...(targetSolidAnchor ? { targetSolidAnchor } : {}),
+        ...(hasFaceOverrides ? { faceThicknessOverrides } : {}),
         signedOffset,
         closingTolerance: 1e-3,
-        hasFaceOverrides: false,
+        hasFaceOverrides,
       };
     } finally {
       scope.dispose();
@@ -497,7 +741,14 @@ export class DAGEngine {
     return this.recomputeDocumentImpl(doc, oc);
   }
 
-  private recomputeDocumentImpl(doc: DocumentTree, oc: OpenCascadeInstance): TransferableMeshPayload[] {
+  private recomputeDocumentImpl(
+    doc: DocumentTree,
+    oc: OpenCascadeInstance,
+    targetBodyOnlyId?: string
+  ): TransferableMeshPayload[] {
+    const prevGlobalEnforced = isGlobalShellSandboxEnforced();
+    setGlobalShellSandboxEnforced(this.shellSandboxEnforced);
+    try {
     ensureCompoundConstructors(oc);
     this.resetStats();
     this.lastDocument = doc;
@@ -573,6 +824,9 @@ export class DAGEngine {
 
     runWithEvolutionHistorySession(evolutionSession, () => {
     for (const body of doc.bodies) {
+      if (targetBodyOnlyId && body.id !== targetBodyOnlyId) {
+        continue;
+      }
       evolutionSession.clear();
       // 2. 特徵切片 (Rollback Bar Slicing)
       const allFeatures = body.features;
@@ -866,6 +1120,12 @@ export class DAGEngine {
               throw new Error(precomputedShell.errorMessage);
             }
             if (!precomputedShell.shape || precomputedShell.shape.IsNull()) {
+              if (precomputedShell.shape) {
+                safeDeleteWasmObject(
+                  precomputedShell.shape,
+                  `DAGEngine.precomputedShellEmpty("${feat.id}")`
+                );
+              }
               throw new Error(`THICK_SOLID ${feat.id}: Sandbox returned empty shell shape`);
             }
             this.shapeRegistry.set(feat.id, precomputedShell.shape);
@@ -874,6 +1134,21 @@ export class DAGEngine {
               lastSolidId: feat.id,
             };
           } else {
+            if (feat.type === 'THICK_SOLID' && this.shellSandboxEnforced) {
+              if (precomputedShell) {
+                this.precomputedShellResults.delete(feat.id);
+                safeDeleteWasmObject(
+                  precomputedShell.shape,
+                  `DAGEngine.precomputedShellMismatch("${feat.id}")`
+                );
+                throw new Error(
+                  `THICK_SOLID ${feat.id}: 預計算薄殼結果指紋失配 (expected=${currentFp}, actual=${precomputedShell.fingerprint})，已禁止在主 CAD Worker 直接執行 makeThickSolid`
+                );
+              }
+              throw new Error(
+                `THICK_SOLID ${feat.id}: 缺少隔離沙盒預計算薄殼結果，已禁止在主 CAD Worker 直接執行 makeThickSolid`
+              );
+            }
             const evoRun: {
               result: FeatureExecutionResult;
               recorded: boolean;
@@ -1092,18 +1367,20 @@ export class DAGEngine {
       solidCatalog[body.id] = this.getSolidCatalog(body.id);
     }
 
-    const cleanedCount = cleanInactiveHistoryTriangulations(
-      oc,
-      doc,
-      bodyTips,
-      this.shapeRegistry,
-      this.solidRegistry
-    );
-    this.stats.cleanedHistoryShapesCount = (this.stats.cleanedHistoryShapesCount ?? 0) + cleanedCount;
+    if (!targetBodyOnlyId) {
+      const cleanedCount = cleanInactiveHistoryTriangulations(
+        oc,
+        doc,
+        bodyTips,
+        this.shapeRegistry,
+        this.solidRegistry
+      );
+      this.stats.cleanedHistoryShapesCount = (this.stats.cleanedHistoryShapesCount ?? 0) + cleanedCount;
 
-    const committedEvolutionSteps = evolutionSession.cloneSteps();
-    if (committedEvolutionSteps.length > 0 || !anyBodyFailed) {
-      this.lastEvolutionSteps = committedEvolutionSteps;
+      const committedEvolutionSteps = evolutionSession.cloneSteps();
+      if (committedEvolutionSteps.length > 0 || !anyBodyFailed) {
+        this.lastEvolutionSteps = committedEvolutionSteps;
+      }
     }
     });
 
@@ -1127,5 +1404,8 @@ export class DAGEngine {
     };
 
     return payloads;
+    } finally {
+      setGlobalShellSandboxEnforced(prevGlobalEnforced);
+    }
   }
 }

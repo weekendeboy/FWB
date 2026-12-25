@@ -31,6 +31,7 @@ import {
   resolveDirectionFromRef,
   resolveCircularPatternAxis,
 } from './DAGEngine';
+import { isGlobalShellSandboxEnforced } from './shellSandboxGuard';
 import { makeFilletChamfer } from './operations/makeFilletChamfer';
 import { makeThickSolid } from './operations/makeThickSolid';
 import { makeDraft } from './operations/makeDraft';
@@ -96,6 +97,11 @@ export function generateModifySurfaceFeaturePreview(ctx: FeaturePreviewContext):
           );
         } else if (activeFeature.type === 'THICK_SOLID') {
           const shell = activeFeature as ThickSolidFeature;
+          if (isGlobalShellSandboxEnforced()) {
+            throw new Error(
+              `THICK_SOLID ${shell.id}: 隔離抽殼沙盒模式已啟用，嚴禁於主 CAD Worker 預覽直接執行 makeThickSolid`
+            );
+          }
           const baseShape = resolveCleanBaseSolid(activeFeature.id);
           if (!baseShape || baseShape.IsNull() || shell.thickness === 0) {
             return { handled: true, previewShape: null };

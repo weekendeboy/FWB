@@ -13,14 +13,18 @@
  */
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { Check, X, Box, Trash2, Layers, AlertCircle, Plus } from 'lucide-react';
+import { Check, X, Box, Trash2, Layers, AlertCircle, Clock, RefreshCw, Info, Plus } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useCadStore } from '../../store/useCadStore';
 import { ThickSolidFeature, ThickSolidFaceOverride } from '../../types/features';
 import { TopoSubShapeRef } from '../../types/tnp';
-import { TransferableMeshPayload } from '../../types/worker-rpc';
+import {
+  SHELL_RISK_FLAGS,
+  ShellSandboxFailureReason,
+  TransferableMeshPayload,
+} from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
-import { workerPool } from '../../workers/workerPool';
+import { ShellSandboxError, workerPool } from '../../workers/workerPool';
 
 interface OverrideDraft {
   id: string;
@@ -29,6 +33,146 @@ interface OverrideDraft {
 }
 
 type ActivePickSlot = { kind: 'OPENING' } | { kind: 'OVERRIDE'; id: string };
+
+type ShellErrorCategory =
+  | 'INIT_FAILURE'
+  | 'EXEC_TIMEOUT'
+  | 'UNSUPPORTED_GEOMETRY'
+  | 'CANCELLED';
+
+interface ShellErrorState {
+  category: ShellErrorCategory;
+  rawReason: ShellSandboxFailureReason | 'UNKNOWN';
+  title: string;
+  description: string;
+  detail: string;
+  riskFlags: number;
+  statusHint: string;
+  isNeutral: boolean;
+}
+
+function formatRiskFlagLabels(riskFlags: number): string[] {
+  if (!riskFlags) return [];
+  const labels: string[] = [];
+  if (riskFlags & SHELL_RISK_FLAGS.NONCOPLANAR_CREASE_OPENING) {
+    labels.push('非共面開口邊界');
+  }
+  if (riskFlags & SHELL_RISK_FLAGS.SHARP_SMOOTH_CHAIN) {
+    labels.push('銳利／平滑圓角鏈');
+  }
+  if (riskFlags & SHELL_RISK_FLAGS.SINGLE_FACE_OFFSET_COLLAPSE) {
+    labels.push('單面偏移潰縮風險');
+  }
+  if (riskFlags & SHELL_RISK_FLAGS.MULTI_SHELL_CAVITY) {
+    labels.push('多殼空腔拓撲');
+  }
+  if (riskFlags & SHELL_RISK_FLAGS.NON_FINITE_BSPLINE) {
+    labels.push('異常 BSpline 曲面');
+  }
+  if (riskFlags & SHELL_RISK_FLAGS.CHECK_INPUT_DATA_FAILED) {
+    labels.push('輸入實體檢查未過');
+  }
+  if (riskFlags & SHELL_RISK_FLAGS.PERIODIC_REVOLUTION_PRESENT) {
+    labels.push('週期迴轉面');
+  }
+  return labels;
+}
+
+function buildShellErrorState(
+  rawReason: ShellSandboxFailureReason | 'UNKNOWN',
+  detail: string,
+  riskFlags = 0
+): ShellErrorState {
+  if (rawReason === 'INIT_TIMEOUT' || rawReason === 'INIT_FAILED') {
+    return {
+      category: 'INIT_FAILURE',
+      rawReason,
+      title: '沙盒初始化失敗／逾時',
+      description:
+        '隔離幾何沙盒尚未完成啟動，目前不影響您現有的模型與文件。請稍候重試，或重新整理頁面以重建核心沙盒。',
+      detail,
+      riskFlags,
+      statusHint: '稍候重試或重新整理頁面以重建核心沙盒',
+      isNeutral: false,
+    };
+  }
+  if (rawReason === 'EXEC_TIMEOUT') {
+    return {
+      category: 'EXEC_TIMEOUT',
+      rawReason,
+      title: '運算逾時已安全中止',
+      description:
+        '已於時間期限內安全終止隔離運算，主畫面與舊模型完好不受影響，原輸入欄位已完整保留。',
+      detail,
+      riskFlags,
+      statusHint: '調小壁厚、移除小圓角、減少非共面開口或改用 CUT',
+      isNeutral: false,
+    };
+  }
+  if (rawReason === 'CANCELLED') {
+    return {
+      category: 'CANCELLED',
+      rawReason,
+      title: '已取消',
+      description: '先前的薄殼預覽已取消，等待較新設定套用，不影響現有模型。',
+      detail,
+      riskFlags,
+      statusHint: '等待新參數預覽',
+      isNeutral: true,
+    };
+  }
+  return {
+    category: 'UNSUPPORTED_GEOMETRY',
+    rawReason,
+    title: '幾何不支援或壁厚造成自交／面無法唯一對應',
+    description:
+      '目前的壁厚、圓角或開口面組合可能造成偏移曲面自交、潰縮或拓撲面無法唯一對應，原輸入欄位已完整保留。',
+    detail,
+    riskFlags,
+    statusHint: '調整壁厚／先移除小圓角、減少非共面開口或改用 A1 布林差集（CUT）',
+    isNeutral: false,
+  };
+}
+
+function classifyShellErrorMessage(message: string): ShellErrorState {
+  const normalized = message.toUpperCase();
+  if (
+    normalized.includes('INIT_TIMEOUT') ||
+    message.includes('初始化超過上限')
+  ) {
+    return buildShellErrorState('INIT_TIMEOUT', message);
+  }
+  if (
+    normalized.includes('INIT_FAILED') ||
+    message.includes('初始化失敗') ||
+    normalized.includes('FAILED TO INITIALIZE WASM')
+  ) {
+    return buildShellErrorState('INIT_FAILED', message);
+  }
+  if (
+    normalized.includes('EXEC_TIMEOUT') ||
+    message.includes('運算超過硬上限') ||
+    message.includes('逾時') ||
+    normalized.includes('WATCHDOG')
+  ) {
+    return buildShellErrorState('EXEC_TIMEOUT', message);
+  }
+  if (
+    normalized.includes('CANCELLED') ||
+    message.includes('已取消')
+  ) {
+    return buildShellErrorState('CANCELLED', message);
+  }
+  return buildShellErrorState('UNSUPPORTED_GEOMETRY', message);
+}
+
+function classifyShellError(err: unknown): ShellErrorState {
+  if (err instanceof ShellSandboxError) {
+    return buildShellErrorState(err.failureReason, err.message, err.riskFlags);
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return classifyShellErrorMessage(msg);
+}
 
 function areFaceRefListsEqual(a: TopoSubShapeRef[], b: TopoSubShapeRef[]): boolean {
   if (a.length !== b.length) return false;
@@ -65,7 +209,8 @@ export const ShellPropertyManager: React.FC = () => {
   const [openingFaces, setOpeningFaces] = useState<TopoSubShapeRef[]>([]);
   const [overrides, setOverrides] = useState<OverrideDraft[]>([]);
   const [activeSlot, setActiveSlot] = useState<ActivePickSlot>({ kind: 'OPENING' });
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [shellError, setShellError] = useState<ShellErrorState | null>(null);
+  const [previewRetryNonce, setPreviewRetryNonce] = useState<number>(0);
 
   const activeSlotRef = useRef<ActivePickSlot>(activeSlot);
   activeSlotRef.current = activeSlot;
@@ -104,6 +249,8 @@ export const ShellPropertyManager: React.FC = () => {
     const prevMode = currentMode === 'EDGE' ? 'FACE' : currentMode;
     setSelectionMode('FACE');
     return () => {
+      previewTokenRef.current += 1;
+      workerPool.cancelPendingPreviews();
       if (useUIStore.getState().activePropertyManager === null) {
         setSelectionMode(prevMode);
       }
@@ -189,6 +336,17 @@ export const ShellPropertyManager: React.FC = () => {
     }
   };
 
+  // 快捷復原：僅保留首個開口表面（保留其餘壁厚與方向設定）
+  const handleKeepFirstOpeningFace = () => {
+    if (openingFaces.length <= 1) return;
+    const next = [openingFaces[0]];
+    setOpeningFaces(next);
+    if (activeSlot.kind === 'OPENING') {
+      suppressSyncRef.current = true;
+      setSelectedSubShapes(next);
+    }
+  };
+
   // 新增特殊面厚度群組
   const handleAddOverride = () => {
     const newId = `shell-ov-${Date.now()}-${overrides.length + 1}`;
@@ -242,11 +400,22 @@ export const ShellPropertyManager: React.FC = () => {
 
   const previewTokenRef = useRef(0);
 
-  // 5. 即時更新黃色半透明預覽
+  // 取消態僅短暫顯示中性提示後自動清空
+  useEffect(() => {
+    if (shellError?.category !== 'CANCELLED') return;
+    const timer = window.setTimeout(() => {
+      setShellError((prev) => (prev?.category === 'CANCELLED' ? null : prev));
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [shellError]);
+
+  // 5. 即時更新黃色半透明預覽（快速連改時主動搶佔取消舊沙盒預覽）
   useEffect(() => {
     if (!document || parsedThickness <= 0) {
+      previewTokenRef.current += 1;
+      workerPool.cancelPendingPreviews();
       setPreviewMeshPayload(null);
-      setErrorMessage(null);
+      setShellError(null);
       return;
     }
 
@@ -272,26 +441,38 @@ export const ShellPropertyManager: React.FC = () => {
           if (previewTokenRef.current === currentToken) {
             if (payload) {
               setPreviewMeshPayload(payload);
-              setErrorMessage(null);
+              setShellError(null);
             } else {
               setPreviewMeshPayload(null);
-              setErrorMessage(null);
+              setShellError((prev) => (prev?.category === 'CANCELLED' ? prev : null));
             }
           }
         })
         .catch((err: unknown) => {
           if (previewTokenRef.current === currentToken) {
-            const msg = err instanceof Error ? err.message : String(err);
-            setErrorMessage(msg);
+            const classified = classifyShellError(err);
             setPreviewMeshPayload(null);
+            setShellError(classified);
           }
         });
     }, 150);
 
     return () => {
       window.clearTimeout(timer);
+      previewTokenRef.current += 1;
+      workerPool.cancelPendingPreviews();
     };
-  }, [document, openingFaces, parsedThickness, isOutward, effectiveOverrides, editingFeature, editingFeatureId, setPreviewMeshPayload]);
+  }, [
+    document,
+    openingFaces,
+    parsedThickness,
+    isOutward,
+    effectiveOverrides,
+    editingFeature,
+    editingFeatureId,
+    previewRetryNonce,
+    setPreviewMeshPayload,
+  ]);
 
   const confirmRef = useRef<() => void>(() => {});
   const cancelRef = useRef<() => void>(() => {});
@@ -310,10 +491,14 @@ export const ShellPropertyManager: React.FC = () => {
       }
     }
 
+    previewTokenRef.current += 1;
+    workerPool.cancelPendingPreviews();
     setPreviewMeshPayload(null);
 
     if (editingFeatureId && editingFeature) {
-      updateFeature(editingFeatureId, {
+      const targetFeatureId = editingFeatureId;
+      const targetFeatureName = editingFeature.name;
+      updateFeature(targetFeatureId, {
         thickness: parsedThickness,
         isOutward,
         openingFaces,
@@ -321,7 +506,25 @@ export const ShellPropertyManager: React.FC = () => {
       });
       closePropertyManager();
       setSelectedSubShapes([]);
-      setStatusMessage(`已成功更新 3D 薄殼「${editingFeature.name}」 (t=${parsedThickness} mm)`);
+      try {
+        await recomputeDocument();
+        const latestState = useCadStore.getState();
+        const featErr = latestState.featureErrors[targetFeatureId];
+        const featStatus = latestState.featureStatuses[targetFeatureId];
+        if (featErr || featStatus === 'FAILED') {
+          const classified = classifyShellErrorMessage(featErr ?? '薄殼特徵重算失敗');
+          setStatusMessage(
+            `3D 薄殼「${targetFeatureName}」${classified.title}：${classified.detail}（建議：${classified.statusHint}）`
+          );
+        } else {
+          setStatusMessage(`已成功更新 3D 薄殼「${targetFeatureName}」 (t=${parsedThickness} mm)`);
+        }
+      } catch (err) {
+        const classified = classifyShellError(err);
+        setStatusMessage(
+          `3D 薄殼「${targetFeatureName}」${classified.title}：${classified.detail}（建議：${classified.statusHint}）`
+        );
+      }
       return;
     }
 
@@ -346,16 +549,32 @@ export const ShellPropertyManager: React.FC = () => {
 
     try {
       await recomputeDocument();
-      setStatusMessage(`已成功套用 3D 薄殼 (t=${parsedThickness} mm)`);
+      const latestState = useCadStore.getState();
+      const featErr = latestState.featureErrors[newShell.id];
+      const featStatus = latestState.featureStatuses[newShell.id];
+      if (featErr || featStatus === 'FAILED') {
+        const classified = classifyShellErrorMessage(featErr ?? '薄殼特徵重算失敗');
+        setStatusMessage(
+          `3D 薄殼「${newShell.name}」${classified.title}：${classified.detail}（建議：${classified.statusHint}）`
+        );
+      } else {
+        setStatusMessage(`已成功套用 3D 薄殼 (t=${parsedThickness} mm)`);
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setStatusMessage(`3D 薄殼建立失敗: ${msg}`);
+      const classified = classifyShellError(err);
+      setStatusMessage(
+        `3D 薄殼「${newShell.name}」${classified.title}：${classified.detail}（建議：${classified.statusHint}）`
+      );
     }
   };
 
   // 7. 取消放棄 (✗ / Esc)
   const handleCancel = () => {
+    previewTokenRef.current += 1;
+    workerPool.cancelPendingPreviews();
     setPreviewMeshPayload(null);
+    setShellError(null);
+    setStatusMessage('已取消薄殼操作');
     closePropertyManager();
     setSelectedSubShapes([]);
   };
@@ -392,6 +611,7 @@ export const ShellPropertyManager: React.FC = () => {
           </button>
           <button
             type="button"
+            data-testid="shell-cancel-btn"
             onClick={handleCancel}
             className="w-7 h-7 flex items-center justify-center rounded bg-rose-600 hover:bg-rose-500 text-white shadow transition-colors"
             title="放棄取消 (Esc / ✗)"
@@ -618,13 +838,130 @@ export const ShellPropertyManager: React.FC = () => {
           )}
         </div>
 
-        {/* 錯誤警告訊息 */}
-        {errorMessage && (
-          <div className="flex items-start gap-1.5 p-2 rounded bg-rose-950/60 border border-rose-800/80 text-rose-300 text-[11px] leading-tight">
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
-            <span>{errorMessage}</span>
-          </div>
-        )}
+        {/* 分類錯誤警告與復原建議卡片 */}
+        {shellError && (() => {
+          const isNeutral = shellError.isNeutral;
+          const isWarning =
+            shellError.category === 'INIT_FAILURE' || shellError.category === 'EXEC_TIMEOUT';
+          const riskLabels = formatRiskFlagLabels(shellError.riskFlags);
+          const bannerClasses = isNeutral
+            ? 'bg-slate-800/80 border-slate-600/80 text-slate-200'
+            : isWarning
+              ? 'bg-amber-950/60 border-amber-700/80 text-amber-100'
+              : 'bg-rose-950/60 border-rose-800/80 text-rose-100';
+          const headingClasses = isNeutral
+            ? 'text-slate-200'
+            : isWarning
+              ? 'text-amber-300'
+              : 'text-rose-300';
+          const subTextClasses = isNeutral
+            ? 'text-slate-400'
+            : isWarning
+              ? 'text-amber-200/85'
+              : 'text-rose-200/85';
+          const IconComp = isNeutral
+            ? Info
+            : shellError.category === 'EXEC_TIMEOUT'
+              ? Clock
+              : AlertCircle;
+
+          return (
+            <div
+              data-testid="shell-error-banner"
+              data-error-category={shellError.category}
+              data-failure-reason={shellError.rawReason}
+              role={isNeutral ? 'status' : 'alert'}
+              className={`rounded border p-2.5 space-y-2 text-[11px] leading-relaxed ${bannerClasses}`}
+            >
+              <div className="flex items-start gap-2">
+                <IconComp className={`w-4 h-4 shrink-0 mt-0.5 ${headingClasses}`} />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div
+                    data-testid="shell-error-category"
+                    className={`font-semibold ${headingClasses}`}
+                  >
+                    {shellError.title}
+                  </div>
+                  <p className={subTextClasses}>{shellError.description}</p>
+                </div>
+              </div>
+
+              {!isNeutral && shellError.detail && (
+                <div
+                  data-testid="shell-error-detail"
+                  className="rounded bg-slate-950/50 border border-slate-700/60 px-2 py-1 text-[10px] font-mono text-slate-300 break-words"
+                >
+                  {shellError.detail}
+                </div>
+              )}
+
+              {!isNeutral && riskLabels.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {riskLabels.map((label) => (
+                    <span
+                      key={label}
+                      className="px-1.5 py-0.5 rounded bg-slate-900/70 border border-slate-700 text-[10px] text-amber-200"
+                    >
+                      {label}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {!isNeutral && (
+                <div
+                  data-testid="shell-recovery-hints"
+                  className="pt-1.5 border-t border-slate-700/60 space-y-1.5"
+                >
+                  <div className="text-[10px] font-semibold text-slate-200">
+                    建議復原方式（已保留全部輸入欄位）
+                  </div>
+                  <ul className="list-disc pl-4 space-y-1 text-[10px] text-slate-300">
+                    <li>調整壁厚數值，或先以分組方式移除小圓角後再執行抽殼。</li>
+                    <li>減少非共面開口面（移除容易產生自交的側邊開口面）。</li>
+                    <li>
+                      複雜導流槽或非共面開口難例：改用 A1 路線，建立內腔工具體後執行布林差集（CUT）。
+                    </li>
+                  </ul>
+
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {isWarning && (
+                      <button
+                        type="button"
+                        data-testid="shell-retry-preview-btn"
+                        onClick={() => setPreviewRetryNonce((n) => n + 1)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-700/70 hover:bg-amber-600 text-white text-[10px] font-medium transition-colors"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>重新預覽</span>
+                      </button>
+                    )}
+                    {openingFaces.length > 1 && (
+                      <button
+                        type="button"
+                        data-testid="shell-keep-first-opening-btn"
+                        onClick={handleKeepFirstOpeningFace}
+                        className="px-2 py-1 rounded bg-indigo-700/80 hover:bg-indigo-600 text-white text-[10px] font-medium transition-colors"
+                      >
+                        僅保留首個開口面
+                      </button>
+                    )}
+                    {openingFaces.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="shell-clear-openings-btn"
+                        onClick={handleClearOpeningFaces}
+                        className="px-2 py-1 rounded bg-slate-700 hover:bg-rose-700/80 text-slate-100 text-[10px] font-medium transition-colors"
+                      >
+                        清除全部開口面
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

@@ -1658,7 +1658,7 @@ test.describe('Exam 304-1 果菜機本體 — 階段二全 UI 模擬驗證', () 
     await setCheckboxByLabelText(page, '自動消除共面與共線內部接縫', true);
     await confirmPropertyManagerUI(page);
     await monitor.assertClean();
-    await logMilestone(page, 'S2.5-bool-fuse-base', 84);
+    await logMilestone(page, 'S2.5-bool-fuse-base', 85);
 
     // Step 12: 草圖12（前基準面）— 把手中心腹板 (MID_PLANE 3mm)
     const cx70 = 90 + Math.sqrt(4375);
@@ -1762,7 +1762,7 @@ test.describe('Exam 304-1 果菜機本體 — 階段二全 UI 模擬驗證', () 
     await leftDock.getByTestId('pad-depth-input').fill('3');
     await confirmPropertyManagerUI(page);
     await monitor.assertClean();
-    await logMilestone(page, 'S2.6-pad-handle-web', 93);
+    await logMilestone(page, 'S2.6-pad-handle-web', 94);
 
     // Step 13: 草圖13（前基準面）— 把手周邊 3mm 翼緣 (MID_PLANE 20mm)
     const ptTanIn: Point2D = {
@@ -1913,7 +1913,7 @@ test.describe('Exam 304-1 果菜機本體 — 階段二全 UI 模擬驗證', () 
     await leftDock.getByTestId('pad-depth-input').fill('20');
     await confirmPropertyManagerUI(page);
     await monitor.assertClean();
-    await logMilestone(page, 'S2.7-pad-handle-flange', 109);
+    await logMilestone(page, 'S2.7-pad-handle-flange', 128);
 
     // Step 14: 基準面6 (Y=146.5) + 草圖14 (把手頂部 Ø36 凸耳) + 向下伸長 3mm
     await createDatumPlaneOffsetUI(page, 'plane-top', 146.5, false);
@@ -2070,7 +2070,7 @@ test.describe('Exam 304-1 果菜機本體 — 階段二全 UI 模擬驗證', () 
     await confirmPropertyManagerUI(page);
     await monitor.assertClean();
     const padLugsId = await getLatestFeatureIdByType(page, 'PAD');
-    await logMilestone(page, 'S3.1-pad-lugs', 125);
+    await logMilestone(page, 'S3.1-pad-lugs', 126);
 
     await openFeatureFromTabUI(page, '環狀陣列');
     await leftDock.getByRole('button', { name: '特徵 (Features)', exact: true }).click();

@@ -8,7 +8,7 @@ import {
   syncParametricDependentsAfterVariableChange,
 } from './cadStoreHelpers';
 import { isSolidFeature } from '../../types/features';
-import type { DAGFeatureStatus } from '../../types/worker-rpc';
+import type { DAGFeatureStatus, RecomputeDocumentResult } from '../../types/worker-rpc';
 import {
   evaluateVariableTable,
   RESERVED_IDENTIFIERS,
@@ -167,21 +167,22 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
         state.isRecomputing = true;
       });
       try {
-        let cadWorker: ReturnType<typeof workerPool.getCADWorker>;
+        let recomputeResult: RecomputeDocumentResult;
         try {
-          cadWorker = workerPool.getCADWorker();
+          recomputeResult = await workerPool.recomputeDocumentWithMetadata(doc);
         } catch (workerErr) {
-          if (typeof Worker === 'undefined') return;
+          if (
+            typeof Worker === 'undefined' &&
+            workerErr instanceof Error &&
+            workerErr.message.includes('Web Worker is not supported')
+          ) {
+            return;
+          }
           throw workerErr;
         }
-        const payloads = await cadWorker.recomputeDocument(doc);
         if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
 
-        const meta =
-          typeof cadWorker.getLastRecomputeMetadata === 'function'
-            ? await cadWorker.getLastRecomputeMetadata()
-            : null;
-        if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
+        const { payloads, metadata: meta } = recomputeResult;
 
         const nextFeatureErrors: Record<string, string> = meta?.featureErrors ?? {};
         const hasFeatureErrors = Object.keys(nextFeatureErrors).length > 0;

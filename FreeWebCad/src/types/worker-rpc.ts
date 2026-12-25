@@ -100,6 +100,28 @@ export interface DAGRecomputeMetadata {
   evaluatedCoordSystems?: Record<string, EvaluatedCoordSystemPose>;
 }
 
+/** 單一薄殼特徵於本輪重算中透過隔離沙盒執行之診斷遙測紀錄（供診斷與 DF05 驗證） */
+export interface ShellSandboxRunTelemetry {
+  featureId: string;
+  /** 本輪重算截至目前之沙盒執行次數（1-based 序號） */
+  runCount: number;
+  ok: boolean;
+  timedOut: boolean;
+  hardTerminated?: boolean;
+  cancelled?: boolean;
+  failureReason?: ShellSandboxFailureReason;
+  errorMessage?: string;
+  phaseTimings?: ShellSandboxPhaseTimings;
+  totalMs?: number;
+}
+
+/** workerPool.recomputeDocumentWithMetadata 回傳之同一輪原子重算結果 */
+export interface RecomputeDocumentResult {
+  payloads: TransferableMeshPayload[];
+  metadata: DAGRecomputeMetadata | null;
+  shellSandboxTelemetry?: ShellSandboxRunTelemetry[];
+}
+
 export type StepImportHealthStatus = 'HEALTHY_SOLID' | 'HEALED_SOLID' | 'OPEN_SURFACE_FALLBACK';
 
 export interface StepImportHealthReport {
@@ -301,6 +323,33 @@ export const SHELL_V2_OPTIONS = {
   PREFLIGHT_ONLY: 8,
 } as const;
 
+export interface ShellTransferFaceAnchor {
+  expectedIndex: number;
+  persistentId?: string;
+  area: number;
+  centroid: [number, number, number];
+  normal?: [number, number, number];
+  surfaceType?: string;
+  boundingBox?: {
+    min: [number, number, number];
+    max: [number, number, number];
+  };
+}
+
+export interface ShellTransferSolidAnchor {
+  expectedSolidIndex: number;
+  solidCount: number;
+  volume: number;
+  centroid: [number, number, number];
+  faceCount: number;
+}
+
+export interface ShellTransferThicknessOverride {
+  thickness: number;
+  faceIndices: number[];
+  faceAnchors: ShellTransferFaceAnchor[];
+}
+
 export interface ShellSandboxInputPayload {
   featureId: string;
   fingerprint: string;
@@ -310,6 +359,35 @@ export interface ShellSandboxInputPayload {
   signedOffset: number;
   closingTolerance: number;
   hasFaceOverrides: boolean;
+  openingFaceAnchors?: ShellTransferFaceAnchor[];
+  targetSolidAnchor?: ShellTransferSolidAnchor;
+  faceThicknessOverrides?: ShellTransferThicknessOverride[];
+}
+
+export type ShellSandboxFailureReason =
+  | 'INIT_TIMEOUT'
+  | 'INIT_FAILED'
+  | 'EXEC_TIMEOUT'
+  | 'CANCELLED'
+  | 'UNSUPPORTED_GEOMETRY'
+  | 'WORKER_CRASH'
+  | 'DISPOSED';
+
+export interface ShellSandboxPhaseTimings {
+  initMs: number;
+  queueWaitMs: number;
+  execMs: number;
+  totalMs: number;
+}
+
+/** 隔離抽殼沙盒結構化錯誤中繼資料（供 WorkerPool 與 UI 失敗分類共用） */
+export interface ShellSandboxErrorDetails {
+  failureReason: ShellSandboxFailureReason;
+  timedOut: boolean;
+  cancelled: boolean;
+  riskFlags: number;
+  phaseTimings?: ShellSandboxPhaseTimings;
+  statusCode?: number;
 }
 
 export interface ShellSandboxRunRequest {
@@ -322,12 +400,23 @@ export interface ShellSandboxRunRequest {
   softDeadlineMs: number;
   optionsBitmask: number;
   wantPreviewMesh: boolean;
+  jobSeq?: number;
+  slotId?: number;
+  attemptBudgetMs?: number;
+  openingFaceAnchors?: ShellTransferFaceAnchor[];
+  targetSolidAnchor?: ShellTransferSolidAnchor;
+  faceThicknessOverrides?: ShellTransferThicknessOverride[];
 }
 
 export interface ShellSandboxRunResponse {
   ok: boolean;
   timedOut: boolean;
   hardTerminated?: boolean;
+  cancelled?: boolean;
+  failureReason?: ShellSandboxFailureReason;
+  jobSeq?: number;
+  slotId?: number;
+  phaseTimings?: ShellSandboxPhaseTimings;
   statusCode: number;
   riskFlags: number;
   totalMs: number;
