@@ -35,18 +35,50 @@ import {
   resolveFeatureProfileShape,
 } from './dagFeatureExecutor';
 import {
+  hasAdvancedLoftParameters,
+  validateLoftParameterCompleteness,
+  wrapLoftErrorWithDiagnostic,
+} from './executors/advancedLoftBoundaryAdapter';
+import {
+  buildSweepCurvatureOptions,
+  buildSweepValidationDiagnostic,
+  SweepDiagnosticError,
+  validateSweepFeatureParameters,
+  wrapSweepErrorWithDiagnostic,
+} from './executors/sweepLoftExecutor';
+import {
   summarizeSetbackContinuityDiagnostics,
   validateAndPrecheckFilletInput,
 } from './executors/dressupModifyExecutor';
+import type { FeatureValidationDiagnostic } from '../../types/worker-rpc';
 import type { FeaturePreviewContext, FeaturePreviewOutcome } from './previewContext';
 
-export function generatePrimaryFeaturePreview(ctx: FeaturePreviewContext): FeaturePreviewOutcome {
+export type FeaturePreviewOutcomeWithDiagnostic =
+  | { handled: false }
+  | {
+      handled: true;
+      previewShape: TopoDS_Shape | null;
+      diagnostic?: FeatureValidationDiagnostic;
+    };
+
+const lastPrimaryPreviewDiagnostics = new Map<string, FeatureValidationDiagnostic>();
+
+export function getLastPrimaryPreviewDiagnostic(
+  featureId: string
+): FeatureValidationDiagnostic | undefined {
+  return lastPrimaryPreviewDiagnostics.get(featureId);
+}
+
+export function generatePrimaryFeaturePreview(
+  ctx: FeaturePreviewContext
+): FeaturePreviewOutcome & { diagnostic?: FeatureValidationDiagnostic } {
   const {
     oc, doc, activeBody, allFeatures, activeFeature, previewScope,
     previewSketchPlanes, previewDatumPlanes, previewDatumLines, previewDatumPoints, previewCoordSystems,
     resolveCleanBaseSolid,
   } = ctx;
   let previewShape: TopoDS_Shape | null = null;
+  let previewDiagnostic: FeatureValidationDiagnostic | undefined = undefined;
 
         if (activeFeature.type === 'PAD' || activeFeature.type === 'POCKET') {
           const extFeat = activeFeature as PadFeature | PocketFeature;
@@ -262,76 +294,122 @@ export function generatePrimaryFeaturePreview(ctx: FeaturePreviewContext): Featu
         } else if (activeFeature.type === 'SWEEP') {
           const sw = activeFeature as SweepFeature;
           const baseShape = ctx.resolveBaseSolidShape(activeBody, doc.rollbackIndex, activeFeature.id);
-          const { toolShape } = makeSweepToolShape(
-            oc,
-            {
-              sweep: sw,
-              baseShape,
-              allFeatures,
-              evaluatedSketchPlanes: previewSketchPlanes,
-              evaluatedDatumPlanes: previewDatumPlanes,
-              evaluatedDatumLines: previewDatumLines,
-              evaluatedCoordSystems: previewCoordSystems,
-              resolveShapeByFeatureId: (id: string) => shapeRegistry.get(id),
-            },
-            previewScope
-          );
-          if (!toolShape || toolShape.IsNull()) {
-            return { handled: true, previewShape: null };
+          const datumPointsVec = new Map<string, Vector3D>();
+          for (const [k, v] of previewDatumPoints.entries()) {
+            datumPointsVec.set(k, v.position);
           }
-          previewShape = previewScope.track(toolShape);
-        } else if (activeFeature.type === 'LOFT') {
-          const loft = activeFeature as LoftFeature;
-          if (!loft.sections || loft.sections.length < 2) {
-            return { handled: true, previewShape: null };
-          }
-          const baseShape = ctx.resolveBaseSolidShape(activeBody, doc.rollbackIndex, activeFeature.id);
-          const hasAdvancedLoft =
-            (loft.guideCurves?.length ?? 0) > 0 ||
-            Boolean(loft.centerlineRef) ||
-            Boolean(loft.startConstraint && loft.startConstraint.type !== 'NONE') ||
-            Boolean(loft.endConstraint && loft.endConstraint.type !== 'NONE') ||
-            (loft.isClosed && Boolean(loft.seamlessClosed));
-          if (hasAdvancedLoft) {
-            const advRes = buildAdvancedLoftToolShape(
-              {
-                oc,
-                feat: loft,
-                allFeatures,
-                currentSolid: baseShape,
-                evaluatedSketchPlanes: previewSketchPlanes,
-                evaluatedDatumPlanes: previewDatumPlanes,
-                evaluatedDatumLines: previewDatumLines,
-                evaluatedDatumPoints: previewDatumPoints,
-                evaluatedCoordSystems: previewCoordSystems,
-                shapeRegistry,
-                getFeatureTool: (id) => ctx.getFeatureTool(id),
-                setFeatureTool: (id, op, s) => ctx.setFeatureTool(id, op, s),
-                scope: previewScope,
-              },
-              loft,
-              true
-            );
-            if (!advRes.shape || advRes.shape.IsNull()) {
-              return { handled: true, previewShape: null };
-            }
-            previewShape = advRes.shape;
-          } else {
-            const toolRaw = makeLoftToolShape(
+
+          try {
+            validateSweepFeatureParameters(sw, 'PREVIEW');
+            const { toolShape, validation } = makeSweepToolShape(
               oc,
               {
-                loft,
+                sweep: sw,
                 baseShape,
                 allFeatures,
                 evaluatedSketchPlanes: previewSketchPlanes,
-                evaluatedDatumPoints: previewDatumPoints,
+                evaluatedDatumPlanes: previewDatumPlanes,
+                evaluatedDatumLines: previewDatumLines,
+                evaluatedDatumPoints: datumPointsVec,
+                evaluatedCoordSystems: previewCoordSystems,
+                resolveShapeByFeatureId: (id: string) => shapeRegistry.get(id),
               },
-              previewScope
+              previewScope,
+              buildSweepCurvatureOptions('PREVIEW')
             );
-            if (!toolRaw || toolRaw.IsNull()) {
-              return { handled: true, previewShape: null };
+            const diag = buildSweepValidationDiagnostic(validation, sw.id, 'SWEEP', 'PREVIEW');
+            lastPrimaryPreviewDiagnostics.set(sw.id, diag);
+            if (diag.checkStatus === 'FAILED') {
+              previewScope.track(toolShape);
+              throw new SweepDiagnosticError(
+                diag.reason ?? `SWEEP ${sw.id}: 預覽幾何驗證失敗 [FAILED]。`,
+                diag,
+                validation
+              );
             }
-            previewShape = previewScope.track(toolRaw);
+            if (!toolShape || toolShape.IsNull()) {
+              return { handled: true, previewShape: null, diagnostic: diag };
+            }
+            previewShape = previewScope.track(toolShape);
+            previewDiagnostic = diag;
+          } catch (err) {
+            const wrapped = wrapSweepErrorWithDiagnostic(err, sw.id, 'SWEEP', 'PREVIEW');
+            lastPrimaryPreviewDiagnostics.set(sw.id, wrapped.diagnostic);
+            throw wrapped;
+          }
+        } else if (activeFeature.type === 'LOFT') {
+          const loft = activeFeature as LoftFeature;
+          if (!loft.sections || loft.sections.length < 2) {
+            const diag: FeatureValidationDiagnostic = {
+              featureId: loft.id,
+              featureType: 'LOFT',
+              mode: 'PREVIEW',
+              checkStatus: 'FAILED',
+              failureType: 'INSUFFICIENT_SECTIONS',
+              reason: `LOFT ${loft.id}: 放樣至少需要 2 個有序截面。`,
+            };
+            lastPrimaryPreviewDiagnostics.set(loft.id, diag);
+            return { handled: true, previewShape: null, diagnostic: diag };
+          }
+          const baseShape = ctx.resolveBaseSolidShape(activeBody, doc.rollbackIndex, activeFeature.id);
+          try {
+            validateLoftParameterCompleteness(loft, 'PREVIEW');
+            const hasAdvancedLoft = hasAdvancedLoftParameters(loft);
+            if (hasAdvancedLoft) {
+              const advRes = buildAdvancedLoftToolShape(
+                {
+                  oc,
+                  feat: loft,
+                  allFeatures,
+                  currentSolid: baseShape,
+                  evaluatedSketchPlanes: previewSketchPlanes,
+                  evaluatedDatumPlanes: previewDatumPlanes,
+                  evaluatedDatumLines: previewDatumLines,
+                  evaluatedDatumPoints: previewDatumPoints,
+                  evaluatedCoordSystems: previewCoordSystems,
+                  shapeRegistry,
+                  getFeatureTool: (id) => ctx.getFeatureTool(id),
+                  setFeatureTool: (id, op, s) => ctx.setFeatureTool(id, op, s),
+                  scope: previewScope,
+                },
+                loft,
+                true
+              );
+              lastPrimaryPreviewDiagnostics.set(loft.id, advRes.diagnostic);
+              if (!advRes.shape || advRes.shape.IsNull()) {
+                return { handled: true, previewShape: null, diagnostic: advRes.diagnostic };
+              }
+              previewShape = advRes.shape;
+              previewDiagnostic = advRes.diagnostic;
+            } else {
+              const toolRaw = makeLoftToolShape(
+                oc,
+                {
+                  loft,
+                  baseShape,
+                  allFeatures,
+                  evaluatedSketchPlanes: previewSketchPlanes,
+                  evaluatedDatumPoints: previewDatumPoints,
+                },
+                previewScope
+              );
+              const diag: FeatureValidationDiagnostic = {
+                featureId: loft.id,
+                featureType: 'LOFT',
+                mode: 'PREVIEW',
+                checkStatus: 'PASSED',
+              };
+              lastPrimaryPreviewDiagnostics.set(loft.id, diag);
+              if (!toolRaw || toolRaw.IsNull()) {
+                return { handled: true, previewShape: null, diagnostic: diag };
+              }
+              previewShape = previewScope.track(toolRaw);
+              previewDiagnostic = diag;
+            }
+          } catch (err) {
+            const wrapped = wrapLoftErrorWithDiagnostic(err, loft, 'PREVIEW');
+            lastPrimaryPreviewDiagnostics.set(loft.id, wrapped.diagnostic);
+            throw wrapped;
           }
         } else if (activeFeature.type === 'FILLET') {
           const fillet = activeFeature as FilletFeature;
@@ -402,5 +480,9 @@ export function generatePrimaryFeaturePreview(ctx: FeaturePreviewContext): Featu
   } else {
     return { handled: false };
   }
-  return { handled: true, previewShape };
+  return {
+    handled: true,
+    previewShape,
+    ...(previewDiagnostic ? { diagnostic: previewDiagnostic } : {}),
+  };
 }

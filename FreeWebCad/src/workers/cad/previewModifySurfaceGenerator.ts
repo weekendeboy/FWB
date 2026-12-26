@@ -18,10 +18,13 @@ import {
   MoveCopyBodyFeature,
   SurfaceSewFeature,
   SurfaceThickenFeature,
+  SurfaceSweepFeature,
+  SurfaceLoftFeature,
   CutWithSurfaceFeature,
   ReplaceFaceFeature,
   isSurfaceFeature,
 } from '../../types/features';
+import type { FeatureValidationDiagnostic } from '../../types/worker-rpc';
 import { getSketchPlaneFromId } from '../../utils/sketchPlaneMath';
 import { TopoDS_Shape } from '../../types/occ';
 import { Vector3D } from '../../types/math';
@@ -56,9 +59,34 @@ import {
   makeMoveCopyBody,
 } from './operations/makeTransform';
 import { resolveSubShapeRef } from './TNPEngine';
+import {
+  validateAndPrepareDraftInput,
+  wrapDraftErrorWithDiagnostic,
+} from './executors/dressupModifyExecutor';
+import {
+  buildSweepValidationDiagnostic,
+  PREVIEW_SKIPPED_GLOBAL_SELF_INTERSECTION_NOTE,
+  SweepDiagnosticError,
+  validateSurfaceSweepFeatureParameters,
+  wrapSweepErrorWithDiagnostic,
+} from './executors/sweepLoftExecutor';
+import {
+  validateLoftParameterCompleteness,
+  wrapLoftErrorWithDiagnostic,
+} from './executors/advancedLoftBoundaryAdapter';
 import type { FeaturePreviewContext, FeaturePreviewOutcome } from './previewContext';
 
-export function generateModifySurfaceFeaturePreview(ctx: FeaturePreviewContext): FeaturePreviewOutcome {
+const lastModifySurfacePreviewDiagnostics = new Map<string, FeatureValidationDiagnostic>();
+
+export function getLastModifySurfacePreviewDiagnostic(
+  featureId: string
+): FeatureValidationDiagnostic | undefined {
+  return lastModifySurfacePreviewDiagnostics.get(featureId);
+}
+
+export function generateModifySurfaceFeaturePreview(
+  ctx: FeaturePreviewContext
+): FeaturePreviewOutcome & { diagnostic?: FeatureValidationDiagnostic } {
   const {
     oc, doc, activeBody, allFeatures, activeFeature, previewScope,
     previewSketchPlanes, previewDatumPlanes, previewDatumLines, previewDatumPoints, previewCoordSystems,
@@ -66,6 +94,7 @@ export function generateModifySurfaceFeaturePreview(ctx: FeaturePreviewContext):
   } = ctx;
   let previewShape: TopoDS_Shape | null = null;
   let previewSplitChunks: SplitBodyChunkMetadata[] | undefined = undefined;
+  let previewDiagnostic: FeatureValidationDiagnostic | undefined = undefined;
 
         if (activeFeature.type === 'CHAMFER') {
           const chamfer = activeFeature as ChamferFeature;
@@ -122,44 +151,49 @@ export function generateModifySurfaceFeaturePreview(ctx: FeaturePreviewContext):
         } else if (activeFeature.type === 'DRAFT') {
           const draft = activeFeature as DraftFeature;
           const baseShape = resolveCleanBaseSolid(activeFeature.id);
-          const draftMode = draft.draftMode ?? 'NEUTRAL_PLANE';
-          const hasTargets = Boolean(draft.targetFaces && draft.targetFaces.length > 0);
-          const hasPartingSource =
-            Boolean(draft.partingSketchId) || (draft.partingEdges?.length ?? 0) > 0;
-          const readyForMode =
-            draftMode === 'NEUTRAL_PLANE'
-              ? hasTargets
-              : hasTargets || hasPartingSource;
-          const validAngle2 =
-            draft.bothSidesMode !== 'ASYMMETRIC' ||
-            draft.angle2 === undefined ||
-            (draft.angle2 >= 0.1 && draft.angle2 <= 45);
-          if (
-            !baseShape ||
-            baseShape.IsNull() ||
-            !readyForMode ||
-            (draftMode !== 'NEUTRAL_PLANE' && !hasPartingSource) ||
-            draft.angle < 0.1 ||
-            draft.angle > 45 ||
-            !validAngle2
-          ) {
-            return { handled: true, previewShape: null };
+          if (!baseShape || baseShape.IsNull()) {
+            const diag: FeatureValidationDiagnostic = {
+              featureId: draft.id,
+              featureType: 'DRAFT',
+              mode: 'PREVIEW',
+              checkStatus: 'FAILED',
+              failureType: 'MISSING_BASE_SOLID',
+              reason: `DRAFT ${draft.id}: No solid shape exists for draft`,
+            };
+            lastModifySurfacePreviewDiagnostics.set(draft.id, diag);
+            return { handled: true, previewShape: null, diagnostic: diag };
           }
-          const { resultSolid } = makeDraft(
-            oc,
-            {
+          try {
+            const prepared = validateAndPrepareDraftInput(oc, {
               draft,
               baseShape,
-              allFeatures,
-              evaluatedDatumPlanes: previewDatumPlanes,
-              evaluatedDatumLines: previewDatumLines,
-              evaluatedCoordSystems: previewCoordSystems,
-              evaluatedSketchPlanes: previewSketchPlanes,
-              resolveShapeByFeatureId: (id: string) => shapeRegistry.get(id),
-            },
-            previewScope
-          );
-          previewShape = previewScope.track(resultSolid);
+              shapeRegistry,
+              scope: previewScope,
+              mode: 'PREVIEW',
+              resolveTnpRefs: true,
+            });
+            const { resultSolid } = makeDraft(
+              oc,
+              {
+                draft: prepared.draftForExec,
+                baseShape,
+                allFeatures,
+                evaluatedDatumPlanes: previewDatumPlanes,
+                evaluatedDatumLines: previewDatumLines,
+                evaluatedCoordSystems: previewCoordSystems,
+                evaluatedSketchPlanes: previewSketchPlanes,
+                resolveShapeByFeatureId: (id: string) => shapeRegistry.get(id),
+              },
+              previewScope
+            );
+            previewShape = previewScope.track(resultSolid);
+            previewDiagnostic = prepared.diagnostic;
+            lastModifySurfacePreviewDiagnostics.set(draft.id, prepared.diagnostic);
+          } catch (err) {
+            const wrapped = wrapDraftErrorWithDiagnostic(err, draft, 'PREVIEW');
+            lastModifySurfacePreviewDiagnostics.set(draft.id, wrapped.diagnostic);
+            throw wrapped;
+          }
         } else if (activeFeature.type === 'RIB') {
           const rib = activeFeature as RibFeature;
           const baseShape = ctx.resolveBaseSolidShape(activeBody, doc.rollbackIndex, activeFeature.id);
@@ -416,27 +450,93 @@ export function generateModifySurfaceFeaturePreview(ctx: FeaturePreviewContext):
           }
         } else if (isSurfaceFeature(activeFeature)) {
           const baseSolid = ctx.resolveBaseSolidShape(activeBody, doc.rollbackIndex, activeFeature.id);
-          const { shape } = executeSurfaceFeatureShape(
-            {
-              oc,
-              feat: activeFeature,
-              allFeatures,
-              currentSolid: baseSolid,
-              evaluatedSketchPlanes: previewSketchPlanes,
-              evaluatedDatumPlanes: previewDatumPlanes,
-              evaluatedDatumLines: previewDatumLines,
-              evaluatedDatumPoints: previewDatumPoints,
-              evaluatedCoordSystems: previewCoordSystems,
-              shapeRegistry,
-              getFeatureTool: (id) => ctx.getFeatureTool(id),
-              setFeatureTool: (id, op, s) => ctx.setFeatureTool(id, op, s),
-              scope: previewScope,
-            },
-            activeFeature,
-            true
-          );
-          previewShape = shape;
-          previewScope.track(previewShape);
+          const surfaceCtx = {
+            oc,
+            feat: activeFeature,
+            allFeatures,
+            currentSolid: baseSolid,
+            evaluatedSketchPlanes: previewSketchPlanes,
+            evaluatedDatumPlanes: previewDatumPlanes,
+            evaluatedDatumLines: previewDatumLines,
+            evaluatedDatumPoints: previewDatumPoints,
+            evaluatedCoordSystems: previewCoordSystems,
+            shapeRegistry,
+            getFeatureTool: (id: string) => ctx.getFeatureTool(id),
+            setFeatureTool: (id: string, op: 'FUSE' | 'CUT', s: TopoDS_Shape) =>
+              ctx.setFeatureTool(id, op, s),
+            scope: previewScope,
+          };
+
+          if (activeFeature.type === 'SURFACE_SWEEP') {
+            const sw = activeFeature as SurfaceSweepFeature;
+            try {
+              validateSurfaceSweepFeatureParameters(sw, 'PREVIEW');
+              // 強制通過 S5-3 曲率／轉角預檢，並於預覽略過全域自交檢查時顯式標記 checkStatus: 'INCOMPLETE'
+              const previewSweepFeat: SurfaceSweepFeature = {
+                ...sw,
+                enableCurvatureCheck: true,
+                enableSelfIntersectionCheck: false,
+              };
+              const surfaceRes = executeSurfaceFeatureShape(
+                { ...surfaceCtx, feat: previewSweepFeat },
+                previewSweepFeat,
+                true
+              );
+              const diag: FeatureValidationDiagnostic = surfaceRes.validation
+                ? buildSweepValidationDiagnostic(
+                    surfaceRes.validation,
+                    sw.id,
+                    'SURFACE_SWEEP',
+                    'PREVIEW'
+                  )
+                : {
+                    featureId: sw.id,
+                    featureType: 'SURFACE_SWEEP',
+                    mode: 'PREVIEW',
+                    checkStatus: 'INCOMPLETE',
+                    failureType: 'PREVIEW_SKIPPED_GLOBAL_CHECK',
+                    incompleteReason: `${PREVIEW_SKIPPED_GLOBAL_SELF_INTERSECTION_NOTE}，正式提交前將補做完整 S5-4 自交與單面反摺驗證。`,
+                    warnings: [PREVIEW_SKIPPED_GLOBAL_SELF_INTERSECTION_NOTE],
+                  };
+              lastModifySurfacePreviewDiagnostics.set(sw.id, diag);
+              if (diag.checkStatus === 'FAILED') {
+                previewScope.track(surfaceRes.shape);
+                throw new SweepDiagnosticError(
+                  diag.reason ?? `SURFACE_SWEEP ${sw.id}: 預覽幾何驗證失敗 [FAILED]。`,
+                  diag,
+                  surfaceRes.validation
+                );
+              }
+              previewShape = previewScope.track(surfaceRes.shape);
+              previewDiagnostic = diag;
+            } catch (err) {
+              const wrapped = wrapSweepErrorWithDiagnostic(err, sw.id, 'SURFACE_SWEEP', 'PREVIEW');
+              lastModifySurfacePreviewDiagnostics.set(sw.id, wrapped.diagnostic);
+              throw wrapped;
+            }
+          } else if (activeFeature.type === 'SURFACE_LOFT') {
+            const sl = activeFeature as SurfaceLoftFeature;
+            try {
+              validateLoftParameterCompleteness(sl, 'PREVIEW');
+              const surfaceRes = executeSurfaceFeatureShape(surfaceCtx, sl, true);
+              previewShape = previewScope.track(surfaceRes.shape);
+              const diag: FeatureValidationDiagnostic = {
+                featureId: sl.id,
+                featureType: 'SURFACE_LOFT',
+                mode: 'PREVIEW',
+                checkStatus: 'PASSED',
+              };
+              previewDiagnostic = diag;
+              lastModifySurfacePreviewDiagnostics.set(sl.id, diag);
+            } catch (err) {
+              const wrapped = wrapLoftErrorWithDiagnostic(err, sl, 'PREVIEW');
+              lastModifySurfacePreviewDiagnostics.set(sl.id, wrapped.diagnostic);
+              throw wrapped;
+            }
+          } else {
+            const { shape } = executeSurfaceFeatureShape(surfaceCtx, activeFeature, true);
+            previewShape = previewScope.track(shape);
+          }
         } else if (activeFeature.type === 'SURFACE_THICKEN') {
           const st = activeFeature as SurfaceThickenFeature;
           const surf = shapeRegistry.get(st.targetSurfaceFeatureId);
@@ -560,5 +660,10 @@ export function generateModifySurfaceFeaturePreview(ctx: FeaturePreviewContext):
         } else {
           return { handled: false };
         }
-  return { handled: true, previewShape, previewSplitChunks };
+  return {
+    handled: true,
+    previewShape,
+    previewSplitChunks,
+    ...(previewDiagnostic ? { diagnostic: previewDiagnostic } : {}),
+  };
 }

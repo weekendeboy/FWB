@@ -61,6 +61,10 @@ import {
   combineShapesIntoCompound,
   ensureCompoundConstructors,
 } from './makeTransform';
+import {
+  validateAndPairLoftLoops,
+  verifyHollowLoftNoSealedHoles,
+} from './loftBoundary/loftSectionAndNormal';
 
 export interface MakeLoftParams {
   loft: LoftFeature;
@@ -524,53 +528,6 @@ function assertAdjacentNotCoplanar(a: ResolvedLoftSection, b: ResolvedLoftSectio
 }
 
 /**
- * 依據相鄰截面孔洞重心最近距離對齊多組內孔順序，避免多孔放樣交叉扭曲
- */
-function alignHoleLoopsAcrossSections(
-  wireSections: ResolvedWireSection[]
-): TopoDS_Wire[][] {
-  const holeCount = wireSections[0]?.holes.length ?? 0;
-  if (holeCount === 0) return [];
-
-  const alignedPerSection: ResolvedWireHole[][] = [wireSections[0].holes.slice()];
-
-  for (let sIdx = 1; sIdx < wireSections.length; sIdx++) {
-    const prevHoles = alignedPerSection[sIdx - 1];
-    const currHoles = wireSections[sIdx].holes;
-    const used = new Uint8Array(currHoles.length);
-    const matched: ResolvedWireHole[] = [];
-
-    for (let k = 0; k < prevHoles.length; k++) {
-      let bestIdx = -1;
-      let bestDist = Infinity;
-      for (let c = 0; c < currHoles.length; c++) {
-        if (used[c]) continue;
-        const d = dist3D(prevHoles[k].centroid3D, currHoles[c].centroid3D);
-        if (d < bestDist) {
-          bestDist = d;
-          bestIdx = c;
-        }
-      }
-      if (bestIdx >= 0) {
-        used[bestIdx] = 1;
-        matched.push(currHoles[bestIdx]);
-      }
-    }
-    alignedPerSection.push(matched);
-  }
-
-  const holeGroups: TopoDS_Wire[][] = [];
-  for (let k = 0; k < holeCount; k++) {
-    const groupWires: TopoDS_Wire[] = [];
-    for (let sIdx = 0; sIdx < alignedPerSection.length; sIdx++) {
-      groupWires.push(alignedPerSection[sIdx][k].wire);
-    }
-    holeGroups.push(groupWires);
-  }
-  return holeGroups;
-}
-
-/**
  * 執行單組迴路群的 BRepOffsetAPI_ThruSections 放樣建構
  * 回傳 untracked TopoDS_Shape，由呼叫者追蹤或釋放
  */
@@ -709,7 +666,7 @@ export function makeLoftToolShape(
       );
     }
 
-    // 3. 檢查各非頂點截面內孔迴路數量一致性
+    // 3. 統一校驗截面方向、起縫對齊與內外環最優無交叉配對 (L02)
     const holeCounts = wireSections.map((s) => s.holes.length);
     const uniqueHoleCounts = new Set(holeCounts);
     if (uniqueHoleCounts.size > 1) {
@@ -726,11 +683,23 @@ export function makeLoftToolShape(
       );
     }
 
-    // 4. 建構外環放樣形體
+    const pairing = validateAndPairLoftLoops(
+      oc,
+      wireSections.map((s) => s.outerWire),
+      wireSections.map((s) => s.holes.map((h) => h.wire)),
+      {
+        isClosedLoop: true,
+        isClosedLoft: effectiveClosed,
+      },
+      internalScope
+    );
+
+    // 4. 建構外環放樣形體（使用已統一對齊法向與起縫之外環線框）
+    let wireCursor = 0;
     const outerItems: ThruSectionItem[] = resolvedSections.map((s) =>
       s.kind === 'VERTEX'
         ? { kind: 'VERTEX', vertex: s.vertex }
-        : { kind: 'WIRE', wire: s.outerWire }
+        : { kind: 'WIRE', wire: pairing.outerWires[wireCursor++] }
     );
 
     let accShape = buildThruSectionShape(
@@ -743,9 +712,40 @@ export function makeLoftToolShape(
       internalScope
     );
 
-    // 5. 空心貫穿變徑放樣：為每組內孔迴路建構內芯實體並與外實體相減（含共面端蓋微幅外延回退）
-    if (holeCount > 0 && effectiveSolid) {
-      const holeGroups = alignHoleLoopsAcrossSections(wireSections);
+    // 5. 空心貫穿變徑放樣（支援實體與曲面兩路徑，嚴禁悄悄封孔或丟棄內環）
+    if (holeCount > 0 && !effectiveSolid) {
+      const surfaceShapes: TopoDS_Shape[] = [accShape];
+      try {
+        for (let hIdx = 0; hIdx < pairing.holeGroups.length; hIdx++) {
+          const holeWires = pairing.holeGroups[hIdx];
+          const innerItems: ThruSectionItem[] = holeWires.map((w) => ({
+            kind: 'WIRE',
+            wire: w,
+          }));
+          const holeSurface = buildThruSectionShape(
+            oc,
+            innerItems,
+            false,
+            isRuled,
+            effectiveClosed,
+            useSmoothing,
+            internalScope
+          );
+          surfaceShapes.push(holeSurface);
+        }
+        const combined = combineShapesIntoCompound(oc, surfaceShapes, internalScope);
+        for (const s of surfaceShapes) {
+          internalScope.track(s);
+        }
+        accShape = combined;
+      } catch (err) {
+        for (const s of surfaceShapes) {
+          internalScope.track(s);
+        }
+        throw err;
+      }
+    } else if (holeCount > 0 && effectiveSolid) {
+      const holeGroups = pairing.holeGroups;
       const spineAxis = resolveLoftSpineAxis(params);
       const translateWire = (wire: TopoDS_Wire, dist: number): TopoDS_Wire => {
         const vec = internalScope.track(
@@ -756,7 +756,8 @@ export function makeLoftToolShape(
         const mkTr = internalScope.track(new oc.BRepBuilderAPI_Transform_2(wire, trsf, true));
         return internalScope.track(oc.TopoDS.Wire_1(internalScope.track(mkTr.Shape())));
       };
-      for (const holeWires of holeGroups) {
+      for (let hIdx = 0; hIdx < holeGroups.length; hIdx++) {
+        const holeWires = holeGroups[hIdx];
         try {
           const innerItems: ThruSectionItem[] = holeWires.map((w) => ({
             kind: 'WIRE',
@@ -773,12 +774,19 @@ export function makeLoftToolShape(
               internalScope
             )
           );
-          const beforeVol = computeSignedVolume(oc, accShape, internalScope);
+          const beforeVol = Math.abs(computeSignedVolume(oc, accShape, internalScope));
+          const coreVol = Math.abs(computeSignedVolume(oc, innerCore, internalScope));
+          if (coreVol <= 1e-6 || coreVol >= beforeVol - 1e-4) {
+            throw new Error(
+              `空心放樣內孔 #${hIdx + 1} 體積異常（內芯 ${coreVol.toFixed(3)} mm³ vs 外體 ${beforeVol.toFixed(3)} mm³），無法貫穿扣減。`
+            );
+          }
+
           let nextShape: TopoDS_Shape | null = null;
           let cutOk = false;
           try {
             nextShape = cutShapes(oc, accShape, innerCore, internalScope);
-            const afterVol = computeSignedVolume(oc, nextShape, internalScope);
+            const afterVol = Math.abs(computeSignedVolume(oc, nextShape, internalScope));
             if (afterVol > 1e-6 && afterVol < beforeVol - 1e-4) {
               cutOk = true;
             } else {
@@ -809,10 +817,29 @@ export function makeLoftToolShape(
                 internalScope
               )
             );
-            nextShape = cutShapes(oc, accShape, extCore, internalScope);
+            const candExt = cutShapes(oc, accShape, extCore, internalScope);
+            const afterVolExt = Math.abs(computeSignedVolume(oc, candExt, internalScope));
+            if (afterVolExt > 1e-6 && afterVolExt < beforeVol - 1e-4) {
+              nextShape = candExt;
+              cutOk = true;
+            } else {
+              internalScope.track(candExt);
+              nextShape = null;
+            }
           }
-          if (!nextShape || nextShape.IsNull()) {
-            throw new Error('Hollow loft inner-core subtraction produced null shape.');
+          if (!cutOk || !nextShape || nextShape.IsNull()) {
+            throw new Error(
+              `空心放樣內孔 #${hIdx + 1} 扣減失敗或未產生有效孔洞，禁止靜默封孔輸出。`
+            );
+          }
+          if (typeof oc.BRepCheck_Analyzer === 'function') {
+            const checker = internalScope.track(new oc.BRepCheck_Analyzer(nextShape, true));
+            if (!checker.IsValid_1(nextShape)) {
+              internalScope.track(nextShape);
+              throw new Error(
+                `空心放樣扣除內孔 #${hIdx + 1} 後未通過 BRepCheck_Analyzer 拓撲流形檢驗。`
+              );
+            }
           }
           internalScope.track(accShape);
           accShape = nextShape;
@@ -820,6 +847,14 @@ export function makeLoftToolShape(
           internalScope.track(accShape);
           throw err;
         }
+      }
+
+      // L02 強制反封孔貫通驗證：確認所有內孔首／中／尾皆為貫通外部空間
+      try {
+        verifyHollowLoftNoSealedHoles(oc, accShape, holeGroups, internalScope);
+      } catch (err) {
+        internalScope.track(accShape);
+        throw err;
       }
     }
 

@@ -232,8 +232,15 @@ export function sewAndOrientSurfaceSweep(
   }
 
   if (apis.hasShapeFix && typeof oc.ShapeFix_Shape_2 === 'function') {
-    const chk = scope.track(new oc.BRepCheck_Analyzer(current, true));
-    if (!chk.IsValid_2()) {
+    let needsFix = false;
+    try {
+      const chk = scope.track(new oc.BRepCheck_Analyzer(current, true));
+      needsFix = !chk.IsValid_2();
+    } catch {
+      // 保留檢查例外交由後續 inspectSurfaceSweepQuality / validateSweepGeometry 精確回報 INCOMPLETE
+      needsFix = false;
+    }
+    if (needsFix) {
       const sfs = scope.track(new oc.ShapeFix_Shape_2(current));
       sfs.SetPrecision?.(tol);
       sfs.Perform();

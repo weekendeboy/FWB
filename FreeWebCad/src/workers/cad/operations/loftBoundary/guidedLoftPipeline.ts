@@ -13,38 +13,52 @@ import {
 import { OCCTScope } from '../../OCCTScope';
 import { createProgressRange } from '../../occtCompat';
 import {
+  combineShapesIntoCompound,
   ensureCompoundConstructors,
 } from '../makeTransform';
+import { cutShapes } from '../booleanOps';
+import { orientAllSolids } from '../makeSurfaceOps';
 import { intersectGuideCurveWithNormalPlane } from '../makeSurfaceSweep';
 import {
   type AlignedSectionLoop,
   type ResolvedLoftEndConstraint,
   type MakeGuidedTangentLoftOptions,
   type MakeGuidedLoftResult,
+  type GuideFullLengthResidualReport,
+  type CenterlinePiercingReport,
+  type GuidePiercingReport,
   addVec,
   subVec,
   scaleVec,
   dotVec,
   crossVec,
+  vecLen,
   vecDist,
   normalizeVec,
   copyShapeClean,
-  measureShapePairDistance,
   resolveGuidedLoftBoundaryApis,
   clampTangencyWeight,
   buildCompatibleCubicBSplineWire,
+  fitCubicMomentSpline3D,
+  evalCubicMomentSpline3D,
 } from './cubicSplineHermiteMath';
 import {
+  type OrderedWireEdgeSegment,
   orderWireEdgesForSampling,
   sampleWireUniformByArcLength,
+  evaluateOrderedWireChainAtS,
+  evaluateOrderedWireChainPointAndTangentAtS,
   verifyGuideCurvePiercing,
+  verifyCenterlinePiercingOrder,
+  validateAndPairLoftLoops,
+  verifyGuideCurvesFullLengthResidual,
+  verifyHollowLoftNoSealedHoles,
   alignAndNormalizeSectionLoops,
   computeSurfaceNormalAtPointGN,
   synthesizeChebyshevHermiteStations,
+  computeLoopGeometryStats,
 } from './loftSectionAndNormal';
 import type { Vector3D } from '../../../../types/math';
-import { fitCubicMomentSpline3D, evalCubicMomentSpline3D, type GuidePiercingReport } from './cubicSplineHermiteMath';
-import { computeLoopGeometryStats } from './loftSectionAndNormal';
 
 function buildEndCapFace(
   oc: OpenCascadeInstance,
@@ -355,6 +369,383 @@ function evaluateGuidePointsAtStation(
   }
 }
 
+const DEFAULT_GUIDE_RESIDUAL_THRESHOLD_MM = 0.05;
+
+function computeSignedVolumeGuided(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): number {
+  const props = scope.track(new oc.GProp_GProps_1());
+  try {
+    oc.BRepGProp.VolumeProperties_1(shape, props, false, false, false);
+  } catch {
+    oc.BRepGProp.VolumeProperties_1(shape, props, false, false);
+  }
+  return props.Mass();
+}
+
+function assertGuideResidualReportPassed(report: GuideFullLengthResidualReport): void {
+  if (report.overallStatus === 'PASSED') return;
+  if (report.overallStatus === 'INCOMPLETE') {
+    const inc = report.guides.find((g) => g.status === 'INCOMPLETE') ?? report.guides[0];
+    throw new Error(
+      `導引線全長殘差驗證未完成 [INCOMPLETE]（導引線 #${(inc?.guideIndex ?? 0) + 1}，區段 #${(inc?.worstSegmentIndex ?? 0) + 1}）：${inc?.errorMessage ?? '距離計算拋出例外'}，已阻止提交。`
+    );
+  }
+  const worst =
+    report.guides
+      .filter((g) => g.status === 'FAILED')
+      .sort((a, b) => b.maxResidualMm - a.maxResidualMm)[0] ?? report.guides[0];
+  throw new Error(
+    `導引線全長殘差超標 [FAILED]（導引線 #${(worst?.guideIndex ?? 0) + 1}，區段 #${(worst?.worstSegmentIndex ?? 0) + 1}，參數 t=${(worst?.worstParamT ?? 0).toFixed(4)}，最差位置 (${(worst?.worstPoint.x ?? 0).toFixed(3)}, ${(worst?.worstPoint.y ?? 0).toFixed(3)}, ${(worst?.worstPoint.z ?? 0).toFixed(3)})，最大偏差 ${(worst?.maxResidualMm ?? Infinity).toFixed(4)} mm >= ${report.thresholdMm.toFixed(3)} mm），已阻止提交。`
+  );
+}
+
+function collectPlanarEndCapSpecs(
+  oc: OpenCascadeInstance,
+  sectionWires: readonly TopoDS_Wire[],
+  isSolid: boolean,
+  loopsClosed: boolean,
+  isClosedLoft: boolean,
+  scope: OCCTScope
+): Array<{ origin: Vector3D; normal: Vector3D }> {
+  void scope;
+  if (!isSolid || !loopsClosed || isClosedLoft || sectionWires.length < 2) return [];
+  const inner = new OCCTScope();
+  try {
+    const caps: Array<{ origin: Vector3D; normal: Vector3D }> = [];
+    for (const w of [sectionWires[0], sectionWires[sectionWires.length - 1]]) {
+      const s = sampleWireUniformByArcLength(oc, w, 32, true, inner);
+      const st = computeLoopGeometryStats(s.points);
+      if (st.isPlanar) {
+        caps.push({ origin: st.centroid, normal: st.planeNormal });
+      }
+    }
+    return caps;
+  } finally {
+    inner.dispose();
+  }
+}
+
+function translateWireAlongVector(
+  oc: OpenCascadeInstance,
+  wire: TopoDS_Wire,
+  delta: Vector3D,
+  scope: OCCTScope
+): TopoDS_Wire {
+  const inner = new OCCTScope();
+  try {
+    const vec = inner.track(new oc.gp_Vec_4(delta.x, delta.y, delta.z));
+    const trsf = inner.track(new oc.gp_Trsf_1());
+    trsf.SetTranslation_1(vec);
+    const mkTr = inner.track(new oc.BRepBuilderAPI_Transform_2(wire, trsf, true));
+    return scope.track(oc.TopoDS.Wire_1(inner.track(mkTr.Shape())));
+  } finally {
+    inner.dispose();
+  }
+}
+
+function buildInnerHoleLoftShape(
+  oc: OpenCascadeInstance,
+  holeWires: readonly TopoDS_Wire[],
+  params: {
+    isSolid: boolean;
+    isRuled: boolean;
+    isClosed: boolean;
+    useSmoothing: boolean;
+    tol: number;
+    previewMode: boolean;
+    stationDensity: number;
+    samplesPerLoop: number;
+    startConstraint?: ResolvedLoftEndConstraint;
+    endConstraint?: ResolvedLoftEndConstraint;
+    centerlineDisplacement?: (segIdx: number, t: number) => Vector3D;
+  },
+  scope: OCCTScope
+): TopoDS_Shape {
+  const inner = new OCCTScope();
+  try {
+    const hasStartTan = Boolean(
+      params.startConstraint &&
+        (params.startConstraint.type === 'NORMAL_TO_PROFILE' ||
+          params.startConstraint.type === 'DIRECTION_VECTOR')
+    );
+    const hasEndTan = Boolean(
+      params.endConstraint &&
+        (params.endConstraint.type === 'NORMAL_TO_PROFILE' ||
+          params.endConstraint.type === 'DIRECTION_VECTOR')
+    );
+
+    if (!params.centerlineDisplacement && !hasStartTan && !hasEndTan) {
+      const thru = inner.track(
+        new oc.BRepOffsetAPI_ThruSections(params.isSolid, params.isRuled, params.tol)
+      );
+      for (const w of holeWires) {
+        thru.AddWire(w);
+      }
+      if (params.isClosed && holeWires.length >= 3) {
+        thru.AddWire(holeWires[0]);
+      }
+      thru.CheckCompatibility(true);
+      if (params.useSmoothing && typeof thru.SetSmoothing === 'function') {
+        thru.SetSmoothing(true);
+      }
+      thru.Build();
+      if (!thru.IsDone()) {
+        throw new Error('帶內孔放樣內芯 ThruSections 建構失敗。');
+      }
+      const raw = thru.Shape();
+      if (!raw || raw.IsNull()) {
+        throw new Error('帶內孔放樣內芯回傳空幾何形體。');
+      }
+      if (params.isSolid) {
+        const vol = computeSignedVolumeGuided(oc, raw, inner);
+        if (vol < -1e-6) orientAllSolids(oc, raw, inner);
+      }
+      return scope.track(raw);
+    }
+
+    // 含中心線或首尾相切約束時：以相同的切比雪夫 Hermite + 中心線位移合成內孔站點線框
+    const holeLoops = alignAndNormalizeSectionLoops(
+      oc,
+      holeWires,
+      true,
+      params.samplesPerLoop,
+      undefined,
+      inner
+    );
+    const holeStationWires: TopoDS_Wire[] = [];
+    for (let segIdx = 0; segIdx < holeLoops.length - 1; segIdx++) {
+      const loopA = holeLoops[segIdx];
+      const loopB = holeLoops[segIdx + 1];
+      const spanProg = subVec(loopB.centroid, loopA.centroid);
+      const tanA =
+        segIdx === 0 && hasStartTan
+          ? resolveConstraintTangentField(oc, params.startConstraint, loopA, spanProg, true, inner)
+          : {
+              tangents: loopA.samples.map((pt, j) => normalizeVec(subVec(loopB.samples[j], pt))),
+              weight: 1.0,
+              active: false,
+            };
+      const tanB =
+        segIdx === holeLoops.length - 2 && hasEndTan
+          ? resolveConstraintTangentField(oc, params.endConstraint, loopB, spanProg, false, inner)
+          : {
+              tangents: loopB.samples.map((pt, j) => normalizeVec(subVec(pt, loopA.samples[j]))),
+              weight: 1.0,
+              active: false,
+            };
+
+      const synth = synthesizeChebyshevHermiteStations({
+        startLoop: loopA.samples,
+        endLoop: loopB.samples,
+        startTangents: tanA.tangents,
+        endTangents: tanB.tangents,
+        startWeight: tanA.weight,
+        endWeight: tanB.weight,
+        stationCount: params.stationDensity,
+        isClosed: true,
+      });
+
+      const startK = segIdx === 0 ? 0 : 1;
+      for (let k = startK; k < synth.stations.length; k++) {
+        const t = synth.tValues[k];
+        const disp =
+          params.centerlineDisplacement && k > 0 && k < synth.stations.length - 1
+            ? params.centerlineDisplacement(segIdx, t)
+            : { x: 0, y: 0, z: 0 };
+        const shiftedPts = synth.stations[k].map((p) => addVec(p, disp));
+        const stScope = new OCCTScope();
+        try {
+          const w = buildCompatibleCubicBSplineWire(oc, shiftedPts, true, stScope);
+          stScope.untrack(w);
+          inner.track(w);
+          holeStationWires.push(w);
+        } finally {
+          stScope.dispose();
+        }
+      }
+    }
+
+    const thru = inner.track(
+      new oc.BRepOffsetAPI_ThruSections(params.isSolid, params.isRuled, params.tol)
+    );
+    for (const w of holeStationWires) {
+      thru.AddWire(w);
+    }
+    thru.CheckCompatibility(false);
+    thru.SetMaxDegree(3);
+    thru.Build();
+    if (!thru.IsDone()) {
+      throw new Error('帶內孔放樣內芯 Hermite 建構失敗。');
+    }
+    const raw = thru.Shape();
+    if (!raw || raw.IsNull()) {
+      throw new Error('帶內孔放樣內芯 Hermite 回傳空幾何形體。');
+    }
+    if (params.isSolid) {
+      const vol = computeSignedVolumeGuided(oc, raw, inner);
+      if (vol < -1e-6) orientAllSolids(oc, raw, inner);
+    }
+    return scope.track(raw);
+  } finally {
+    inner.dispose();
+  }
+}
+
+function applyHollowHolesToOuterLoft(
+  oc: OpenCascadeInstance,
+  outerShape: TopoDS_Shape,
+  holeGroups: readonly (readonly TopoDS_Wire[])[],
+  params: {
+    isSolid: boolean;
+    isRuled: boolean;
+    isClosed: boolean;
+    useSmoothing: boolean;
+    tol: number;
+    previewMode: boolean;
+    stationDensity: number;
+    samplesPerLoop: number;
+    startConstraint?: ResolvedLoftEndConstraint;
+    endConstraint?: ResolvedLoftEndConstraint;
+    centerlineDisplacement?: (segIdx: number, t: number) => Vector3D;
+  },
+  opScope: OCCTScope
+): TopoDS_Shape {
+  if (holeGroups.length === 0) return outerShape;
+
+  // 曲面路徑：保留外環曲面與全部內孔曲面，嚴禁悄悄丟棄內孔或封閉端蓋
+  if (!params.isSolid) {
+    const allSurfaces: TopoDS_Shape[] = [outerShape];
+    for (let hIdx = 0; hIdx < holeGroups.length; hIdx++) {
+      const holeSurf = buildInnerHoleLoftShape(
+        oc,
+        holeGroups[hIdx],
+        { ...params, isSolid: false },
+        opScope
+      );
+      if (typeof oc.BRepCheck_Analyzer === 'function') {
+        const chkScope = new OCCTScope();
+        try {
+          const chk = chkScope.track(new oc.BRepCheck_Analyzer(holeSurf, true));
+          if (!chk.IsValid_1(holeSurf)) {
+            throw new Error(`帶內孔曲面放樣內孔 #${hIdx + 1} 未通過拓撲有效性驗證。`);
+          }
+        } finally {
+          chkScope.dispose();
+        }
+      }
+      allSurfaces.push(holeSurf);
+    }
+    const comp = combineShapesIntoCompound(oc, allSurfaces, opScope);
+    return opScope.track(comp);
+  }
+
+  // 實體路徑：逐孔建構內芯並執行布林相減，嚴格驗證體積扣減與非封孔貫通
+  let accShape = outerShape;
+  for (let hIdx = 0; hIdx < holeGroups.length; hIdx++) {
+    const holeWires = holeGroups[hIdx];
+    const hScope = new OCCTScope();
+    try {
+      const beforeVol = Math.abs(computeSignedVolumeGuided(oc, accShape, hScope));
+      if (beforeVol <= 1e-6) {
+        throw new Error(`帶內孔實體放樣在扣除內孔 #${hIdx + 1} 前外實體體積退化。`);
+      }
+
+      const innerCore = buildInnerHoleLoftShape(oc, holeWires, { ...params, isSolid: true }, hScope);
+      const coreVol = Math.abs(computeSignedVolumeGuided(oc, innerCore, hScope));
+      if (coreVol <= 1e-6 || coreVol >= beforeVol - 1e-4) {
+        throw new Error(
+          `帶內孔實體放樣內孔 #${hIdx + 1} 體積異常（內芯 ${coreVol.toFixed(3)} mm³ vs 外體 ${beforeVol.toFixed(3)} mm³），無法貫穿扣減。`
+        );
+      }
+
+      let nextShape: TopoDS_Shape | null = null;
+      let cutOk = false;
+      try {
+        const cand = cutShapes(oc, accShape, innerCore, hScope);
+        const afterVol = Math.abs(computeSignedVolumeGuided(oc, cand, hScope));
+        if (afterVol > 1e-6 && afterVol < beforeVol - 1e-4) {
+          nextShape = cand;
+          cutOk = true;
+        } else {
+          hScope.track(cand);
+        }
+      } catch {
+        cutOk = false;
+      }
+
+      // 共面端蓋微幅外延重試（±0.1 mm 沿首尾截面進程方向）
+      if (!cutOk && !params.isClosed && holeWires.length >= 2) {
+        const sFirst = sampleWireUniformByArcLength(oc, holeWires[0], 24, true, hScope);
+        const sSecond = sampleWireUniformByArcLength(oc, holeWires[1], 24, true, hScope);
+        const sPrevLast = sampleWireUniformByArcLength(
+          oc,
+          holeWires[holeWires.length - 2],
+          24,
+          true,
+          hScope
+        );
+        const sLast = sampleWireUniformByArcLength(
+          oc,
+          holeWires[holeWires.length - 1],
+          24,
+          true,
+          hScope
+        );
+        const cFirst = computeLoopGeometryStats(sFirst.points).centroid;
+        const cSecond = computeLoopGeometryStats(sSecond.points).centroid;
+        const cPrevLast = computeLoopGeometryStats(sPrevLast.points).centroid;
+        const cLast = computeLoopGeometryStats(sLast.points).centroid;
+        const startDir = normalizeVec(subVec(cSecond, cFirst));
+        const endDir = normalizeVec(subVec(cLast, cPrevLast));
+
+        const extWires = holeWires.map((w, idx) =>
+          idx === 0
+            ? translateWireAlongVector(oc, w, scaleVec(startDir, -0.1), hScope)
+            : idx === holeWires.length - 1
+              ? translateWireAlongVector(oc, w, scaleVec(endDir, 0.1), hScope)
+              : w
+        );
+        const extCore = buildInnerHoleLoftShape(
+          oc,
+          extWires,
+          { ...params, isSolid: true, isClosed: false },
+          hScope
+        );
+        const candExt = cutShapes(oc, accShape, extCore, hScope);
+        const afterVolExt = Math.abs(computeSignedVolumeGuided(oc, candExt, hScope));
+        if (afterVolExt > 1e-6 && afterVolExt < beforeVol - 1e-4) {
+          nextShape = candExt;
+          cutOk = true;
+        } else {
+          hScope.track(candExt);
+        }
+      }
+
+      if (!cutOk || !nextShape || nextShape.IsNull()) {
+        throw new Error(`帶內孔實體放樣內孔 #${hIdx + 1} 扣減失敗或未產生有效孔洞，禁止靜默封孔輸出。`);
+      }
+      if (typeof oc.BRepCheck_Analyzer === 'function') {
+        const chk = hScope.track(new oc.BRepCheck_Analyzer(nextShape, true));
+        if (!chk.IsValid_1(nextShape)) {
+          hScope.track(nextShape);
+          throw new Error(`帶內孔實體放樣扣除內孔 #${hIdx + 1} 後未通過 BRepCheck_Analyzer 驗證。`);
+        }
+      }
+
+      accShape = opScope.track(nextShape);
+    } finally {
+      hScope.dispose();
+    }
+  }
+
+  // L02 強制反封孔探針驗證：確認所有內孔首／中／尾皆為貫通外部空間
+  verifyHollowLoftNoSealedHoles(oc, accShape, holeGroups, opScope, params.centerlineDisplacement);
+  return accShape;
+}
+
 export function makeGuidedTangentLoft(
   oc: OpenCascadeInstance,
   options: MakeGuidedTangentLoftOptions
@@ -365,6 +756,10 @@ export function makeGuidedTangentLoft(
 
   const apis = resolveGuidedLoftBoundaryApis(oc);
   const tol = Math.max(1e-6, Math.min(1e-2, options.tolerance ?? 1e-4));
+  const residualThresholdMm = Math.max(
+    1e-4,
+    options.maxGuideResidualToleranceMm ?? DEFAULT_GUIDE_RESIDUAL_THRESHOLD_MM
+  );
   const previewMode = Boolean(options.previewMode);
   const isRuled = Boolean(options.isRuled);
   const isClosed = Boolean(options.isClosed);
@@ -376,7 +771,14 @@ export function makeGuidedTangentLoft(
   try {
     ensureCompoundConstructors(oc);
 
-    // 整理首尾 Vertex 與中間 Wire 截面
+    // 1. 檢核頂點截面與基本截面配置合法性
+    for (let i = 1; i < options.sections.length - 1; i++) {
+      if (options.sections[i].vertex && !options.sections[i].wire) {
+        throw new Error(
+          `makeGuidedTangentLoft: 頂點截面僅允許位於首端或末端（第 #${i + 1} 個中間截面不可為頂點）。`
+        );
+      }
+    }
     const hasStartVertex = Boolean(options.sections[0].vertex && !options.sections[0].wire);
     const hasEndVertex = Boolean(
       options.sections[options.sections.length - 1].vertex &&
@@ -386,16 +788,176 @@ export function makeGuidedTangentLoft(
     if (wireSections.length === 0) {
       throw new Error('makeGuidedTangentLoft: 至少需包含 1 個有效 Wire 輪廓截面。');
     }
-
-    const sectionWires = wireSections.map((s) =>
-      opScope.track(oc.TopoDS.Wire_1(copyShapeClean(oc, s.wire!, apis.hasCopy2, opScope)))
-    );
-    const loopsClosed = Boolean(wireSections[0].isClosed);
+    if (isClosed && (hasStartVertex || hasEndVertex)) {
+      throw new Error('首尾閉環放樣不支援與頂點截面混合，請使用 3 個以上封閉輪廓截面。');
+    }
 
     const hasStartTangency = Boolean(
       options.startConstraint && options.startConstraint.type !== 'NONE'
     );
     const hasEndTangency = Boolean(options.endConstraint && options.endConstraint.type !== 'NONE');
+
+    // 明確拒絕互相衝突或不支援的條件組合 (L02)
+    if (isClosed && (hasStartTangency || hasEndTangency)) {
+      throw new Error('首尾閉環放樣不存在開放首尾端面，無法同時套用首尾相切約束，已拒絕提交。');
+    }
+    if (isClosed && guideWires.length > 0) {
+      throw new Error('首尾閉環放樣目前不支援同時套用外部導引線，已拒絕提交以防忽略導引或閉環約束。');
+    }
+    if (isClosed && options.centerlineWire) {
+      throw new Error('首尾閉環放樣目前不支援同時套用中心線約束，已拒絕提交。');
+    }
+
+    const rawSectionWires = wireSections.map((s) =>
+      opScope.track(oc.TopoDS.Wire_1(copyShapeClean(oc, s.wire!, apis.hasCopy2, opScope)))
+    );
+    const rawHoleWiresPerSection = wireSections.map((s) =>
+      (s.holeWires ?? []).map((hw) =>
+        opScope.track(oc.TopoDS.Wire_1(copyShapeClean(oc, hw, apis.hasCopy2, opScope)))
+      )
+    );
+    const loopsClosed = Boolean(wireSections[0].isClosed);
+    if (wireSections.some((s) => Boolean(s.isClosed) !== loopsClosed)) {
+      throw new Error('放樣截面同時混用開放輪廓與閉合輪廓，無法建立一致放樣。');
+    }
+    if ((hasStartVertex || hasEndVertex) && rawHoleWiresPerSection.some((arr) => arr.length > 0)) {
+      throw new Error('帶內孔的多截面放樣不支援與頂點截面混合，已拒絕提交。');
+    }
+
+    // 2. 若有導引線：先做 BRepExtrema 穿刺接觸與單調／非編織穿刺順序預檢
+    let piercing: GuidePiercingReport | null = null;
+    let anchorPointsPerSection: Vector3D[][] | undefined;
+    const orderedGuides: PrecomputedGuideChain[] = guideWires.map((gw) => {
+      const segments = orderWireEdgesForSampling(oc, gw, opScope);
+      const totalLength = Math.max(
+        1e-9,
+        segments.reduce((acc, s) => acc + s.length, 0)
+      );
+      return { segments, totalLength };
+    });
+
+    if (guideWires.length > 0) {
+      piercing = verifyGuideCurvePiercing(oc, rawSectionWires, guideWires, 1e-3, opScope);
+      if (!piercing.allPierced && piercing.failingPair) {
+        throw new Error(
+          `放樣導引線未穿刺／接觸截面 #${piercing.failingPair.sectionIndex + 1} 與導引線 #${piercing.failingPair.guideIndex + 1}（最小距離 ${piercing.failingPair.distanceMm.toFixed(4)} mm > 0.001 mm）。`
+        );
+      }
+      if (piercing.allOrdered === false && piercing.orderViolation) {
+        throw new Error(piercing.orderViolation.reason);
+      }
+      // 使用精確弧長參數取得各截面各導引線空間穿刺座標，用於全域起縫對齊
+      anchorPointsPerSection = rawSectionWires.map((_, sIdx) =>
+        orderedGuides.map((og, gIdx) =>
+          evaluateOrderedWireChainAtS(
+            oc,
+            og.segments,
+            og.totalLength,
+            piercing!.guideSectionT[gIdx][sIdx],
+            opScope
+          )
+        )
+      );
+    }
+
+    // 3. 統一截面法向／起縫對齊與內外環配對校驗 (L02)
+    const pairing = validateAndPairLoftLoops(
+      oc,
+      rawSectionWires,
+      rawHoleWiresPerSection,
+      {
+        isClosedLoop: loopsClosed,
+        isClosedLoft: isClosed,
+        anchorPointsPerSection,
+        hasCopy2: apis.hasCopy2,
+      },
+      opScope
+    );
+    const sectionWires = pairing.outerWires;
+    const holeGroups = pairing.holeGroups;
+    const holeCount = pairing.holeCount;
+
+    // 4. 若有中心線：強制校驗中心線依序穿過所有截面（單調且位於截面內）
+    let centerlineReport: CenterlinePiercingReport | null = null;
+    let centerlineChain: { segments: OrderedWireEdgeSegment[]; totalLength: number } | null = null;
+    if (options.centerlineWire) {
+      centerlineReport = verifyCenterlinePiercingOrder(
+        oc,
+        sectionWires,
+        options.centerlineWire,
+        tol,
+        opScope,
+        wireSections.map((s) => ({ origin: s.planeOrigin, normal: s.planeNormal })),
+        loopsClosed
+      );
+      if (!centerlineReport.allPierced || !centerlineReport.isMonotonic) {
+        throw new Error(centerlineReport.reason ?? '中心線穿刺順序校驗失敗。');
+      }
+      const cSegs = orderWireEdgesForSampling(oc, options.centerlineWire, opScope);
+      centerlineChain = {
+        segments: cSegs,
+        totalLength: Math.max(
+          1e-9,
+          cSegs.reduce((acc, s) => acc + s.length, 0)
+        ),
+      };
+    }
+
+    const evalCenterlineFrame =
+      centerlineChain && centerlineReport
+        ? (segIdx: number, t: number): { point: Vector3D; tangent: Vector3D; displacement: Vector3D } => {
+            const cStartT = centerlineReport!.sectionT[segIdx];
+            const cEndT = centerlineReport!.sectionT[segIdx + 1];
+            const sTarget = cStartT + (cEndT - cStartT) * t;
+            const evalRes = evaluateOrderedWireChainPointAndTangentAtS(
+              oc,
+              centerlineChain!.segments,
+              centerlineChain!.totalLength,
+              sTarget,
+              opScope
+            );
+            const pA = centerlineReport!.sectionPoints[segIdx];
+            const pB = centerlineReport!.sectionPoints[segIdx + 1];
+            const chordPt = addVec(scaleVec(pA, 1 - t), scaleVec(pB, t));
+            const tanDir =
+              cEndT >= cStartT ? evalRes.tangent : scaleVec(evalRes.tangent, -1);
+            return {
+              point: evalRes.point,
+              tangent: normalizeVec(tanDir),
+              displacement: subVec(evalRes.point, chordPt),
+            };
+          }
+        : undefined;
+
+    const evalCenterlineDisp = evalCenterlineFrame
+      ? (segIdx: number, t: number): Vector3D => evalCenterlineFrame(segIdx, t).displacement
+      : undefined;
+
+    const planarCapSpecs = collectPlanarEndCapSpecs(
+      oc,
+      sectionWires,
+      options.isSolid,
+      loopsClosed,
+      isClosed,
+      opScope
+    );
+
+    const samplesPerLoopBase = previewMode ? 24 : (options.samplesPerSection ?? 32);
+    const spanCount = Math.max(1, sectionWires.length - 1);
+    const defaultDensity =
+      options.stationDensity !== undefined
+        ? Math.max(3, options.stationDensity)
+        : Math.max(4, Math.min(9, Math.ceil(16 / spanCount) + 1));
+    const baseDensity = previewMode ? 5 : defaultDensity;
+    const minWeightRec = Math.max(
+      hasStartTangency
+        ? clampTangencyWeight(options.startConstraint!.weight, true).recommendedStationCount
+        : baseDensity,
+      hasEndTangency
+        ? clampTangencyWeight(options.endConstraint!.weight, true).recommendedStationCount
+        : baseDensity
+    );
+    const initialStationPerSpan = previewMode ? 5 : Math.max(baseDensity, minWeightRec);
 
     // 路徑 B：1 條中心脊線 + 1 條導引線且無首尾相切約束 -> MakePipeShell.SetMode_5(BRepFill_ContactOnBorder)
     if (
@@ -406,13 +968,6 @@ export function makeGuidedTangentLoft(
       !hasEndTangency &&
       apis.hasContactOnBorderEnum
     ) {
-      const piercing = verifyGuideCurvePiercing(oc, sectionWires, guideWires, 1e-3, opScope);
-      if (!piercing.allPierced && piercing.failingPair) {
-        throw new Error(
-          `導引線未穿刺／接觸截面 #${piercing.failingPair.sectionIndex + 1}（最小距離 ${piercing.failingPair.distanceMm.toFixed(4)} mm > 0.001 mm）。`
-        );
-      }
-
       try {
         const mkPS = opScope.track(new oc.BRepOffsetAPI_MakePipeShell(options.centerlineWire));
         const contactMap = oc.BRepFill_TypeOfContact as Record<string, unknown>;
@@ -431,15 +986,51 @@ export function makeGuidedTangentLoft(
             }
             const rawShape = opScope.track(mkPS.Shape());
             if (rawShape && !rawShape.IsNull()) {
-              opScope.untrack(rawShape);
-              return {
-                shape: rawShape,
-                dispatchedPath: 'PIPE_SHELL_DUAL_RAIL',
-                stationCountUsed: sectionWires.length,
-                maxGuideResidualMm: 0,
-                usedNonPlanarEndCaps: false,
-                warnings,
-              };
+              const pipeResidual = verifyGuideCurvesFullLengthResidual(
+                oc,
+                rawShape,
+                guideWires,
+                piercing?.guideSectionT,
+                residualThresholdMm,
+                opScope,
+                { excludePlanarCaps: planarCapSpecs }
+              );
+              if (pipeResidual.overallStatus === 'PASSED') {
+                const finalShape =
+                  holeCount > 0
+                    ? applyHollowHolesToOuterLoft(
+                        oc,
+                        rawShape,
+                        holeGroups,
+                        {
+                          isSolid: options.isSolid && loopsClosed,
+                          isRuled,
+                          isClosed,
+                          useSmoothing: Boolean(options.useSmoothing),
+                          tol,
+                          previewMode,
+                          stationDensity: initialStationPerSpan,
+                          samplesPerLoop: samplesPerLoopBase,
+                          centerlineDisplacement: evalCenterlineDisp,
+                        },
+                        opScope
+                      )
+                    : rawShape;
+                opScope.untrack(finalShape);
+                return {
+                  shape: finalShape,
+                  dispatchedPath: 'PIPE_SHELL_DUAL_RAIL',
+                  stationCountUsed: sectionWires.length,
+                  maxGuideResidualMm: pipeResidual.maxResidualMm,
+                  guideResidualReport: pipeResidual,
+                  preservedHoleCount: holeCount,
+                  usedNonPlanarEndCaps: false,
+                  warnings,
+                };
+              }
+              warnings.push(
+                `雙軌 MakePipeShell 全長導引殘差 ${pipeResidual.maxResidualMm.toFixed(4)} mm 未達門檻，退回切比雪夫 Hermite + 殘差插值放樣。`
+              );
             }
           }
         }
@@ -448,7 +1039,7 @@ export function makeGuidedTangentLoft(
       }
     }
 
-    // 路徑 A：無導引線、無相切約束、無無縫閉環 -> 原生 ThruSections
+    // 路徑 A：無導引線、無中心線、無相切約束、無無縫閉環 -> 原生 ThruSections（已統一對齊法向與起縫）
     if (
       guideWires.length === 0 &&
       !options.centerlineWire &&
@@ -467,6 +1058,9 @@ export function makeGuidedTangentLoft(
       for (const w of sectionWires) {
         thru.AddWire(w);
       }
+      if (isClosed && sectionWires.length >= 3) {
+        thru.AddWire(sectionWires[0]);
+      }
       if (hasEndVertex && endVert) {
         thru.AddVertex?.(endVert);
       }
@@ -476,70 +1070,51 @@ export function makeGuidedTangentLoft(
       if (!thru.IsDone()) {
         throw new Error('原生 ThruSections 放樣失敗。');
       }
-      const out = opScope.track(thru.Shape());
+      let out = opScope.track(thru.Shape());
+      if (options.isSolid && loopsClosed) {
+        const vol = computeSignedVolumeGuided(oc, out, opScope);
+        if (vol < -1e-6) orientAllSolids(oc, out, opScope);
+      }
+      if (holeCount > 0) {
+        out = applyHollowHolesToOuterLoft(
+          oc,
+          out,
+          holeGroups,
+          {
+            isSolid: options.isSolid && loopsClosed,
+            isRuled,
+            isClosed,
+            useSmoothing: Boolean(options.useSmoothing),
+            tol,
+            previewMode,
+            stationDensity: initialStationPerSpan,
+            samplesPerLoop: samplesPerLoopBase,
+          },
+          opScope
+        );
+      }
       opScope.untrack(out);
       return {
         shape: out,
         dispatchedPath: 'THRU_SECTIONS_NATIVE',
         stationCountUsed: sectionWires.length,
         maxGuideResidualMm: 0,
+        preservedHoleCount: holeCount,
         usedNonPlanarEndCaps: false,
         warnings,
       };
     }
 
-    // 若有導引線：先做 BRepExtrema 穿刺接觸預檢 (<= 1e-3 mm)
-    let piercing: GuidePiercingReport | null = null;
-    let anchorPointsPerSection: Vector3D[][] | undefined;
-    if (guideWires.length > 0) {
-      piercing = verifyGuideCurvePiercing(oc, sectionWires, guideWires, 1e-3, opScope);
-      if (!piercing.allPierced && piercing.failingPair) {
-        throw new Error(
-          `放樣導引線未穿刺／接觸截面 #${piercing.failingPair.sectionIndex + 1} 與導引線 #${piercing.failingPair.guideIndex + 1}（最小距離 ${piercing.failingPair.distanceMm.toFixed(4)} mm > 0.001 mm）。`
-        );
-      }
-      // 記錄各截面各導引線的空間穿刺座標，用於全域接縫對齊
-      anchorPointsPerSection = sectionWires.map((_, sIdx) =>
-        guideWires.map((gw, gIdx) => {
-          const gSampled = sampleWireUniformByArcLength(oc, gw, 128, false, opScope);
-          const idx = Math.min(
-            gSampled.points.length - 1,
-            Math.max(0, Math.round(piercing!.guideSectionT[gIdx][sIdx] * (gSampled.points.length - 1)))
-          );
-          return gSampled.points[idx];
-        })
-      );
-    }
-
-    const samplesPerLoop = previewMode ? 24 : (options.samplesPerSection ?? 32);
-    const loops = alignAndNormalizeSectionLoops(
-      oc,
-      sectionWires,
-      loopsClosed,
-      samplesPerLoop,
-      anchorPointsPerSection,
-      opScope
-    );
-
-    // 計算每個對齊截面對應的新導引線參數 s ∈ [0, 1)
-    const alignedAnchorParams: number[][] = loops.map((loop, sIdx) => {
-      if (!anchorPointsPerSection) return [];
-      return anchorPointsPerSection[sIdx].map((ap) => {
-        let bestIdx = 0;
-        let bestD = Infinity;
-        for (let k = 0; k < loop.samples.length; k++) {
-          const d = vecDist(loop.samples[k], ap);
-          if (d < bestD) {
-            bestD = d;
-            bestIdx = k;
-          }
-        }
-        return loop.params[bestIdx];
-      });
-    });
-
     // 路徑 D：無縫閉環雙半環放樣縫合 (isClosed && seamlessClosed)
-    if (isClosed && seamlessClosed && loops.length >= 2) {
+    if (isClosed && seamlessClosed && sectionWires.length >= 2) {
+      const loops = alignAndNormalizeSectionLoops(
+        oc,
+        sectionWires,
+        loopsClosed,
+        samplesPerLoopBase,
+        anchorPointsPerSection,
+        opScope
+      );
       const mLoops = loops.length;
       const denseTotal = previewMode ? 8 : Math.max(12, mLoops * 4);
       const halfSteps = Math.max(4, Math.floor(denseTotal / 2));
@@ -583,7 +1158,9 @@ export function makeGuidedTangentLoft(
 
       let outShape: TopoDS_Shape = shellA;
       if (apis.hasSewing && typeof oc.BRepBuilderAPI_Sewing === 'function') {
-        const sew = opScope.track(new oc.BRepBuilderAPI_Sewing(Math.max(1e-3, tol * 5), true, true, true, false));
+        const sew = opScope.track(
+          new oc.BRepBuilderAPI_Sewing(Math.max(1e-3, tol * 5), true, true, true, false)
+        );
         sew.Add(shellA);
         sew.Add(shellB);
         const prog = createProgressRange(oc, opScope);
@@ -591,7 +1168,12 @@ export function makeGuidedTangentLoft(
         const sewed = opScope.track(sew.SewedShape());
         if (sewed && !sewed.IsNull()) outShape = sewed;
 
-        if (options.isSolid && sew.NbFreeEdges() === 0 && apis.hasMakeSolid3 && typeof oc.BRepBuilderAPI_MakeSolid_3 === 'function') {
+        if (
+          options.isSolid &&
+          sew.NbFreeEdges() === 0 &&
+          apis.hasMakeSolid3 &&
+          typeof oc.BRepBuilderAPI_MakeSolid_3 === 'function'
+        ) {
           const shExp = opScope.track(
             new oc.TopExp_Explorer_2(
               outShape,
@@ -612,44 +1194,38 @@ export function makeGuidedTangentLoft(
         }
       }
 
+      if (holeCount > 0) {
+        outShape = applyHollowHolesToOuterLoft(
+          oc,
+          outShape,
+          holeGroups,
+          {
+            isSolid: options.isSolid && loopsClosed,
+            isRuled,
+            isClosed: true,
+            useSmoothing: Boolean(options.useSmoothing),
+            tol,
+            previewMode,
+            stationDensity: initialStationPerSpan,
+            samplesPerLoop: samplesPerLoopBase,
+          },
+          opScope
+        );
+      }
+
       opScope.untrack(outShape);
       return {
         shape: outShape,
         dispatchedPath: 'SEAMLESS_CLOSED_HALF_LOFT',
         stationCountUsed: fullCount + 1,
         maxGuideResidualMm: 0,
+        preservedHoleCount: holeCount,
         usedNonPlanarEndCaps: false,
         warnings,
       };
     }
 
-    // 路徑 C：切比雪夫三次 Hermite 截面合成 ＋ O(K) 週期／夾持殘差場變形
-    const spanCount = Math.max(1, loops.length - 1);
-    const defaultDensity =
-      options.stationDensity !== undefined
-        ? Math.max(3, options.stationDensity)
-        : Math.max(4, Math.min(9, Math.ceil(16 / spanCount) + 1));
-    const baseDensity = previewMode ? 5 : defaultDensity;
-    const minWeightRec = Math.max(
-      hasStartTangency
-        ? clampTangencyWeight(options.startConstraint!.weight, true).recommendedStationCount
-        : baseDensity,
-      hasEndTangency
-        ? clampTangencyWeight(options.endConstraint!.weight, true).recommendedStationCount
-        : baseDensity
-    );
-    const stationPerSpan = previewMode ? 5 : Math.max(baseDensity, minWeightRec);
-
-    // 預先為每條導引線建立一次有序邊鏈與總弧長，避免站點迴圈內重複走訪拓撲
-    const orderedGuides: PrecomputedGuideChain[] = guideWires.map((gw) => {
-      const segments = orderWireEdgesForSampling(oc, gw, opScope);
-      const totalLength = Math.max(
-        1e-9,
-        segments.reduce((acc, s) => acc + s.length, 0)
-      );
-      return { segments, totalLength };
-    });
-
+    // 路徑 C：切比雪夫三次 Hermite 截面合成 ＋ 中心線曲率平移 ＋ O(K) 週期／夾持多導引殘差場變形
     const computeSmoothInteriorTangents = (
       prevLoop: AlignedSectionLoop,
       currLoop: AlignedSectionLoop,
@@ -662,7 +1238,6 @@ export function makeGuidedTangentLoft(
         const lNext = Math.max(1e-6, Math.hypot(dNext.x, dNext.y, dNext.z));
         const uPrev = scaleVec(dPrev, 1 / lPrev);
         const uNext = scaleVec(dNext, 1 / lNext);
-        // 若前後段夾角過於銳利反向則退回當前段弦方向，否則取反比弦長加權之 C1 平滑切向量
         if (dotVec(uPrev, uNext) < -0.5) {
           return uNext;
         }
@@ -670,186 +1245,300 @@ export function makeGuidedTangentLoft(
         return normalizeVec(blended);
       });
 
-    const allStationWires: TopoDS_Wire[] = [];
-    for (let segIdx = 0; segIdx < loops.length - 1; segIdx++) {
-      const loopA = loops[segIdx];
-      const loopB = loops[segIdx + 1];
-      const spanProg = subVec(loopB.centroid, loopA.centroid);
-
-      const prevTanA =
-        segIdx === 0
-          ? resolveConstraintTangentField(
-              oc,
-              options.startConstraint,
-              loopA,
-              spanProg,
-              true,
-              opScope
-            )
-          : {
-              tangents: computeSmoothInteriorTangents(loops[segIdx - 1], loopA, loopB),
-              weight: 1.0,
-              active: true,
-            };
-
-      const nextTanB =
-        segIdx === loops.length - 2
-          ? resolveConstraintTangentField(
-              oc,
-              options.endConstraint,
-              loopB,
-              spanProg,
-              false,
-              opScope
-            )
-          : {
-              tangents: computeSmoothInteriorTangents(loopA, loopB, loops[segIdx + 2]),
-              weight: 1.0,
-              active: true,
-            };
-
-      // 若首尾端未設定相切約束，改以逐點弦方向避免不當過衝；內段則沿用 C1 平滑切向量
-      const hasChordTanA = prevTanA.active
-        ? prevTanA.tangents
-        : loopA.samples.map((pt, j) => normalizeVec(subVec(loopB.samples[j], pt)));
-      const hasChordTanB = nextTanB.active
-        ? nextTanB.tangents
-        : loopB.samples.map((pt, j) => normalizeVec(subVec(pt, loopA.samples[j])));
-
-      const nA = normalizeVec(loopA.planeNormal);
-      let nB = normalizeVec(loopB.planeNormal);
-      if (dotVec(nA, nB) < 0) {
-        nB = scaleVec(nB, -1);
-      }
-      const fallbackSpanDir = normalizeVec(spanProg);
-
-      const guideEval =
-        guideWires.length > 0 && piercing
-          ? {
-              anchorParams: alignedAnchorParams[segIdx],
-              evaluateAtT: (t: number): Vector3D[] => {
-                const origT = addVec(
-                  scaleVec(loopA.centroid, 1 - t),
-                  scaleVec(loopB.centroid, t)
-                );
-                const rawNorm = addVec(scaleVec(nA, 1 - t), scaleVec(nB, t));
-                const rawNormLen = Math.hypot(rawNorm.x, rawNorm.y, rawNorm.z);
-                const normT =
-                  rawNormLen > 1e-6 ? scaleVec(rawNorm, 1 / rawNormLen) : fallbackSpanDir;
-                return evaluateGuidePointsAtStation(
-                  oc,
-                  guideWires,
-                  orderedGuides,
-                  piercing!.guideSectionT.map((row) => row[segIdx]),
-                  piercing!.guideSectionT.map((row) => row[segIdx + 1]),
-                  t,
-                  origT,
-                  normT,
-                  opScope
-                );
-              },
-            }
-          : undefined;
-
-      const synth = synthesizeChebyshevHermiteStations({
-        startLoop: loopA.samples,
-        endLoop: loopB.samples,
-        startTangents: hasChordTanA,
-        endTangents: hasChordTanB,
-        startWeight: prevTanA.weight,
-        endWeight: nextTanB.weight,
-        stationCount: stationPerSpan,
-        isClosed: loopsClosed,
-        guideEvaluator: guideEval,
-      });
-
-      const startK = segIdx === 0 ? 0 : 1;
-      for (let k = startK; k < synth.stations.length; k++) {
-        const stScope = new OCCTScope();
-        try {
-          const stWire = buildCompatibleCubicBSplineWire(
-            oc,
-            synth.stations[k],
-            loopsClosed,
-            stScope
-          );
-          stScope.untrack(stWire);
-          opScope.track(stWire);
-          allStationWires.push(stWire);
-        } finally {
-          stScope.dispose();
-        }
-      }
-    }
-
-    const needNonPlanarCaps =
-      options.isSolid &&
-      loopsClosed &&
-      (!loops[0].isPlanar || !loops[loops.length - 1].isPlanar);
-
-    const thru = opScope.track(
-      new oc.BRepOffsetAPI_ThruSections(
-        options.isSolid && loopsClosed && !needNonPlanarCaps,
-        isRuled,
-        tol
-      )
-    );
-    const startVert2 = options.sections[0].vertex;
-    const endVert2 = options.sections[options.sections.length - 1].vertex;
-    if (hasStartVertex && startVert2) {
-      thru.AddVertex?.(startVert2);
-    }
-    for (const w of allStationWires) {
-      thru.AddWire(w);
-    }
-    if (hasEndVertex && endVert2) {
-      thru.AddVertex?.(endVert2);
-    }
-    // **強制**：嚴禁開啟 CheckCompatibility(true)，避免沖淡切比雪夫站點與誘發扭轉
-    thru.CheckCompatibility(false);
-    thru.SetMaxDegree(3);
-    thru.Build();
-    if (!thru.IsDone()) {
-      throw new Error('TS_HERMITE_RESIDUAL_LOFT: BRepOffsetAPI_ThruSections 建構放樣失敗。');
-    }
-
-    let resultShape = opScope.track(thru.Shape());
-    let usedNonPlanarEndCaps = false;
-    if (needNonPlanarCaps && allStationWires.length >= 2) {
-      resultShape = closeNonPlanarLoftToSolid(
+    const buildHermiteOuterCandidate = (
+      stationPerSpan: number,
+      samplesPerLoop: number
+    ): { shape: TopoDS_Shape; stationCountUsed: number; usedNonPlanarEndCaps: boolean } => {
+      const loops = alignAndNormalizeSectionLoops(
         oc,
-        resultShape,
-        allStationWires[0],
-        allStationWires[allStationWires.length - 1],
-        tol,
+        sectionWires,
+        loopsClosed,
+        samplesPerLoop,
+        anchorPointsPerSection,
         opScope
       );
-      usedNonPlanarEndCaps = true;
+
+      const alignedAnchorParams: number[][] = loops.map((loop, sIdx) => {
+        if (!anchorPointsPerSection) return [];
+        return anchorPointsPerSection[sIdx].map((ap) => {
+          let bestIdx = 0;
+          let bestD = Infinity;
+          for (let k = 0; k < loop.samples.length; k++) {
+            const d = vecDist(loop.samples[k], ap);
+            if (d < bestD) {
+              bestD = d;
+              bestIdx = k;
+            }
+          }
+          return loop.params[bestIdx];
+        });
+      });
+
+      const allStationWires: TopoDS_Wire[] = [];
+      for (let segIdx = 0; segIdx < loops.length - 1; segIdx++) {
+        const loopA = loops[segIdx];
+        const loopB = loops[segIdx + 1];
+        const spanProg = subVec(loopB.centroid, loopA.centroid);
+
+        const prevTanA =
+          segIdx === 0
+            ? resolveConstraintTangentField(
+                oc,
+                options.startConstraint,
+                loopA,
+                spanProg,
+                true,
+                opScope
+              )
+            : {
+                tangents: computeSmoothInteriorTangents(loops[segIdx - 1], loopA, loopB),
+                weight: 1.0,
+                active: true,
+              };
+
+        const nextTanB =
+          segIdx === loops.length - 2
+            ? resolveConstraintTangentField(
+                oc,
+                options.endConstraint,
+                loopB,
+                spanProg,
+                false,
+                opScope
+              )
+            : {
+                tangents: computeSmoothInteriorTangents(loopA, loopB, loops[segIdx + 2]),
+                weight: 1.0,
+                active: true,
+              };
+
+        const hasChordTanA = prevTanA.active
+          ? prevTanA.tangents
+          : loopA.samples.map((pt, j) => normalizeVec(subVec(loopB.samples[j], pt)));
+        const hasChordTanB = nextTanB.active
+          ? nextTanB.tangents
+          : loopB.samples.map((pt, j) => normalizeVec(subVec(pt, loopA.samples[j])));
+
+        const nA = normalizeVec(loopA.planeNormal);
+        let nB = normalizeVec(loopB.planeNormal);
+        if (dotVec(nA, nB) < 0) {
+          nB = scaleVec(nB, -1);
+        }
+        const fallbackSpanDir = normalizeVec(spanProg);
+
+        const guideEval =
+          guideWires.length > 0 && piercing
+            ? {
+                anchorParams: alignedAnchorParams[segIdx],
+                evaluateAtT: (t: number): Vector3D[] => {
+                  const cDisp = evalCenterlineDisp
+                    ? evalCenterlineDisp(segIdx, t)
+                    : { x: 0, y: 0, z: 0 };
+                  const origT = addVec(
+                    addVec(scaleVec(loopA.centroid, 1 - t), scaleVec(loopB.centroid, t)),
+                    cDisp
+                  );
+                  const rawNorm = addVec(scaleVec(nA, 1 - t), scaleVec(nB, t));
+                  const rawNormLen = vecLen(rawNorm);
+                  const normT =
+                    rawNormLen > 1e-6 ? scaleVec(rawNorm, 1 / rawNormLen) : fallbackSpanDir;
+
+                  const rawGuidePts = evaluateGuidePointsAtStation(
+                    oc,
+                    guideWires,
+                    orderedGuides,
+                    piercing!.guideSectionT.map((row) => row[segIdx]),
+                    piercing!.guideSectionT.map((row) => row[segIdx + 1]),
+                    t,
+                    origT,
+                    normT,
+                    opScope
+                  );
+                  // 扣除中心線位移後交給殘差場計算，再將整站平移 +cDisp，確保錨點精確落於導引線上且非錨點跟隨中心線
+                  return evalCenterlineDisp
+                    ? rawGuidePts.map((gp) => subVec(gp, cDisp))
+                    : rawGuidePts;
+                },
+              }
+            : undefined;
+
+        const synth = synthesizeChebyshevHermiteStations({
+          startLoop: loopA.samples,
+          endLoop: loopB.samples,
+          startTangents: hasChordTanA,
+          endTangents: hasChordTanB,
+          startWeight: prevTanA.weight,
+          endWeight: nextTanB.weight,
+          stationCount: stationPerSpan,
+          isClosed: loopsClosed,
+          guideEvaluator: guideEval,
+        });
+
+        const startK = segIdx === 0 ? 0 : 1;
+        for (let k = startK; k < synth.stations.length; k++) {
+          const t = synth.tValues[k];
+          const cDisp =
+            evalCenterlineDisp && k > 0 && k < synth.stations.length - 1
+              ? evalCenterlineDisp(segIdx, t)
+              : { x: 0, y: 0, z: 0 };
+          const stationPts =
+            evalCenterlineDisp && k > 0 && k < synth.stations.length - 1
+              ? synth.stations[k].map((p) => addVec(p, cDisp))
+              : synth.stations[k];
+
+          const stScope = new OCCTScope();
+          try {
+            const stWire = buildCompatibleCubicBSplineWire(oc, stationPts, loopsClosed, stScope);
+            stScope.untrack(stWire);
+            opScope.track(stWire);
+            allStationWires.push(stWire);
+          } finally {
+            stScope.dispose();
+          }
+        }
+      }
+
+      const needNonPlanarCaps =
+        options.isSolid &&
+        loopsClosed &&
+        (!loops[0].isPlanar || !loops[loops.length - 1].isPlanar);
+
+      const thru = opScope.track(
+        new oc.BRepOffsetAPI_ThruSections(
+          options.isSolid && loopsClosed && !needNonPlanarCaps,
+          isRuled,
+          tol
+        )
+      );
+      const startVert2 = options.sections[0].vertex;
+      const endVert2 = options.sections[options.sections.length - 1].vertex;
+      if (hasStartVertex && startVert2) {
+        thru.AddVertex?.(startVert2);
+      }
+      for (const w of allStationWires) {
+        thru.AddWire(w);
+      }
+      if (hasEndVertex && endVert2) {
+        thru.AddVertex?.(endVert2);
+      }
+      // **強制**：嚴禁開啟 CheckCompatibility(true)，避免沖淡切比雪夫站點與誘發扭轉
+      thru.CheckCompatibility(false);
+      thru.SetMaxDegree(3);
+      thru.Build();
+      if (!thru.IsDone()) {
+        throw new Error('TS_HERMITE_RESIDUAL_LOFT: BRepOffsetAPI_ThruSections 建構放樣失敗。');
+      }
+
+      let builtShape = opScope.track(thru.Shape());
+      let usedNonPlanarEndCaps = false;
+      if (needNonPlanarCaps && allStationWires.length >= 2) {
+        builtShape = closeNonPlanarLoftToSolid(
+          oc,
+          builtShape,
+          allStationWires[0],
+          allStationWires[allStationWires.length - 1],
+          tol,
+          opScope
+        );
+        usedNonPlanarEndCaps = true;
+      } else if (options.isSolid && loopsClosed) {
+        const vol = computeSignedVolumeGuided(oc, builtShape, opScope);
+        if (vol < -1e-6) orientAllSolids(oc, builtShape, opScope);
+      }
+
+      return {
+        shape: builtShape,
+        stationCountUsed: allStationWires.length,
+        usedNonPlanarEndCaps,
+      };
+    };
+
+    let activeStationPerSpan = initialStationPerSpan;
+    let activeSamplesPerLoop = samplesPerLoopBase;
+    let built = buildHermiteOuterCandidate(activeStationPerSpan, activeSamplesPerLoop);
+
+    // L01 核心驗證：對每條導引線執行全長自適應取樣殘差量測（嚴禁只測單一最接近點或端點）
+    let guideResidualReport: GuideFullLengthResidualReport | undefined;
+    if (guideWires.length > 0) {
+      guideResidualReport = verifyGuideCurvesFullLengthResidual(
+        oc,
+        built.shape,
+        guideWires,
+        piercing?.guideSectionT,
+        residualThresholdMm,
+        opScope,
+        { excludePlanarCaps: planarCapSpecs }
+      );
+
+      // 若初次站點密度導致中段殘差超標且非預覽模式，執行一次加密重試再做最終裁決
+      if (guideResidualReport.overallStatus === 'FAILED' && !previewMode) {
+        activeStationPerSpan = Math.max(activeStationPerSpan + 6, 15);
+        activeSamplesPerLoop = Math.max(activeSamplesPerLoop, 48);
+        built = buildHermiteOuterCandidate(activeStationPerSpan, activeSamplesPerLoop);
+        guideResidualReport = verifyGuideCurvesFullLengthResidual(
+          oc,
+          built.shape,
+          guideWires,
+          piercing?.guideSectionT,
+          residualThresholdMm,
+          opScope,
+          { excludePlanarCaps: planarCapSpecs }
+        );
+      }
+
+      assertGuideResidualReportPassed(guideResidualReport);
     }
 
-    // 事後計算 3D 導引線最大貼合殘差
-    let maxGuideResidualMm = 0;
-    if (guideWires.length > 0 && apis.hasExtremaDist2) {
-      for (const gw of guideWires) {
-        const dScope = new OCCTScope();
-        try {
-          const dVal = measureShapePairDistance(oc, gw, resultShape, dScope);
-          if (dVal !== null) {
-            maxGuideResidualMm = Math.max(maxGuideResidualMm, dVal);
+    // L02：若附帶內孔迴路，保留全部內環並驗證無封孔（支援實體與曲面兩路徑）
+    let finalShape = built.shape;
+    if (holeCount > 0) {
+      finalShape = applyHollowHolesToOuterLoft(
+        oc,
+        built.shape,
+        holeGroups,
+        {
+          isSolid: options.isSolid && loopsClosed,
+          isRuled,
+          isClosed,
+          useSmoothing: Boolean(options.useSmoothing),
+          tol,
+          previewMode,
+          stationDensity: activeStationPerSpan,
+          samplesPerLoop: activeSamplesPerLoop,
+          startConstraint: options.startConstraint,
+          endConstraint: options.endConstraint,
+          centerlineDisplacement: evalCenterlineDisp,
+        },
+        opScope
+      );
+
+      // 扣除內孔後再次確認最終成品外表面仍滿足全部導引線全長殘差門檻
+      if (guideWires.length > 0) {
+        guideResidualReport = verifyGuideCurvesFullLengthResidual(
+          oc,
+          finalShape,
+          guideWires,
+          piercing?.guideSectionT,
+          residualThresholdMm,
+          opScope,
+          {
+            excludePlanarCaps: planarCapSpecs,
+            targetShapeOverride: options.isSolid ? undefined : built.shape,
           }
-        } finally {
-          dScope.dispose();
-        }
+        );
+        assertGuideResidualReportPassed(guideResidualReport);
       }
     }
 
-    opScope.untrack(resultShape);
+    opScope.untrack(finalShape);
     return {
-      shape: resultShape,
+      shape: finalShape,
       dispatchedPath: 'TS_HERMITE_RESIDUAL_LOFT',
-      stationCountUsed: allStationWires.length,
-      maxGuideResidualMm,
-      usedNonPlanarEndCaps,
+      stationCountUsed: built.stationCountUsed,
+      maxGuideResidualMm: guideResidualReport?.maxResidualMm ?? 0,
+      guideResidualReport,
+      preservedHoleCount: holeCount,
+      usedNonPlanarEndCaps: built.usedNonPlanarEndCaps,
       warnings,
     };
   } finally {

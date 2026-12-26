@@ -41,6 +41,10 @@ import {
 import {
   makeGuidedTangentLoft,
 } from '../operations/makeBoundaryAndGuidedLoft';
+import {
+  type SweepGeometryValidationReport,
+  SweepGeometryValidationError,
+} from '../operations/sweepGeometryValidation';
 import { FeatureExecutionContext, resolveTopoSubShape } from './executorTypes';
 import { resolveAdvancedLoftSections, resolveLoftGuideCurveWire, resolveLoftEndConstraintInput, resolveAndBuildBoundarySurface } from './advancedLoftBoundaryAdapter';
 
@@ -48,7 +52,13 @@ export function executeSurfaceCreateShape(
   ctx: FeatureExecutionContext,
   feat: SurfaceBodyFeature,
   previewMode = false
-): { shape: TopoDS_Shape; repairedFeature?: DAGRepairedFeatureUpdate } | undefined {
+):
+  | {
+      shape: TopoDS_Shape;
+      repairedFeature?: DAGRepairedFeatureUpdate;
+      validation?: SweepGeometryValidationReport;
+    }
+  | undefined {
   const {
     oc, allFeatures, currentSolid, evaluatedSketchPlanes,
     evaluatedDatumLines = new Map<string, EvaluatedDatumLinePose>(),
@@ -379,18 +389,25 @@ export function executeSurfaceCreateShape(
       stationCount: previewMode ? previewStationCount : sw.stationCount,
       previewMode,
       enableCurvatureCheck: sw.enableCurvatureCheck,
-      enableSelfIntersectionCheck: previewMode ? false : sw.enableSelfIntersectionCheck,
+      enableSelfIntersectionCheck: previewMode ? false : true,
     });
     const shape = scope.track(sweepRes.shape);
+    const validation = sweepRes.validation;
     if (sweepRes.quality.checkStatus === 'FAILED') {
       throw new Error(
         `SURFACE_SWEEP ${sw.id}: 品質檢查失敗 [FAILED]：${sweepRes.quality.failureReason ?? '曲面拓撲無效或存在自相交。'}`
       );
     }
+    if (validation.status === 'FAILED') {
+      throw new SweepGeometryValidationError(validation, `SURFACE_SWEEP ${sw.id}`);
+    }
     if (!previewMode && sweepRes.quality.checkStatus !== 'PASSED') {
       throw new Error(
         `SURFACE_SWEEP ${sw.id}: 品質檢查未完成 [${sweepRes.quality.checkStatus}]：${sweepRes.quality.failureReason ?? sweepRes.quality.checkError ?? '無法確認曲面安全性，已拒絕提交。'}`
       );
+    }
+    if (!previewMode && validation.status !== 'PASSED') {
+      throw new SweepGeometryValidationError(validation, `SURFACE_SWEEP ${sw.id}`);
     }
     if (
       repairedSupportFaceRef ||
@@ -400,6 +417,7 @@ export function executeSurfaceCreateShape(
     ) {
       return {
         shape,
+        validation,
         repairedFeature: {
           featureId: sw.id,
           ...(hasRepairedProfileEdges && resolvedProfileEdgeRefs
@@ -415,7 +433,7 @@ export function executeSurfaceCreateShape(
         },
       };
     }
-    return { shape };
+    return { shape, validation };
   }
 
   if (feat.type === 'SURFACE_LOFT') {

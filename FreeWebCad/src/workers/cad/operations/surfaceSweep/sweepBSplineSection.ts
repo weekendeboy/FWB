@@ -23,13 +23,26 @@ import { createProgressRange } from '../../occtCompat';
 import {
   type SweepCheckStatus,
   type SweepSelfIntersectionCheckStatus,
-  type SweepCurvatureCheckResult,
   type SurfaceSweepQualityReport,
   type SweepFrame,
+  type SweepCurvatureCheckOptions,
+  type SweepCurvatureCheckResultExtended,
+  type SweepCurvatureFailureReason,
+  type SweepOffendingZone,
+  SweepCurvatureSafetyError,
   vecDist,
   resolveSurfaceSweepRuntimeApis,
+  transformProfilePointsToStation,
 } from './sweepFrameAndGuideMath';
 import type { OpenCascadeInstance } from '../../../../types/occ';
+
+export {
+  type SweepCurvatureCheckOptions,
+  type SweepCurvatureCheckResultExtended,
+  type SweepCurvatureFailureReason,
+  type SweepOffendingZone,
+  SweepCurvatureSafetyError,
+};
 
 export function computeAnisotropicSectionPoints(
   baseProfilePoints: readonly Vector3D[],
@@ -307,71 +320,155 @@ export function buildBSplineWireFromPoints(
   return scope.track(mkWire.Wire());
 }
 
+function formatCurvatureFailureMessage(zone: SweepOffendingZone): string {
+  const posStr = `(${zone.position.x.toFixed(3)}, ${zone.position.y.toFixed(3)}, ${zone.position.z.toFixed(3)})`;
+  if (zone.reason === 'CORNER_REVERSAL') {
+    const deg = zone.cornerAngleRad !== undefined ? (zone.cornerAngleRad * 180) / Math.PI : 180;
+    return (
+      `掃掠脊線尖角反摺將導致幾何自交 [FAILED]：` +
+      `首個超限區 station=${zone.stationIndex}，t=${zone.pathParameter.toFixed(4)}，` +
+      `座標 ${posStr}，轉角 ${deg.toFixed(1)}°，` +
+      `最小曲率半徑 ${zone.radiusOfCurvature.toFixed(3)} mm，` +
+      `截面內凹偏移 d_in=${zone.inwardOffset.toFixed(3)} mm，` +
+      `Jacobian J=${zone.jacobian.toFixed(3)} ≤ 0.05。`
+    );
+  }
+  if (zone.reason === 'CORNER_MITER_FOLD') {
+    const deg = zone.cornerAngleRad !== undefined ? (zone.cornerAngleRad * 180) / Math.PI : 0;
+    const minLenStr =
+      zone.adjacentMinLength !== undefined ? `，相鄰最短段長 ${zone.adjacentMinLength.toFixed(3)} mm` : '';
+    return (
+      `掃掠尖角斜接轉折過急將導致幾何反摺／自交 [FAILED]：` +
+      `首個超限區 station=${zone.stationIndex}，t=${zone.pathParameter.toFixed(4)}，` +
+      `座標 ${posStr}，轉角 ${deg.toFixed(1)}°${minLenStr}，` +
+      `等價最小曲率半徑 ${zone.radiusOfCurvature.toFixed(3)} mm，` +
+      `截面內凹偏移 d_in=${zone.inwardOffset.toFixed(3)} mm，` +
+      `Jacobian J=${zone.jacobian.toFixed(3)} ≤ 0.05。`
+    );
+  }
+  return (
+    `掃出曲面／實體內凹曲率過急將導致幾何自交 [FAILED]：` +
+    `首個超限區 station=${zone.stationIndex}，t=${zone.pathParameter.toFixed(4)}，` +
+    `座標 ${posStr}，最小曲率半徑 ${zone.radiusOfCurvature.toFixed(3)} mm，` +
+    `截面內凹偏移 d_in=${zone.inwardOffset.toFixed(3)} mm，` +
+    `Jacobian J=${zone.jacobian.toFixed(3)} ≤ 0.05，` +
+    `請減小截面內側寬度、縮減沿程放大倍率或加大脊線轉彎半徑。`
+  );
+}
+
 /**
- * 9. 掃出前內凹曲率自交預檢：min(1 - κ * d_in) <= 0.05 判定必然自交
+ * 9. 實體與開放曲面共用之逐站點曲率與尖角轉接預檢
+ *    依各站點實際姿態 (frame)、扭轉 (twist)、縮放 (scale) 及導引曲線變形後的截面點
+ *    計算內凹偏移 d_in 與當地曲率 κ；J = 1 - κ · d_in <= 0.05 時立即回報結構化 FAILED 診斷
  */
 export function checkSweepCurvatureSafety(
   frames: readonly SweepFrame[],
   profilePointsInBaseFrame: readonly Vector3D[],
-  baseFrame: SweepFrame
-): SweepCurvatureCheckResult {
-  if (frames.length < 2 || profilePointsInBaseFrame.length === 0) {
+  baseFrame: SweepFrame,
+  options?: SweepCurvatureCheckOptions
+): SweepCurvatureCheckResultExtended {
+  const hasStationPoints = Boolean(
+    options?.stationProfilePoints && options.stationProfilePoints.length > 0
+  );
+  if (frames.length < 2 || (profilePointsInBaseFrame.length === 0 && !hasStationPoints)) {
     return {
       safe: true,
+      status: 'PASSED',
       minRadiusOfCurvature: Infinity,
       maxInwardProfileOffset: 0,
       minJacobianRatio: 1,
       offendingStationIndex: -1,
+      stationSamplesChecked: 0,
     };
   }
 
-  // 將截面點轉成相對於 baseFrame 的局部正交座標 (uN, uB)
-  const localOffsets = profilePointsInBaseFrame.map((pt) => {
-    const rel = subVec(pt, baseFrame.origin);
-    return {
-      uN: dotVec(rel, baseFrame.normal),
-      uB: dotVec(rel, baseFrame.binormal),
-    };
-  });
+  const threshold = options?.jacobianThreshold ?? 0.05;
+  const corners = options?.corners ?? [];
+  const totalArcLen = Math.max(1e-9, frames[frames.length - 1].arcLength - frames[0].arcLength);
+  const avgStepArc = totalArcLen / Math.max(1, frames.length - 1);
+  const isClosedLoop = vecDist(frames[0].origin, frames[frames.length - 1].origin) <= 1e-4;
+
+  // 判斷站點是否落於已知 G0/G1 尖角的差分模板視窗內（避免離散切線跳變產生假曲率尖峰，改由尖角專屬檢查判定）
+  const isNearSharpCorner = (arcLen: number): boolean => {
+    if (corners.length === 0) return false;
+    const windowHalf = avgStepArc * 1.5 + 1e-5;
+    for (const c of corners) {
+      if (Math.abs(arcLen - c.arcLength) <= windowHalf) return true;
+      if (isClosedLoop && Math.abs(Math.abs(arcLen - c.arcLength) - totalArcLen) <= windowHalf) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const computeDiscreteCurvDir = (idx: number): Vector3D | null => {
+    let dt: Vector3D | null = null;
+    if (idx > 0 && idx + 1 < frames.length) {
+      dt = subVec(frames[idx + 1].tangent, frames[idx - 1].tangent);
+    } else if (isClosedLoop && frames.length >= 3) {
+      if (idx === 0) {
+        dt = subVec(frames[1].tangent, frames[frames.length - 2].tangent);
+      } else {
+        dt = subVec(frames[1].tangent, frames[idx - 1].tangent);
+      }
+    } else if (idx === 0) {
+      dt = subVec(frames[1].tangent, frames[0].tangent);
+    } else if (idx === frames.length - 1) {
+      dt = subVec(frames[idx].tangent, frames[idx - 1].tangent);
+    }
+    if (!dt) return null;
+    const mag = Math.hypot(dt.x, dt.y, dt.z);
+    return mag > 1e-8 ? scaleVec(dt, 1 / mag) : null;
+  };
+
+  const resolveStationPoints = (
+    idx: number,
+    curvDir: Vector3D | null
+  ): readonly Vector3D[] => {
+    const provided = options?.stationProfilePoints?.[idx];
+    if (provided && provided.length > 0) {
+      return provided;
+    }
+    const f = frames[idx];
+    const scaleFactor =
+      options?.stationScales?.[idx] ?? options?.scaleFactorAt?.(f.s, idx, f) ?? 1.0;
+    const twistAngleRad =
+      options?.stationTwistAnglesRad?.[idx] ?? options?.twistAngleRadAt?.(f.s, idx, f) ?? 0.0;
+    return transformProfilePointsToStation(profilePointsInBaseFrame, baseFrame, f, {
+      scaleFactor,
+      twistAngleRad,
+      orientationMode: options?.orientationMode,
+      binormalVector: options?.binormalVector,
+      frenetPrincipalNormal: curvDir,
+    });
+  };
 
   let maxKappa = 0;
   let minJacobianRatio = 1;
   let maxInwardAtMin = 0;
-  let offendingIdx = -1;
+  const offendingZones: SweepOffendingZone[] = [];
 
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i];
     if (f.curvature <= 1e-8) continue;
+    if (isNearSharpCorner(f.arcLength)) continue;
+
     if (f.curvature > maxKappa) maxKappa = f.curvature;
 
-    // 計算離散主法線（指向曲率中心側）
-    let curvDir: Vector3D | null = null;
-    if (i > 0 && i + 1 < frames.length) {
-      const dt = subVec(frames[i + 1].tangent, frames[i - 1].tangent);
-      const mag = Math.hypot(dt.x, dt.y, dt.z);
-      if (mag > 1e-8) curvDir = scaleVec(dt, 1 / mag);
-    } else if (i === 0 && frames.length >= 2) {
-      const dt = subVec(frames[1].tangent, frames[0].tangent);
-      const mag = Math.hypot(dt.x, dt.y, dt.z);
-      if (mag > 1e-8) curvDir = scaleVec(dt, 1 / mag);
-    } else if (i === frames.length - 1 && frames.length >= 2) {
-      const dt = subVec(frames[i].tangent, frames[i - 1].tangent);
-      const mag = Math.hypot(dt.x, dt.y, dt.z);
-      if (mag > 1e-8) curvDir = scaleVec(dt, 1 / mag);
-    }
+    const curvDir = computeDiscreteCurvDir(i);
     if (!curvDir) continue;
 
-    // 投影至 f.normal 與 f.binormal 張成的截面法平面並單位化，去除端點差分切向殘餘分量
-    const rawCN = dotVec(curvDir, f.normal);
-    const rawCB = dotVec(curvDir, f.binormal);
-    const projMag = Math.hypot(rawCN, rawCB);
+    // 投影至垂直於當地切向 f.tangent 的法平面並單位化，去除單側差分切向殘餘分量
+    const inPlane = subVec(curvDir, scaleVec(f.tangent, dotVec(curvDir, f.tangent)));
+    const projMag = Math.hypot(inPlane.x, inPlane.y, inPlane.z);
     if (projMag <= 1e-8) continue;
-    const cN = rawCN / projMag;
-    const cB = rawCB / projMag;
+    const inwardUnit = scaleVec(inPlane, 1 / projMag);
 
+    const stationPts = resolveStationPoints(i, inwardUnit);
     let maxDIn = 0;
-    for (const off of localOffsets) {
-      const dIn = off.uN * cN + off.uB * cB;
+    for (const pt of stationPts) {
+      const rel = subVec(pt, f.origin);
+      const dIn = dotVec(rel, inwardUnit);
       if (dIn > maxDIn) maxDIn = dIn;
     }
 
@@ -379,28 +476,185 @@ export function checkSweepCurvatureSafety(
     if (jacobian < minJacobianRatio) {
       minJacobianRatio = jacobian;
       maxInwardAtMin = maxDIn;
-      offendingIdx = i;
+    }
+
+    if (jacobian <= threshold) {
+      offendingZones.push({
+        status: 'FAILED',
+        reason: 'CURVATURE_FOLD',
+        stationIndex: i,
+        pathParameter: f.s,
+        arcLength: f.arcLength,
+        position: { ...f.origin },
+        curvature: f.curvature,
+        radiusOfCurvature: 1 / f.curvature,
+        inwardOffset: maxDIn,
+        jacobian,
+      });
+      // 記錄首個光滑曲率超限站點即可，仍保留後面尖角檢查以確保選出路徑最靠前之超限區
+      break;
     }
   }
 
-  const minR = maxKappa > 1e-8 ? 1 / maxKappa : Infinity;
-  if (minJacobianRatio <= 0.05) {
-    return {
-      safe: false,
-      minRadiusOfCurvature: minR,
-      maxInwardProfileOffset: maxInwardAtMin,
-      minJacobianRatio,
-      offendingStationIndex: offendingIdx,
-      message: `掃出曲面內凹曲率過急將導致幾何自交（最小曲率半徑 ${minR.toFixed(3)} mm，截面內凹偏移 ${maxInwardAtMin.toFixed(3)} mm，Jacobian = ${minJacobianRatio.toFixed(3)} ≤ 0.05），請減小截面內側寬度或加大脊線轉彎半徑。`,
-    };
+  // 尖角與 G0/G1 不連續轉折處專屬檢查：轉角反摺、顯式圓角半徑與斜接退化風險
+  const hairpinThreshRad = (175 * Math.PI) / 180;
+  for (const corner of corners) {
+    if (corner.turnAngleRad <= (2 * Math.PI) / 180) continue;
+
+    const sIdx = Math.max(0, Math.min(frames.length - 1, corner.stationIndex));
+    const fCorner = frames[sIdx];
+    const stationPts = resolveStationPoints(sIdx, null);
+
+    // 內彎方向由 (t_in - t_out) 投影至截面法平面求得；若趨近 180° 折返則取截面最大半徑
+    const rawInward = subVec(corner.inTangent, corner.outTangent);
+    const inPlane = subVec(rawInward, scaleVec(fCorner.tangent, dotVec(rawInward, fCorner.tangent)));
+    const projMag = Math.hypot(inPlane.x, inPlane.y, inPlane.z);
+
+    let maxDIn = 0;
+    if (projMag > 1e-6) {
+      const inwardUnit = scaleVec(inPlane, 1 / projMag);
+      for (const pt of stationPts) {
+        const dIn = dotVec(subVec(pt, fCorner.origin), inwardUnit);
+        if (dIn > maxDIn) maxDIn = dIn;
+      }
+    } else {
+      for (const pt of stationPts) {
+        const dist = vecDist(pt, fCorner.origin);
+        if (dist > maxDIn) maxDIn = dist;
+      }
+    }
+
+    if (maxDIn <= 1e-6) continue;
+
+    const safeMinLen = Math.max(1e-6, corner.adjacentMinLength);
+
+    // (1) 近 180° 折返 / 尖銳回頭彎必然發生斜接暴衝與自相交
+    if (corner.turnAngleRad >= hairpinThreshRad) {
+      const clampedTan = Math.tan(Math.min(Math.PI * 0.499, 0.5 * corner.turnAngleRad));
+      const effR = safeMinLen / Math.max(1e-9, clampedTan);
+      const cornerJ = 1 - maxDIn / Math.max(1e-9, effR);
+      offendingZones.push({
+        status: 'FAILED',
+        reason: 'CORNER_REVERSAL',
+        stationIndex: sIdx,
+        pathParameter: corner.pathParameter,
+        arcLength: corner.arcLength,
+        position: { ...corner.position },
+        curvature: 1 / Math.max(1e-9, effR),
+        radiusOfCurvature: effR,
+        inwardOffset: maxDIn,
+        jacobian: cornerJ,
+        cornerAngleRad: corner.turnAngleRad,
+        cornerIndex: corner.cornerIndex,
+        adjacentMinLength: corner.adjacentMinLength,
+      });
+      continue;
+    }
+
+    // (2) ROUND_CORNER 明確指定圓角半徑時，檢驗圓弧內彎是否滿足 J > threshold
+    const explicitFilletR = corner.cornerFilletRadius ?? options?.cornerFilletRadius;
+    if (
+      options?.transitionMode === 'ROUND_CORNER' &&
+      explicitFilletR !== undefined &&
+      Number.isFinite(explicitFilletR) &&
+      explicitFilletR > 1e-6
+    ) {
+      const filletKappa = 1 / explicitFilletR;
+      const filletJ = 1 - filletKappa * maxDIn;
+      if (filletKappa > maxKappa) maxKappa = filletKappa;
+      if (filletJ < minJacobianRatio) {
+        minJacobianRatio = filletJ;
+        maxInwardAtMin = maxDIn;
+      }
+      if (filletJ <= threshold) {
+        offendingZones.push({
+          status: 'FAILED',
+          reason: 'CURVATURE_FOLD',
+          stationIndex: sIdx,
+          pathParameter: corner.pathParameter,
+          arcLength: corner.arcLength,
+          position: { ...corner.position },
+          curvature: filletKappa,
+          radiusOfCurvature: explicitFilletR,
+          inwardOffset: maxDIn,
+          jacobian: filletJ,
+          cornerAngleRad: corner.turnAngleRad,
+          cornerIndex: corner.cornerIndex,
+          adjacentMinLength: corner.adjacentMinLength,
+        });
+      }
+      continue;
+    }
+
+    // (3) RIGHT_CORNER / TRANSFORMED 尖角斜接退化與反摺預檢：d_in · tan(α/2) 不可吞沒相鄰邊段
+    const tanHalf = Math.tan(0.5 * corner.turnAngleRad);
+    const miterSetback = maxDIn * tanHalf;
+    const effR = safeMinLen / Math.max(1e-9, tanHalf);
+    const miterKappa = 1 / Math.max(1e-9, effR);
+    const miterJ = 1 - miterSetback / safeMinLen;
+    if (miterKappa > maxKappa) maxKappa = miterKappa;
+    if (miterJ < minJacobianRatio) {
+      minJacobianRatio = miterJ;
+      maxInwardAtMin = maxDIn;
+    }
+    if (miterJ <= threshold) {
+      offendingZones.push({
+        status: 'FAILED',
+        reason: 'CORNER_MITER_FOLD',
+        stationIndex: sIdx,
+        pathParameter: corner.pathParameter,
+        arcLength: corner.arcLength,
+        position: { ...corner.position },
+        curvature: miterKappa,
+        radiusOfCurvature: effR,
+        inwardOffset: maxDIn,
+        jacobian: miterJ,
+        cornerAngleRad: corner.turnAngleRad,
+        cornerIndex: corner.cornerIndex,
+        adjacentMinLength: corner.adjacentMinLength,
+      });
+    }
   }
 
+  if (offendingZones.length > 0) {
+    offendingZones.sort((a, b) => {
+      if (a.stationIndex !== b.stationIndex) return a.stationIndex - b.stationIndex;
+      return a.jacobian - b.jacobian;
+    });
+    const first = offendingZones[0];
+    const result: SweepCurvatureCheckResultExtended = {
+      safe: false,
+      status: 'FAILED',
+      reason: first.reason,
+      minRadiusOfCurvature: first.radiusOfCurvature,
+      maxInwardProfileOffset: first.inwardOffset,
+      minJacobianRatio: first.jacobian,
+      offendingStationIndex: first.stationIndex,
+      pathParameter: first.pathParameter,
+      arcLength: first.arcLength,
+      position: first.position,
+      ...(first.cornerAngleRad !== undefined
+        ? {
+            cornerAngleRad: first.cornerAngleRad,
+            effectiveCornerRadius: first.radiusOfCurvature,
+          }
+        : {}),
+      stationSamplesChecked: frames.length,
+      firstOffendingZone: first,
+    };
+    result.message = formatCurvatureFailureMessage(first);
+    return result;
+  }
+
+  const minR = maxKappa > 1e-8 ? 1 / maxKappa : Infinity;
   return {
     safe: true,
+    status: 'PASSED',
     minRadiusOfCurvature: minR,
     maxInwardProfileOffset: maxInwardAtMin,
     minJacobianRatio,
     offendingStationIndex: -1,
+    stationSamplesChecked: frames.length,
   };
 }
 

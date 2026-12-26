@@ -23,7 +23,6 @@ import { buildSubShapeIndex, getSubShape } from '../tesselate';
 import { buildSketchPathWire } from '../wireEdgeBuilder';
 import { buildSplitToolShape } from '../makeSplit';
 import {
-  fuseShapes,
   unifySameDomain,
 } from '../booleanOps';
 import {
@@ -38,18 +37,23 @@ import {
   collectUniqueEdges,
   getEdgeGeomInfo,
   getFaceGeomInfo,
-  distSq,
 } from './draftGeometryProbe';
 import {
-  tryProjectWireAndSplitFaces,
+  type DualSideAtomicHooks,
+  type DualSideRemapEntry,
+  type SplitSourceFaceRecord,
+  tryProjectWireAndSplitFacesWithHistory,
   buildPartingSheetFromEdges,
-  splitSolidWithCuttingTool,
-  analyzeSplitSubSolids,
+  splitSolidWithCuttingToolAndHistory,
   buildTargetFaceDescriptors,
   matchesAnyTargetDescriptor,
   pickLocalAnchorPointForFace,
   detectStepRiserFaces,
-  applyDraftWithPerFacePlanes,
+  sampleSignedFaceNormal,
+  findSharedSeamEdgesForFace,
+  assertFaceSupportedForPartingDraft,
+  commitDualSideSplitDraftAtomic,
+  commitDualSideSingleBodyDraftAtomic,
 } from './draftPartingCutBuilder';
 import type { OpenCascadeInstance } from '../../../../types/occ';
 import type { Vector3D } from '../../../../types/math';
@@ -240,7 +244,8 @@ function resolveAndValidatePartingEdges(
 function executePartingOrStepDraft(
   oc: OpenCascadeInstance,
   params: MakeDraftParams,
-  _outerScope: OCCTScope
+  _outerScope: OCCTScope,
+  hooks?: DualSideAtomicHooks
 ): MakeDraftResult {
   const { draft, baseShape, allFeatures, evaluatedSketchPlanes } = params;
   const draftMode = draft.draftMode ?? 'PARTING_LINE';
@@ -321,6 +326,12 @@ function executePartingOrStepDraft(
 
     let partingSheet: TopoDS_Shape | null = null;
     let workingBaseShape = baseShape;
+    let projectedHistory:
+      | {
+          sourceFaces: SplitSourceFaceRecord[];
+          faceEvolutionBySource: Map<number, TopoDS_Face[]>;
+        }
+      | null = null;
 
     if (hasSketch && draft.partingSketchId) {
       const skFeat = allFeatures.find(
@@ -335,7 +346,7 @@ function executePartingOrStepDraft(
       if (planeDotPull >= 0.985) {
         // 若草圖平面正交於拉模線（即草圖法向與拉模方向平行），優先透過 BRepProj_Projection_1 投影分割實體表面
         const wireRes = buildSketchPathWire(oc, skFeat.entities, skPlane, internalScope);
-        const projectedSplit = tryProjectWireAndSplitFaces(
+        const projectedSplit = tryProjectWireAndSplitFacesWithHistory(
           oc,
           baseShape,
           wireRes.wire,
@@ -343,7 +354,11 @@ function executePartingOrStepDraft(
           internalScope
         );
         if (projectedSplit) {
-          workingBaseShape = internalScope.track(projectedSplit);
+          workingBaseShape = internalScope.track(projectedSplit.splitShape);
+          projectedHistory = {
+            sourceFaces: projectedSplit.sourceFaces,
+            faceEvolutionBySource: projectedSplit.faceEvolutionBySource,
+          };
           // 擷取投影後的新分模邊線
           const projEdges = collectUniqueEdges(oc, wireRes.wire, internalScope);
           if (projEdges.length > 0 && resolvedEdgeInfos.length === 0) {
@@ -385,8 +400,18 @@ function executePartingOrStepDraft(
       let hasCrossingFaces = false;
 
       for (const fi of faceList) {
+        const signed = sampleSignedFaceNormal(oc, fi.face, fi, internalScope);
         if (!fi.isDraftable) continue;
-        if (!matchesAnyTargetDescriptor(fi, targetInfo.descriptors)) continue;
+        if (
+          !matchesAnyTargetDescriptor(
+            fi,
+            targetInfo.descriptors,
+            signed.normal,
+            signed.samplePoint
+          )
+        ) {
+          continue;
+        }
         const cenP = dotVec(fi.centroid, pullVec);
         const touchedHoriz = horizPartings.filter((e) =>
           isEdgeNearFaceBoundary(e, fi, oc, internalScope, 0.08)
@@ -416,52 +441,63 @@ function executePartingOrStepDraft(
       }
     }
 
-    // 4. 分支 A：若存在分模切割曲面，沿分模面拆分成上 (+P) 與下 (-P) 兩側子體，分別局部錨定拔模並熔合
+    // 4. 分支 A：若存在分模切割曲面，記錄演化歷史與雙側目標面對應，採原子交易提交並熔合
     if (partingSheet) {
-      const splitSolids = splitSolidWithCuttingTool(oc, workingBaseShape, partingSheet, internalScope);
-      if (splitSolids.length < 2) {
-        throw new Error('分模線草圖未能切穿目標實體側壁，請確認草圖與拉模方向位置');
-      }
+      const splitResult = splitSolidWithCuttingToolAndHistory(
+        oc,
+        workingBaseShape,
+        partingSheet,
+        pullVec,
+        targetInfo.descriptors,
+        fallbackOrigin,
+        internalScope
+      );
 
-      const analyzed = analyzeSplitSubSolids(oc, splitSolids, pullVec, internalScope);
-      const draftedPieces: TopoDS_Shape[] = [];
+      const requireBothSides = bothSidesMode !== 'SINGLE_SIDE';
+      const perSolidPlans: Array<{
+        solidIndex: number;
+        subSolid: TopoDS_Shape;
+        side: 'UPPER' | 'LOWER';
+        pullDir: Vector3D | null;
+        angleRad: number | null;
+        angleLabel: string;
+        expectedEntries: DualSideRemapEntry[];
+      }> = [];
 
-      for (let i = 0; i < splitSolids.length; i++) {
-        const subSolid = splitSolids[i];
-        const side = analyzed.sidePerSolid[i];
-        const faceInfos = analyzed.perSolidFaceInfos[i];
-        const capSet = analyzed.interfaceFacePerSolid[i];
+      for (let i = 0; i < splitResult.subSolids.length; i++) {
+        const subSolid = splitResult.subSolids[i];
+        const side = splitResult.sidePerSolid[i];
+        const faceInfos = splitResult.perSolidFaceInfos[i];
         const solidBounds = computeBBoxInfo(oc, subSolid, internalScope);
         const solidProj = computeBoxProjectionRange(solidBounds, pullVec);
 
         // 決定本側是否套用拔模及對應角度 / 方向
         let sideAngleRad: number | null = null;
-        let sidePullDir: Vector3D = pullVec;
+        let sidePullDir: Vector3D | null = pullVec;
+        let angleLabel = `${draft.angle}°`;
 
         if (side === 'UPPER') {
           sideAngleRad = alpha1Rad;
           sidePullDir = pullVec;
+          angleLabel = `${draft.angle}°`;
+        } else if (bothSidesMode === 'SINGLE_SIDE') {
+          sideAngleRad = null;
+          sidePullDir = null;
+        } else if (bothSidesMode === 'SYMMETRIC') {
+          sideAngleRad = alpha1Rad;
+          sidePullDir = scaleVec(pullVec, -1);
+          angleLabel = `${draft.angle}°`;
         } else {
-          // LOWER 側
-          if (bothSidesMode === 'SINGLE_SIDE') {
-            sideAngleRad = null;
-          } else if (bothSidesMode === 'SYMMETRIC') {
-            sideAngleRad = alpha1Rad;
-            sidePullDir = scaleVec(pullVec, -1);
-          } else {
-            sideAngleRad = alpha2Rad;
-            sidePullDir = scaleVec(pullVec, -1);
-          }
-        }
-
-        if (sideAngleRad === null) {
-          draftedPieces.push(subSolid);
-          continue;
+          sideAngleRad = alpha2Rad;
+          sidePullDir = scaleVec(pullVec, -1);
+          angleLabel = `${effectiveAngle2}°`;
         }
 
         const anchorPool =
-          analyzed.seamEdgesPerSolid[i].length > 0
-            ? analyzed.seamEdgesPerSolid[i]
+          splitResult.seamEdgesPerSolid[i].length > 0
+            ? splitResult.seamEdgesPerSolid[i]
+            : splitResult.sectionEdges.length > 0
+            ? splitResult.sectionEdges
             : resolvedEdgeInfos;
 
         const stepRisers =
@@ -476,89 +512,94 @@ function executePartingOrStepDraft(
               )
             : new Set<TopoDS_Face>();
 
-        const entries: Array<{ face: TopoDS_Face; anchorPoint: Vector3D }> = [];
-        for (const fi of faceInfos) {
-          if (capSet.has(fi.face)) continue;
-          if (!fi.isDraftable) continue;
-          if (!matchesAnyTargetDescriptor(fi, targetInfo.descriptors)) continue;
+        const sideTargets = (side === 'UPPER' ? splitResult.upperTargets : splitResult.lowerTargets)
+          .filter((m) => m.solidIndex === i);
+
+        const expectedEntries: DualSideRemapEntry[] = [];
+        for (const mapping of sideTargets) {
           if (
             draftMode === 'STEP_DRAFT' &&
             stepTransition === 'PERPENDICULAR_STEP' &&
-            stepRisers.has(fi.face)
+            stepRisers.has(mapping.childFace)
           ) {
             continue;
           }
-          const anchor = pickLocalAnchorPointForFace(
-            oc,
-            fi,
-            anchorPool,
-            sidePullDir,
-            side === 'UPPER',
-            fallbackOrigin,
-            internalScope
-          );
-          entries.push({ face: fi.face, anchorPoint: anchor });
+          const effDir = sidePullDir ?? pullVec;
+          const anchor =
+            mapping.sharedSeamEdges.length > 0
+              ? pickLocalAnchorPointForFace(
+                  oc,
+                  mapping.childFaceInfo,
+                  mapping.sharedSeamEdges,
+                  effDir,
+                  side === 'UPPER',
+                  fallbackOrigin,
+                  internalScope
+                )
+              : pickLocalAnchorPointForFace(
+                  oc,
+                  mapping.childFaceInfo,
+                  anchorPool,
+                  effDir,
+                  side === 'UPPER',
+                  fallbackOrigin,
+                  internalScope
+                );
+          expectedEntries.push({
+            expectedId: `${mapping.sourcePersistentId}:${side}#${mapping.childIndexInSolid}`,
+            sourceIndex: mapping.sourceIndex,
+            side,
+            face: mapping.childFace,
+            surfaceType: mapping.surfaceType,
+            localOutwardNormal: mapping.localOutwardNormal,
+            normalSamplePoint: mapping.normalSamplePoint,
+            anchorPoint: anchor,
+            sharedSeamEdges: mapping.sharedSeamEdges,
+            bbox: mapping.childFaceInfo.bbox,
+            area: mapping.childFaceInfo.area,
+            centroid: mapping.childFaceInfo.centroid,
+          });
         }
 
-        if (entries.length === 0) {
-          draftedPieces.push(subSolid);
-          continue;
-        }
-
-        const draftedSub = internalScope.track(
-          applyDraftWithPerFacePlanes(
-            oc,
-            subSolid,
-            entries,
-            sidePullDir,
-            sideAngleRad,
-            `${side === 'UPPER' ? draft.angle : effectiveAngle2}°`,
-            internalScope
-          )
-        );
-        draftedPieces.push(draftedSub);
+        perSolidPlans.push({
+          solidIndex: i,
+          subSolid,
+          side,
+          pullDir: sidePullDir,
+          angleRad: sideAngleRad,
+          angleLabel,
+          expectedEntries,
+        });
       }
 
-      if (draftedPieces.length === 0) {
-        throw new Error('分模線拔模未產生任何有效本體');
-      }
+      const atomicRes = commitDualSideSplitDraftAtomic(
+        oc,
+        splitResult,
+        perSolidPlans,
+        `${draft.angle}°`,
+        requireBothSides,
+        internalScope,
+        hooks
+      );
 
-      let combined = draftedPieces[0];
-      for (let i = 1; i < draftedPieces.length; i++) {
-        const nextUnion = fuseShapes(oc, combined, draftedPieces[i], internalScope);
-        if (i > 1) {
-          internalScope.track(combined);
-        }
-        combined = nextUnion;
-      }
-
-      if (draftedPieces.length === 1) {
-        internalScope.untrack(combined);
-      }
-      try {
-        validateDraftResultSolid(oc, combined, `${draft.angle}°`, internalScope);
-      } catch (valErr) {
-        if (combined && !combined.IsNull()) {
-          internalScope.track(combined);
-        }
-        throw valErr;
-      }
       return {
-        resultSolid: combined,
+        resultSolid: atomicRes.resultSolid,
         repairedTargetFaces: targetInfo.repairedRefs,
         repairedPartingEdges,
       };
     }
 
-    // 5. 分支 B：單體分模線 / 階梯拔模（無需跨體分割，直接對各面錨定局部中性平面 gp_Pln(Q_i, dir)）
-    const runSingleBodyDraft = (targetBody: TopoDS_Shape): TopoDS_Shape => {
+    // 5. 分支 B：單體分模線 / 階梯拔模（無需跨體分割，直接對各面錨定局部中性平面並原子提交雙側）
+    const runSingleBodyDraft = (
+      targetBody: TopoDS_Shape,
+      useProjectedHistory: boolean
+    ): TopoDS_Shape => {
       const targetBodyBox = computeBBoxInfo(oc, targetBody, internalScope);
       const targetProj = computeBoxProjectionRange(targetBodyBox, pullVec);
       const faceInfos = collectUniqueFaces(oc, targetBody, internalScope).map((f) =>
         getFaceGeomInfo(oc, f, pullVec, internalScope)
       );
 
-      // 若 workingBaseShape 經過投影分割 (BRepProj_Projection + SplitShape)，重新匹配使用者輸入的 targetFaces 描述子
       const edgesForFaces = resolvedEdgeInfos;
       const stepRisers =
         draftMode === 'STEP_DRAFT'
@@ -580,12 +621,44 @@ function executePartingOrStepDraft(
           ? edgesForFaces.reduce((acc, e) => acc + e.pAvg, 0) / edgesForFaces.length
           : dotVec(fallbackOrigin, pullVec);
 
-      const upperEntries: Array<{ face: TopoDS_Face; anchorPoint: Vector3D }> = [];
-      const lowerEntries: Array<{ face: TopoDS_Face; anchorPoint: Vector3D }> = [];
+      const findSourceForProjectedFace = (face: TopoDS_Face): SplitSourceFaceRecord | undefined => {
+        if (!useProjectedHistory || !projectedHistory) return undefined;
+        for (const src of projectedHistory.sourceFaces) {
+          const descs = projectedHistory.faceEvolutionBySource.get(src.sourceIndex);
+          if (
+            descs?.some((df) =>
+              typeof df.IsSame === 'function' ? df.IsSame(face) : df === face
+            )
+          ) {
+            return src;
+          }
+        }
+        return undefined;
+      };
 
-      for (const fi of faceInfos) {
+      const upperEntries: DualSideRemapEntry[] = [];
+      const lowerEntries: DualSideRemapEntry[] = [];
+
+      for (let fIdx = 0; fIdx < faceInfos.length; fIdx++) {
+        const fi = faceInfos[fIdx];
+        const signed = sampleSignedFaceNormal(oc, fi.face, fi, internalScope);
+        const projSrc = findSourceForProjectedFace(fi.face);
+        const persistentId = projSrc ? projSrc.persistentId : `face#${fIdx}`;
+        const sharedSeamEdges = findSharedSeamEdgesForFace(oc, fi, edgesForFaces, internalScope);
+        const matchesUserTarget =
+          targetInfo.descriptors.length > 0 &&
+          matchesAnyTargetDescriptor(fi, targetInfo.descriptors, signed.normal, signed.samplePoint);
+
+        // 依據 S5-1 檢查阻擋不支援或 INCOMPLETE 曲面（禁止靜默跳過）
+        assertFaceSupportedForPartingDraft(fi, persistentId, pullVec, {
+          isExplicitTarget: matchesUserTarget,
+          touchesPartingSeam: sharedSeamEdges.length > 0,
+          isSplitAcrossParting: false,
+          isCapInterface: false,
+        });
+
         if (!fi.isDraftable) continue;
-        if (!matchesAnyTargetDescriptor(fi, targetInfo.descriptors)) continue;
+        if (targetInfo.descriptors.length > 0 && !matchesUserTarget) continue;
         if (
           draftMode === 'STEP_DRAFT' &&
           stepTransition === 'PERPENDICULAR_STEP' &&
@@ -624,92 +697,60 @@ function executePartingOrStepDraft(
           internalScope
         );
 
+        const entry: DualSideRemapEntry = {
+          expectedId: `${persistentId}:${assignedLower ? 'LOWER' : 'UPPER'}#${fIdx}`,
+          sourceIndex: projSrc ? projSrc.sourceIndex : fIdx,
+          side: assignedLower && bothSidesMode !== 'SINGLE_SIDE' ? 'LOWER' : 'UPPER',
+          face: fi.face,
+          surfaceType: signed.surfaceType,
+          localOutwardNormal: signed.normal,
+          normalSamplePoint: signed.samplePoint,
+          anchorPoint: anchor,
+          sharedSeamEdges,
+          bbox: fi.bbox,
+          area: fi.area,
+          centroid: fi.centroid,
+        };
+
         if (assignedLower && bothSidesMode !== 'SINGLE_SIDE') {
-          lowerEntries.push({ face: fi.face, anchorPoint: anchor });
-        } else if (!assignedLower || bothSidesMode === 'SINGLE_SIDE') {
-          upperEntries.push({ face: fi.face, anchorPoint: anchor });
+          lowerEntries.push(entry);
+        } else {
+          upperEntries.push(entry);
         }
       }
 
-      if (upperEntries.length === 0 && lowerEntries.length === 0) {
-        throw new Error('找不到符合分模條件的可拔模側面');
-      }
+      const lowerDir = scaleVec(pullVec, -1);
+      const lowerAngle = bothSidesMode === 'SYMMETRIC' ? alpha1Rad : alpha2Rad;
+      const requireBothSides = bothSidesMode !== 'SINGLE_SIDE';
 
-      let current = targetBody;
-      if (upperEntries.length > 0) {
-        current = applyDraftWithPerFacePlanes(
-          oc,
-          current,
-          upperEntries,
-          pullVec,
-          alpha1Rad,
-          `${draft.angle}°`,
-          internalScope
-        );
-      }
-
-      if (lowerEntries.length > 0 && bothSidesMode !== 'SINGLE_SIDE') {
-        const lowerDir = scaleVec(pullVec, -1);
-        const lowerAngle = bothSidesMode === 'SYMMETRIC' ? alpha1Rad : alpha2Rad;
-        // 由於前一次拔模可能微幅重新產生 Face 實例，利用質心重新比對取得新句柄
-        if (upperEntries.length > 0) {
-          internalScope.track(current);
-          const refreshedFaces = collectUniqueFaces(oc, current, internalScope).map((f) =>
-            getFaceGeomInfo(oc, f, lowerDir, internalScope)
-          );
-          const remappedLower: Array<{ face: TopoDS_Face; anchorPoint: Vector3D }> = [];
-          for (const entry of lowerEntries) {
-            const origInfo = getFaceGeomInfo(oc, entry.face, lowerDir, internalScope);
-            const matched = refreshedFaces.find(
-              (rf) =>
-                distSq(rf.centroid, origInfo.centroid) < 0.25 &&
-                Math.abs(dotVec(rf.normal, origInfo.normal)) > 0.98
-            );
-            if (matched) {
-              remappedLower.push({ face: matched.face, anchorPoint: entry.anchorPoint });
-            }
-          }
-          if (remappedLower.length > 0) {
-            const resLower = applyDraftWithPerFacePlanes(
-              oc,
-              current,
-              remappedLower,
-              lowerDir,
-              lowerAngle,
-              `${effectiveAngle2}°`,
-              internalScope
-            );
-            return resLower;
-          }
-          internalScope.untrack(current);
-          return current;
-        }
-
-        const resLower = applyDraftWithPerFacePlanes(
-          oc,
-          current,
-          lowerEntries,
-          lowerDir,
-          lowerAngle,
-          `${effectiveAngle2}°`,
-          internalScope
-        );
-        return resLower;
-      }
-
-      return current;
+      const atomicRes = commitDualSideSingleBodyDraftAtomic(
+        oc,
+        targetBody,
+        upperEntries,
+        lowerEntries,
+        pullVec,
+        lowerDir,
+        alpha1Rad,
+        lowerAngle,
+        `${draft.angle}°`,
+        `${effectiveAngle2}°`,
+        requireBothSides,
+        internalScope,
+        hooks
+      );
+      return atomicRes.resultSolid;
     };
 
     let finalShape: TopoDS_Shape;
     try {
-      finalShape = runSingleBodyDraft(workingBaseShape);
+      finalShape = runSingleBodyDraft(workingBaseShape, projectedHistory !== null);
     } catch (firstErr) {
       // 若多實體布林結合後未合併共面側壁導致單體階梯拔模失敗，嘗試以 UnifySameDomain 清理共線接縫後重試一次
       if (draftMode === 'STEP_DRAFT') {
         const unified = unifySameDomain(oc, workingBaseShape, internalScope, true, true, false);
         if (unified !== workingBaseShape) {
           internalScope.track(unified);
-          finalShape = runSingleBodyDraft(unified);
+          finalShape = runSingleBodyDraft(unified, false);
         } else {
           throw firstErr;
         }
@@ -761,4 +802,24 @@ export function makeDraft(
   }
 
   return executePartingOrStepDraft(oc, params, scope);
+}
+
+/**
+ * 執行分模線／階梯拔模並允許注入原子提交測試鉤子（僅供回歸測試驗證缺面回滾）
+ */
+export function makePartingDraftWithAtomicHooks(
+  oc: OpenCascadeInstance,
+  params: MakeDraftParams,
+  scope: OCCTScope,
+  hooks: DualSideAtomicHooks
+): MakeDraftResult {
+  const { draft, baseShape } = params;
+  if (!baseShape || baseShape.IsNull()) {
+    throw new Error('拔模 (Draft) 需要既有 3D 實體作為基底');
+  }
+  const mode = draft.draftMode ?? 'PARTING_LINE';
+  if (mode === 'NEUTRAL_PLANE') {
+    return executeNeutralPlaneDraft(oc, params, scope);
+  }
+  return executePartingOrStepDraft(oc, params, scope, hooks);
 }

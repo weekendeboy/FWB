@@ -9,7 +9,9 @@ import {
   gp_Trsf,
 } from '../../../../types/occ';
 import type { Vector3D } from '../../../../types/math';
+import type { SweepTransitionMode } from '../../../../types/features';
 import {
+  addVec,
   crossVec,
   dotVec,
   normalizeVec,
@@ -23,11 +25,13 @@ import type { OpenCascadeInstance } from '../../../../types/occ';
 export * from './surfaceSweepTypes';
 import {
   type SweepFrame,
+  type SweepCurvatureCheckResult,
+  type RMFSequenceResult,
+  readEdgeGeomMeta,
   vecDist,
   rotateVecAroundAxis,
   applyTrsfScale,
 } from './surfaceSweepTypes';
-import type { RMFSequenceResult } from './surfaceSweepTypes';
 
 export function computeDoubleReflectionRMF(
   points: readonly Vector3D[],
@@ -579,6 +583,343 @@ export function intersectGuideCurveWithNormalPlane(
     distanceToOrigin: fb.dist,
     converged: false,
   };
+}
+
+export type SweepCurvatureFailureReason =
+  | 'CURVATURE_FOLD'
+  | 'CORNER_MITER_FOLD'
+  | 'CORNER_REVERSAL';
+
+export type SweepFrameTransportMode =
+  | 'STANDARD'
+  | 'FRENET'
+  | 'FIXED'
+  | 'BINORMAL'
+  | 'AUXILIARY_SPINE'
+  | 'RMF_CUSTOM'
+  | 'SURFACE_SUPPORT'
+  | 'DISCRETE';
+
+/** 首個超限風險區結構化診斷資訊 */
+export interface SweepOffendingZone {
+  status: 'FAILED';
+  reason: SweepCurvatureFailureReason;
+  stationIndex: number;
+  /** 歸一化弧長參數 t ∈ [0, 1] */
+  pathParameter: number;
+  arcLength: number;
+  position: Vector3D;
+  curvature: number;
+  /** 局部最小曲率半徑 1/κ（尖角斜接時為等價最小轉彎半徑） */
+  radiusOfCurvature: number;
+  /** 內彎方向最大截面偏移 d_in (mm) */
+  inwardOffset: number;
+  /** 局部風險指標 J = 1 - κ · d_in */
+  jacobian: number;
+  cornerAngleRad?: number;
+  cornerIndex?: number;
+  adjacentMinLength?: number;
+}
+
+/** 脊線尖角或 G0/G1 不連續轉折處幾何資訊 */
+export interface SweepCornerContinuityInfo {
+  cornerIndex: number;
+  stationIndex: number;
+  pathParameter: number;
+  arcLength: number;
+  position: Vector3D;
+  outTangent: Vector3D;
+  inTangent: Vector3D;
+  turnAngleRad: number;
+  continuity: 'G0' | 'G1';
+  adjacentMinLength: number;
+  cornerFilletRadius?: number;
+}
+
+/** 逐站點曲率與尖角轉接預檢選項 */
+export interface SweepCurvatureCheckOptions {
+  /** 各站點實際變形後（含姿態、扭轉、縮放、導引曲線變形）的世界座標截面點列 */
+  stationProfilePoints?: ReadonlyArray<readonly Vector3D[]>;
+  /** 各站點等向縮放倍率（長度對應 frames.length） */
+  stationScales?: readonly number[];
+  /** 各站點扭轉角（弧度，長度對應 frames.length） */
+  stationTwistAnglesRad?: readonly number[];
+  /** 沿程縮放倍率函式（未提供 stationProfilePoints / stationScales 時呼叫） */
+  scaleFactorAt?: (s: number, stationIndex: number, frame: SweepFrame) => number;
+  /** 沿程扭轉角函式（弧度；未提供 stationProfilePoints / stationTwistAnglesRad 時呼叫） */
+  twistAngleRadAt?: (s: number, stationIndex: number, frame: SweepFrame) => number;
+  /** 掃掠姿態模式（FIXED 保持截面姿態不隨切向旋轉；其餘依當地框架傳輸） */
+  orientationMode?: SweepFrameTransportMode;
+  /** BINORMAL 模式指定之固定副法線參考向量 */
+  binormalVector?: Vector3D;
+  /** 局部風險值門檻 J <= threshold 即攔截（預設 0.05） */
+  jacobianThreshold?: number;
+  /** 脊線尖角與 G0/G1 不連續轉折處資訊 */
+  corners?: readonly SweepCornerContinuityInfo[];
+  /** 轉角過渡模式（TRANSFORMED / RIGHT_CORNER / ROUND_CORNER） */
+  transitionMode?: SweepTransitionMode;
+  /** ROUND_CORNER 明確指定之圓角半徑 (mm) */
+  cornerFilletRadius?: number;
+}
+
+/** 擴充版逐站點曲率預檢報告（相容既有 SweepCurvatureCheckResult） */
+export interface SweepCurvatureCheckResultExtended extends SweepCurvatureCheckResult {
+  status: 'PASSED' | 'FAILED';
+  reason?: SweepCurvatureFailureReason;
+  pathParameter?: number;
+  arcLength?: number;
+  position?: Vector3D;
+  cornerAngleRad?: number;
+  effectiveCornerRadius?: number;
+  stationSamplesChecked?: number;
+  firstOffendingZone?: SweepOffendingZone;
+}
+
+/** 結構化曲率／尖角自交攔截錯誤（供實體與開放曲面共用） */
+export class SweepCurvatureSafetyError extends Error {
+  readonly status = 'FAILED' as const;
+  readonly diagnostics: SweepCurvatureCheckResultExtended;
+
+  constructor(diagnostics: SweepCurvatureCheckResultExtended) {
+    super(
+      diagnostics.message ??
+        `掃掠內凹曲率或尖角轉接預檢失敗 [FAILED]（station=${diagnostics.offendingStationIndex}, J=${diagnostics.minJacobianRatio.toFixed(3)} ≤ 0.05）。`
+    );
+    this.name = 'SweepCurvatureSafetyError';
+    this.diagnostics = diagnostics;
+  }
+}
+
+/**
+ * 依據掃掠姿態模式、局部標架、縮放倍率與扭轉角，將 baseFrame 截面點變換至目標站點之世界座標
+ */
+export function transformProfilePointsToStation(
+  profilePointsInBaseFrame: readonly Vector3D[],
+  baseFrame: SweepFrame,
+  targetFrame: SweepFrame,
+  options?: {
+    scaleFactor?: number;
+    twistAngleRad?: number;
+    orientationMode?: SweepFrameTransportMode;
+    binormalVector?: Vector3D;
+    frenetPrincipalNormal?: Vector3D | null;
+  }
+): Vector3D[] {
+  const scaleFactor = options?.scaleFactor ?? 1.0;
+  const twistAngleRad = options?.twistAngleRad ?? 0.0;
+  const mode = options?.orientationMode ?? 'STANDARD';
+
+  if (mode === 'FIXED') {
+    return profilePointsInBaseFrame.map((pt) => {
+      const scaledRel = scaleVec(subVec(pt, baseFrame.origin), scaleFactor);
+      const twisted =
+        Math.abs(twistAngleRad) > 1e-10
+          ? rotateVecAroundAxis(scaledRel, baseFrame.tangent, twistAngleRad)
+          : scaledRel;
+      return addVec(targetFrame.origin, twisted);
+    });
+  }
+
+  let dstN = targetFrame.normal;
+  let dstB = targetFrame.binormal;
+  const dstT = targetFrame.tangent;
+
+  if (mode === 'BINORMAL' && options?.binormalVector) {
+    const rawB = options.binormalVector;
+    const bProj = subVec(rawB, scaleVec(dstT, dotVec(rawB, dstT)));
+    const bMag = Math.hypot(bProj.x, bProj.y, bProj.z);
+    if (bMag > 1e-6) {
+      dstB = scaleVec(bProj, 1 / bMag);
+      dstN = normalizeVec(crossVec(dstB, dstT));
+    }
+  } else if (mode === 'FRENET' && options?.frenetPrincipalNormal) {
+    const fn = options.frenetPrincipalNormal;
+    const nProj = subVec(fn, scaleVec(dstT, dotVec(fn, dstT)));
+    const nMag = Math.hypot(nProj.x, nProj.y, nProj.z);
+    if (nMag > 1e-6) {
+      dstN = scaleVec(nProj, 1 / nMag);
+      dstB = normalizeVec(crossVec(dstT, dstN));
+    }
+  }
+
+  const cosT = Math.cos(twistAngleRad);
+  const sinT = Math.sin(twistAngleRad);
+
+  return profilePointsInBaseFrame.map((pt) => {
+    const rel = subVec(pt, baseFrame.origin);
+    const uN = dotVec(rel, baseFrame.normal) * scaleFactor;
+    const uB = dotVec(rel, baseFrame.binormal) * scaleFactor;
+    const uT = dotVec(rel, baseFrame.tangent) * scaleFactor;
+
+    const rN = uN * cosT - uB * sinT;
+    const rB = uN * sinT + uB * cosT;
+
+    return addVec(
+      targetFrame.origin,
+      addVec(scaleVec(dstN, rN), addVec(scaleVec(dstB, rB), scaleVec(dstT, uT)))
+    );
+  });
+}
+
+/**
+ * 依據輪廓點列與平面法向，選取與截面實際位置對齊之脊線基準站點框架
+ * （支援開放脊線起點、反序終點，以及封閉環形路徑任一角度起始點）
+ */
+export function selectClosestSpineBaseFrame(
+  frames: readonly SweepFrame[],
+  profilePoints: readonly Vector3D[],
+  profilePlaneOrigin?: Vector3D,
+  profilePlaneNormal?: Vector3D
+): SweepFrame {
+  if (frames.length === 0) {
+    throw new Error('selectClosestSpineBaseFrame: 脊線框架不可為空。');
+  }
+  if (profilePoints.length === 0) {
+    return frames[0];
+  }
+
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const pt of profilePoints) {
+    cx += pt.x;
+    cy += pt.y;
+    cz += pt.z;
+  }
+  const invN = 1 / profilePoints.length;
+  const centroid: Vector3D = { x: cx * invN, y: cy * invN, z: cz * invN };
+
+  let maxRad = 0;
+  let profLen = 0;
+  for (let i = 0; i < profilePoints.length; i++) {
+    const dC = vecDist(profilePoints[i], centroid);
+    if (dC > maxRad) maxRad = dC;
+    if (i + 1 < profilePoints.length) {
+      profLen += vecDist(profilePoints[i + 1], profilePoints[i]);
+    }
+  }
+
+  const nearTol = Math.max(1e-2, 0.05 * Math.max(profLen, maxRad * 2));
+  const unitNormal = profilePlaneNormal ? normalizeVec(profilePlaneNormal) : null;
+  const planeRefOrigin = profilePlaneOrigin ?? centroid;
+
+  const isFrameMatchingProfile = (f: SweepFrame): boolean => {
+    const aligned = unitNormal ? Math.abs(dotVec(unitNormal, f.tangent)) > 0.5 : true;
+    if (!aligned) return false;
+
+    for (const pt of profilePoints) {
+      if (vecDist(pt, f.origin) <= nearTol) return true;
+    }
+    const distToPlane = unitNormal
+      ? Math.abs(dotVec(subVec(f.origin, planeRefOrigin), unitNormal))
+      : 0;
+    const distToCentroid = vecDist(f.origin, centroid);
+    return distToPlane <= nearTol && distToCentroid <= maxRad + nearTol;
+  };
+
+  if (isFrameMatchingProfile(frames[0])) {
+    return frames[0];
+  }
+  const lastFrame = frames[frames.length - 1];
+  if (frames.length > 1 && isFrameMatchingProfile(lastFrame)) {
+    return lastFrame;
+  }
+
+  let bestFrame = frames[0];
+  let bestScore = Infinity;
+  for (const f of frames) {
+    const distC = vecDist(f.origin, centroid);
+    const alignedPenalty =
+      unitNormal && Math.abs(dotVec(unitNormal, f.tangent)) <= 0.5 ? 1e6 : 0;
+    const planePenalty = unitNormal
+      ? Math.abs(dotVec(subVec(f.origin, planeRefOrigin), unitNormal)) * 2
+      : 0;
+    const score = distC + planePenalty + alignedPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestFrame = f;
+    }
+  }
+  return bestFrame;
+}
+
+/**
+ * 從已排序的脊線邊線列抽取 G0/G1 不連續轉折與尖角資訊，供共用曲率與斜接反摺預檢使用
+ */
+export function extractSpineCornersContinuityInfo(
+  oc: OpenCascadeInstance,
+  orderedEdges: readonly TopoDS_Edge[],
+  frames: readonly SweepFrame[],
+  isClosed: boolean,
+  cornerFilletRadius: number | undefined,
+  scope: OCCTScope
+): SweepCornerContinuityInfo[] {
+  if (orderedEdges.length < 2 || frames.length < 2) {
+    return [];
+  }
+
+  const metas = orderedEdges
+    .map((edge) => readEdgeGeomMeta(oc, edge, scope))
+    .filter((m): m is NonNullable<typeof m> => m !== null);
+
+  if (metas.length < 2) {
+    return [];
+  }
+
+  const totalLen = Math.max(
+    1e-9,
+    metas.reduce((acc, m) => acc + m.length, 0)
+  );
+  const sharpAngleThreshRad = (2 * Math.PI) / 180;
+  const corners: SweepCornerContinuityInfo[] = [];
+
+  const findNearestStationIndex = (targetArc: number): number => {
+    let bestIdx = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < frames.length; i++) {
+      const diff = Math.abs(frames[i].arcLength - targetArc);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
+  let accLen = 0;
+  const pairCount = isClosed ? metas.length : metas.length - 1;
+  for (let i = 0; i < pairCount; i++) {
+    const a = metas[i];
+    const b = metas[(i + 1) % metas.length];
+    accLen += a.length;
+
+    const d = Math.max(-1, Math.min(1, dotVec(a.endTan, b.startTan)));
+    const turnAngleRad = Math.acos(d);
+    if (turnAngleRad <= sharpAngleThreshRad) {
+      continue;
+    }
+
+    const arcPos = i === metas.length - 1 && isClosed ? 0 : accLen;
+    const pathParam = i === metas.length - 1 && isClosed ? 0 : Math.min(1, arcPos / totalLen);
+    const stationIndex = findNearestStationIndex(arcPos);
+    const adjacentMinLength = Math.min(a.length, b.length);
+
+    corners.push({
+      cornerIndex: i,
+      stationIndex,
+      pathParameter: pathParam,
+      arcLength: arcPos,
+      position: { ...a.end },
+      outTangent: a.endTan,
+      inTangent: b.startTan,
+      turnAngleRad,
+      continuity: 'G0',
+      adjacentMinLength,
+      ...(cornerFilletRadius !== undefined ? { cornerFilletRadius } : {}),
+    });
+  }
+
+  return corners;
 }
 
 /**

@@ -27,6 +27,7 @@ import type {
   ProjectedCurveFeature,
   SpiralCurveFeature,
   SketchFeature,
+  SurfaceSweepScalingMode,
   SweepOrientationMode,
   SweepTransitionMode,
 } from '../../../types/features';
@@ -60,6 +61,11 @@ import { buildPlaneEnvelopeFace } from './makeSurfaceOps';
 import { fuseShapes, cutShapes } from './booleanOps';
 import { validateGeometry } from './geometryValidation';
 import {
+  type SweepGeometryValidationReport,
+  SweepGeometryValidationError,
+  validateSweepGeometry,
+} from './sweepGeometryValidation';
+import {
   cloneShape,
   combineShapesIntoCompound,
   ensureCompoundConstructors,
@@ -75,14 +81,65 @@ import {
   resolveTransitionEnum,
   buildPathSpineWire,
 } from './sweepPathSpineBuilder';
+import {
+  type SweepFrame,
+  type SweepCurvatureCheckOptions,
+  type SweepCurvatureCheckResultExtended,
+  type SweepCurvatureFailureReason,
+  type SweepOffendingZone,
+  type SweepCornerContinuityInfo,
+  SweepCurvatureSafetyError,
+  orderEdgesIntoSingleSpine,
+  selectClosestSpineBaseFrame,
+  extractSpineCornersContinuityInfo,
+} from './surfaceSweep/sweepFrameAndGuideMath';
+import { checkSweepCurvatureSafety } from './surfaceSweep/sweepBSplineSection';
+import {
+  extractEdgesFromWire,
+  sampleWirePointsAndTangents,
+  sampleProfileWirePoints,
+} from './surfaceSweep/sweepG1CornerAndMiter';
 
-export { type MakeSweepParams, type MakeSweepToolResult, type MakeSweepResult, buildPathSpineWire };
+/** 實體掃掠共用逐站點曲率與尖角預檢之選用動態參數 */
+export interface MakeSweepCurvatureOptions {
+  enableCurvatureCheck?: boolean;
+  /** 預覽快速模式（可省略高成本全域檢查並回傳 incompleteReason） */
+  previewMode?: boolean;
+  enableSelfIntersectionCheck?: boolean;
+  enableSingleFaceFoldCheck?: boolean;
+  scalingMode?: SurfaceSweepScalingMode;
+  endScaleFactor?: number;
+  twistAngleDeg?: number;
+  cornerFilletRadius?: number;
+  stationCount?: number;
+  stationProfilePoints?: ReadonlyArray<readonly Vector3D[]>;
+  stationScales?: readonly number[];
+  stationTwistAnglesRad?: readonly number[];
+  scaleFactorAt?: (s: number, stationIndex: number, frame: SweepFrame) => number;
+  twistAngleRadAt?: (s: number, stationIndex: number, frame: SweepFrame) => number;
+}
+
+export {
+  type MakeSweepParams,
+  type MakeSweepToolResult,
+  type MakeSweepResult,
+  type SweepCurvatureCheckOptions,
+  type SweepCurvatureCheckResultExtended,
+  type SweepCurvatureFailureReason,
+  type SweepOffendingZone,
+  type SweepCornerContinuityInfo,
+  SweepCurvatureSafetyError,
+  checkSweepCurvatureSafety,
+  buildPathSpineWire,
+};
 
 function assertValidSweepToolSolid(
   oc: OpenCascadeInstance,
   toolShape: TopoDS_Shape,
-  label: string
-): void {
+  label: string,
+  options?: MakeSweepCurvatureOptions
+): SweepGeometryValidationReport {
+  const previewMode = Boolean(options?.previewMode);
   const checkScope = new OCCTScope();
   try {
     const report = validateGeometry(oc, toolShape, checkScope, {
@@ -98,6 +155,21 @@ function assertValidSweepToolSolid(
         `${label} 掃掠實體拓撲驗證失敗 [${reasonText}]（solidCount=${report.solidCount}, brepValid=${report.brepValid}, totalVolume=${report.totalVolume.toFixed(6)} mm³）。`
       );
     }
+    const validation = validateSweepGeometry(oc, toolShape, {
+      previewMode,
+      expectedKind: 'SOLID',
+      knownBrepValid: typeof oc.BRepCheck_Analyzer === 'function' && report.brepValid,
+      enableSelfIntersectionCheck: options?.enableSelfIntersectionCheck ?? !previewMode,
+      enableSingleFaceFoldCheck: options?.enableSingleFaceFoldCheck ?? !previewMode,
+      stationCount: options?.stationCount,
+    });
+    if (validation.status === 'FAILED') {
+      throw new SweepGeometryValidationError(validation, label);
+    }
+    if (!previewMode && validation.status !== 'PASSED') {
+      throw new SweepGeometryValidationError(validation, label);
+    }
+    return validation;
   } finally {
     checkScope.dispose();
   }
@@ -188,8 +260,16 @@ function runPipeShellAttempt(
   }
 
   if (typeof oc.BRepCheck_Analyzer === 'function') {
-    const analyzer = internalScope.track(new oc.BRepCheck_Analyzer(solid, true));
-    if (!analyzer.IsValid_1(solid)) {
+    let validSolid = true;
+    try {
+      const analyzer = internalScope.track(new oc.BRepCheck_Analyzer(solid, true));
+      validSolid = analyzer.IsValid_1(solid);
+    } catch (err: unknown) {
+      internalScope.track(solid);
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`掃掠實體拓撲檢驗未完成 [INCOMPLETE]：BRepCheck_Analyzer 拋出例外 (${msg})`);
+    }
+    if (!validSolid) {
       internalScope.track(solid);
       throw new Error('掃掠實體未能通過 BRepCheck_Analyzer 拓撲流形檢驗。');
     }
@@ -268,6 +348,7 @@ function sweepSingleFace(
       if (mkPipe.IsDone()) {
         const raw = mkPipe.Shape();
         if (raw && !raw.IsNull()) {
+          internalScope.track(raw);
           const vol = computeSignedVolume(oc, raw, internalScope);
           if (Math.abs(vol) > 1e-6) {
             if (vol < -1e-6) {
@@ -276,13 +357,14 @@ function sweepSingleFace(
             if (typeof oc.BRepCheck_Analyzer === 'function') {
               const analyzer = internalScope.track(new oc.BRepCheck_Analyzer(raw, true));
               if (analyzer.IsValid_1(raw)) {
+                internalScope.untrack(raw);
                 return raw;
               }
             } else {
+              internalScope.untrack(raw);
               return raw;
             }
           }
-          internalScope.track(raw);
         }
       }
     } catch {
@@ -338,8 +420,9 @@ function sweepSingleFace(
 export function makeSweepToolShape(
   oc: OpenCascadeInstance,
   params: MakeSweepParams,
-  _scope?: OCCTScope
-): MakeSweepToolResult {
+  _scope?: OCCTScope,
+  curvatureOptions?: MakeSweepCurvatureOptions
+): MakeSweepToolResult & { validation: SweepGeometryValidationReport } {
   ensureCompoundConstructors(oc);
   const {
     sweep,
@@ -568,6 +651,101 @@ export function makeSweepToolShape(
       }
     }
 
+    // 掃掠前共用逐站點內凹曲率與尖角轉接預檢（與 makeSurfaceSweep 共用 checkSweepCurvatureSafety）
+    if (curvatureOptions?.enableCurvatureCheck !== false) {
+      const precheckScope = new OCCTScope();
+      try {
+        const rawSpineEdges = extractEdgesFromWire(oc, spineResult.wire, precheckScope);
+        if (rawSpineEdges.length > 0) {
+          const spineAnalysis = orderEdgesIntoSingleSpine(
+            oc,
+            rawSpineEdges,
+            1e-3,
+            precheckScope
+          );
+          const twistAngleDeg = curvatureOptions?.twistAngleDeg ?? 0;
+          const twistTotalRad = (twistAngleDeg * Math.PI) / 180;
+          const scalingMode = curvatureOptions?.scalingMode ?? 'NONE';
+          const endScaleFactor = curvatureOptions?.endScaleFactor ?? 1.0;
+
+          const stationCount = curvatureOptions?.stationCount
+            ? Math.max(8, Math.min(128, Math.round(curvatureOptions.stationCount)))
+            : Math.max(
+                24,
+                Math.min(
+                  128,
+                  Math.ceil(Math.abs(twistAngleDeg) / 15) +
+                    Math.max(24, spineAnalysis.orderedEdges.length * 12)
+                )
+              );
+
+          const rmfSeq = sampleWirePointsAndTangents(
+            oc,
+            spineAnalysis.wire,
+            stationCount,
+            profilePlane.xDir,
+            spineAnalysis.isClosedG1,
+            precheckScope
+          );
+          const frames = rmfSeq.frames;
+          const corners = extractSpineCornersContinuityInfo(
+            oc,
+            spineAnalysis.orderedEdges,
+            frames,
+            spineAnalysis.isClosed,
+            curvatureOptions?.cornerFilletRadius,
+            precheckScope
+          );
+
+          const stationScales =
+            curvatureOptions?.stationScales ??
+            (scalingMode === 'LINEAR_UNIFORM'
+              ? frames.map((f) => 1 + (endScaleFactor - 1) * f.s)
+              : scalingMode === 'QUADRATIC_UNIFORM'
+                ? frames.map((f) => 1 + (endScaleFactor - 1) * (3 * f.s * f.s - 2 * f.s * f.s * f.s))
+                : undefined);
+          const stationTwistAnglesRad =
+            curvatureOptions?.stationTwistAnglesRad ??
+            (Math.abs(twistTotalRad) > 1e-10
+              ? frames.map((f) => twistTotalRad * f.s)
+              : undefined);
+
+          for (const face of profileFaces) {
+            const { outerWire } = extractFaceWires(oc, face, precheckScope);
+            const profEdgeCount = extractEdgesFromWire(oc, outerWire, precheckScope).length;
+            const samplesPerEdge = profEdgeCount <= 1 ? 48 : 16;
+            const profPts = sampleProfileWirePoints(oc, outerWire, samplesPerEdge, precheckScope);
+            if (profPts.length === 0) continue;
+
+            const baseFrame = selectClosestSpineBaseFrame(
+              frames,
+              profPts,
+              profilePlane.origin,
+              profilePlane.normal
+            );
+
+            const curvReport = checkSweepCurvatureSafety(frames, profPts, baseFrame, {
+              stationProfilePoints: curvatureOptions?.stationProfilePoints,
+              stationScales,
+              stationTwistAnglesRad,
+              scaleFactorAt: curvatureOptions?.scaleFactorAt,
+              twistAngleRadAt: curvatureOptions?.twistAngleRadAt,
+              orientationMode,
+              binormalVector,
+              corners,
+              transitionMode,
+              cornerFilletRadius: curvatureOptions?.cornerFilletRadius,
+            });
+            if (!curvReport.safe) {
+              throw new SweepCurvatureSafetyError(curvReport);
+            }
+          }
+        }
+      } finally {
+        precheckScope.dispose();
+      }
+    }
+
     if (profileFaces.length === 1) {
       const toolShape = sweepSingleFace(
         oc,
@@ -581,13 +759,19 @@ export function makeSweepToolShape(
         spineResult.hasSharpCorner,
         internalScope
       );
+      let validation: SweepGeometryValidationReport;
       try {
-        assertValidSweepToolSolid(oc, toolShape, `掃掠「${sweep.name}」`);
+        validation = assertValidSweepToolSolid(
+          oc,
+          toolShape,
+          `掃掠「${sweep.name}」`,
+          curvatureOptions
+        );
       } catch (err) {
         internalScope.track(toolShape);
         throw err;
       }
-      return { toolShape, repairedPathEdgeRefs };
+      return { toolShape, repairedPathEdgeRefs, validation };
     }
 
     const sweptSolids: TopoDS_Shape[] = [];
@@ -622,13 +806,19 @@ export function makeSweepToolShape(
       }
     }
 
+    let validation: SweepGeometryValidationReport;
     try {
-      assertValidSweepToolSolid(oc, combined, `掃掠「${sweep.name}」`);
+      validation = assertValidSweepToolSolid(
+        oc,
+        combined,
+        `掃掠「${sweep.name}」`,
+        curvatureOptions
+      );
     } catch (err) {
       internalScope.track(combined);
       throw err;
     }
-    return { toolShape: combined, repairedPathEdgeRefs };
+    return { toolShape: combined, repairedPathEdgeRefs, validation };
   } finally {
     internalScope.dispose();
   }
@@ -641,11 +831,17 @@ export function makeSweepToolShape(
 export function makeSweep(
   oc: OpenCascadeInstance,
   params: MakeSweepParams,
-  scope: OCCTScope
-): MakeSweepResult {
+  scope: OCCTScope,
+  curvatureOptions?: MakeSweepCurvatureOptions
+): MakeSweepResult & { validation: SweepGeometryValidationReport } {
   const { sweep, baseShape } = params;
 
-  const { toolShape: toolRaw, repairedPathEdgeRefs } = makeSweepToolShape(oc, params, scope);
+  const { toolShape: toolRaw, repairedPathEdgeRefs, validation } = makeSweepToolShape(
+    oc,
+    params,
+    scope,
+    curvatureOptions
+  );
   const toolShape = scope.track(toolRaw);
 
   let resultSolid: TopoDS_Shape;
@@ -674,5 +870,6 @@ export function makeSweep(
     toolShape,
     resultSolid,
     repairedPathEdgeRefs,
+    validation,
   };
 }

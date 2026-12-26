@@ -30,7 +30,11 @@ import {
 import type { TopoSubShapeRef } from '../../../types/tnp';
 import type { Vector3D } from '../../../types/math';
 import type { SelectionMode } from '../../../types/viewport';
-import type { TransferableMeshPayload } from '../../../types/worker-rpc';
+import type {
+  FeatureCheckStatus,
+  FeatureValidationDiagnostic,
+  TransferableMeshPayload,
+} from '../../../types/worker-rpc';
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
 import { workerPool } from '../../../workers/workerPool';
 import {
@@ -46,6 +50,342 @@ export type PathSourceMode =
   | 'PROJECTED_CURVE'
   | 'EDGES';
 
+export const SWEEP_INCOMPLETE_BADGE_LABEL = '未完成檢查（提交前會補做）';
+
+export interface SweepDiagnosticFeedback {
+  checkStatus: FeatureCheckStatus;
+  failureType?: string;
+  stationIndex?: number;
+  pathParameter?: number;
+  stationRange?: {
+    startRatio: number;
+    endRatio: number;
+    startIndex?: number;
+    endIndex?: number;
+  };
+  curvatureRadiusMm?: number;
+  jacobianValue?: number;
+  failedFaceIds: Array<string | number>;
+  incompleteBadgeText: string | null;
+  summary: string;
+  detail: string;
+  displayMessage: string | null;
+  offendingEdgeRefs: TopoSubShapeRef[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isFeatureCheckStatus(value: unknown): value is FeatureCheckStatus {
+  return value === 'PASSED' || value === 'FAILED' || value === 'INCOMPLETE';
+}
+
+function isSweepDiagnosticObject(value: unknown): value is FeatureValidationDiagnostic {
+  return (
+    isRecord(value) &&
+    (value.featureType === 'SWEEP' || value.featureType === 'SURFACE_SWEEP') &&
+    (value.mode === 'PREVIEW' || value.mode === 'COMMIT') &&
+    isFeatureCheckStatus(value.checkStatus)
+  );
+}
+
+function extractSweepFaceIdsFromText(msg: string): Array<string | number> {
+  const ids: Array<string | number> = [];
+  const seen = new Set<string>();
+  const addId = (val: string | number) => {
+    const key = String(val).trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    ids.push(val);
+  };
+  for (const m of msg.matchAll(/(?:Face|表面|面)\s*[:#]?\s*(\d+)/gi)) {
+    const num = Number(m[1]);
+    if (Number.isFinite(num)) addId(num);
+  }
+  return ids;
+}
+
+function extractSweepNumericMetrics(msg: string): {
+  stationIndex?: number;
+  pathParameter?: number;
+  curvatureRadiusMm?: number;
+  jacobianValue?: number;
+} {
+  const stationMatch = msg.match(/(?:站點|station)\s*#?(\d+)/i);
+  const stationIndex = stationMatch ? Number(stationMatch[1]) : undefined;
+
+  const paramMatch = msg.match(
+    /(?:路徑參數|參數\s*s|參數\s*t|\bs|\bt)\s*=\s*([0-9]+(?:\.[0-9]+)?)/i
+  );
+  const pathParameter = paramMatch ? Number(paramMatch[1]) : undefined;
+
+  const radiusMatch = msg.match(
+    /(?:等價)?(?:最小)?曲率半徑[^\d+-]*([0-9]+(?:\.[0-9]+)?)\s*mm|\bR\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*mm/i
+  );
+  const radiusRaw = radiusMatch?.[1] ?? radiusMatch?.[2];
+  const curvatureRadiusMm = radiusRaw !== undefined ? Number(radiusRaw) : undefined;
+
+  const jacobianMatch = msg.match(/Jacobian\s*J\s*=\s*(-?[0-9]+(?:\.[0-9]+)?)|\bJ\s*=\s*(-?[0-9]+(?:\.[0-9]+)?)/i);
+  const jacobianRaw = jacobianMatch?.[1] ?? jacobianMatch?.[2];
+  const jacobianValue = jacobianRaw !== undefined ? Number(jacobianRaw) : undefined;
+
+  return {
+    ...(stationIndex !== undefined && Number.isFinite(stationIndex) ? { stationIndex } : {}),
+    ...(pathParameter !== undefined && Number.isFinite(pathParameter) ? { pathParameter } : {}),
+    ...(curvatureRadiusMm !== undefined && Number.isFinite(curvatureRadiusMm)
+      ? { curvatureRadiusMm }
+      : {}),
+    ...(jacobianValue !== undefined && Number.isFinite(jacobianValue) ? { jacobianValue } : {}),
+  };
+}
+
+export function extractSweepValidationDiagnostic(
+  source: unknown,
+  featureType: 'SWEEP' | 'SURFACE_SWEEP',
+  featureId?: string,
+  mode: 'PREVIEW' | 'COMMIT' = 'PREVIEW'
+): FeatureValidationDiagnostic | null {
+  if (!source) return null;
+  if (isSweepDiagnosticObject(source)) {
+    return source.featureType === featureType ? source : null;
+  }
+  if (isRecord(source) && isSweepDiagnosticObject(source.diagnostic)) {
+    return source.diagnostic.featureType === featureType ? source.diagnostic : null;
+  }
+
+  const msg =
+    typeof source === 'string'
+      ? source
+      : source instanceof Error
+      ? source.message
+      : isRecord(source) && typeof source.message === 'string'
+      ? source.message
+      : '';
+  const trimmed = msg.trim();
+  if (!trimmed) return null;
+
+  const isIncomplete =
+    /\[INCOMPLETE\]|PREVIEW_SKIPPED_GLOBAL_CHECK|未完成檢查|未完成|省略.*自交|略過.*自交/i.test(
+      trimmed
+    );
+  const checkStatus: FeatureCheckStatus = isIncomplete ? 'INCOMPLETE' : 'FAILED';
+  const metrics = extractSweepNumericMetrics(trimmed);
+  const failedFaceIds = extractSweepFaceIdsFromText(trimmed);
+
+  let failureType = 'SWEEP_EXECUTION_FAILED';
+  if (isIncomplete) {
+    failureType = /預覽|preview/i.test(trimmed)
+      ? 'PREVIEW_SKIPPED_GLOBAL_CHECK'
+      : 'SWEEP_VALIDATION_INCOMPLETE';
+  } else if (/單面.*反摺|內部反摺|法向翻轉|SINGLE_FACE_FOLD/i.test(trimmed)) {
+    failureType = 'SINGLE_FACE_FOLD';
+  } else if (/非相鄰|非鄰接|NON_ADJACENT_SELF_INTERSECTION|穿透|最小距離接觸/i.test(trimmed)) {
+    failureType = 'NON_ADJACENT_SELF_INTERSECTION';
+  } else if (/尖角斜接|MITER_DEGENERATION/i.test(trimmed)) {
+    failureType = 'MITER_DEGENERATION';
+  } else if (/尖角反摺|SHARP_CORNER_FOLD/i.test(trimmed)) {
+    failureType = 'SHARP_CORNER_FOLD';
+  } else if (/曲率|Jacobian|\bJ\s*=|CURVATURE_FOLD|轉折過急|彎曲過急/i.test(trimmed)) {
+    failureType = 'CURVATURE_FOLD';
+  } else if (/自交|自相交/i.test(trimmed)) {
+    failureType = 'NON_ADJACENT_SELF_INTERSECTION';
+  } else if (/副法線|BINORMAL/i.test(trimmed)) {
+    failureType = 'INVALID_BINORMAL_VECTOR';
+  }
+
+  return {
+    featureId,
+    featureType,
+    mode,
+    checkStatus,
+    failureType,
+    ...(metrics.stationIndex !== undefined ? { stationIndex: metrics.stationIndex } : {}),
+    ...(metrics.pathParameter !== undefined ? { pathParameter: metrics.pathParameter } : {}),
+    ...(failedFaceIds.length > 0 ? { failedFaceIds } : {}),
+    ...(metrics.jacobianValue !== undefined
+      ? { worstDeviation: 1 - metrics.jacobianValue }
+      : {}),
+    ...(isIncomplete ? { incompleteReason: trimmed } : {}),
+    reason: trimmed,
+  };
+}
+
+function matchSweepOffendingEdges(
+  diag: FeatureValidationDiagnostic,
+  pathEdgeRefs: TopoSubShapeRef[]
+): TopoSubShapeRef[] {
+  if (pathEdgeRefs.length === 0) return [];
+  const ratio =
+    diag.pathParameter ??
+    diag.stationRange?.startRatio;
+  if (ratio !== undefined && Number.isFinite(ratio)) {
+    const clamped = Math.max(0, Math.min(0.999999, ratio));
+    const idx = Math.min(pathEdgeRefs.length - 1, Math.floor(clamped * pathEdgeRefs.length));
+    return pathEdgeRefs[idx] ? [pathEdgeRefs[idx]] : [];
+  }
+  if (diag.stationIndex !== undefined && Number.isFinite(diag.stationIndex)) {
+    const idx = Math.max(0, Math.min(pathEdgeRefs.length - 1, Math.floor(diag.stationIndex)));
+    return pathEdgeRefs[idx] ? [pathEdgeRefs[idx]] : [];
+  }
+  return [pathEdgeRefs[0]];
+}
+
+export function formatSweepDiagnosticFeedback(
+  diag: FeatureValidationDiagnostic | null,
+  context: {
+    pathEdgeRefs: TopoSubShapeRef[];
+  }
+): SweepDiagnosticFeedback | null {
+  if (!diag) return null;
+
+  const reason = (diag.reason ?? diag.incompleteReason ?? '').trim();
+  const parsedMetrics = extractSweepNumericMetrics(reason);
+  const stationIndex =
+    diag.stationIndex ?? diag.stationRange?.startIndex ?? parsedMetrics.stationIndex;
+  const pathParameter =
+    diag.pathParameter ?? diag.stationRange?.startRatio ?? parsedMetrics.pathParameter;
+  const curvatureRadiusMm = parsedMetrics.curvatureRadiusMm;
+
+  const isCurvatureFailure =
+    diag.failureType === 'CURVATURE_FOLD' ||
+    diag.failureType === 'SHARP_CORNER_FOLD' ||
+    diag.failureType === 'MITER_DEGENERATION' ||
+    diag.failureType === 'CURVATURE_OR_CORNER_PRECHECK_FAILED' ||
+    /曲率|Jacobian|\bJ\s*=|尖角/i.test(reason);
+
+  const jacobianValue =
+    parsedMetrics.jacobianValue ??
+    (isCurvatureFailure &&
+    diag.worstDeviation !== undefined &&
+    Number.isFinite(diag.worstDeviation)
+      ? Number((1 - diag.worstDeviation).toFixed(3))
+      : undefined);
+
+  const failedFaceIds =
+    diag.failedFaceIds && diag.failedFaceIds.length > 0
+      ? [...diag.failedFaceIds]
+      : extractSweepFaceIdsFromText(reason);
+
+  const offendingEdgeRefs =
+    diag.checkStatus === 'PASSED'
+      ? []
+      : matchSweepOffendingEdges(diag, context.pathEdgeRefs);
+
+  if (diag.checkStatus === 'PASSED') {
+    return {
+      checkStatus: 'PASSED',
+      failureType: diag.failureType,
+      stationIndex,
+      pathParameter,
+      stationRange: diag.stationRange,
+      curvatureRadiusMm,
+      jacobianValue,
+      failedFaceIds: [],
+      incompleteBadgeText: null,
+      summary: '掃掠曲率、單面反摺與非鄰接自交檢查均通過',
+      detail: reason || '所有幾何驗證項目皆已通過。',
+      displayMessage: null,
+      offendingEdgeRefs: [],
+    };
+  }
+
+  if (diag.checkStatus === 'INCOMPLETE') {
+    const detail =
+      diag.incompleteReason ??
+      reason ??
+      '預覽快速模式略過非鄰接區段自交與單面反摺高成本檢查，正式提交前將補做完整驗證。';
+    const summary = `${SWEEP_INCOMPLETE_BADGE_LABEL}：預覽已略過高成本全域自交／單面反摺檢查，不可視為安全通過`;
+    return {
+      checkStatus: 'INCOMPLETE',
+      failureType: diag.failureType ?? 'PREVIEW_SKIPPED_GLOBAL_CHECK',
+      stationIndex,
+      pathParameter,
+      stationRange: diag.stationRange,
+      curvatureRadiusMm,
+      jacobianValue,
+      failedFaceIds,
+      incompleteBadgeText: SWEEP_INCOMPLETE_BADGE_LABEL,
+      summary,
+      detail,
+      displayMessage: `【${SWEEP_INCOMPLETE_BADGE_LABEL}】${detail}`,
+      offendingEdgeRefs,
+    };
+  }
+
+  // FAILED
+  const facePhrase =
+    failedFaceIds.length > 0
+      ? failedFaceIds
+          .map((id) => (typeof id === 'number' ? `Face #${id}` : String(id)))
+          .join('、')
+      : '';
+  const rangeParts: string[] = [];
+  if (diag.stationRange) {
+    if (
+      diag.stationRange.startIndex !== undefined &&
+      diag.stationRange.endIndex !== undefined
+    ) {
+      rangeParts.push(`站點 #${diag.stationRange.startIndex}～#${diag.stationRange.endIndex}`);
+    }
+    rangeParts.push(
+      `路徑區段 t=${diag.stationRange.startRatio.toFixed(3)}～${diag.stationRange.endRatio.toFixed(3)}`
+    );
+  } else {
+    if (stationIndex !== undefined) rangeParts.push(`站點 #${stationIndex}`);
+    if (pathParameter !== undefined) rangeParts.push(`路徑參數 t=${pathParameter.toFixed(3)}`);
+  }
+  const locationPhrase = rangeParts.join('，');
+
+  let summary = '掃掠幾何檢查失敗';
+  if (isCurvatureFailure) {
+    const metricBits: string[] = [];
+    if (locationPhrase) metricBits.push(locationPhrase);
+    if (curvatureRadiusMm !== undefined) {
+      metricBits.push(`曲率半徑 R=${curvatureRadiusMm.toFixed(3)} mm`);
+    }
+    if (jacobianValue !== undefined) {
+      metricBits.push(`Jacobian J=${jacobianValue.toFixed(3)}`);
+    }
+    summary = `路徑彎曲過急（${metricBits.length > 0 ? metricBits.join('、') : '曲率超限'}）`;
+  } else if (
+    diag.failureType === 'SINGLE_FACE_FOLD' ||
+    /單面.*反摺|內部反摺|法向翻轉/i.test(reason)
+  ) {
+    const loc = [facePhrase ? `涉及面：${facePhrase}` : '', locationPhrase]
+      .filter(Boolean)
+      .join('；');
+    summary = `單面反摺異常${loc ? `（${loc}）` : ''}`;
+  } else if (
+    diag.failureType === 'NON_ADJACENT_SELF_INTERSECTION' ||
+    /非相鄰|非鄰接|自交|自相交|穿透/i.test(reason)
+  ) {
+    const loc = [facePhrase ? `涉及面：${facePhrase}` : '', locationPhrase]
+      .filter(Boolean)
+      .join('；');
+    summary = `非鄰接自交異常${loc ? `（${loc}）` : ''}`;
+  } else if (diag.failureType === 'INVALID_BINORMAL_VECTOR') {
+    summary = '副法線向量不可為零向量';
+  }
+
+  const detail = reason || '請檢查掃掠路徑曲率半徑、轉角過渡模式或截面尺寸。';
+  return {
+    checkStatus: 'FAILED',
+    failureType: diag.failureType,
+    stationIndex,
+    pathParameter,
+    stationRange: diag.stationRange,
+    curvatureRadiusMm,
+    jacobianValue,
+    failedFaceIds,
+    incompleteBadgeText: null,
+    summary,
+    detail,
+    displayMessage: `【檢查失敗 FAILED】${summary}。詳情：${detail}（已保留原截面與路徑欄位供修正）`,
+    offendingEdgeRefs,
+  };
+}
+
 export function useSweepController() {
   const {
     activePropertyManager,
@@ -58,10 +398,14 @@ export function useSweepController() {
     selectedIds,
     selectedSubShapes,
     activeFeatureId,
+    previewMeshPayload,
+    featureErrors,
     setSelectionMode,
     setSelectedSubShapes,
+    setHoveredSubShape,
     addFeature,
     updateFeature,
+    removeFeature,
     consumeSketchFeature,
     recomputeDocument,
     setPreviewMeshPayload,
@@ -237,13 +581,16 @@ export function useSweepController() {
   const [targetSolidKeys, setTargetSolidKeys] = useState<string[]>(
     editingFeature?.targetSolidKeys ? [...editingFeature.targetSolidKeys] : []
   );
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [validationErrorMessage, setValidationErrorMessage] = useState<string | null>(null);
+  const [runtimeDiagnostic, setRuntimeDiagnostic] =
+    useState<FeatureValidationDiagnostic | null>(null);
 
   const prevSelectionModeRef = useRef<SelectionMode>(useCadStore.getState().selectionMode);
   const lastSelectedIdsKeyRef = useRef<string>(selectedIds.join(','));
   const lastSubShapesKeyRef = useRef<string>(
     selectedSubShapes.map((s) => s.persistentId).join(',')
   );
+  const pendingCommitFeatureIdRef = useRef<string | null>(null);
 
   // 掛載時保存原本選取模式，卸載時僅當已無活躍 PropertyManager 才安全復原 (P3-06)
   useEffect(() => {
@@ -253,8 +600,9 @@ export function useSweepController() {
         setSelectionMode(prevSelectionModeRef.current);
       }
       setPreviewMeshPayload(null);
+      setHoveredSubShape(null);
     };
-  }, [setSelectionMode, setPreviewMeshPayload]);
+  }, [setSelectionMode, setPreviewMeshPayload, setHoveredSubShape]);
 
   // 切換至 3D 邊線路徑選取模式時自動切換視埠拾取為 EDGE
   useEffect(() => {
@@ -454,6 +802,55 @@ export function useSweepController() {
     orientationMode !== 'BINORMAL' ||
     Math.hypot(parsedBinormal.x, parsedBinormal.y, parsedBinormal.z) > 1e-6;
 
+  const storeDiagnostic = useMemo<FeatureValidationDiagnostic | null>(() => {
+    const pmDataDiag = extractSweepValidationDiagnostic(
+      activePropertyManager?.data?.diagnostic,
+      'SWEEP',
+      editingFeatureId
+    );
+    if (pmDataDiag) return pmDataDiag;
+
+    if (previewMeshPayload?.previewDiagnostic?.featureType === 'SWEEP') {
+      return previewMeshPayload.previewDiagnostic;
+    }
+
+    const trackedId = editingFeatureId ?? pendingCommitFeatureIdRef.current ?? undefined;
+    if (trackedId && featureErrors[trackedId]) {
+      return extractSweepValidationDiagnostic(
+        featureErrors[trackedId],
+        'SWEEP',
+        trackedId,
+        'COMMIT'
+      );
+    }
+    return null;
+  }, [activePropertyManager?.data?.diagnostic, previewMeshPayload, editingFeatureId, featureErrors]);
+
+  const activeDiagnostic = runtimeDiagnostic ?? storeDiagnostic;
+
+  const diagnosticFeedback = useMemo<SweepDiagnosticFeedback | null>(
+    () =>
+      formatSweepDiagnosticFeedback(activeDiagnostic, {
+        pathEdgeRefs,
+      }),
+    [activeDiagnostic, pathEdgeRefs]
+  );
+
+  // 當診斷定位出問題路徑邊線區段時，同步觸發 3D 視埠既有高亮狀態
+  useEffect(() => {
+    if (
+      diagnosticFeedback &&
+      diagnosticFeedback.checkStatus === 'FAILED' &&
+      diagnosticFeedback.offendingEdgeRefs.length > 0
+    ) {
+      setHoveredSubShape(diagnosticFeedback.offendingEdgeRefs[0]);
+    } else if (diagnosticFeedback?.checkStatus === 'PASSED') {
+      setHoveredSubShape(null);
+    }
+  }, [diagnosticFeedback, setHoveredSubShape]);
+
+  const errorMessage = validationErrorMessage ?? diagnosticFeedback?.displayMessage ?? null;
+
   const buildSweepPayload = (id: string, name: string): SweepFeature => ({
     id,
     name,
@@ -487,17 +884,19 @@ export function useSweepController() {
 
   const previewTokenRef = useRef(0);
 
-  // 即時產生黃色半透明掃掠預覽網格
+  // 即時產生黃色半透明掃掠預覽網格與三態診斷回饋
   useEffect(() => {
     if (!document || !profileSketchId || !hasValidPath || !isBinormalValid) {
       setPreviewMeshPayload(null);
       if (!isBinormalValid) {
-        setErrorMessage('BINORMAL 模式之副法線向量不可為零向量');
+        setValidationErrorMessage('BINORMAL 模式之副法線向量不可為零向量');
       } else {
-        setErrorMessage(null);
+        setValidationErrorMessage(null);
       }
       return;
     }
+
+    setValidationErrorMessage(null);
 
     const currentToken = ++previewTokenRef.current;
     const tempSweep = buildSweepPayload(
@@ -509,22 +908,54 @@ export function useSweepController() {
       .getCADWorker()
       .generateFeaturePreview(document, tempSweep)
       .then((payload: TransferableMeshPayload | null) => {
-        if (previewTokenRef.current === currentToken) {
-          if (payload) {
-            setPreviewMeshPayload(payload);
-            setErrorMessage(null);
-          } else {
+        if (previewTokenRef.current !== currentToken) return;
+        if (payload) {
+          // 預覽模式未明確回報 PASSED 時，不得假裝安全通過，顯式標記 INCOMPLETE（提交前補做）
+          const diag: FeatureValidationDiagnostic =
+            payload.previewDiagnostic?.featureType === 'SWEEP'
+              ? payload.previewDiagnostic
+              : {
+                  featureId: tempSweep.id,
+                  featureType: 'SWEEP',
+                  mode: 'PREVIEW',
+                  checkStatus: 'INCOMPLETE',
+                  failureType: 'PREVIEW_SKIPPED_GLOBAL_CHECK',
+                  incompleteReason:
+                    '預覽快速模式略過非鄰接區段自交與單面反摺高成本檢查，正式提交前將補做完整驗證。',
+                };
+          setRuntimeDiagnostic(diag);
+          if (diag.checkStatus === 'FAILED') {
             setPreviewMeshPayload(null);
-            setErrorMessage('無法產生掃掠預覽，請確認截面與路徑為連續且無自相交的幾何曲線');
+          } else {
+            setPreviewMeshPayload(payload);
           }
+        } else {
+          setPreviewMeshPayload(null);
+          setRuntimeDiagnostic({
+            featureId: tempSweep.id,
+            featureType: 'SWEEP',
+            mode: 'PREVIEW',
+            checkStatus: 'FAILED',
+            failureType: 'SWEEP_EXECUTION_FAILED',
+            reason:
+              '無法建構掃掠預覽：路徑可能存在彎曲過急（曲率半徑過小導致自交反摺）、非鄰接自交或截面／路徑不連續。',
+          });
         }
       })
       .catch((err: unknown) => {
-        if (previewTokenRef.current === currentToken) {
-          const msg = err instanceof Error ? err.message : String(err);
-          setErrorMessage(msg);
-          setPreviewMeshPayload(null);
-        }
+        if (previewTokenRef.current !== currentToken) return;
+        const diag = extractSweepValidationDiagnostic(err, 'SWEEP', tempSweep.id, 'PREVIEW');
+        setRuntimeDiagnostic(
+          diag ?? {
+            featureId: tempSweep.id,
+            featureType: 'SWEEP',
+            mode: 'PREVIEW',
+            checkStatus: 'FAILED',
+            failureType: 'SWEEP_EXECUTION_FAILED',
+            reason: err instanceof Error ? err.message : String(err),
+          }
+        );
+        setPreviewMeshPayload(null);
       });
   }, [
     document,
@@ -576,7 +1007,7 @@ export function useSweepController() {
 
     if (!profileSketchId) {
       const msg = '請先選擇一個封閉 2D 草圖作為掃掠輪廓截面';
-      setErrorMessage(msg);
+      setValidationErrorMessage(msg);
       setStatusMessage(msg);
       return;
     }
@@ -592,53 +1023,133 @@ export function useSweepController() {
           : pathMode === 'PROJECTED_CURVE'
           ? '請選擇一條 3D 投影曲線作為掃掠路徑'
           : '請選擇與輪廓截面不同的 2D 路徑草圖';
-      setErrorMessage(msg);
+      setValidationErrorMessage(msg);
       setStatusMessage(msg);
       return;
     }
 
     if (!isBinormalValid) {
       const msg = 'BINORMAL 模式之副法線向量不可為零向量';
-      setErrorMessage(msg);
+      setValidationErrorMessage(msg);
       setStatusMessage(msg);
       return;
     }
 
     setPreviewMeshPayload(null);
+    setValidationErrorMessage(null);
+
+    const prefix = operation === 'SUBTRACT' ? '掃掠除料' : '掃掠填料';
+    const isExistingEdit = Boolean(editingFeatureId && editingFeature);
+    let targetFeatureId: string;
+    let targetFeatureName: string;
 
     if (editingFeatureId && editingFeature) {
+      targetFeatureId = editingFeatureId;
+      targetFeatureName = editingFeature.name;
+      const updated = buildSweepPayload(editingFeatureId, editingFeature.name);
+      updateFeature(editingFeatureId, updated);
+    } else if (pendingCommitFeatureIdRef.current) {
+      targetFeatureId = pendingCommitFeatureIdRef.current;
+      targetFeatureName = `${prefix}`;
+      const updated = buildSweepPayload(targetFeatureId, targetFeatureName);
+      updateFeature(targetFeatureId, updated);
+    } else {
+      const activeBody =
+        document.bodies.find((b) => b.id === document.activeBodyId) ?? document.bodies[0];
+      const sweepCount =
+        (activeBody?.features.filter((f) => f.type === 'SWEEP').length ?? 0) + 1;
+      const newSweep = buildSweepPayload(`sweep-${Date.now()}`, `${prefix}${sweepCount}`);
+      targetFeatureId = newSweep.id;
+      targetFeatureName = newSweep.name;
+      pendingCommitFeatureIdRef.current = newSweep.id;
+      addFeature(newSweep);
+    }
+
+    try {
+      await recomputeDocument();
+      const latestState = useCadStore.getState();
+      let metaDiag: FeatureValidationDiagnostic | null = null;
+      try {
+        const cadWorker = workerPool.getCADWorker();
+        if (typeof cadWorker.getLastRecomputeMetadata === 'function') {
+          const meta = await cadWorker.getLastRecomputeMetadata();
+          const candidate = meta?.featureDiagnostics?.[targetFeatureId];
+          if (candidate && candidate.featureType === 'SWEEP') {
+            metaDiag = candidate;
+          }
+        }
+      } catch {
+        // 無 Worker 環境改採 store featureErrors
+      }
+
+      const featErr = latestState.featureErrors[targetFeatureId];
+      const featStatus = latestState.featureStatuses[targetFeatureId];
+
+      if (
+        (metaDiag && metaDiag.checkStatus !== 'PASSED') ||
+        featErr ||
+        featStatus === 'FAILED'
+      ) {
+        const diag =
+          metaDiag ??
+          extractSweepValidationDiagnostic(
+            featErr ?? `掃掠「${targetFeatureName}」未通過幾何驗證`,
+            'SWEEP',
+            targetFeatureId,
+            'COMMIT'
+          );
+        setRuntimeDiagnostic(diag);
+        const feedback = formatSweepDiagnosticFeedback(diag, { pathEdgeRefs });
+        if (feedback?.offendingEdgeRefs.length) {
+          setHoveredSubShape(feedback.offendingEdgeRefs[0]);
+        }
+        setStatusMessage(
+          feedback?.displayMessage ?? `掃掠「${targetFeatureName}」建立失敗`
+        );
+        // 保留面板與截面／路徑欄位供使用者調整
+        return;
+      }
+
       consumeSketchFeature(profileSketchId);
       if (pathMode === 'SKETCH' && pathSketchId) {
         consumeSketchFeature(pathSketchId);
       }
-      const updated = buildSweepPayload(editingFeatureId, editingFeature.name);
-      updateFeature(editingFeatureId, updated);
+      pendingCommitFeatureIdRef.current = null;
+      setRuntimeDiagnostic(null);
+      setHoveredSubShape(null);
       closePropertyManager();
       setSelectedSubShapes([]);
-      setStatusMessage(`已更新掃掠特徵「${editingFeature.name}」`);
-      return;
+      setStatusMessage(
+        isExistingEdit
+          ? `已更新掃掠特徵「${targetFeatureName}」`
+          : `已建立${prefix}「${targetFeatureName}」`
+      );
+    } catch (err) {
+      const diag = extractSweepValidationDiagnostic(
+        err,
+        'SWEEP',
+        targetFeatureId,
+        'COMMIT'
+      );
+      setRuntimeDiagnostic(diag);
+      const feedback = formatSweepDiagnosticFeedback(diag, { pathEdgeRefs });
+      if (feedback?.offendingEdgeRefs.length) {
+        setHoveredSubShape(feedback.offendingEdgeRefs[0]);
+      }
+      setStatusMessage(
+        feedback?.displayMessage ??
+          `掃掠建立失敗: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
-
-    const activeBody =
-      document.bodies.find((b) => b.id === document.activeBodyId) ?? document.bodies[0];
-    const sweepCount =
-      (activeBody?.features.filter((f) => f.type === 'SWEEP').length ?? 0) + 1;
-    const prefix = operation === 'SUBTRACT' ? '掃掠除料' : '掃掠填料';
-    const newSweep = buildSweepPayload(`sweep-${Date.now()}`, `${prefix}${sweepCount}`);
-
-    consumeSketchFeature(profileSketchId);
-    if (pathMode === 'SKETCH' && pathSketchId) {
-      consumeSketchFeature(pathSketchId);
-    }
-    addFeature(newSweep);
-    closePropertyManager();
-    setSelectedSubShapes([]);
-    await recomputeDocument();
-    setStatusMessage(`已建立${prefix}「${newSweep.name}」`);
   };
 
   const handleCancel = () => {
     setPreviewMeshPayload(null);
+    setHoveredSubShape(null);
+    if (pendingCommitFeatureIdRef.current) {
+      removeFeature(pendingCommitFeatureIdRef.current);
+      pendingCommitFeatureIdRef.current = null;
+    }
     closePropertyManager();
     setSelectedSubShapes([]);
   };
@@ -701,5 +1212,7 @@ export function useSweepController() {
     targetSolidKeys,
     setTargetSolidKeys,
     errorMessage,
+    diagnostic: activeDiagnostic,
+    diagnosticFeedback,
   };
 }

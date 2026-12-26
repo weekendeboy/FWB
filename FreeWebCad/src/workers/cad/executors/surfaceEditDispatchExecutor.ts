@@ -54,12 +54,20 @@ import { areSolidsMatching, resolveFeatureStandaloneSolids } from './scopedBoole
 import { resolveAndBuildBoundarySurface } from './advancedLoftBoundaryAdapter';
 import { executeSurfaceCreateShape } from './surfaceCreateExecutor';
 import { prepareWorkingShapeWithSubShapes } from '../operations/featureInputGuard';
+import {
+  type SweepGeometryValidationReport,
+  SweepGeometryValidationError,
+} from '../operations/sweepGeometryValidation';
 
 export function executeSurfaceFeatureShape(
   ctx: FeatureExecutionContext,
   feat: SurfaceBodyFeature,
   previewMode = false
-): { shape: TopoDS_Shape; repairedFeature?: DAGRepairedFeatureUpdate } {
+): {
+  shape: TopoDS_Shape;
+  repairedFeature?: DAGRepairedFeatureUpdate;
+  validation?: SweepGeometryValidationReport;
+} {
   const created = executeSurfaceCreateShape(ctx, feat, previewMode);
   if (created) return created;
   const {
@@ -336,7 +344,22 @@ export function executeSurfaceDispatchFeature(ctx: FeatureExecutionContext): Fea
     case 'SURFACE_OFFSET':
     case 'SURFACE_EXTEND':
     case 'SURFACE_TRIM': {
-      const { shape, repairedFeature } = executeSurfaceFeatureShape(ctx, feat as SurfaceBodyFeature);
+      const { shape, repairedFeature, validation } = executeSurfaceFeatureShape(
+        ctx,
+        feat as SurfaceBodyFeature
+      );
+      if (feat.type === 'SURFACE_SWEEP') {
+        if (!validation) {
+          throw new Error(
+            `SURFACE_SWEEP ${feat.id}: 缺少幾何驗證報告 [INCOMPLETE]，已拒絕寫入 shapeRegistry。`
+          );
+        }
+        if (validation.status !== 'PASSED') {
+          throw new SweepGeometryValidationError(validation, `SURFACE_SWEEP ${feat.id}`);
+        }
+      } else if (validation && validation.status !== 'PASSED') {
+        throw new SweepGeometryValidationError(validation, `${feat.type} ${feat.id}`);
+      }
       scope.untrack(shape);
       shapeRegistry.set(feat.id, shape);
       return repairedFeature ? { repairedFeature } : {};

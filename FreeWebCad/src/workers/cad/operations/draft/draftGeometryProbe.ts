@@ -23,6 +23,7 @@ import {
   normalizeVec,
   dotVec,
   subVec,
+  crossVec,
   rotateVecByQuaternion,
 } from '../../../../utils/sketchPlaneMath';
 import { getDefaultDatumPlanes } from '../../../../utils/datumPlanes';
@@ -34,8 +35,34 @@ import {
   resolveDirectionFromRef,
   getEnumNumericValue,
 } from '../../dagReferenceResolver';
+import type { SweepCheckStatus } from '../surfaceSweep/surfaceSweepTypes';
 import type { OpenCascadeInstance } from '../../../../types/occ';
 import type { Vector3D } from '../../../../types/math';
+
+export type { SweepCheckStatus };
+export type DraftCheckStatus = SweepCheckStatus;
+
+export type DraftSurfaceTypeName =
+  | 'Plane'
+  | 'Cylinder'
+  | 'Cone'
+  | 'Sphere'
+  | 'Torus'
+  | 'BezierSurface'
+  | 'BSplineSurface'
+  | 'SurfaceOfRevolution'
+  | 'SurfaceOfExtrusion'
+  | 'OffsetSurface'
+  | 'OtherSurface'
+  | 'Unknown';
+
+export interface DraftabilityCheckResult {
+  draftable: boolean;
+  status: SweepCheckStatus;
+  outwardNormal: Vector3D;
+  faceSurfaceType: DraftSurfaceTypeName;
+  reason?: string;
+}
 
 export interface MakeDraftParams {
   draft: DraftFeature;
@@ -82,6 +109,9 @@ export interface FaceGeomInfo {
   area: number;
   normal: Vector3D;
   isDraftable: boolean;
+  draftStatus?: SweepCheckStatus;
+  draftReason?: string;
+  faceSurfaceType?: DraftSurfaceTypeName;
   bbox: Box3D;
   pMin: number;
   pMax: number;
@@ -224,22 +254,48 @@ export function resolvePullDirection(
   return normalizeVec(fallbackNormal);
 }
 
-/**
- * 檢查表面是否可沿 pullDir 施加拔模斜度（禁止面法向平行於拉拔方向）
- */
-export function checkFaceDraftability(
-  oc: OpenCascadeInstance,
-  face: TopoDS_Face,
-  pullDir: Vector3D,
-  scope: OCCTScope
-): { draftable: boolean; outwardNormal: Vector3D; reason?: string } {
-  const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-  const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown> | undefined;
-  const planeVal = getEnumNumericValue(surfEnum, 'GeomAbs_Plane');
-  const cylVal = getEnumNumericValue(surfEnum, 'GeomAbs_Cylinder');
-  const coneVal = getEnumNumericValue(surfEnum, 'GeomAbs_Cone');
-  const surfTypeVal = typeof surf.GetType === 'function' ? surf.GetType()?.value : undefined;
+const ZERO_NORMAL: Vector3D = { x: 0, y: 0, z: 0 };
+const D1_GRID_FRACTIONS: readonly number[] = [0.25, 0.5, 0.75];
+const MAX_SANE_PARAM_ABS = 1e10;
 
+function normalizeFiniteVec(v: Vector3D): Vector3D | null {
+  if (!Number.isFinite(v.x) || !Number.isFinite(v.y) || !Number.isFinite(v.z)) {
+    return null;
+  }
+  const len = Math.hypot(v.x, v.y, v.z);
+  if (!Number.isFinite(len) || len < 1e-12) {
+    return null;
+  }
+  return { x: v.x / len, y: v.y / len, z: v.z / len };
+}
+
+function resolveSurfaceTypeName(
+  surfEnum: Record<string, unknown> | undefined,
+  surfTypeVal: number | undefined
+): DraftSurfaceTypeName {
+  if (surfTypeVal === undefined) return 'Unknown';
+  const entries: ReadonlyArray<readonly [string, DraftSurfaceTypeName]> = [
+    ['GeomAbs_Plane', 'Plane'],
+    ['GeomAbs_Cylinder', 'Cylinder'],
+    ['GeomAbs_Cone', 'Cone'],
+    ['GeomAbs_Sphere', 'Sphere'],
+    ['GeomAbs_Torus', 'Torus'],
+    ['GeomAbs_BezierSurface', 'BezierSurface'],
+    ['GeomAbs_BSplineSurface', 'BSplineSurface'],
+    ['GeomAbs_SurfaceOfRevolution', 'SurfaceOfRevolution'],
+    ['GeomAbs_SurfaceOfExtrusion', 'SurfaceOfExtrusion'],
+    ['GeomAbs_OffsetSurface', 'OffsetSurface'],
+    ['GeomAbs_OtherSurface', 'OtherSurface'],
+  ];
+  for (const [key, name] of entries) {
+    if (getEnumNumericValue(surfEnum, key) === surfTypeVal) {
+      return name;
+    }
+  }
+  return 'Unknown';
+}
+
+function computeFaceOrientationSign(oc: OpenCascadeInstance, face: TopoDS_Face): 1 | -1 {
   const revEnumVal = getEnumNumericValue(
     oc.TopAbs_Orientation as unknown as Record<string, unknown> | undefined,
     'TopAbs_REVERSED'
@@ -250,62 +306,365 @@ export function checkFaceDraftability(
     typeof rawOri === 'object' && rawOri !== null && 'value' in rawOri
       ? (rawOri as { value: number }).value
       : Number(rawOri);
-  const oriSign = (revEnumVal !== undefined ? oriVal === revEnumVal : oriVal === 1) ? -1 : 1;
+  return (revEnumVal !== undefined ? oriVal === revEnumVal : oriVal === 1) ? -1 : 1;
+}
 
-  if (planeVal !== undefined && surfTypeVal === planeVal) {
-    const pln = scope.track(surf.Plane());
-    const pos = scope.track(pln.Position());
-    const faceDir = scope.track(pos.Direction());
-    const nx = faceDir.X() * oriSign;
-    const ny = faceDir.Y() * oriSign;
-    const nz = faceDir.Z() * oriSign;
-    const outwardNormal = normalizeVec({ x: nx, y: ny, z: nz });
-    const dot = Math.abs(
-      outwardNormal.x * pullDir.x + outwardNormal.y * pullDir.y + outwardNormal.z * pullDir.z
-    );
-    if (dot > 0.995) {
+/**
+ * 檢查表面是否可沿 pullDir 施加拔模斜度（禁止面法向平行於拉拔方向）
+ *
+ * 三態驗證語意（對齊 surfaceSweepTypes.ts 之 SweepCheckStatus）：
+ * - PASSED：確認可拔模（目前僅解析 Plane / Cylinder / Cone 且幾何夾角合法）
+ * - FAILED：確認不可拔模（平行拉拔方向、法向反轉／退化、或不支援之曲面型態）
+ * - INCOMPLETE：未完成檢查（參數域無效、缺少 D1 介面、方向向量退化或拋出例外）
+ */
+export function checkFaceDraftability(
+  oc: OpenCascadeInstance,
+  face: TopoDS_Face,
+  pullDir: Vector3D,
+  scope: OCCTScope
+): DraftabilityCheckResult {
+  const unitPullDir = normalizeFiniteVec(pullDir);
+  if (!unitPullDir) {
+    return {
+      draftable: false,
+      status: 'INCOMPLETE',
+      outwardNormal: { ...ZERO_NORMAL },
+      faceSurfaceType: 'Unknown',
+      reason: '拉拔方向向量無效或退化（長度接近 0），無法確認可拔模性',
+    };
+  }
+
+  let faceSurfaceType: DraftSurfaceTypeName = 'Unknown';
+  try {
+    const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
+    const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown> | undefined;
+    const surfTypeVal = typeof surf.GetType === 'function' ? surf.GetType()?.value : undefined;
+    faceSurfaceType = resolveSurfaceTypeName(surfEnum, surfTypeVal);
+
+    const oriSign = computeFaceOrientationSign(oc, face);
+
+    if (faceSurfaceType === 'Plane') {
+      const pln = scope.track(surf.Plane());
+      const pos = scope.track(pln.Position());
+      const faceDir = scope.track(pos.Direction());
+      const outwardNormal = normalizeFiniteVec({
+        x: faceDir.X() * oriSign,
+        y: faceDir.Y() * oriSign,
+        z: faceDir.Z() * oriSign,
+      });
+      if (!outwardNormal) {
+        return {
+          draftable: false,
+          status: 'INCOMPLETE',
+          outwardNormal: { ...ZERO_NORMAL },
+          faceSurfaceType,
+          reason: '平面法向向量無效或退化，無法確認可拔模性',
+        };
+      }
+      const dot = Math.abs(dotVec(outwardNormal, unitPullDir));
+      if (dot > 0.995) {
+        return {
+          draftable: false,
+          status: 'FAILED',
+          outwardNormal,
+          faceSurfaceType,
+          reason: '平行於中性平面（表面法向與拉拔方向共線），無法施加拔模斜度',
+        };
+      }
       return {
-        draftable: false,
+        draftable: true,
+        status: 'PASSED',
         outwardNormal,
-        reason: '平行於中性平面（表面法向與拉拔方向共線），無法施加拔模斜度',
+        faceSurfaceType,
       };
     }
-    return { draftable: true, outwardNormal };
-  }
 
-  if (cylVal !== undefined && surfTypeVal === cylVal && typeof surf.Cylinder === 'function') {
-    const cyl = scope.track(surf.Cylinder());
-    const ax = scope.track(cyl.Axis());
-    const axDir = scope.track(ax.Direction());
-    const axVec = normalizeVec({ x: axDir.X(), y: axDir.Y(), z: axDir.Z() });
-    const dot = Math.abs(dotVec(axVec, pullDir));
-    if (dot < 0.1) {
+    if (faceSurfaceType === 'Cylinder') {
+      if (typeof surf.Cylinder !== 'function') {
+        return {
+          draftable: false,
+          status: 'INCOMPLETE',
+          outwardNormal: { ...ZERO_NORMAL },
+          faceSurfaceType,
+          reason: '目前 WASM 缺少 BRepAdaptor_Surface.Cylinder 介面，無法確認圓柱面拔模可行性',
+        };
+      }
+      const cyl = scope.track(surf.Cylinder());
+      const ax = scope.track(cyl.Axis());
+      const axDir = scope.track(ax.Direction());
+      const axVec = normalizeFiniteVec({ x: axDir.X(), y: axDir.Y(), z: axDir.Z() });
+      if (!axVec) {
+        return {
+          draftable: false,
+          status: 'INCOMPLETE',
+          outwardNormal: { ...ZERO_NORMAL },
+          faceSurfaceType,
+          reason: '圓柱面軸線向量無效或退化，無法確認可拔模性',
+        };
+      }
+      const dot = Math.abs(dotVec(axVec, unitPullDir));
+      if (dot < 0.1) {
+        return {
+          draftable: false,
+          status: 'FAILED',
+          outwardNormal: axVec,
+          faceSurfaceType,
+          reason: '圓柱面軸線垂直於拉拔方向，無法施加拔模斜度',
+        };
+      }
+      return {
+        draftable: true,
+        status: 'PASSED',
+        outwardNormal: axVec,
+        faceSurfaceType,
+      };
+    }
+
+    if (faceSurfaceType === 'Cone') {
+      if (typeof surf.Cone !== 'function') {
+        return {
+          draftable: false,
+          status: 'INCOMPLETE',
+          outwardNormal: { ...ZERO_NORMAL },
+          faceSurfaceType,
+          reason: '目前 WASM 缺少 BRepAdaptor_Surface.Cone 介面，無法確認圓錐面拔模可行性',
+        };
+      }
+      const cone = scope.track(surf.Cone());
+      const ax = scope.track(cone.Axis());
+      const axDir = scope.track(ax.Direction());
+      const axVec = normalizeFiniteVec({ x: axDir.X(), y: axDir.Y(), z: axDir.Z() });
+      if (!axVec) {
+        return {
+          draftable: false,
+          status: 'INCOMPLETE',
+          outwardNormal: { ...ZERO_NORMAL },
+          faceSurfaceType,
+          reason: '圓錐面軸線向量無效或退化，無法確認可拔模性',
+        };
+      }
+      const dot = Math.abs(dotVec(axVec, unitPullDir));
+      if (dot < 0.1) {
+        return {
+          draftable: false,
+          status: 'FAILED',
+          outwardNormal: axVec,
+          faceSurfaceType,
+          reason: '圓錐面軸線垂直於拉拔方向，無法施加拔模斜度',
+        };
+      }
+      if (typeof cone.SemiAngle === 'function') {
+        const semiAngleAbs = Math.abs(cone.SemiAngle());
+        if (Number.isFinite(semiAngleAbs) && Math.abs(Math.sin(semiAngleAbs)) > 0.995 && dot > 0.995) {
+          return {
+            draftable: false,
+            status: 'FAILED',
+            outwardNormal: axVec,
+            faceSurfaceType,
+            reason: '圓錐面半頂角接近 90°（表面法向近似平行拉拔方向），無法施加拔模斜度',
+          };
+        }
+      }
+      return {
+        draftable: true,
+        status: 'PASSED',
+        outwardNormal: axVec,
+        faceSurfaceType,
+      };
+    }
+
+    // 非解析曲面（BSpline / Bezier / Torus / Sphere / SurfaceOfRevolution / SurfaceOfExtrusion / OffsetSurface / Other）
+    if (
+      typeof surf.D1 !== 'function' ||
+      typeof surf.FirstUParameter !== 'function' ||
+      typeof surf.LastUParameter !== 'function' ||
+      typeof surf.FirstVParameter !== 'function' ||
+      typeof surf.LastVParameter !== 'function' ||
+      typeof oc.gp_Pnt_1 !== 'function' ||
+      typeof oc.gp_Vec_1 !== 'function'
+    ) {
       return {
         draftable: false,
-        outwardNormal: axVec,
-        reason: '圓柱面軸線垂直於拉拔方向，無法施加拔模斜度',
+        status: 'INCOMPLETE',
+        outwardNormal: { ...ZERO_NORMAL },
+        faceSurfaceType,
+        reason: `曲面 (${faceSurfaceType}) 缺少 BRepAdaptor_Surface.D1 或參數域介面，無法確認局部法向與拔模可行性`,
       };
     }
-    return { draftable: true, outwardNormal: axVec };
-  }
 
-  if (coneVal !== undefined && surfTypeVal === coneVal && typeof surf.Cone === 'function') {
-    const cone = scope.track(surf.Cone());
-    const ax = scope.track(cone.Axis());
-    const axDir = scope.track(ax.Direction());
-    const axVec = normalizeVec({ x: axDir.X(), y: axDir.Y(), z: axDir.Z() });
-    const dot = Math.abs(dotVec(axVec, pullDir));
-    if (dot < 0.1) {
+    const uMin = surf.FirstUParameter();
+    const uMax = surf.LastUParameter();
+    const vMin = surf.FirstVParameter();
+    const vMax = surf.LastVParameter();
+    if (
+      !Number.isFinite(uMin) ||
+      !Number.isFinite(uMax) ||
+      !Number.isFinite(vMin) ||
+      !Number.isFinite(vMax) ||
+      Math.abs(uMin) > MAX_SANE_PARAM_ABS ||
+      Math.abs(uMax) > MAX_SANE_PARAM_ABS ||
+      Math.abs(vMin) > MAX_SANE_PARAM_ABS ||
+      Math.abs(vMax) > MAX_SANE_PARAM_ABS ||
+      uMax - uMin <= 1e-12 ||
+      vMax - vMin <= 1e-12
+    ) {
       return {
         draftable: false,
-        outwardNormal: axVec,
-        reason: '圓錐面軸線垂直於拉拔方向，無法施加拔模斜度',
+        status: 'INCOMPLETE',
+        outwardNormal: { ...ZERO_NORMAL },
+        faceSurfaceType,
+        reason: `曲面 (${faceSurfaceType}) 參數域無效或退化，無法取樣局部法向`,
       };
     }
-    return { draftable: true, outwardNormal: axVec };
-  }
 
-  return { draftable: true, outwardNormal: { x: 1, y: 0, z: 0 } };
+    const gpPnt = scope.track(new oc.gp_Pnt_1());
+    const gpD1u = scope.track(new oc.gp_Vec_1());
+    const gpD1v = scope.track(new oc.gp_Vec_1());
+
+    const gridSize = D1_GRID_FRACTIONS.length;
+    const totalSamples = gridSize * gridSize;
+    const normalGrid: Array<Array<Vector3D | null>> = [];
+    const validNormals: Vector3D[] = [];
+    let degenerateCount = 0;
+    let parallelCount = 0;
+    let maxAbsDot = 0;
+    let worstParallelNormal: Vector3D | null = null;
+    let sumX = 0;
+    let sumY = 0;
+    let sumZ = 0;
+
+    for (let i = 0; i < gridSize; i++) {
+      const u = uMin + (uMax - uMin) * D1_GRID_FRACTIONS[i];
+      const row: Array<Vector3D | null> = [];
+      for (let j = 0; j < gridSize; j++) {
+        const v = vMin + (vMax - vMin) * D1_GRID_FRACTIONS[j];
+        surf.D1(u, v, gpPnt, gpD1u, gpD1v);
+        const d1u: Vector3D = { x: gpD1u.X(), y: gpD1u.Y(), z: gpD1u.Z() };
+        const d1v: Vector3D = { x: gpD1v.X(), y: gpD1v.Y(), z: gpD1v.Z() };
+        const rawNormal = crossVec(d1u, d1v);
+        const rawLen = Math.hypot(rawNormal.x, rawNormal.y, rawNormal.z);
+
+        if (
+          !Number.isFinite(d1u.x) ||
+          !Number.isFinite(d1u.y) ||
+          !Number.isFinite(d1u.z) ||
+          !Number.isFinite(d1v.x) ||
+          !Number.isFinite(d1v.y) ||
+          !Number.isFinite(d1v.z) ||
+          !Number.isFinite(rawLen) ||
+          rawLen < 1e-10
+        ) {
+          degenerateCount++;
+          row.push(null);
+          continue;
+        }
+
+        const orientedNormal: Vector3D = {
+          x: (rawNormal.x / rawLen) * oriSign,
+          y: (rawNormal.y / rawLen) * oriSign,
+          z: (rawNormal.z / rawLen) * oriSign,
+        };
+        row.push(orientedNormal);
+        validNormals.push(orientedNormal);
+        sumX += orientedNormal.x;
+        sumY += orientedNormal.y;
+        sumZ += orientedNormal.z;
+
+        const absDot = Math.abs(dotVec(orientedNormal, unitPullDir));
+        if (absDot > maxAbsDot) {
+          maxAbsDot = absDot;
+          worstParallelNormal = orientedNormal;
+        }
+        if (absDot > 0.995) {
+          parallelCount++;
+        }
+      }
+      normalGrid.push(row);
+    }
+
+    if (validNormals.length === 0) {
+      return {
+        draftable: false,
+        status: 'INCOMPLETE',
+        outwardNormal: { ...ZERO_NORMAL },
+        faceSurfaceType,
+        reason: `曲面 (${faceSurfaceType}) 內部 ${totalSamples} 個 D1 取樣點法向全數退化或無效，無法確認可拔模性`,
+      };
+    }
+
+    const meanNormal = normalizeFiniteVec({ x: sumX, y: sumY, z: sumZ });
+    const representativeNormal = meanNormal ?? validNormals[0];
+
+    if (degenerateCount > 0) {
+      return {
+        draftable: false,
+        status: 'FAILED',
+        outwardNormal: representativeNormal,
+        faceSurfaceType,
+        reason: `曲面 (${faceSurfaceType}) 參數域內部偵測到 ${degenerateCount}/${totalSamples} 處法向退化（奇異點），無法施加拔模斜度`,
+      };
+    }
+
+    if (parallelCount > 0) {
+      return {
+        draftable: false,
+        status: 'FAILED',
+        outwardNormal: worstParallelNormal ?? representativeNormal,
+        faceSurfaceType,
+        reason: `曲面 (${faceSurfaceType}) 有 ${parallelCount}/${validNormals.length} 個內部取樣點局部法向平行於拉拔方向 (max |n·pull|=${maxAbsDot.toFixed(4)})，無法施加拔模斜度`,
+      };
+    }
+
+    let hasNormalReversal = meanNormal === null;
+    if (!hasNormalReversal && meanNormal !== null) {
+      for (const n of validNormals) {
+        if (dotVec(n, meanNormal) < -0.1) {
+          hasNormalReversal = true;
+          break;
+        }
+      }
+    }
+    if (!hasNormalReversal) {
+      for (let i = 0; i < gridSize && !hasNormalReversal; i++) {
+        for (let j = 0; j < gridSize && !hasNormalReversal; j++) {
+          const cur = normalGrid[i][j];
+          if (!cur) continue;
+          const nextU = i + 1 < gridSize ? normalGrid[i + 1][j] : null;
+          const nextV = j + 1 < gridSize ? normalGrid[i][j + 1] : null;
+          if ((nextU && dotVec(cur, nextU) < 0) || (nextV && dotVec(cur, nextV) < 0)) {
+            hasNormalReversal = true;
+          }
+        }
+      }
+    }
+
+    if (hasNormalReversal) {
+      return {
+        draftable: false,
+        status: 'FAILED',
+        outwardNormal: representativeNormal,
+        faceSurfaceType,
+        reason: `曲面 (${faceSurfaceType}) 參數域內部偵測到法向反轉或雙向折疊，無法施加拔模斜度`,
+      };
+    }
+
+    return {
+      draftable: false,
+      status: 'FAILED',
+      outwardNormal: representativeNormal,
+      faceSurfaceType,
+      reason: `目前拔模不支援 ${faceSurfaceType} 曲面（僅支援解析 Plane / Cylinder / Cone；已完成 ${validNormals.length} 點 D1 法向取樣且未發現退化／平行／反轉）`,
+    };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    return {
+      draftable: false,
+      status: 'INCOMPLETE',
+      outwardNormal: { ...ZERO_NORMAL },
+      faceSurfaceType,
+      reason: `拔模曲面 (${faceSurfaceType}) 探測發生例外，未完成可拔模性檢查：${errMsg}`,
+    };
+  }
 }
 
 export function validateDraftableFace(
@@ -314,11 +673,16 @@ export function validateDraftableFace(
   pullDir: Vector3D,
   persistentId: string,
   scope: OCCTScope
-): void {
+): DraftabilityCheckResult {
   const check = checkFaceDraftability(oc, face, pullDir, scope);
-  if (!check.draftable) {
-    throw new Error(`所選表面 (${persistentId}) ${check.reason ?? '無法施加拔模斜度'}`);
+  if (!check.draftable || check.status !== 'PASSED') {
+    throw new Error(
+      `所選表面 (${persistentId}) [${check.faceSurfaceType}/${check.status}] ${
+        check.reason ?? '無法施加拔模斜度'
+      }`
+    );
   }
+  return check;
 }
 
 export function measureShapeVolume(
@@ -555,6 +919,9 @@ export function getFaceGeomInfo(
     area,
     normal: draftCheck.outwardNormal,
     isDraftable: draftCheck.draftable,
+    draftStatus: draftCheck.status,
+    ...(draftCheck.reason !== undefined ? { draftReason: draftCheck.reason } : {}),
+    faceSurfaceType: draftCheck.faceSurfaceType,
     bbox,
     pMin,
     pMax,
