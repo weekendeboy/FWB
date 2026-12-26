@@ -546,8 +546,9 @@ function buildStage3Features(
     y: p15.y + d * u15.y + r * v15.y,
   });
 
-  // 1. Center Boss (REVOLVE): from d=6 (r=6, Ø12) to d=49.5 (embedded inside 5mm back wall: inner wall d~44.7..48.9, outer wall d~50.0..54.9)
-  const dBossBack = 49.5;
+  // 1. Center Boss (REVOLVE): from d=6 (r=6, Ø12) to d=50.8 (centered inside 5mm back wall:
+  //    ground truth 301-3-2.stp inner wall reaches d=49.924, 301-3-1.stp outer wall starts at d=51.723 at r=8.1)
+  const dBossBack = 50.8;
   const rBack = 6 + (dBossBack - 6) * Math.tan(0.04550045);
   const skBoss = makeSketch('sk-boss', 'BossSketch', frontPlane, [
     { id: 'b-axis', type: 'LINE', isConstruction: true, start: pt15(0, 0), end: pt15(58, 0) } satisfies SketchLineEntity,

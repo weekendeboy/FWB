@@ -398,6 +398,8 @@ export interface BRepOffsetAPI_ThruSections extends Deletable {
   CheckCompatibility(check?: boolean): void;
   SetSmoothing(useSmoothing: boolean): void;
   SetMaxDegree(maxDeg: number): void;
+  SetParType?(parType: unknown): void;
+  SetContinuity?(continuity: unknown): void;
   Build(range?: Message_ProgressRange | Handle_Message_ProgressIndicator): void;
   IsDone(): boolean;
   Shape(): TopoDS_Shape;
@@ -1547,6 +1549,12 @@ export interface OpenCascadeInstance {
     GeomAbs_C2: unknown;
     GeomAbs_C3: unknown;
     GeomAbs_CN: unknown;
+    [key: string]: unknown;
+  };
+  Approx_ParametrizationType?: {
+    Approx_ChordLength: unknown;
+    Approx_Centripetal: unknown;
+    Approx_IsoParametric: unknown;
     [key: string]: unknown;
   };
   BRepFill_TypeOfContact: {

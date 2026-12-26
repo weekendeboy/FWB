@@ -1226,28 +1226,50 @@ export function makeGuidedTangentLoft(
     }
 
     // 路徑 C：切比雪夫三次 Hermite 截面合成 ＋ 中心線曲率平移 ＋ O(K) 週期／夾持多導引殘差場變形
-    const computeSmoothInteriorTangents = (
-      prevLoop: AlignedSectionLoop,
-      currLoop: AlignedSectionLoop,
-      nextLoop: AlignedSectionLoop
-    ): Vector3D[] =>
-      currLoop.samples.map((pt, j) => {
-        const dPrev = subVec(pt, prevLoop.samples[j]);
-        const dNext = subVec(nextLoop.samples[j], pt);
-        const lPrev = Math.max(1e-6, Math.hypot(dPrev.x, dPrev.y, dPrev.z));
-        const lNext = Math.max(1e-6, Math.hypot(dNext.x, dNext.y, dNext.z));
-        const uPrev = scaleVec(dPrev, 1 / lPrev);
-        const uNext = scaleVec(dNext, 1 / lNext);
-        if (dotVec(uPrev, uNext) < -0.5) {
-          return uNext;
+    const computeNaturalSplineTangents = (loops: readonly AlignedSectionLoop[]): Vector3D[][] => {
+      const m = loops.length;
+      const nPts = loops[0]?.samples.length ?? 0;
+      const tangentsPerSection: Vector3D[][] = Array.from({ length: m }, () =>
+        new Array<Vector3D>(nPts)
+      );
+      if (m < 2 || nPts === 0) return tangentsPerSection;
+
+      for (let j = 0; j < nPts; j++) {
+        const colPts = loops.map((lp) => lp.samples[j]);
+        const cumChords = new Array<number>(m);
+        cumChords[0] = 0;
+        for (let i = 1; i < m; i++) {
+          cumChords[i] = cumChords[i - 1] + Math.max(1e-6, vecDist(colPts[i], colPts[i - 1]));
         }
-        const blended = addVec(scaleVec(uPrev, lNext), scaleVec(uNext, lPrev));
-        return normalizeVec(blended);
-      });
+        const spl = fitCubicMomentSpline3D(cumChords, colPts, false);
+        for (let i = 0; i < m; i++) {
+          const tv = evalCubicMomentSpline3D(spl, cumChords[i]).tangentVec;
+          const len = vecLen(tv);
+          if (len > 1e-9) {
+            tangentsPerSection[i][j] = scaleVec(tv, 1 / len);
+          } else {
+            const fallback =
+              i < m - 1 ? subVec(colPts[i + 1], colPts[i]) : subVec(colPts[i], colPts[i - 1]);
+            tangentsPerSection[i][j] = normalizeVec(fallback);
+          }
+        }
+      }
+      return tangentsPerSection;
+    };
+
+    interface HermiteCandidateBuildOptions {
+      uniformSpacing?: boolean;
+      targetStepMm?: number;
+      useEndpointCushions?: boolean;
+      maxDegree?: number;
+      useChordLengthParType?: boolean;
+      useC2Continuity?: boolean;
+    }
 
     const buildHermiteOuterCandidate = (
       stationPerSpan: number,
-      samplesPerLoop: number
+      samplesPerLoop: number,
+      candOpts?: HermiteCandidateBuildOptions
     ): { shape: TopoDS_Shape; stationCountUsed: number; usedNonPlanarEndCaps: boolean } => {
       const loops = alignAndNormalizeSectionLoops(
         oc,
@@ -1257,6 +1279,7 @@ export function makeGuidedTangentLoft(
         anchorPointsPerSection,
         opScope
       );
+      const splineTangents = loops.length >= 3 ? computeNaturalSplineTangents(loops) : null;
 
       const alignedAnchorParams: number[][] = loops.map((loop, sIdx) => {
         if (!anchorPointsPerSection) return [];
@@ -1291,7 +1314,7 @@ export function makeGuidedTangentLoft(
                 opScope
               )
             : {
-                tangents: computeSmoothInteriorTangents(loops[segIdx - 1], loopA, loopB),
+                tangents: splineTangents![segIdx],
                 weight: 1.0,
                 active: true,
               };
@@ -1307,17 +1330,21 @@ export function makeGuidedTangentLoft(
                 opScope
               )
             : {
-                tangents: computeSmoothInteriorTangents(loopA, loopB, loops[segIdx + 2]),
+                tangents: splineTangents![segIdx + 1],
                 weight: 1.0,
                 active: true,
               };
 
         const hasChordTanA = prevTanA.active
           ? prevTanA.tangents
-          : loopA.samples.map((pt, j) => normalizeVec(subVec(loopB.samples[j], pt)));
+          : splineTangents
+            ? splineTangents[segIdx]
+            : loopA.samples.map((pt, j) => normalizeVec(subVec(loopB.samples[j], pt)));
         const hasChordTanB = nextTanB.active
           ? nextTanB.tangents
-          : loopB.samples.map((pt, j) => normalizeVec(subVec(pt, loopA.samples[j])));
+          : splineTangents
+            ? splineTangents[segIdx + 1]
+            : loopB.samples.map((pt, j) => normalizeVec(subVec(pt, loopA.samples[j])));
 
         const nA = normalizeVec(loopA.planeNormal);
         let nB = normalizeVec(loopB.planeNormal);
@@ -1362,6 +1389,44 @@ export function makeGuidedTangentLoft(
               }
             : undefined;
 
+        let customTValues: number[] | undefined;
+        if (candOpts?.uniformSpacing) {
+          let spanArcLen = vecDist(loopA.centroid, loopB.centroid);
+          if (piercing && orderedGuides.length > 0) {
+            for (let g = 0; g < orderedGuides.length; g++) {
+              const gSpan =
+                Math.abs(
+                  piercing.guideSectionT[g][segIdx + 1] - piercing.guideSectionT[g][segIdx]
+                ) * orderedGuides[g].totalLength;
+              if (gSpan > spanArcLen) spanArcLen = gSpan;
+            }
+          }
+          const stepMm = Math.max(0.5, candOpts.targetStepMm ?? 5);
+          const nSpan = Math.max(3, Math.min(41, Math.round(spanArcLen / stepMm) + 1));
+          const rawTs: number[] = [];
+          for (let i = 0; i < nSpan; i++) {
+            rawTs.push(i / (nSpan - 1));
+          }
+          if (candOpts.useEndpointCushions) {
+            if (segIdx === 0) {
+              rawTs.push(0.04, 0.1);
+            }
+            if (segIdx === loops.length - 2) {
+              rawTs.push(0.9, 0.96);
+            }
+          }
+          rawTs.sort((a, b) => a - b);
+          const deduped: number[] = [0];
+          for (const t of rawTs) {
+            if (t <= 1e-3 || t >= 1 - 1e-3) continue;
+            if (t - deduped[deduped.length - 1] >= 1e-3) {
+              deduped.push(t);
+            }
+          }
+          deduped.push(1);
+          customTValues = deduped;
+        }
+
         const synth = synthesizeChebyshevHermiteStations({
           startLoop: loopA.samples,
           endLoop: loopB.samples,
@@ -1371,6 +1436,7 @@ export function makeGuidedTangentLoft(
           endWeight: nextTanB.weight,
           stationCount: stationPerSpan,
           isClosed: loopsClosed,
+          customTValues,
           guideEvaluator: guideEval,
         });
 
@@ -1423,7 +1489,21 @@ export function makeGuidedTangentLoft(
       }
       // **強制**：嚴禁開啟 CheckCompatibility(true)，避免沖淡切比雪夫站點與誘發扭轉
       thru.CheckCompatibility(false);
-      thru.SetMaxDegree(3);
+      if (
+        candOpts?.useChordLengthParType &&
+        typeof thru.SetParType === 'function' &&
+        oc.Approx_ParametrizationType?.Approx_ChordLength !== undefined
+      ) {
+        thru.SetParType(oc.Approx_ParametrizationType.Approx_ChordLength);
+      }
+      if (
+        candOpts?.useC2Continuity &&
+        typeof thru.SetContinuity === 'function' &&
+        oc.GeomAbs_Shape?.GeomAbs_C2 !== undefined
+      ) {
+        thru.SetContinuity(oc.GeomAbs_Shape.GeomAbs_C2);
+      }
+      thru.SetMaxDegree(candOpts?.maxDegree ?? 3);
       thru.Build();
       if (!thru.IsDone()) {
         throw new Error('TS_HERMITE_RESIDUAL_LOFT: BRepOffsetAPI_ThruSections 建構放樣失敗。');
@@ -1444,6 +1524,76 @@ export function makeGuidedTangentLoft(
       } else if (options.isSolid && loopsClosed) {
         const vol = computeSignedVolumeGuided(oc, builtShape, opScope);
         if (vol < -1e-6) orientAllSolids(oc, builtShape, opScope);
+      }
+
+      if (options.isSolid && loopsClosed && typeof oc.BRepCheck_Analyzer === 'function') {
+        const hScope = new OCCTScope();
+        try {
+          const chk = hScope.track(new oc.BRepCheck_Analyzer(builtShape, true));
+          if (!chk.IsValid_1(builtShape)) {
+            const origVol = Math.abs(computeSignedVolumeGuided(oc, builtShape, hScope));
+            const tryAccept = (cand: TopoDS_Shape): boolean => {
+              if (!cand || cand.IsNull()) return false;
+              const candVol = computeSignedVolumeGuided(oc, cand, hScope);
+              if (candVol < -1e-6) {
+                orientAllSolids(oc, cand, hScope);
+              }
+              const absCandVol = Math.abs(computeSignedVolumeGuided(oc, cand, hScope));
+              if (
+                origVol > 1e-6 &&
+                Math.abs(absCandVol - origVol) / Math.max(1e-6, origVol) > 1e-3
+              ) {
+                return false;
+              }
+              const cChk = hScope.track(new oc.BRepCheck_Analyzer(cand, true));
+              return cChk.IsValid_1(cand);
+            };
+
+            let accepted: TopoDS_Shape | null = null;
+            const copied = copyShapeClean(oc, builtShape, apis.hasCopy2, hScope);
+
+            const bRepLib = oc.BRepLib as unknown as {
+              SameParameter_3?: (shape: TopoDS_Shape, tol: number, forced: boolean) => void;
+            };
+            if (copied && !copied.IsNull() && typeof bRepLib.SameParameter_3 === 'function') {
+              try {
+                bRepLib.SameParameter_3(copied, 1e-4, true);
+                if (tryAccept(copied)) {
+                  accepted = copied;
+                }
+              } catch {
+                // 繼續嘗試 ShapeFix_Shape_2
+              }
+            }
+
+            if (
+              !accepted &&
+              copied &&
+              !copied.IsNull() &&
+              typeof oc.ShapeFix_Shape_2 === 'function'
+            ) {
+              try {
+                const sfs = hScope.track(new oc.ShapeFix_Shape_2(copied));
+                sfs.SetPrecision?.(1e-4);
+                sfs.SetMaxTolerance?.(1e-2);
+                sfs.Perform(createProgressRange(oc, hScope));
+                const fixed = hScope.track(sfs.Shape());
+                if (tryAccept(fixed)) {
+                  accepted = fixed;
+                }
+              } catch {
+                // 保留原 builtShape 交由上層錯誤回報
+              }
+            }
+
+            if (accepted) {
+              hScope.untrack(accepted);
+              builtShape = opScope.track(accepted);
+            }
+          }
+        } finally {
+          hScope.dispose();
+        }
       }
 
       return {
@@ -1470,11 +1620,18 @@ export function makeGuidedTangentLoft(
         { excludePlanarCaps: planarCapSpecs }
       );
 
-      // 若初次站點密度導致中段殘差超標且非預覽模式，執行一次加密重試再做最終裁決
+      // 若初次站點密度導致中段殘差超標且非預覽模式，執行一次比例均勻 C2 加密重試再做最終裁決
       if (guideResidualReport.overallStatus === 'FAILED' && !previewMode) {
         activeStationPerSpan = Math.max(activeStationPerSpan + 6, 15);
         activeSamplesPerLoop = Math.max(activeSamplesPerLoop, 48);
-        built = buildHermiteOuterCandidate(activeStationPerSpan, activeSamplesPerLoop);
+        built = buildHermiteOuterCandidate(activeStationPerSpan, activeSamplesPerLoop, {
+          uniformSpacing: true,
+          targetStepMm: 5,
+          useEndpointCushions: true,
+          maxDegree: 8,
+          useChordLengthParType: true,
+          useC2Continuity: true,
+        });
         guideResidualReport = verifyGuideCurvesFullLengthResidual(
           oc,
           built.shape,

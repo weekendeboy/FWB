@@ -736,6 +736,9 @@ export function makePrismToSurface(
 
     // 3. Edge Case B：依據「已完成拔模擴張後之 rawPrism 實際包圍盒」延伸終止曲面
     let cutterSurface: TopoDS_Shape = offsetSurface;
+    let deferredClosedExtendArgs:
+      | { face: TopoDS_Face; extDist: number; extU: boolean; extV: boolean }
+      | null = null;
     const prismBox = getShapeBoundingBox(oc, rawPrism, internalScope);
     if (prismBox && autoExtendSurface !== false) {
       const prismDiag = Math.hypot(
@@ -751,6 +754,76 @@ export function makePrismToSurface(
         const cutterBox = getShapeBoundingBox(oc, cutterSurface, internalScope);
         const cutterFaces = collectFaces(oc, cutterSurface, internalScope);
         if (cutterBox && cutterFaces.length === 1 && typeof oc.TopoDS_Face === 'function') {
+          let uClosed = false;
+          let vClosed = false;
+          if (typeof oc.BRepAdaptor_Surface_2 === 'function') {
+            const cScope = new OCCTScope();
+            try {
+              // 必須以裁切後的參數邊界 (restrictBounds=true) 判斷實際面片是否閉合，
+              // 避免局部環面/圓柱面片因底層解析曲面 IsUClosed/IsVClosed 為 true 而誤略過 ExtendFace
+              const adTrim = cScope.track(new oc.BRepAdaptor_Surface_2(cutterFaces[0], true));
+              const adFull = cScope.track(new oc.BRepAdaptor_Surface_2(cutterFaces[0], false));
+              if (
+                typeof adTrim.FirstUParameter === 'function' &&
+                typeof adTrim.LastUParameter === 'function' &&
+                typeof adTrim.FirstVParameter === 'function' &&
+                typeof adTrim.LastVParameter === 'function' &&
+                typeof adFull.Value === 'function'
+              ) {
+                const u1 = adTrim.FirstUParameter();
+                const u2 = adTrim.LastUParameter();
+                const v1 = adTrim.FirstVParameter();
+                const v2 = adTrim.LastVParameter();
+                if (
+                  Number.isFinite(u1) &&
+                  Number.isFinite(u2) &&
+                  Number.isFinite(v1) &&
+                  Number.isFinite(v2) &&
+                  u2 - u1 > 1e-6 &&
+                  v2 - v1 > 1e-6
+                ) {
+                  const uMid = (u1 + u2) * 0.5;
+                  const vMid = (v1 + v2) * 0.5;
+
+                  const pU1 = cScope.track(adFull.Value(u1, vMid));
+                  const pUMid = cScope.track(adFull.Value(uMid, vMid));
+                  const pU2 = cScope.track(adFull.Value(u2, vMid));
+                  const uSpanDist = Math.hypot(
+                    pUMid.X() - pU1.X(),
+                    pUMid.Y() - pU1.Y(),
+                    pUMid.Z() - pU1.Z()
+                  );
+                  const uGapDist = Math.hypot(
+                    pU1.X() - pU2.X(),
+                    pU1.Y() - pU2.Y(),
+                    pU1.Z() - pU2.Z()
+                  );
+                  if (uSpanDist > 1e-3 && uGapDist < 1e-3) {
+                    uClosed = true;
+                  }
+
+                  const pV1 = cScope.track(adFull.Value(uMid, v1));
+                  const pV2 = cScope.track(adFull.Value(uMid, v2));
+                  const vSpanDist = Math.hypot(
+                    pUMid.X() - pV1.X(),
+                    pUMid.Y() - pV1.Y(),
+                    pUMid.Z() - pV1.Z()
+                  );
+                  const vGapDist = Math.hypot(
+                    pV1.X() - pV2.X(),
+                    pV1.Y() - pV2.Y(),
+                    pV1.Z() - pV2.Z()
+                  );
+                  if (vSpanDist > 1e-3 && vGapDist < 1e-3) {
+                    vClosed = true;
+                  }
+                }
+              }
+            } finally {
+              cScope.dispose();
+            }
+          }
+
           const margin = 10.0;
           const shortfall = Math.max(
             0,
@@ -763,14 +836,23 @@ export function makePrismToSurface(
           );
           if (shortfall > 0) {
             const extDist = Math.max(15.0, shortfall + prismDiag * 0.35);
-            try {
-              const outFace = internalScope.track(new oc.TopoDS_Face());
-              oc.BRepLib.ExtendFace(cutterFaces[0], extDist, true, true, true, true, outFace);
-              if (!outFace.IsNull()) {
-                cutterSurface = outFace;
+            const extU = !uClosed;
+            const extV = !vClosed;
+            if (uClosed || vClosed) {
+              // 閉合管狀曲面沿閉合向延伸會於接縫內折自交；先嘗試未延伸原面，失敗時再僅沿開放向延伸
+              if (extU || extV) {
+                deferredClosedExtendArgs = { face: cutterFaces[0], extDist, extU, extV };
               }
-            } catch {
-              // 部分解析面不支援 ExtendFace 時維持原曲面嘗試切割
+            } else {
+              try {
+                const outFace = internalScope.track(new oc.TopoDS_Face());
+                oc.BRepLib.ExtendFace(cutterFaces[0], extDist, true, true, true, true, outFace);
+                if (!outFace.IsNull()) {
+                  cutterSurface = outFace;
+                }
+              } catch {
+                // 部分解析面不支援 ExtendFace 時維持原曲面嘗試切割
+              }
             }
           }
         }
@@ -778,8 +860,28 @@ export function makePrismToSurface(
     }
 
     // 4. 以終止曲面精確分割過量柱體，並以 Edge Case A 多準則消歧挑選草圖起點段
-    const splitResult = runSplitter(oc, rawPrism, cutterSurface, internalScope);
-    const splitSolids = collectSolids(oc, splitResult, internalScope);
+    let splitResult = runSplitter(oc, rawPrism, cutterSurface, internalScope);
+    let splitSolids = collectSolids(oc, splitResult, internalScope);
+    if (splitSolids.length < 2 && deferredClosedExtendArgs && typeof oc.TopoDS_Face === 'function') {
+      try {
+        const outFace = internalScope.track(new oc.TopoDS_Face());
+        oc.BRepLib.ExtendFace(
+          deferredClosedExtendArgs.face,
+          deferredClosedExtendArgs.extDist,
+          deferredClosedExtendArgs.extU,
+          deferredClosedExtendArgs.extU,
+          deferredClosedExtendArgs.extV,
+          deferredClosedExtendArgs.extV,
+          outFace
+        );
+        if (!outFace.IsNull()) {
+          splitResult = runSplitter(oc, rawPrism, outFace, internalScope);
+          splitSolids = collectSolids(oc, splitResult, internalScope);
+        }
+      } catch {
+        // 維持原切割結果
+      }
+    }
 
     interface CandidatePiece {
       shape: TopoDS_Shape;
