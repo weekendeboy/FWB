@@ -1736,22 +1736,43 @@ export function precheckFilletLocalClearance(
               }
             }
 
+            const otherAdjIdx = oe.adjFaceIndices.find((fi) => fi !== faceObj.index);
+            const otherAdjFace = otherAdjIdx !== undefined ? faceInfos[otherAdjIdx] : undefined;
+            const isHoleFace = Boolean(otherAdjFace?.isConcaveHoleFace);
+            const stepCheck = isStepBoundaryEdgeOnFace(faceObj, oeIdx);
+            const otherSideSign =
+              otherAdjFace && faceObj.isPlanar
+                ? dotVec(subVec(otherAdjFace.centroid, hitPt), faceNormal)
+                : 0;
+            const isProtrudingBossInnerWire =
+              isInnerWire && !isHoleFace && Boolean(otherAdjFace) && otherSideSign > 1e-2;
+            const isTrueHoleInnerWire = isInnerWire && !isProtrudingBossInnerWire;
+
+            // 允許圓角淺幅切入「凸起曲面凸台／凸肋島狀內環」裙部（如 308-3-3.stp R5 切入 R4 凸肋 0.118 mm），
+            // 同時嚴格保留凹孔 (HOLE_EROSION)、平面台階 (STEP_FACE_EROSION)、尖角 (<75°) 與外框碰撞保護。
+            const isShallowGrazingCurvedBoss =
+              isProtrudingBossInnerWire &&
+              Boolean(otherAdjFace && !otherAdjFace.isPlanar) &&
+              theta >= (75 * Math.PI) / 180 &&
+              effectiveAvail >= 0.5 * requiredOcc &&
+              requiredOcc > effectiveAvail &&
+              rLocal - Math.sqrt(Math.max(0, rLocal * rLocal - (requiredOcc - effectiveAvail) ** 2)) <=
+                0.25 * rLocal;
+            if (isShallowGrazingCurvedBoss) {
+              continue;
+            }
+
             if (effectiveAvail < localBestEffectiveAvail) {
               localBestAvail = hitDist;
               localBestEffectiveAvail = effectiveAvail;
               localBestCollisionPt = hitPt;
 
-              const otherAdjIdx = oe.adjFaceIndices.find((fi) => fi !== faceObj.index);
-              const otherAdjFace = otherAdjIdx !== undefined ? faceInfos[otherAdjIdx] : undefined;
-              const isHoleFace = Boolean(otherAdjFace?.isConcaveHoleFace);
-              const stepCheck = isStepBoundaryEdgeOnFace(faceObj, oeIdx);
-
-              if (protectHolesAndSteps && (isInnerWire || isHoleFace)) {
+              if (protectHolesAndSteps && (isTrueHoleInnerWire || isHoleFace)) {
                 localBestReason = 'HOLE_EROSION';
                 localBestObstacleFace = otherAdjIdx ?? faceObj.index;
-              } else if (protectHolesAndSteps && stepCheck.isStep) {
+              } else if (protectHolesAndSteps && (stepCheck.isStep || isProtrudingBossInnerWire)) {
                 localBestReason = 'STEP_FACE_EROSION';
-                localBestObstacleFace = stepCheck.otherFaceIdx;
+                localBestObstacleFace = stepCheck.otherFaceIdx ?? otherAdjIdx ?? faceObj.index;
               } else if (theta < (75 * Math.PI) / 180) {
                 localBestReason = 'SHARP_CORNER_OVERFLOW';
                 localBestObstacleFace = otherAdjIdx;

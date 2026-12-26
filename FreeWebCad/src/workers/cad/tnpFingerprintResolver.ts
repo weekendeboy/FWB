@@ -560,22 +560,42 @@ function collectRefSupportLabels(
   targetFp: TopoFingerprint | undefined,
   options?: ResolveSubShapeOptions
 ): string[] {
-  const out: string[] = [];
-  if (options?.requiredSupportFaceIds) out.push(...options.requiredSupportFaceIds);
-  if (ref.adjacentSupportFaces) out.push(...ref.adjacentSupportFaces);
-  if (targetFp?.adjacentSupportFaces) out.push(...targetFp.adjacentSupportFaces);
-  if (targetFp?.adjacentSubShapeHashes) out.push(...targetFp.adjacentSubShapeHashes);
-  if (ref.incidentEdgeHints) out.push(...ref.incidentEdgeHints);
-  if (targetFp?.incidentEdgeHints) out.push(...targetFp.incidentEdgeHints);
-  return out;
+  const seen = new Set<string>();
+  const addAll = (labels: readonly string[] | undefined): void => {
+    if (!labels) return;
+    for (const raw of labels) {
+      if (!seen.has(raw)) {
+        seen.add(raw);
+      }
+    }
+  };
+  addAll(options?.requiredSupportFaceIds);
+  addAll(ref.adjacentSupportFaces);
+  addAll(targetFp?.adjacentSupportFaces);
+  addAll(targetFp?.adjacentSubShapeHashes);
+  addAll(ref.incidentEdgeHints);
+  addAll(targetFp?.incidentEdgeHints);
+  return Array.from(seen);
 }
 
 function collectCandidateSupportLabels(fp: TopoFingerprint): string[] {
-  const out: string[] = [];
-  if (fp.adjacentSupportFaces) out.push(...fp.adjacentSupportFaces);
-  if (fp.adjacentSubShapeHashes) out.push(...fp.adjacentSubShapeHashes);
-  if (fp.incidentEdgeHints) out.push(...fp.incidentEdgeHints);
-  return out;
+  const seen = new Set<string>();
+  const addAll = (labels: readonly string[] | undefined): void => {
+    if (!labels) return;
+    for (const raw of labels) {
+      if (!seen.has(raw)) {
+        seen.add(raw);
+      }
+    }
+  };
+  addAll(fp.adjacentSupportFaces);
+  addAll(fp.adjacentSubShapeHashes);
+  addAll(fp.incidentEdgeHints);
+  return Array.from(seen);
+}
+
+function isGeometricSummaryLabel(label: string): boolean {
+  return /\|(?:n|a|type|len|dir)\(/.test(label) || /^(?:V|T0|T1|E):/.test(label);
 }
 
 function computeSupportOverlap(
@@ -590,46 +610,56 @@ function computeSupportOverlap(
       hasGeometricFaceMatch: false,
     };
   }
+  const refTokens = parseSupportTokens(refLabels);
+  const refHasGeometricFaces =
+    refTokens.faceNormalAreas.length > 0 || refTokens.curvedAreas.length > 0;
   if (candLabels.length === 0) {
-    return { overlap: 0, hasRefInfo: true, hasCandInfo: false, hasGeometricFaceMatch: false };
+    return {
+      overlap: 0,
+      hasRefInfo: true,
+      hasCandInfo: false,
+      hasGeometricFaceMatch: refHasGeometricFaces,
+    };
   }
 
-  const refTokens = parseSupportTokens(refLabels);
   const candTokens = parseSupportTokens(candLabels);
 
   let checks = 0;
   let scoreSum = 0;
-  let hasGeometricFaceMatch = false;
 
-  if (refTokens.faceNormalAreas.length > 0 && candTokens.faceNormalAreas.length > 0) {
-    hasGeometricFaceMatch = true;
+  if (refTokens.faceNormalAreas.length > 0) {
     checks += 1;
-    const pairs: Array<{ ri: number; ci: number; sim: number }> = [];
-    for (let ri = 0; ri < refTokens.faceNormalAreas.length; ri++) {
-      const rfa = refTokens.faceNormalAreas[ri];
-      for (let ci = 0; ci < candTokens.faceNormalAreas.length; ci++) {
-        const cfa = candTokens.faceNormalAreas[ci];
-        const dot =
-          rfa.normal.x * cfa.normal.x +
-          rfa.normal.y * cfa.normal.y +
-          rfa.normal.z * cfa.normal.z;
-        if (dot <= 0.96) continue;
-        const sim =
-          1 - Math.min(1, Math.abs(rfa.area - cfa.area) / Math.max(rfa.area, cfa.area, 1));
-        pairs.push({ ri, ci, sim });
+    if (candTokens.faceNormalAreas.length > 0) {
+      const pairs: Array<{ ri: number; ci: number; sim: number }> = [];
+      for (let ri = 0; ri < refTokens.faceNormalAreas.length; ri++) {
+        const rfa = refTokens.faceNormalAreas[ri];
+        for (let ci = 0; ci < candTokens.faceNormalAreas.length; ci++) {
+          const cfa = candTokens.faceNormalAreas[ci];
+          const dot =
+            rfa.normal.x * cfa.normal.x +
+            rfa.normal.y * cfa.normal.y +
+            rfa.normal.z * cfa.normal.z;
+          if (dot <= 0.96) continue;
+          const relAreaDiff = Math.min(
+            1,
+            Math.abs(rfa.area - cfa.area) / Math.max(rfa.area, cfa.area, 1)
+          );
+          const sim = 1 - relAreaDiff * relAreaDiff;
+          pairs.push({ ri, ci, sim });
+        }
       }
+      pairs.sort((a, b) => b.sim - a.sim);
+      const usedRef = new Set<number>();
+      const usedCand = new Set<number>();
+      let simSum = 0;
+      for (const pair of pairs) {
+        if (usedRef.has(pair.ri) || usedCand.has(pair.ci)) continue;
+        usedRef.add(pair.ri);
+        usedCand.add(pair.ci);
+        simSum += pair.sim;
+      }
+      scoreSum += simSum / Math.max(refTokens.faceNormalAreas.length, candTokens.faceNormalAreas.length);
     }
-    pairs.sort((a, b) => b.sim - a.sim);
-    const usedRef = new Set<number>();
-    const usedCand = new Set<number>();
-    let simSum = 0;
-    for (const pair of pairs) {
-      if (usedRef.has(pair.ri) || usedCand.has(pair.ci)) continue;
-      usedRef.add(pair.ri);
-      usedCand.add(pair.ci);
-      simSum += pair.sim;
-    }
-    scoreSum += simSum / Math.max(refTokens.faceNormalAreas.length, candTokens.faceNormalAreas.length);
   } else if (refTokens.normals.length > 0 && candTokens.normals.length > 0) {
     checks += 1;
     let hits = 0;
@@ -641,28 +671,34 @@ function computeSupportOverlap(
     scoreSum += hits / refTokens.normals.length;
   }
 
-  if (refTokens.curvedAreas.length > 0 && candTokens.curvedAreas.length > 0) {
+  if (refTokens.curvedAreas.length > 0) {
     checks += 1;
-    const pairs: Array<{ ri: number; ci: number; sim: number }> = [];
-    for (let ri = 0; ri < refTokens.curvedAreas.length; ri++) {
-      const ra = refTokens.curvedAreas[ri];
-      for (let ci = 0; ci < candTokens.curvedAreas.length; ci++) {
-        const ca = candTokens.curvedAreas[ci];
-        const sim = 1 - Math.min(1, Math.abs(ra - ca) / Math.max(ra, ca, 1));
-        pairs.push({ ri, ci, sim });
+    if (candTokens.curvedAreas.length > 0) {
+      const pairs: Array<{ ri: number; ci: number; sim: number }> = [];
+      for (let ri = 0; ri < refTokens.curvedAreas.length; ri++) {
+        const ra = refTokens.curvedAreas[ri];
+        for (let ci = 0; ci < candTokens.curvedAreas.length; ci++) {
+          const ca = candTokens.curvedAreas[ci];
+          const relAreaDiff = Math.min(
+            1,
+            Math.abs(ra - ca) / Math.max(ra, ca, 1)
+          );
+          const sim = 1 - relAreaDiff * relAreaDiff;
+          pairs.push({ ri, ci, sim });
+        }
       }
+      pairs.sort((a, b) => b.sim - a.sim);
+      const usedRef = new Set<number>();
+      const usedCand = new Set<number>();
+      let simSum = 0;
+      for (const pair of pairs) {
+        if (usedRef.has(pair.ri) || usedCand.has(pair.ci)) continue;
+        usedRef.add(pair.ri);
+        usedCand.add(pair.ci);
+        simSum += pair.sim;
+      }
+      scoreSum += simSum / Math.max(refTokens.curvedAreas.length, candTokens.curvedAreas.length);
     }
-    pairs.sort((a, b) => b.sim - a.sim);
-    const usedRef = new Set<number>();
-    const usedCand = new Set<number>();
-    let simSum = 0;
-    for (const pair of pairs) {
-      if (usedRef.has(pair.ri) || usedCand.has(pair.ci)) continue;
-      usedRef.add(pair.ri);
-      usedCand.add(pair.ci);
-      simSum += pair.sim;
-    }
-    scoreSum += simSum / Math.max(refTokens.curvedAreas.length, candTokens.curvedAreas.length);
   }
 
   if (refTokens.dirs.length > 0 && candTokens.dirs.length > 0) {
@@ -676,35 +712,57 @@ function computeSupportOverlap(
     scoreSum += hits / refTokens.dirs.length;
   }
 
-  if (refTokens.types.size > 0 && candTokens.types.size > 0) {
+  if (refTokens.types.size > 0) {
     checks += 1;
-    let hits = 0;
-    for (const t of refTokens.types) {
-      let matched = false;
-      for (const ct of candTokens.types) {
-        if (isSupportSurfaceTypeCompatible(t, ct)) {
-          matched = true;
-          break;
+    if (candTokens.types.size > 0) {
+      let hits = 0;
+      for (const t of refTokens.types) {
+        let matched = false;
+        for (const ct of candTokens.types) {
+          if (isSupportSurfaceTypeCompatible(t, ct)) {
+            matched = true;
+            break;
+          }
         }
+        if (matched) hits += 1;
       }
-      if (matched) hits += 1;
+      scoreSum += hits / refTokens.types.size;
     }
-    scoreSum += hits / refTokens.types.size;
   }
 
   if (refTokens.exact.size > 0) {
-    let exactHits = 0;
-    for (const ex of refTokens.exact) {
-      if (candTokens.exact.has(ex)) exactHits += 1;
-    }
-    if (exactHits > 0 || checks === 0) {
+    if (checks === 0) {
+      let exactHits = 0;
+      for (const ex of refTokens.exact) {
+        if (candTokens.exact.has(ex)) exactHits += 1;
+      }
       checks += 1;
       scoreSum += exactHits / refTokens.exact.size;
+    } else {
+      const nonGeomExact: string[] = [];
+      for (const ex of refTokens.exact) {
+        if (!isGeometricSummaryLabel(ex)) {
+          nonGeomExact.push(ex);
+        }
+      }
+      if (nonGeomExact.length > 0) {
+        let exactHits = 0;
+        for (const ex of nonGeomExact) {
+          if (candTokens.exact.has(ex)) exactHits += 1;
+        }
+        checks += 1;
+        scoreSum += exactHits / nonGeomExact.length;
+      }
     }
   }
 
   const overlap = checks > 0 ? Math.max(0, Math.min(1, scoreSum / checks)) : 0;
-  return { overlap, hasRefInfo: true, hasCandInfo: true, hasGeometricFaceMatch };
+  return {
+    overlap,
+    hasRefInfo: true,
+    hasCandInfo: true,
+    hasGeometricFaceMatch: refHasGeometricFaces,
+  };
 }
 
 function hasDualOrSymmetricSemanticHint(ref: TopoSubShapeRef): boolean {

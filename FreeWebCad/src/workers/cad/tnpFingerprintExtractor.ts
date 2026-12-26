@@ -212,6 +212,90 @@ function extractFaceSurfaceInfo(
   return { surfaceType, normalOrDirection };
 }
 
+interface EdgeFaceAdjacencyCacheEntry {
+  edgeBuckets: Map<number, Array<{ edge: TopoDS_Shape; faceIndices: number[] }>>;
+  faceSummaries: Array<string | null>;
+}
+
+const edgeFaceAdjacencyCache = new WeakMap<
+  OCCTScope,
+  WeakMap<TopoDS_Shape, EdgeFaceAdjacencyCacheEntry>
+>();
+
+function getOrBuildEdgeFaceAdjacency(
+  oc: OpenCascadeInstance,
+  parentSolid: TopoDS_Shape,
+  outerScope: OCCTScope
+): EdgeFaceAdjacencyCacheEntry {
+  let perScope = edgeFaceAdjacencyCache.get(outerScope);
+  const existing = perScope?.get(parentSolid);
+  if (existing) {
+    return existing;
+  }
+
+  const subIndex = buildSubShapeIndex(oc, parentSolid, outerScope);
+  const edgeBuckets = new Map<number, Array<{ edge: TopoDS_Shape; faceIndices: number[] }>>();
+  for (let eIdx = 0; eIdx < subIndex.edges.length; eIdx++) {
+    const eShape = subIndex.edges[eIdx];
+    const h = safeShapeHash(eShape);
+    const list = edgeBuckets.get(h);
+    if (list) {
+      list.push({ edge: eShape, faceIndices: [] });
+    } else {
+      edgeBuckets.set(h, [{ edge: eShape, faceIndices: [] }]);
+    }
+  }
+
+  for (let fIdx = 0; fIdx < subIndex.faces.length; fIdx++) {
+    const faceShape = subIndex.faces[fIdx];
+    const faceScope = new OCCTScope();
+    try {
+      const edgeExp = faceScope.track(
+        new oc.TopExp_Explorer_2(
+          faceShape,
+          oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (edgeExp.More()) {
+        const eShape = faceScope.track(edgeExp.Current());
+        const bucket = edgeBuckets.get(safeShapeHash(eShape));
+        if (bucket) {
+          for (const item of bucket) {
+            if (isSameShape(item.edge, eShape)) {
+              const idxs = item.faceIndices;
+              if (idxs.length < MAX_ADJACENT_FACES && idxs[idxs.length - 1] !== fIdx) {
+                idxs.push(fIdx);
+              }
+              break;
+            }
+          }
+        }
+        edgeExp.Next();
+      }
+    } catch {
+      // 忽略單一面邊線走訪失敗，維持其他鄰面建表
+    } finally {
+      faceScope.dispose();
+    }
+  }
+
+  const entry: EdgeFaceAdjacencyCacheEntry = {
+    edgeBuckets,
+    faceSummaries: new Array<string | null>(subIndex.faces.length).fill(null),
+  };
+
+  if (!perScope) {
+    perScope = new WeakMap<TopoDS_Shape, EdgeFaceAdjacencyCacheEntry>();
+    edgeFaceAdjacencyCache.set(outerScope, perScope);
+    outerScope.onDispose(() => {
+      edgeFaceAdjacencyCache.delete(outerScope);
+    });
+  }
+  perScope.set(parentSolid, entry);
+  return entry;
+}
+
 function collectAdjacentSupportFacesForEdge(
   oc: OpenCascadeInstance,
   topoEdge: TopoDS_Edge,
@@ -222,50 +306,52 @@ function collectAdjacentSupportFacesForEdge(
   const results: string[] = [];
   if (!parentSolid || parentSolid.IsNull()) return results;
 
-  const edgeHash = safeShapeHash(topoEdge);
+  const entry = getOrBuildEdgeFaceAdjacency(oc, parentSolid, outerScope);
+  const bucket = entry.edgeBuckets.get(safeShapeHash(topoEdge));
+  if (!bucket) return results;
+
+  let faceIndices: number[] | null = null;
+  for (const item of bucket) {
+    if (isSameShape(item.edge, topoEdge)) {
+      faceIndices = item.faceIndices;
+      break;
+    }
+  }
+  if (!faceIndices || faceIndices.length === 0) return results;
+
   const subIndex = buildSubShapeIndex(oc, parentSolid, outerScope);
   const prefix = sourceFeatureId ? `${sourceFeatureId}:Face:` : 'Face:';
 
-  for (let fIdx = 0; fIdx < subIndex.faces.length; fIdx++) {
+  for (const fIdx of faceIndices) {
     if (results.length >= MAX_ADJACENT_FACES) break;
-    const faceShape = subIndex.faces[fIdx];
-    const faceScope = new OCCTScope();
-    try {
-      let touchesEdge = false;
-      const edgeExp = faceScope.track(
-        new oc.TopExp_Explorer_2(
-          faceShape,
-          oc.TopAbs_ShapeEnum.TopAbs_EDGE,
-          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
-        )
-      );
-      while (edgeExp.More()) {
-        const eShape = faceScope.track(edgeExp.Current());
-        if (safeShapeHash(eShape) === edgeHash && isSameShape(eShape, topoEdge)) {
-          touchesEdge = true;
-          break;
+    let summary = entry.faceSummaries[fIdx];
+    if (summary === null) {
+      const faceShape = subIndex.faces[fIdx];
+      const faceScope = new OCCTScope();
+      try {
+        const tFace = faceScope.track(oc.TopoDS.Face_1(faceShape));
+        const fProps = faceScope.track(new oc.GProp_GProps_1());
+        oc.BRepGProp.SurfaceProperties_1(tFace, fProps, false, false);
+        const area = roundNum(fProps.Mass(), 1);
+        const { surfaceType, normalOrDirection } = extractFaceSurfaceInfo(oc, tFace, faceScope);
+        if (normalOrDirection) {
+          const nx = roundNum(normalOrDirection.x, 3);
+          const ny = roundNum(normalOrDirection.y, 3);
+          const nz = roundNum(normalOrDirection.z, 3);
+          summary = `${fIdx}|n(${nx},${ny},${nz})|a(${area})`;
+        } else {
+          summary = `${fIdx}|type(${surfaceType ?? 'OTHER'})|a(${area})`;
         }
-        edgeExp.Next();
+      } catch {
+        // 忽略單一面摘要失敗，維持其他鄰面擷取
+        summary = '';
+      } finally {
+        faceScope.dispose();
       }
-      if (!touchesEdge) continue;
-
-      const tFace = faceScope.track(oc.TopoDS.Face_1(faceShape));
-      const fProps = faceScope.track(new oc.GProp_GProps_1());
-      oc.BRepGProp.SurfaceProperties_1(tFace, fProps, false, false);
-      const area = roundNum(fProps.Mass(), 1);
-      const { surfaceType, normalOrDirection } = extractFaceSurfaceInfo(oc, tFace, faceScope);
-      if (normalOrDirection) {
-        const nx = roundNum(normalOrDirection.x, 3);
-        const ny = roundNum(normalOrDirection.y, 3);
-        const nz = roundNum(normalOrDirection.z, 3);
-        results.push(`${prefix}${fIdx}|n(${nx},${ny},${nz})|a(${area})`);
-      } else {
-        results.push(`${prefix}${fIdx}|type(${surfaceType ?? 'OTHER'})|a(${area})`);
-      }
-    } catch {
-      // 忽略單一面摘要失敗，維持其他鄰面擷取
-    } finally {
-      faceScope.dispose();
+      entry.faceSummaries[fIdx] = summary;
+    }
+    if (summary.length > 0) {
+      results.push(`${prefix}${summary}`);
     }
   }
 
@@ -454,7 +540,7 @@ export function computeSubShapeFingerprint(
   }
 
   if (subType === 'FACE') {
-    const topoFace: TopoDS_Face = oc.TopoDS.Face_1(shape);
+    const topoFace: TopoDS_Face = scope.track(oc.TopoDS.Face_1(shape));
     const props = scope.track(new oc.GProp_GProps_1());
 
     // 依據 Task 3.5 規範：強制傳入 4 個參數 (shape, props, false, false)
@@ -495,7 +581,7 @@ export function computeSubShapeFingerprint(
       adjacentSubShapeHashes,
     };
   } else if (subType === 'EDGE') {
-    const topoEdge: TopoDS_Edge = oc.TopoDS.Edge_1(shape);
+    const topoEdge: TopoDS_Edge = scope.track(oc.TopoDS.Edge_1(shape));
     const props = scope.track(new oc.GProp_GProps_1());
 
     // 依據 Task 3.5 規範：強制傳入 4 個參數 (shape, props, false, false)
@@ -614,7 +700,7 @@ export function computeSubShapeFingerprint(
     };
   } else {
     // VERTEX
-    const topoVertex: TopoDS_Vertex = oc.TopoDS.Vertex_1(shape);
+    const topoVertex: TopoDS_Vertex = scope.track(oc.TopoDS.Vertex_1(shape));
     const pnt = scope.track(oc.BRep_Tool.Pnt(topoVertex));
     const centroid: Vector3D = { x: pnt.X(), y: pnt.Y(), z: pnt.Z() };
 
