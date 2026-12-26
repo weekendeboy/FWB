@@ -557,15 +557,15 @@ test.describe('15200-1060301 3/3 蓮蓬頭柄 — 階段二全 UI 建模與雙�
     );
     await confirmSketchViaUI(page);
 
-    // 草圖3: Sec1_Bottom30 on 基準面4 (基準面4 xDir=(-1,0,0), 故 3D (45,-115,0) -> 2D (-45, 0))
+    // 草圖3: Sec1_Bottom30 on 基準面4 (computeOffsetDatumPlane 保留 xDir=(+1,0,0), 故 3D (45,-115,0) -> 2D (45, 0))
     await enterSketchOnPlaneUI(page, '基準面4');
-    await drawCircleWithDiameterUI(page, -45, 0, 15);
+    await drawCircleWithDiameterUI(page, 45, 0, 15);
     await confirmSketchViaUI(page);
 
-    // 草圖4: Sec2_5Deg_36x30 on 基準面6 (基準面6 xDir=(-cos5,-sin5,0), 故 center -> 2D (-u5, 0))
+    // 草圖4: Sec2_5Deg_36x30 on 基準面6 (computeOffsetDatumPlane 保留 xDir=(+cos5,+sin5,0), 故 center -> 2D (+u5, 0))
     const u5 = 785 - 740 * Math.cos(5 * DEG) - 115 * Math.sin(5 * DEG);
     await enterSketchOnPlaneUI(page, '基準面6');
-    await drawEllipseExactUI(page, -u5, 0, 18, 15, 90);
+    await drawEllipseExactUI(page, u5, 0, 18, 15, 90);
     await confirmSketchViaUI(page);
 
     // 草圖5: Sec3_9Deg on 基準面8 (用 SmartDimension 鎖定圓心距原點 u9 精確距離)
@@ -713,8 +713,8 @@ test.describe('15200-1060301 3/3 蓮蓬頭柄 — 階段二全 UI 建模與雙�
       y: p15.y + d * u15.y + r * v15.y,
     });
 
-    // 3.1 中心凸台 (REVOLVE)
-    const dBossBack = 49.5;
+    // 3.1 中心凸台 (REVOLVE)：embedded cleanly inside 5mm back wall (truth inner max 49.924, outer min 51.723 at r=8.1)
+    const dBossBack = 50.8;
     const rBack = 6 + (dBossBack - 6) * Math.tan(0.04550045);
     await enterSketchOnPlaneUI(page, '前基準面');
     await panSketch2DToCenterUI(page, p15.x + 25, p15.y + 8);

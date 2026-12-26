@@ -932,6 +932,7 @@ export function synthesizeChebyshevHermiteStations(input: {
   endWeight: number;
   stationCount: number;
   isClosed: boolean;
+  customTValues?: readonly number[];
   guideEvaluator?: {
     anchorParams: readonly number[];
     evaluateAtT: (t: number) => Vector3D[];
@@ -946,6 +947,7 @@ export function synthesizeChebyshevHermiteStations(input: {
     endWeight,
     stationCount,
     isClosed,
+    customTValues,
     guideEvaluator,
   } = input;
 
@@ -954,7 +956,10 @@ export function synthesizeChebyshevHermiteStations(input: {
     throw new Error('synthesizeChebyshevHermiteStations: 首尾輪廓點數必須相等且非空。');
   }
 
-  const tValues = computeChebyshevParameters(stationCount);
+  const tValues =
+    customTValues && customTValues.length >= 2
+      ? customTValues.slice()
+      : computeChebyshevParameters(stationCount);
   const loopParams = startLoop.map((_, j) => (isClosed ? j / pCount : j / Math.max(1, pCount - 1)));
   const startSpl =
     guideEvaluator && pCount >= 3
