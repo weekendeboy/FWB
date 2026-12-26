@@ -25,6 +25,8 @@ import {
   DAGRepairedFeatureUpdate,
   EvaluatedDatumLinePose,
   EvaluatedCoordSystemPose,
+  FeatureCheckStatus,
+  FeatureValidationDiagnostic,
 } from '../../../types/worker-rpc';
 import { TopoFingerprint, TopoSubShapeRef } from '../../../types/tnp';
 import type { Vector3D } from '../../../types/math';
@@ -655,6 +657,381 @@ export function summarizeSetbackContinuityDiagnostics(
   };
 }
 
+export class DraftValidationDiagnosticError extends Error {
+  public readonly diagnostic: FeatureValidationDiagnostic;
+  public readonly checkStatus: FeatureCheckStatus;
+
+  constructor(message: string, diagnostic: FeatureValidationDiagnostic) {
+    super(message);
+    this.name = 'DraftValidationDiagnosticError';
+    this.diagnostic = diagnostic;
+    this.checkStatus = diagnostic.checkStatus;
+  }
+}
+
+export interface DraftPreparedInput {
+  draftForExec: DraftFeature;
+  originalTargetFaces: TopoSubShapeRef[];
+  originalPartingEdges?: TopoSubShapeRef[];
+  resolvedPullDirRef?: string | TopoSubShapeRef;
+  resolvedNeutralPlaneRef: string | TopoSubShapeRef;
+  needsPullDirRepair: boolean;
+  needsNeutralPlaneRepair: boolean;
+  diagnostic: FeatureValidationDiagnostic;
+}
+
+function isNonEmptyDraftRef(ref: string | TopoSubShapeRef | undefined): boolean {
+  if (typeof ref === 'string') return ref.trim().length > 0;
+  return isTopoSubShapeRefObj(ref);
+}
+
+function extractDraftFaceIdsFromMessage(msg: string): Array<string | number> {
+  const ids: Array<string | number> = [];
+  const seen = new Set<string>();
+  const addId = (val: string | number) => {
+    const key = String(val);
+    if (!seen.has(key)) {
+      seen.add(key);
+      ids.push(val);
+    }
+  };
+
+  const singleMatches = msg.matchAll(/(?:Face|面)\s*[:#]?\s*(\d+)/gi);
+  for (const m of singleMatches) {
+    const num = Number(m[1]);
+    if (Number.isFinite(num)) addId(num);
+  }
+  const listMatch = msg.match(/faces?\s*=\s*\[([^\]]+)\]/i);
+  if (listMatch) {
+    for (const token of listMatch[1].split(',')) {
+      const trimmed = token.trim();
+      if (!trimmed) continue;
+      const num = Number(trimmed);
+      addId(Number.isFinite(num) ? num : trimmed);
+    }
+  }
+  const persistentMatches = msg.matchAll(/\(([^()\s]*Face[^()\s]*)\)/g);
+  for (const m of persistentMatches) {
+    if (m[1]) addId(m[1]);
+  }
+  return ids;
+}
+
+export function wrapDraftErrorWithDiagnostic(
+  err: unknown,
+  draft: DraftFeature,
+  mode: 'PREVIEW' | 'COMMIT'
+): DraftValidationDiagnosticError {
+  if (err instanceof DraftValidationDiagnosticError) {
+    if (err.diagnostic.mode === mode) return err;
+    return new DraftValidationDiagnosticError(err.message, {
+      ...err.diagnostic,
+      featureId: err.diagnostic.featureId ?? draft.id,
+      mode,
+    });
+  }
+
+  const msg = err instanceof Error ? err.message : String(err);
+  const isIncomplete = /\[(?:SurfaceType\/)?INCOMPLETE\]|INCOMPLETE|未完成/i.test(msg);
+  const checkStatus: FeatureCheckStatus = isIncomplete ? 'INCOMPLETE' : 'FAILED';
+
+  const hasUpper = /\[UPPER\]|上側|第一側/i.test(msg);
+  const hasLower = /\[LOWER\]|下側|第二側|angle2/i.test(msg);
+  const failedSide: 'UPPER' | 'LOWER' | 'BOTH' | undefined =
+    hasUpper && hasLower
+      ? 'BOTH'
+      : hasUpper
+        ? 'UPPER'
+        : hasLower
+          ? 'LOWER'
+          : /雙側|both\s*sides/i.test(msg)
+            ? 'BOTH'
+            : undefined;
+
+  const failedFaceIds = extractDraftFaceIdsFromMessage(msg);
+
+  let failureType = 'DRAFT_EXECUTION_FAILED';
+  if (/SurfaceType\/INCOMPLETE/i.test(msg) || isIncomplete) {
+    failureType = 'DRAFT_SURFACE_CHECK_INCOMPLETE';
+  } else if (/SurfaceType\/FAILED|不支援|非平面|非圓柱|自由曲面/i.test(msg)) {
+    failureType = 'UNSUPPORTED_DRAFT_SURFACE';
+  } else if (/缺少|找不到.*側|missing.*side/i.test(msg)) {
+    failureType = 'MISSING_DRAFT_SIDE_FACES';
+  } else if (/角度|angle/i.test(msg)) {
+    failureType = 'INVALID_DRAFT_ANGLE';
+  } else if (/分模線|parting/i.test(msg)) {
+    failureType = 'INVALID_PARTING_LINE';
+  } else if (/拉拔|pull/i.test(msg)) {
+    failureType = 'INVALID_PULL_DIRECTION';
+  }
+
+  return new DraftValidationDiagnosticError(msg, {
+    featureId: draft.id,
+    featureType: 'DRAFT',
+    mode,
+    checkStatus,
+    failureType,
+    ...(failedSide ? { failedSide } : {}),
+    ...(failedFaceIds.length > 0 ? { failedFaceIds } : {}),
+    ...(isIncomplete ? { incompleteReason: msg } : {}),
+    reason: msg,
+  });
+}
+
+export function validateAndPrepareDraftInput(
+  oc: OpenCascadeInstance,
+  params: {
+    draft: DraftFeature;
+    baseShape: TopoDS_Shape | undefined;
+    shapeRegistry: FeatureExecutionContext['shapeRegistry'];
+    scope: OCCTScope;
+    mode: 'PREVIEW' | 'COMMIT';
+    resolveTnpRefs?: boolean;
+  }
+): DraftPreparedInput {
+  const { draft, baseShape, shapeRegistry, scope, mode, resolveTnpRefs = true } = params;
+  const draftMode = draft.draftMode ?? 'NEUTRAL_PLANE';
+  const bothSidesMode = draft.bothSidesMode ?? 'SINGLE_SIDE';
+
+  if (!baseShape || baseShape.IsNull()) {
+    const msg = `DRAFT ${draft.id}: No solid shape exists for draft`;
+    throw new DraftValidationDiagnosticError(msg, {
+      featureId: draft.id,
+      featureType: 'DRAFT',
+      mode,
+      checkStatus: 'FAILED',
+      failureType: 'MISSING_BASE_SOLID',
+      reason: msg,
+    });
+  }
+
+  if (!Number.isFinite(draft.angle) || draft.angle < 0.1 || draft.angle > 45) {
+    const msg = `拔模角度 (${draft.angle}°) 超出合法範圍 (0.1° ~ 45°)`;
+    throw new DraftValidationDiagnosticError(msg, {
+      featureId: draft.id,
+      featureType: 'DRAFT',
+      mode,
+      checkStatus: 'FAILED',
+      failureType: 'INVALID_DRAFT_ANGLE',
+      failedSide: 'UPPER',
+      reason: msg,
+    });
+  }
+
+  // 嚴格核對雙側拔模角度：ASYMMETRIC 不可遺漏或靜默以 angle 取代第二側角度；SYMMETRIC 顯式綁定兩側同角
+  let effectiveAngle2: number | undefined = draft.angle2;
+  if (bothSidesMode === 'ASYMMETRIC') {
+    if (
+      draft.angle2 === undefined ||
+      !Number.isFinite(draft.angle2) ||
+      draft.angle2 < 0.1 ||
+      draft.angle2 > 45
+    ) {
+      const msg = `第二側拔模角度 (${String(draft.angle2)}°) 缺失或超出合法範圍 (0.1° ~ 45°)，雙向非對稱拔模禁止靜默忽略第二側角度。`;
+      throw new DraftValidationDiagnosticError(msg, {
+        featureId: draft.id,
+        featureType: 'DRAFT',
+        mode,
+        checkStatus: 'FAILED',
+        failureType: 'MISSING_OR_INVALID_SECOND_SIDE_ANGLE',
+        failedSide: 'LOWER',
+        reason: msg,
+      });
+    }
+    effectiveAngle2 = draft.angle2;
+  } else if (bothSidesMode === 'SYMMETRIC') {
+    effectiveAngle2 = draft.angle;
+  } else if (
+    draft.angle2 !== undefined &&
+    (!Number.isFinite(draft.angle2) || draft.angle2 < 0.1 || draft.angle2 > 45)
+  ) {
+    const msg = `第二側拔模角度 (${draft.angle2}°) 超出合法範圍 (0.1° ~ 45°)`;
+    throw new DraftValidationDiagnosticError(msg, {
+      featureId: draft.id,
+      featureType: 'DRAFT',
+      mode,
+      checkStatus: 'FAILED',
+      failureType: 'INVALID_SECOND_SIDE_ANGLE',
+      failedSide: 'LOWER',
+      reason: msg,
+    });
+  }
+
+  const hasNeutralPlane = isNonEmptyDraftRef(draft.neutralPlaneRef);
+  const hasPullDirection = isNonEmptyDraftRef(draft.pullDirectionRef);
+  if (draftMode === 'NEUTRAL_PLANE') {
+    if (!hasNeutralPlane) {
+      const msg = `DRAFT ${draft.id}: 中性面拔模缺少中性平面參照 (neutralPlaneRef)。`;
+      throw new DraftValidationDiagnosticError(msg, {
+        featureId: draft.id,
+        featureType: 'DRAFT',
+        mode,
+        checkStatus: 'FAILED',
+        failureType: 'MISSING_NEUTRAL_PLANE',
+        reason: msg,
+      });
+    }
+    if (!draft.targetFaces || draft.targetFaces.length === 0) {
+      const msg = `DRAFT ${draft.id}: 中性面拔模至少需要選取一個目標拔模面。`;
+      throw new DraftValidationDiagnosticError(msg, {
+        featureId: draft.id,
+        featureType: 'DRAFT',
+        mode,
+        checkStatus: 'FAILED',
+        failureType: 'MISSING_TARGET_FACES',
+        reason: msg,
+      });
+    }
+  } else {
+    if (!hasPullDirection && !hasNeutralPlane) {
+      const msg = `DRAFT ${draft.id}: 分模線／階梯拔模缺少拉拔方向 (pullDirectionRef 或 neutralPlaneRef)。`;
+      throw new DraftValidationDiagnosticError(msg, {
+        featureId: draft.id,
+        featureType: 'DRAFT',
+        mode,
+        checkStatus: 'FAILED',
+        failureType: 'MISSING_PULL_DIRECTION',
+        failedSide: bothSidesMode === 'SINGLE_SIDE' ? 'UPPER' : 'BOTH',
+        reason: msg,
+      });
+    }
+    const hasPartingSource =
+      Boolean(draft.partingSketchId && draft.partingSketchId.trim().length > 0) ||
+      Boolean(draft.partingEdges && draft.partingEdges.length > 0);
+    if (!hasPartingSource) {
+      const msg = '分模線 / 階梯拔模需要指定分模線草圖 (partingSketchId) 或選取至少一條 3D 分模邊線';
+      throw new DraftValidationDiagnosticError(msg, {
+        featureId: draft.id,
+        featureType: 'DRAFT',
+        mode,
+        checkStatus: 'FAILED',
+        failureType: 'MISSING_PARTING_LINE',
+        failedSide: bothSidesMode === 'SINGLE_SIDE' ? 'UPPER' : 'BOTH',
+        reason: msg,
+      });
+    }
+  }
+
+  const originalTargetFaces = (draft.targetFaces ?? []).map((f) => cloneTopoSubShapeRef(f));
+  const originalPartingEdges = draft.partingEdges
+    ? draft.partingEdges.map((e) => cloneTopoSubShapeRef(e))
+    : undefined;
+  const originalPullDirRef = isTopoSubShapeRefObj(draft.pullDirectionRef)
+    ? cloneTopoSubShapeRef(draft.pullDirectionRef)
+    : draft.pullDirectionRef;
+  const originalNeutralPlaneRef = isTopoSubShapeRefObj(draft.neutralPlaneRef)
+    ? cloneTopoSubShapeRef(draft.neutralPlaneRef)
+    : draft.neutralPlaneRef;
+
+  let resolvedPullDirRef: string | TopoSubShapeRef | undefined = originalPullDirRef;
+  let needsPullDirRepair = false;
+  if (resolveTnpRefs && isTopoSubShapeRefObj(originalPullDirRef)) {
+    const refSolid =
+      (originalPullDirRef.sourceFeatureId &&
+        shapeRegistry.get(originalPullDirRef.sourceFeatureId)) ||
+      baseShape;
+    try {
+      const pMatch = requireMatchingSubShape(
+        oc,
+        refSolid,
+        cloneTopoSubShapeRef(originalPullDirRef),
+        draft.name || draft.id,
+        scope
+      );
+      const candidatePull = syncRefMetadataHints(
+        { ...pMatch.updatedRef, localIndex: pMatch.resolvedIndex },
+        originalPullDirRef
+      );
+      if (!areTopoRefsSubstantivelyEqual(originalPullDirRef, candidatePull)) {
+        needsPullDirRepair = true;
+      }
+      resolvedPullDirRef = candidatePull;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new DraftValidationDiagnosticError(msg, {
+        featureId: draft.id,
+        featureType: 'DRAFT',
+        mode,
+        checkStatus: 'FAILED',
+        failureType: 'TNP_PULL_DIRECTION_UNRESOLVED',
+        failedSide: bothSidesMode === 'SINGLE_SIDE' ? 'UPPER' : 'BOTH',
+        failedFaceIds: [originalPullDirRef.persistentId],
+        reason: msg,
+      });
+    }
+  }
+
+  let resolvedNeutralPlaneRef: string | TopoSubShapeRef = originalNeutralPlaneRef;
+  let needsNeutralPlaneRepair = false;
+  if (resolveTnpRefs && isTopoSubShapeRefObj(originalNeutralPlaneRef)) {
+    const refSolid =
+      (originalNeutralPlaneRef.sourceFeatureId &&
+        shapeRegistry.get(originalNeutralPlaneRef.sourceFeatureId)) ||
+      baseShape;
+    try {
+      const nMatch = requireMatchingSubShape(
+        oc,
+        refSolid,
+        cloneTopoSubShapeRef(originalNeutralPlaneRef),
+        draft.name || draft.id,
+        scope
+      );
+      const candidateNeutral = syncRefMetadataHints(
+        { ...nMatch.updatedRef, localIndex: nMatch.resolvedIndex },
+        originalNeutralPlaneRef
+      );
+      if (!areTopoRefsSubstantivelyEqual(originalNeutralPlaneRef, candidateNeutral)) {
+        needsNeutralPlaneRepair = true;
+      }
+      resolvedNeutralPlaneRef = candidateNeutral;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new DraftValidationDiagnosticError(msg, {
+        featureId: draft.id,
+        featureType: 'DRAFT',
+        mode,
+        checkStatus: 'FAILED',
+        failureType: 'TNP_NEUTRAL_PLANE_UNRESOLVED',
+        failedFaceIds: [originalNeutralPlaneRef.persistentId],
+        reason: msg,
+      });
+    }
+  }
+
+  const clonedTargetFaces = originalTargetFaces.map((f) => cloneTopoSubShapeRef(f));
+  const clonedPartingEdges = originalPartingEdges
+    ? originalPartingEdges.map((e) => cloneTopoSubShapeRef(e))
+    : undefined;
+
+  const draftForExec: DraftFeature = {
+    ...draft,
+    draftMode,
+    bothSidesMode,
+    angle: draft.angle,
+    ...(effectiveAngle2 !== undefined ? { angle2: effectiveAngle2 } : {}),
+    targetFaces: clonedTargetFaces,
+    ...(clonedPartingEdges ? { partingEdges: clonedPartingEdges } : {}),
+    neutralPlaneRef: resolvedNeutralPlaneRef,
+    ...(resolvedPullDirRef !== undefined ? { pullDirectionRef: resolvedPullDirRef } : {}),
+  };
+
+  return {
+    draftForExec,
+    originalTargetFaces,
+    originalPartingEdges,
+    resolvedPullDirRef,
+    resolvedNeutralPlaneRef,
+    needsPullDirRepair,
+    needsNeutralPlaneRepair,
+    diagnostic: {
+      featureId: draft.id,
+      featureType: 'DRAFT',
+      mode,
+      checkStatus: 'PASSED',
+    },
+  };
+}
+
 export function executeDressupModifyFeature(ctx: FeatureExecutionContext): FeatureExecutionResult | undefined {
   const {
     oc, feat, allFeatures, currentSolid, evaluatedSketchPlanes, evaluatedDatumPlanes,
@@ -1222,7 +1599,14 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
     case 'DRAFT': {
       const dr = feat as DraftFeature;
       if (!currentSolid || currentSolid.IsNull()) {
-        throw new Error(`DRAFT ${dr.id}: No solid shape exists for draft`);
+        throw new DraftValidationDiagnosticError(`DRAFT ${dr.id}: No solid shape exists for draft`, {
+          featureId: dr.id,
+          featureType: 'DRAFT',
+          mode: 'COMMIT',
+          checkStatus: 'FAILED',
+          failureType: 'MISSING_BASE_SOLID',
+          reason: `DRAFT ${dr.id}: No solid shape exists for draft`,
+        });
       }
 
       const { workingSolid: draftBaseSolid } = prepareWorkingShapeWithSubShapes(
@@ -1233,92 +1617,61 @@ export function executeDressupModifyFeature(ctx: FeatureExecutionContext): Featu
         false
       );
 
-      const originalTargetFaces = dr.targetFaces.map((f) => cloneTopoSubShapeRef(f));
-      const originalPartingEdges = dr.partingEdges
-        ? dr.partingEdges.map((e) => cloneTopoSubShapeRef(e))
-        : undefined;
-      const originalPullDirRef = isTopoSubShapeRefObj(dr.pullDirectionRef)
-        ? cloneTopoSubShapeRef(dr.pullDirectionRef)
-        : dr.pullDirectionRef;
-      const originalNeutralPlaneRef = isTopoSubShapeRefObj(dr.neutralPlaneRef)
-        ? cloneTopoSubShapeRef(dr.neutralPlaneRef)
-        : dr.neutralPlaneRef;
+      const preparedDraft = validateAndPrepareDraftInput(oc, {
+        draft: dr,
+        baseShape: draftBaseSolid,
+        shapeRegistry,
+        scope,
+        mode: 'COMMIT',
+        resolveTnpRefs: true,
+      });
 
-      let resolvedPullDirRef: string | TopoSubShapeRef | undefined = originalPullDirRef;
-      let needsPullDirRepair = false;
-      if (isTopoSubShapeRefObj(originalPullDirRef)) {
-        const refSolid =
-          (originalPullDirRef.sourceFeatureId &&
-            shapeRegistry.get(originalPullDirRef.sourceFeatureId)) ||
-          draftBaseSolid;
-        const pMatch = requireMatchingSubShape(
+      const {
+        draftForExec,
+        originalTargetFaces,
+        originalPartingEdges,
+        resolvedPullDirRef,
+        resolvedNeutralPlaneRef,
+        needsPullDirRepair,
+        needsNeutralPlaneRepair,
+      } = preparedDraft;
+      const clonedTargetFaces = draftForExec.targetFaces;
+      const clonedPartingEdges = draftForExec.partingEdges;
+
+      let draftResult: ReturnType<typeof makeDraft>;
+      try {
+        draftResult = makeDraft(
           oc,
-          refSolid,
-          cloneTopoSubShapeRef(originalPullDirRef),
-          dr.name || dr.id,
+          {
+            draft: draftForExec,
+            baseShape: draftBaseSolid,
+            allFeatures,
+            evaluatedDatumPlanes,
+            evaluatedDatumLines,
+            evaluatedCoordSystems,
+            evaluatedSketchPlanes,
+            resolveShapeByFeatureId: (id: string) => shapeRegistry.get(id),
+          },
           scope
         );
-        const candidatePull = syncRefMetadataHints(
-          { ...pMatch.updatedRef, localIndex: pMatch.resolvedIndex },
-          originalPullDirRef
-        );
-        if (!areTopoRefsSubstantivelyEqual(originalPullDirRef, candidatePull)) {
-          needsPullDirRepair = true;
-        }
-        resolvedPullDirRef = candidatePull;
+      } catch (err) {
+        throw wrapDraftErrorWithDiagnostic(err, dr, 'COMMIT');
       }
 
-      let resolvedNeutralPlaneRef: string | TopoSubShapeRef = originalNeutralPlaneRef;
-      let needsNeutralPlaneRepair = false;
-      if (isTopoSubShapeRefObj(originalNeutralPlaneRef)) {
-        const refSolid =
-          (originalNeutralPlaneRef.sourceFeatureId &&
-            shapeRegistry.get(originalNeutralPlaneRef.sourceFeatureId)) ||
-          draftBaseSolid;
-        const nMatch = requireMatchingSubShape(
-          oc,
-          refSolid,
-          cloneTopoSubShapeRef(originalNeutralPlaneRef),
-          dr.name || dr.id,
-          scope
+      const { resultSolid, repairedTargetFaces, repairedPartingEdges } = draftResult;
+      if (!resultSolid || resultSolid.IsNull()) {
+        throw new DraftValidationDiagnosticError(
+          `DRAFT ${dr.id}: 拔模運算未能產生有效的 3D 實體，已保留原模型狀態。`,
+          {
+            featureId: dr.id,
+            featureType: 'DRAFT',
+            mode: 'COMMIT',
+            checkStatus: 'FAILED',
+            failureType: 'EMPTY_DRAFT_RESULT',
+            reason: `DRAFT ${dr.id}: 拔模運算未能產生有效的 3D 實體，已保留原模型狀態。`,
+          }
         );
-        const candidateNeutral = syncRefMetadataHints(
-          { ...nMatch.updatedRef, localIndex: nMatch.resolvedIndex },
-          originalNeutralPlaneRef
-        );
-        if (!areTopoRefsSubstantivelyEqual(originalNeutralPlaneRef, candidateNeutral)) {
-          needsNeutralPlaneRepair = true;
-        }
-        resolvedNeutralPlaneRef = candidateNeutral;
       }
-
-      const clonedTargetFaces = originalTargetFaces.map((f) => cloneTopoSubShapeRef(f));
-      const clonedPartingEdges = originalPartingEdges
-        ? originalPartingEdges.map((e) => cloneTopoSubShapeRef(e))
-        : undefined;
-
-      const draftForExec: DraftFeature = {
-        ...dr,
-        targetFaces: clonedTargetFaces,
-        ...(clonedPartingEdges ? { partingEdges: clonedPartingEdges } : {}),
-        neutralPlaneRef: resolvedNeutralPlaneRef,
-        ...(resolvedPullDirRef !== undefined ? { pullDirectionRef: resolvedPullDirRef } : {}),
-      };
-
-      const { resultSolid, repairedTargetFaces, repairedPartingEdges } = makeDraft(
-        oc,
-        {
-          draft: draftForExec,
-          baseShape: draftBaseSolid,
-          allFeatures,
-          evaluatedDatumPlanes,
-          evaluatedDatumLines,
-          evaluatedCoordSystems,
-          evaluatedSketchPlanes,
-          resolveShapeByFeatureId: (id: string) => shapeRegistry.get(id),
-        },
-        scope
-      );
 
       let needsTargetFacesRepair = false;
       const finalTargetFaces: TopoSubShapeRef[] = clonedTargetFaces.map((f, idx) => {

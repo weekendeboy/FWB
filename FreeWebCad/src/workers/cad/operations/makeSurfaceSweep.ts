@@ -32,6 +32,12 @@ import {
   type SpineTopologyAnalysis,
   type RMFSequenceResult,
   type SweepCurvatureCheckResult,
+  type SweepCurvatureCheckOptions,
+  type SweepCurvatureCheckResultExtended,
+  type SweepCurvatureFailureReason,
+  type SweepOffendingZone,
+  type SweepCornerContinuityInfo,
+  SweepCurvatureSafetyError,
   type SurfaceSweepQualityReport,
   type SurfaceSweepProfileInput,
   type SurfaceSweepOptions,
@@ -44,6 +50,8 @@ import {
   decomposeRotationMatrixToAxisAngle,
   buildFrameAlignmentTrsf,
   intersectGuideCurveWithNormalPlane,
+  extractSpineCornersContinuityInfo,
+  selectClosestSpineBaseFrame,
 } from './surfaceSweep/sweepFrameAndGuideMath';
 import {
   computeAnisotropicSectionPoints,
@@ -63,6 +71,11 @@ import {
 } from './surfaceSweep/sweepG1CornerAndMiter';
 import type { OpenCascadeInstance } from '../../../types/occ';
 import { rotateVecAroundAxis } from './surfaceSweep/sweepFrameAndGuideMath';
+import {
+  type SweepGeometryValidationReport,
+  SweepGeometryValidationError,
+  validateSweepGeometry,
+} from './sweepGeometryValidation';
 
 export {
   type SurfaceSweepDispatchedPath,
@@ -71,6 +84,12 @@ export {
   type SpineTopologyAnalysis,
   type RMFSequenceResult,
   type SweepCurvatureCheckResult,
+  type SweepCurvatureCheckOptions,
+  type SweepCurvatureCheckResultExtended,
+  type SweepCurvatureFailureReason,
+  type SweepOffendingZone,
+  type SweepCornerContinuityInfo,
+  SweepCurvatureSafetyError,
   type SurfaceSweepQualityReport,
   type SurfaceSweepProfileInput,
   type SurfaceSweepOptions,
@@ -93,7 +112,7 @@ export {
 export function makeSurfaceSweep(
   oc: OpenCascadeInstance,
   options: SurfaceSweepOptions
-): MakeSurfaceSweepResult {
+): MakeSurfaceSweepResult & { validation: SweepGeometryValidationReport } {
   if (!options.profiles || options.profiles.length === 0) {
     throw new Error('SURFACE_SWEEP 至少需要提供一個輪廓截面。');
   }
@@ -283,11 +302,230 @@ export function makeSurfaceSweep(
     const { alignedWire: firstAlignedWire, basePts: firstProfilePts, baseFrame } =
       getFirstProfileAlignInput();
 
-    // 5. 掃出前內凹曲率自交預檢
+    // 5. 掃出前逐站點內凹曲率與尖角轉接預檢（含姿態、扭轉、縮放、導引曲線變形與 G0/G1 轉角）
+    const twistTotalRad = (twistAngleDeg * Math.PI) / 180;
+    const isDualGuideAnisotropic =
+      safeGuides.length >= 2 && scalingMode === 'DUAL_GUIDE_ANISOTROPIC';
+    const isGuideUniform = safeGuides.length >= 1 && scalingMode === 'GUIDE_UNIFORM';
+
+    let precomputedAnisotropicPts: Vector3D[][] | null = null;
+    let precomputedStationScales: number[] | null = null;
+    const precomputedStationTwistRad: number[] = frames.map((f) => twistTotalRad * f.s);
+
+    const sampleProfileForPrecheck = (wire: TopoDS_Wire, scopeLocal: OCCTScope): Vector3D[] => {
+      const eCount = extractEdgesFromWire(oc, wire, scopeLocal).length;
+      const samplesPerEdge = eCount <= 1 ? 48 : 16;
+      return sampleProfileWirePoints(oc, wire, samplesPerEdge, scopeLocal);
+    };
+
+    const computeScaleAtStation = (
+      s: number,
+      guide0Dist: number,
+      guideHitDist: number | null
+    ): number => {
+      if (scalingMode === 'LINEAR_UNIFORM') {
+        return 1 + (endScaleFactor - 1) * s;
+      }
+      if (scalingMode === 'QUADRATIC_UNIFORM') {
+        return 1 + (endScaleFactor - 1) * (3 * s * s - 2 * s * s * s);
+      }
+      if (isGuideUniform && guide0Dist > 1e-6 && guideHitDist !== null) {
+        return Math.max(0.05, guideHitDist / guide0Dist);
+      }
+      return 1.0;
+    };
+
     if (enableCurvatureCheck) {
-      const curvReport = checkSweepCurvatureSafety(frames, firstProfilePts, baseFrame);
-      if (!curvReport.safe) {
-        throw new Error(curvReport.message ?? '掃出曲面內凹曲率過急將引發自交。');
+      const precheckScope = new OCCTScope();
+      try {
+        const fineBasePts = sampleProfileForPrecheck(firstAlignedWire, precheckScope);
+        const effectiveBaseFrame =
+          fineBasePts.length > 0 && baseFrame === frames[0]
+            ? selectClosestSpineBaseFrame(
+                frames,
+                fineBasePts,
+                firstProfile.planeOrigin,
+                firstProfile.planeNormal
+              )
+            : baseFrame;
+
+        let stationProfilePoints: Vector3D[][] | undefined;
+
+        if (isDualGuideAnisotropic) {
+          const hit1_0 = intersectGuideCurveWithNormalPlane(
+            oc,
+            safeGuides[0],
+            frames[0].origin,
+            frames[0].tangent,
+            precheckScope
+          );
+          const hit2_0 = intersectGuideCurveWithNormalPlane(
+            oc,
+            safeGuides[1],
+            frames[0].origin,
+            frames[0].tangent,
+            precheckScope
+          );
+          const g1Base = hit1_0.point;
+          const g2Base = hit2_0.point;
+          let baseArchNormal = frames[0].binormal;
+          const chord0 = subVec(g2Base, g1Base);
+          const cLen = Math.hypot(chord0.x, chord0.y, chord0.z);
+          if (cLen > 1e-6) {
+            const u0 = scaleVec(chord0, 1 / cLen);
+            const candN = normalizeVec(crossVec(frames[0].tangent, u0));
+            if (Math.hypot(candN.x, candN.y, candN.z) > 1e-6) {
+              baseArchNormal = candN;
+            }
+          }
+
+          let prevArchN = baseArchNormal;
+          precomputedAnisotropicPts = [];
+          const anisoBasePts = sampleProfileWirePoints(oc, firstAlignedWire, 24, precheckScope);
+          for (let k = 0; k < frames.length; k++) {
+            const f = frames[k];
+            const stScope = new OCCTScope();
+            try {
+              const hit1 = intersectGuideCurveWithNormalPlane(
+                oc,
+                safeGuides[0],
+                f.origin,
+                f.tangent,
+                stScope
+              );
+              const hit2 = intersectGuideCurveWithNormalPlane(
+                oc,
+                safeGuides[1],
+                f.origin,
+                f.tangent,
+                stScope
+              );
+              const { axis: rAx, angleRad: rAng } = decomposeRotationMatrixToAxisAngle(
+                { x: frames[0].normal, y: frames[0].binormal, z: frames[0].tangent },
+                { x: f.normal, y: f.binormal, z: f.tangent }
+              );
+              let transportedN = rotateVecAroundAxis(baseArchNormal, rAx, rAng);
+              if (dotVec(transportedN, prevArchN) < 0) {
+                transportedN = scaleVec(transportedN, -1);
+              }
+              prevArchN = transportedN;
+              precomputedAnisotropicPts.push(
+                computeAnisotropicSectionPoints(
+                  anisoBasePts,
+                  g1Base,
+                  g2Base,
+                  baseArchNormal,
+                  hit1.point,
+                  hit2.point,
+                  transportedN
+                )
+              );
+            } finally {
+              stScope.dispose();
+            }
+          }
+          stationProfilePoints = precomputedAnisotropicPts;
+        } else if (isGuideUniform) {
+          const hit0 = intersectGuideCurveWithNormalPlane(
+            oc,
+            safeGuides[0],
+            frames[0].origin,
+            frames[0].tangent,
+            precheckScope
+          );
+          precomputedStationScales = [];
+          for (let k = 0; k < frames.length; k++) {
+            const f = frames[k];
+            const stScope = new OCCTScope();
+            try {
+              const hitI = intersectGuideCurveWithNormalPlane(
+                oc,
+                safeGuides[0],
+                f.origin,
+                f.tangent,
+                stScope
+              );
+              precomputedStationScales.push(
+                computeScaleAtStation(f.s, hit0.distanceToOrigin, hitI.distanceToOrigin)
+              );
+            } finally {
+              stScope.dispose();
+            }
+          }
+        } else if (scalingMode === 'LINEAR_UNIFORM' || scalingMode === 'QUADRATIC_UNIFORM') {
+          precomputedStationScales = frames.map((f) => computeScaleAtStation(f.s, 0, null));
+        } else if (
+          copiedProfiles.length >= 2 &&
+          copiedProfiles.every((p) => Boolean(p.wire)) &&
+          safeGuides.length === 0
+        ) {
+          // 多截面掃出：對各顯式截面計算當地半徑尺度，逐站點線性內插縮放倍率
+          const profRadii: Array<{ s: number; maxRad: number }> = [];
+          for (let pIdx = 0; pIdx < copiedProfiles.length; pIdx++) {
+            const prof = copiedProfiles[pIdx];
+            if (!prof.wire) continue;
+            const ratio = prof.stationRatio ?? pIdx / Math.max(1, copiedProfiles.length - 1);
+            const fIdx = Math.min(
+              frames.length - 1,
+              Math.max(0, Math.round(ratio * (frames.length - 1)))
+            );
+            const pts = sampleProfileForPrecheck(prof.wire, precheckScope);
+            const origin = prof.planeOrigin ?? frames[fIdx].origin;
+            let maxRad = 0;
+            for (const pt of pts) {
+              const d = vecDist(pt, origin);
+              if (d > maxRad) maxRad = d;
+            }
+            profRadii.push({ s: ratio, maxRad });
+          }
+          const baseRad = Math.max(1e-9, profRadii[0]?.maxRad ?? 1);
+          precomputedStationScales = frames.map((f) => {
+            if (profRadii.length < 2) return 1.0;
+            let lo = profRadii[0];
+            let hi = profRadii[profRadii.length - 1];
+            for (let j = 0; j + 1 < profRadii.length; j++) {
+              if (f.s >= profRadii[j].s && f.s <= profRadii[j + 1].s) {
+                lo = profRadii[j];
+                hi = profRadii[j + 1];
+                break;
+              }
+            }
+            const span = Math.max(1e-9, hi.s - lo.s);
+            const alpha = Math.max(0, Math.min(1, (f.s - lo.s) / span));
+            const interpRad = lo.maxRad + (hi.maxRad - lo.maxRad) * alpha;
+            return Math.max(0.01, interpRad / baseRad);
+          });
+        }
+
+        const corners = extractSpineCornersContinuityInfo(
+          oc,
+          spineAnalysis.orderedEdges,
+          frames,
+          spineAnalysis.isClosed,
+          options.cornerFilletRadius,
+          precheckScope
+        );
+
+        const curvReport = checkSweepCurvatureSafety(
+          frames,
+          fineBasePts.length > 0 ? fineBasePts : firstProfilePts,
+          effectiveBaseFrame,
+          {
+            stationProfilePoints,
+            stationScales: precomputedStationScales ?? undefined,
+            stationTwistAnglesRad: precomputedStationTwistRad,
+            orientationMode,
+            binormalVector: options.binormalVector,
+            corners,
+            transitionMode,
+            cornerFilletRadius: options.cornerFilletRadius,
+          }
+        );
+        if (!curvReport.safe) {
+          throw new SweepCurvatureSafetyError(curvReport);
+        }
+      } finally {
+        precheckScope.dispose();
       }
     }
 
@@ -463,40 +701,45 @@ export function makeSurfaceSweep(
             let stationWire: TopoDS_Wire;
 
             if (safeGuides.length >= 2 && scalingMode === 'DUAL_GUIDE_ANISOTROPIC' && baseG1 && baseG2) {
-              const hit1 = intersectGuideCurveWithNormalPlane(
-                oc,
-                safeGuides[0],
-                f.origin,
-                f.tangent,
-                stationScope
-              );
-              const hit2 = intersectGuideCurveWithNormalPlane(
-                oc,
-                safeGuides[1],
-                f.origin,
-                f.tangent,
-                stationScope
-              );
-              // 以局部框架傳輸拱高法向量確保無突跳翻轉
-              const { axis: rAx, angleRad: rAng } = decomposeRotationMatrixToAxisAngle(
-                { x: frames[0].normal, y: frames[0].binormal, z: frames[0].tangent },
-                { x: f.normal, y: f.binormal, z: f.tangent }
-              );
-              let transportedNormal = rotateVecAroundAxis(baseArchNormal, rAx, rAng);
-              if (dotVec(transportedNormal, prevTargetArchNormal) < 0) {
-                transportedNormal = scaleVec(transportedNormal, -1);
-              }
-              prevTargetArchNormal = transportedNormal;
+              let rebuiltPts: Vector3D[];
+              if (precomputedAnisotropicPts && precomputedAnisotropicPts[k]) {
+                rebuiltPts = precomputedAnisotropicPts[k];
+              } else {
+                const hit1 = intersectGuideCurveWithNormalPlane(
+                  oc,
+                  safeGuides[0],
+                  f.origin,
+                  f.tangent,
+                  stationScope
+                );
+                const hit2 = intersectGuideCurveWithNormalPlane(
+                  oc,
+                  safeGuides[1],
+                  f.origin,
+                  f.tangent,
+                  stationScope
+                );
+                // 以局部框架傳輸拱高法向量確保無突跳翻轉
+                const { axis: rAx, angleRad: rAng } = decomposeRotationMatrixToAxisAngle(
+                  { x: frames[0].normal, y: frames[0].binormal, z: frames[0].tangent },
+                  { x: f.normal, y: f.binormal, z: f.tangent }
+                );
+                let transportedNormal = rotateVecAroundAxis(baseArchNormal, rAx, rAng);
+                if (dotVec(transportedNormal, prevTargetArchNormal) < 0) {
+                  transportedNormal = scaleVec(transportedNormal, -1);
+                }
+                prevTargetArchNormal = transportedNormal;
 
-              const rebuiltPts = computeAnisotropicSectionPoints(
-                fineProfilePts,
-                baseG1,
-                baseG2,
-                baseArchNormal,
-                hit1.point,
-                hit2.point,
-                transportedNormal
-              );
+                rebuiltPts = computeAnisotropicSectionPoints(
+                  fineProfilePts,
+                  baseG1,
+                  baseG2,
+                  baseArchNormal,
+                  hit1.point,
+                  hit2.point,
+                  transportedNormal
+                );
+              }
               stationWire = buildBSplineWireFromPoints(
                 oc,
                 rebuiltPts,
@@ -507,7 +750,9 @@ export function makeSurfaceSweep(
             } else {
               // 等向縮放 / 扭轉 / 單線 RMF / 多截面內插
               let scaleF = 1.0;
-              if (scalingMode === 'LINEAR_UNIFORM') {
+              if (precomputedStationScales && precomputedStationScales[k] !== undefined) {
+                scaleF = precomputedStationScales[k];
+              } else if (scalingMode === 'LINEAR_UNIFORM') {
                 scaleF = 1 + (endScaleFactor - 1) * s;
               } else if (scalingMode === 'QUADRATIC_UNIFORM') {
                 scaleF = 1 + (endScaleFactor - 1) * (3 * s * s - 2 * s * s * s);
@@ -770,6 +1015,24 @@ export function makeSurfaceSweep(
       );
     }
 
+    const validation = validateSweepGeometry(oc, finalShape, {
+      previewMode,
+      expectedKind: 'SURFACE',
+      enableSelfIntersectionCheck,
+      enableSingleFaceFoldCheck: !previewMode,
+      knownBrepValid: typeof oc.BRepCheck_Analyzer === 'function' && quality.isValid,
+      tolerance: tol,
+      stationCount: frames.length,
+    });
+
+    if (validation.status === 'FAILED') {
+      throw new SweepGeometryValidationError(validation, 'SURFACE_SWEEP');
+    }
+
+    if (!previewMode && validation.status !== 'PASSED') {
+      throw new SweepGeometryValidationError(validation, 'SURFACE_SWEEP');
+    }
+
     // 所有權脫離 internal opScope 交由呼叫端接管
     opScope.untrack(finalShape);
     return {
@@ -778,6 +1041,7 @@ export function makeSurfaceSweep(
       stationCountUsed: frames.length,
       holonomyAngleRad: rmfSeq.holonomyAngleRad,
       quality,
+      validation,
     };
   } finally {
     opScope.dispose();

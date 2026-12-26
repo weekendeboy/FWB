@@ -55,6 +55,42 @@ export interface TnpFeatureDiagnostic {
   sourceVersion: number;
 }
 
+/** 特徵預覽與提交共用之幾何驗證三態結果（S5-6） */
+export type FeatureCheckStatus = 'PASSED' | 'FAILED' | 'INCOMPLETE';
+
+/** 參與預覽／提交一致性核對與結構化診斷之特徵類別 */
+export type FeatureDiagnosticCategory =
+  | 'DRAFT'
+  | 'SWEEP'
+  | 'SURFACE_SWEEP'
+  | 'LOFT'
+  | 'SURFACE_LOFT'
+  | 'FILLET';
+
+/** 特徵預覽／正式提交失敗或未完成時回傳給呼叫端之結構化診斷 */
+export interface FeatureValidationDiagnostic {
+  featureId?: string;
+  featureType: FeatureDiagnosticCategory;
+  mode: 'PREVIEW' | 'COMMIT';
+  checkStatus: FeatureCheckStatus;
+  failureType?: string;
+  failedSide?: 'UPPER' | 'LOWER' | 'BOTH';
+  failedFaceIds?: Array<string | number>;
+  stationIndex?: number;
+  stationRange?: {
+    startRatio: number;
+    endRatio: number;
+    startIndex?: number;
+    endIndex?: number;
+  };
+  pathParameter?: number;
+  guideIndex?: number;
+  worstDeviation?: number;
+  incompleteReason?: string;
+  reason?: string;
+  warnings?: string[];
+}
+
 /**
  * DAG 重算時由 TNPEngine 重定位/修復之特徵狀態更新負載
  */
@@ -107,6 +143,7 @@ export interface DAGRecomputeMetadata {
   tipFeatureId: string | null;
   repairedFeatures: DAGRepairedFeatureUpdate[];
   featureErrors?: Record<string, string>;
+  featureDiagnostics?: Record<string, FeatureValidationDiagnostic>;
   featureStatuses?: Record<string, DAGFeatureStatus>;
   pausedFeatureIds?: Record<string, string>;
   recomputeVersion?: number;
@@ -205,6 +242,8 @@ export interface TransferableMeshPayload {
   edgeRanges?: SubShapePrimitiveRange[];
   /** 本次細分採用之偏差參數與法線／快速路徑統計 */
   tessellationMeta?: TessellationMetrics;
+  /** 預覽或重建期間產出之輕量結構化幾何驗證診斷（含三態 PASSED | FAILED | INCOMPLETE） */
+  previewDiagnostic?: FeatureValidationDiagnostic;
 
   // 1. 表面 Mesh (Face 三角化)
   facePositions: Float32Array; // [x0, y0, z0, x1, y1, z1, ...]

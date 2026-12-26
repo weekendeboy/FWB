@@ -65,12 +65,62 @@ export interface CubicBSpline3DData {
   isPeriodic: boolean;
 }
 
+export type GuideResidualStatus = 'PASSED' | 'FAILED' | 'INCOMPLETE';
+
+export interface GuideResidualReportEntry {
+  guideIndex: number;
+  maxResidualMm: number;
+  worstParamT: number;
+  worstSegmentIndex: number;
+  worstPoint: Vector3D;
+  sampleCount: number;
+  status: GuideResidualStatus;
+  errorMessage?: string;
+}
+
+export interface GuideFullLengthResidualReport {
+  thresholdMm: number;
+  overallStatus: GuideResidualStatus;
+  maxResidualMm: number;
+  guides: GuideResidualReportEntry[];
+}
+
+export interface GuidePiercingOrderViolation {
+  guideIndex: number;
+  sectionIndex: number;
+  previousT: number;
+  currentT: number;
+  reason: string;
+}
+
 export interface GuidePiercingReport {
   allPierced: boolean;
+  allOrdered?: boolean;
   maxDistanceMm: number;
   anchorParams: number[][];
   guideSectionT: number[][];
   failingPair?: { sectionIndex: number; guideIndex: number; distanceMm: number };
+  orderViolation?: GuidePiercingOrderViolation;
+}
+
+export interface CenterlinePiercingReport {
+  allPierced: boolean;
+  isMonotonic: boolean;
+  direction: 'FORWARD' | 'REVERSED' | 'NON_MONOTONIC';
+  sectionT: number[];
+  sectionPoints: Vector3D[];
+  maxPlaneDistanceMm: number;
+  failingSectionIndex?: number;
+  reason?: string;
+}
+
+export interface LoftLoopPairingResult {
+  outerWires: TopoDS_Wire[];
+  holeGroups: TopoDS_Wire[][];
+  holeCount: number;
+  reversedOuterSectionIndices: number[];
+  seamAlignedOuterSectionIndices: number[];
+  reversedHoleSectionIndices: number[][];
 }
 
 export interface AlignedSectionLoop {
@@ -86,6 +136,7 @@ export interface AlignedSectionLoop {
 
 export interface GuidedLoftSectionInput {
   wire?: TopoDS_Wire;
+  holeWires?: TopoDS_Wire[];
   vertex?: TopoDS_Vertex;
   isClosed: boolean;
   planeNormal?: Vector3D;
@@ -115,6 +166,7 @@ export interface MakeGuidedTangentLoftOptions {
   stationDensity?: number;
   samplesPerSection?: number;
   tolerance?: number;
+  maxGuideResidualToleranceMm?: number;
   previewMode?: boolean;
 }
 
@@ -123,6 +175,8 @@ export interface MakeGuidedLoftResult {
   dispatchedPath: GuidedLoftDispatchedPath;
   stationCountUsed: number;
   maxGuideResidualMm: number;
+  guideResidualReport?: GuideFullLengthResidualReport;
+  preservedHoleCount?: number;
   usedNonPlanarEndCaps: boolean;
   warnings: string[];
 }
@@ -278,6 +332,51 @@ export function measureShapePairDistance(
   );
   ext.Perform?.();
   return ext.IsDone() ? ext.Value() : null;
+}
+
+export function measurePointToShapeDistance(
+  oc: OpenCascadeInstance,
+  point: Vector3D,
+  targetShape: TopoDS_Shape,
+  scope: OCCTScope
+): number {
+  void scope;
+  if (
+    typeof oc.BRepExtrema_DistShapeShape_2 !== 'function' ||
+    typeof oc.BRepBuilderAPI_MakeVertex !== 'function' ||
+    !oc.Extrema_ExtFlag ||
+    !oc.Extrema_ExtAlgo
+  ) {
+    throw new Error('measurePointToShapeDistance: 當前 OCCT WASM 缺少 BRepExtrema_DistShapeShape_2 或 BRepBuilderAPI_MakeVertex。');
+  }
+  const inner = new OCCTScope();
+  try {
+    const gpPnt = inner.track(new oc.gp_Pnt_3(point.x, point.y, point.z));
+    const mkVert = inner.track(new oc.BRepBuilderAPI_MakeVertex(gpPnt));
+    if (!mkVert.IsDone()) {
+      throw new Error('measurePointToShapeDistance: 無法建立量測頂點。');
+    }
+    const vert = inner.track(mkVert.Vertex());
+    const ext = inner.track(
+      new oc.BRepExtrema_DistShapeShape_2(
+        vert,
+        targetShape,
+        oc.Extrema_ExtFlag.Extrema_ExtFlag_MINMAX,
+        oc.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad
+      )
+    );
+    ext.Perform?.();
+    if (!ext.IsDone()) {
+      throw new Error('measurePointToShapeDistance: BRepExtrema_DistShapeShape 未能收斂完成。');
+    }
+    const val = ext.Value();
+    if (!Number.isFinite(val) || val < 0) {
+      throw new Error(`measurePointToShapeDistance: 距離量測結果無效 (${String(val)})。`);
+    }
+    return val;
+  } finally {
+    inner.dispose();
+  }
 }
 
 // ============================================================================
