@@ -6,8 +6,12 @@
 import type { FeatureScopeConfig } from '../../types/features';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
 import { OCCTScope } from './OCCTScope';
-import { getFaceTriangulation } from './occtCompat';
-import { validateBinaryStlBuffer } from './io/stlValidation';
+import {
+  assertStlExportVersionAndFreshness,
+  exportValidatedStlFromShapes,
+  StlExportValidationError,
+  type ExportStlFromDocOptions,
+} from './io/stlWriter';
 import {
   classifySingleBooleanOutcome,
   executeClassifiedBooleanOp,
@@ -485,11 +489,11 @@ function executeScopedBooleanImpl(params: ScopedBooleanParams): ScopedBooleanRes
   }
 }
 
-function getSolidRecordOrThrow(
+function getSolidRecordOrNull(
   registry: SolidIdentityRegistry,
   bodyId: string,
   solidKey: string
-): SolidIdentityRecord {
+): SolidIdentityRecord | null {
   const direct = registry.getSolid(bodyId, solidKey);
   if (direct) {
     return direct;
@@ -498,6 +502,18 @@ function getSolidRecordOrThrow(
   const resolved = registry.getSolid(bodyId, resolvedKey);
   if (resolved) {
     return resolved;
+  }
+  return null;
+}
+
+function getSolidRecordOrThrow(
+  registry: SolidIdentityRegistry,
+  bodyId: string,
+  solidKey: string
+): SolidIdentityRecord {
+  const found = getSolidRecordOrNull(registry, bodyId, solidKey);
+  if (found) {
+    return found;
   }
   throw new Error(`找不到指定的獨立實體 "${solidKey}"（所屬 Body: "${bodyId}"）`);
 }
@@ -556,181 +572,67 @@ export function exportSingleSolidSTEP(
 }
 
 /**
- * 單體 Binary STL 匯出（不依賴 StlAPI_Writer）：
- * 1. 自 Registry 取出目標 Solid 並 deepCopySolid 隔離；
- * 2. BRepMesh_IncrementalMesh_2(copy, linearDeflection, false, 0.5, false)（inParallel 必為 false）；
- * 3. 遍歷 TopAbs_FACE + BRep_Tool.Triangulation，遇 TopAbs_REVERSED 必將 (n1, n2, n3) 翻轉為 (n1, n3, n2)；
- * 4. 以翻轉後頂點外積計算外法向，直接序列化 84 + N * 50 bytes Little-Endian Binary STL ArrayBuffer。
+ * 單體 Binary STL 匯出（與整件 exportSTL 共用同一套前後雙重驗證管線，100% 納入 OCCTScope）：
+ * 1. 先執行版本 / stale 狀態核實；
+ * 2. 自 Registry 取出目標 Solid（含吸收轉址）並透過 OCCTScope 隔離 deepCopySolid；
+ * 3. 委派給 exportValidatedStlFromShapes 執行序列化前閉合／覆蓋完整性核實、共邊對齊細分、
+ *    Binary STL 序列化與序列化後 Float32 回讀驗證（三角形數、長度、繞序、水密性、法向點積 > 0.999、體積與自交）。
  */
 export function exportSingleSolidSTL(
   oc: OpenCascadeInstance,
   registry: SolidIdentityRegistry,
   bodyId: string,
   solidKey: string,
-  linearDeflection = 0.1
+  linearDeflection = 0.1,
+  options?: ExportStlFromDocOptions
 ): ArrayBuffer {
-  const record = getSolidRecordOrThrow(registry, bodyId, solidKey);
-  const scope = new OCCTScope();
+  assertStlExportVersionAndFreshness(options, solidKey);
 
+  const record = getSolidRecordOrNull(registry, bodyId, solidKey);
+  if (!record) {
+    const detail = `找不到指定的獨立實體 "${solidKey}"（所屬 Body: "${bodyId}"）`;
+    const msg = `${detail} [solidKey=${solidKey}, kind=SOLID_NOT_FOUND, count=1]`;
+    throw new StlExportValidationError({
+      solidKey,
+      kind: 'SOLID_NOT_FOUND',
+      count: 1,
+      defects: [
+        {
+          solidKey,
+          kind: 'SOLID_NOT_FOUND',
+          count: 1,
+          message: msg,
+        },
+      ],
+      ...(options?.currentRecomputeVersion !== undefined
+        ? { recomputeVersion: options.currentRecomputeVersion }
+        : {}),
+      ...(options?.expectedRecomputeVersion !== undefined
+        ? { expectedRecomputeVersion: options.expectedRecomputeVersion }
+        : {}),
+      message: msg,
+    });
+  }
+
+  const scope = new OCCTScope();
   try {
     const isolatedSolid = scope.track(deepCopySolid(oc, record.solid, scope));
-    const incMesh = scope.track(
-      new oc.BRepMesh_IncrementalMesh_2(isolatedSolid, linearDeflection, false, 0.5, false)
-    );
-    void incMesh;
-
-    const reversedEnumVal =
-      getNumericEnum(oc.TopAbs_Orientation?.TopAbs_REVERSED) ?? 1;
-
-    // 每筆三角形收集 12 個 float32 數值: [nx, ny, nz, v1x..v1z, v2x..v2z, v3x..v3z]
-    const facets: number[] = [];
-
-    const faceExp = scope.track(
-      new oc.TopExp_Explorer_2(
-        isolatedSolid,
-        oc.TopAbs_ShapeEnum.TopAbs_FACE,
-        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
-      )
-    );
-
-    while (faceExp.More()) {
-      const faceScope = new OCCTScope();
-      try {
-        const curShape = faceScope.track(faceExp.Current());
-        const face = faceScope.track(oc.TopoDS.Face_1(curShape));
-        const loc = faceScope.track(new oc.TopLoc_Location_1());
-        const triHandle = faceScope.track(getFaceTriangulation(oc, face, loc));
-
-        if (!triHandle.IsNull()) {
-          const tri = triHandle.get();
-          const nbNodes = tri.NbNodes();
-          const nbTriangles = tri.NbTriangles();
-          const trsf = faceScope.track(loc.Transformation());
-
-          // 依 1-based 節點索引提取並轉換所有頂點座標
-          const nodeCoords = new Float64Array((nbNodes + 1) * 3);
-          for (let i = 1; i <= nbNodes; i++) {
-            const node = tri.Node(i);
-            const pnt = node.Transformed(trsf);
-            nodeCoords[i * 3] = pnt.X();
-            nodeCoords[i * 3 + 1] = pnt.Y();
-            nodeCoords[i * 3 + 2] = pnt.Z();
-            pnt.delete();
-            node.delete();
-          }
-
-          const rawOrientation =
-            typeof face.Orientation_1 === 'function'
-              ? face.Orientation_1()
-              : face.Orientation();
-          const currentOriVal = getNumericEnum(rawOrientation);
-          const isReversed = currentOriVal === reversedEnumVal;
-
-          for (let t = 1; t <= nbTriangles; t++) {
-            const triangle = tri.Triangle(t);
-            const n1 = triangle.Value(1);
-            let n2 = triangle.Value(2);
-            let n3 = triangle.Value(3);
-            triangle.delete?.();
-
-            if (isReversed) {
-              const tmp = n2;
-              n2 = n3;
-              n3 = tmp;
-            }
-
-            const v1x = nodeCoords[n1 * 3];
-            const v1y = nodeCoords[n1 * 3 + 1];
-            const v1z = nodeCoords[n1 * 3 + 2];
-
-            const v2x = nodeCoords[n2 * 3];
-            const v2y = nodeCoords[n2 * 3 + 1];
-            const v2z = nodeCoords[n2 * 3 + 2];
-
-            const v3x = nodeCoords[n3 * 3];
-            const v3y = nodeCoords[n3 * 3 + 1];
-            const v3z = nodeCoords[n3 * 3 + 2];
-
-            const ax = v2x - v1x;
-            const ay = v2y - v1y;
-            const az = v2z - v1z;
-            const bx = v3x - v1x;
-            const by = v3y - v1y;
-            const bz = v3z - v1z;
-
-            const cx = ay * bz - az * by;
-            const cy = az * bx - ax * bz;
-            const cz = ax * by - ay * bx;
-            const len = Math.hypot(cx, cy, cz);
-
-            let nx = 0;
-            let ny = 0;
-            let nz = 1;
-            if (len > 1e-12) {
-              nx = cx / len;
-              ny = cy / len;
-              nz = cz / len;
-            }
-
-            facets.push(nx, ny, nz, v1x, v1y, v1z, v2x, v2y, v2z, v3x, v3y, v3z);
-          }
-        }
-      } finally {
-        faceScope.dispose();
+    return exportValidatedStlFromShapes(
+      oc,
+      [
+        {
+          shape: isolatedSolid,
+          solidKey,
+          featureId: record.sourceFeatureId,
+        },
+      ],
+      linearDeflection,
+      {
+        ...options,
+        requireSolid: options?.requireSolid !== false,
+        headerText: `FreeWebCad Single Solid STL: ${solidKey}`,
       }
-      faceExp.Next();
-    }
-
-    if (facets.length === 0) {
-      throw new Error(
-        `單體「${solidKey}」未產生任何有效三角面，拒絕匯出 84-byte 空 STL`
-      );
-    }
-
-    const triCount = Math.floor(facets.length / 12);
-    const buffer = new ArrayBuffer(84 + triCount * 50);
-    const view = new DataView(buffer);
-    const uint8 = new Uint8Array(buffer);
-
-    const header = `FreeWebCad Single Solid STL: ${solidKey}`;
-    for (let i = 0; i < 80; i++) {
-      uint8[i] = i < header.length ? header.charCodeAt(i) : 0;
-    }
-    view.setUint32(80, triCount, true);
-
-    let offset = 84;
-    for (let i = 0; i < triCount; i++) {
-      const base = i * 12;
-      view.setFloat32(offset, facets[base], true);
-      view.setFloat32(offset + 4, facets[base + 1], true);
-      view.setFloat32(offset + 8, facets[base + 2], true);
-
-      view.setFloat32(offset + 12, facets[base + 3], true);
-      view.setFloat32(offset + 16, facets[base + 4], true);
-      view.setFloat32(offset + 20, facets[base + 5], true);
-
-      view.setFloat32(offset + 24, facets[base + 6], true);
-      view.setFloat32(offset + 28, facets[base + 7], true);
-      view.setFloat32(offset + 32, facets[base + 8], true);
-
-      view.setFloat32(offset + 36, facets[base + 9], true);
-      view.setFloat32(offset + 40, facets[base + 10], true);
-      view.setFloat32(offset + 44, facets[base + 11], true);
-
-      view.setUint16(offset + 48, 0, true);
-      offset += 50;
-    }
-
-    const validation = validateBinaryStlBuffer(buffer, {
-      requirePositiveVolume: true,
-    });
-    if (!validation.valid) {
-      throw new Error(
-        `單體「${solidKey}」STL 匯出驗證失敗：${validation.reason ?? '二進位內容無效'}`
-      );
-    }
-
-    return buffer;
+    );
   } finally {
     scope.dispose();
   }

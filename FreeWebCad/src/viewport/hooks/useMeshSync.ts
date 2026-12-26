@@ -22,6 +22,8 @@ import { useUIStore } from '../../store/useUIStore';
 import { useSketchStore } from '../../store/useSketchStore';
 import { SketchPlaneDefinition } from '../../utils/sketchPlaneMath';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
+import type { DocumentTree } from '../../types/document';
+import type { ViewportStyle, SelectionMode } from '../../types/viewport';
 import {
   DatumPlaneFeature,
   DatumLineFeature,
@@ -29,11 +31,162 @@ import {
   CoordinateSystemFeature,
   SketchFeature,
 } from '../../types/features';
-import { tessellateSketchWireframe } from '../../workers/cad/operations/tesselate';
+import { tessellateSketchWireframe } from '../../workers/cad/operations/sketchWireframeTesselate';
 import {
   computeSketchBoundingBox,
   computeSceneBoundingBox,
 } from '../utils/viewportBoundingBox';
+
+export interface SavedPreviewOpacityState {
+  faceTransparent: boolean;
+  faceOpacity: number;
+  faceDepthWrite: boolean;
+  edgeTransparent: boolean;
+  edgeOpacity: number;
+  edgeDepthWrite: boolean;
+}
+
+/**
+ * 釋放單一 ModelMeshGroup 的場景掛載與所有 GPU 資源 (BufferGeometry、boundsTree、dedicated Material)
+ */
+export function disposeMeshGroupEntry(
+  scene: THREE.Scene,
+  group: ModelMeshGroup,
+  savedPreviewOpacityMap?: WeakMap<ModelMeshGroup, SavedPreviewOpacityState>
+): void {
+  scene.remove(group);
+  disposeModelGroup(group);
+  savedPreviewOpacityMap?.delete(group);
+}
+
+/**
+ * 釋放場景與映射表內所有 ModelMeshGroup 的 GPU 資源並清空 Map
+ */
+export function disposeAllMeshGroups(
+  scene: THREE.Scene,
+  modelGroups: Map<string, ModelMeshGroup>,
+  savedPreviewOpacityMap?: WeakMap<ModelMeshGroup, SavedPreviewOpacityState>
+): void {
+  modelGroups.forEach((group) => {
+    disposeMeshGroupEntry(scene, group, savedPreviewOpacityMap);
+  });
+  modelGroups.clear();
+}
+
+/**
+ * 安全替換或寫入指定 featureId 的 ModelMeshGroup；若已存在舊實例則先完整釋放，禁止直接覆寫引用
+ */
+export function replaceOrInsertMeshGroup(
+  scene: THREE.Scene,
+  modelGroups: Map<string, ModelMeshGroup>,
+  featureId: string,
+  nextGroup: ModelMeshGroup,
+  savedPreviewOpacityMap?: WeakMap<ModelMeshGroup, SavedPreviewOpacityState>
+): void {
+  const existing = modelGroups.get(featureId);
+  if (existing && existing !== nextGroup) {
+    disposeMeshGroupEntry(scene, existing, savedPreviewOpacityMap);
+  }
+  scene.add(nextGroup);
+  modelGroups.set(featureId, nextGroup);
+}
+
+export interface SyncMeshGroupsParams {
+  scene: THREE.Scene;
+  modelGroups: Map<string, ModelMeshGroup>;
+  payloads: TransferableMeshPayload[];
+  document: DocumentTree | null | undefined;
+  viewportStyle: ViewportStyle;
+  selectionMode: SelectionMode;
+  savedPreviewOpacityMap?: WeakMap<ModelMeshGroup, SavedPreviewOpacityState>;
+}
+
+/**
+ * 熱替換場景內所有特徵網格：先釋放全部舊 BufferGeometry（含 boundsTree）與專屬 Material，再建立並掛載新群組
+ */
+export function syncMeshGroupsInScene(params: SyncMeshGroupsParams): void {
+  const {
+    scene,
+    modelGroups,
+    payloads,
+    document,
+    viewportStyle,
+    selectionMode,
+    savedPreviewOpacityMap,
+  } = params;
+
+  disposeAllMeshGroups(scene, modelGroups, savedPreviewOpacityMap);
+
+  if (!payloads || payloads.length === 0) {
+    return;
+  }
+
+  const visibilityMap = new Map<string, boolean>();
+  const sketchMap = new Map<string, SketchFeature>();
+  if (document) {
+    for (const body of document.bodies) {
+      for (const feat of body.features) {
+        visibilityMap.set(feat.id, feat.isVisible ?? true);
+        if (feat.type === 'SKETCH') {
+          sketchMap.set(feat.id, feat as SketchFeature);
+        }
+      }
+    }
+  }
+
+  for (const payload of payloads) {
+    const sketchFeat = sketchMap.get(payload.featureId);
+    let effectivePayload = payload;
+    let edgeEntityIds: string[] | undefined;
+
+    if (sketchFeat && sketchFeat.plane) {
+      const wf = tessellateSketchWireframe(
+        sketchFeat.id,
+        sketchFeat.entities,
+        sketchFeat.plane
+      );
+      effectivePayload = {
+        ...payload,
+        edgePositions: wf.payload.edgePositions,
+        edgeIdMap: wf.payload.edgeIdMap,
+        vertexPositions:
+          wf.payload.vertexPositions.length > 0
+            ? wf.payload.vertexPositions
+            : payload.vertexPositions,
+      };
+      edgeEntityIds = wf.edgeEntityIds;
+    }
+
+    const group = createModelMeshGroup(effectivePayload);
+    const isCurvePayload = effectivePayload.bodyKind === 'CURVE';
+    if (sketchFeat) {
+      group.userData.isSketchProfile = true;
+      group.faceMesh.visible = false;
+      group.edgeLines.material.color.setHex(0x0ea5e9);
+    } else if (isCurvePayload) {
+      group.userData.isReferenceCurve = true;
+    }
+    if (edgeEntityIds) {
+      group.edgeLines.geometry.userData.edgeEntityIds = edgeEntityIds;
+    }
+    applyViewportStyleToGroup(group, viewportStyle);
+    applySelectionModeToGroup(group, selectionMode);
+    if (isCurvePayload) {
+      group.faceMesh.visible = false;
+      group.edgeLines.visible = true;
+      group.edgeLines.material.color.setHex(0x14b8a6);
+    }
+    const isVis = visibilityMap.get(payload.featureId) ?? true;
+    group.visible = isVis;
+    replaceOrInsertMeshGroup(
+      scene,
+      modelGroups,
+      payload.featureId,
+      group,
+      savedPreviewOpacityMap
+    );
+  }
+}
 
 export interface UseMeshSyncProps {
   sceneRef: React.RefObject<THREE.Scene | null>;
@@ -85,98 +238,36 @@ export function useMeshSync({
     prevVisible: boolean;
   } | null>(null);
 
-  const savedPreviewOpacityRef = useRef<
-    WeakMap<
-      ModelMeshGroup,
-      {
-        faceTransparent: boolean;
-        faceOpacity: number;
-        faceDepthWrite: boolean;
-        edgeTransparent: boolean;
-        edgeOpacity: number;
-        edgeDepthWrite: boolean;
-      }
-    >
-  >(new WeakMap());
+  const savedPreviewOpacityRef = useRef<WeakMap<ModelMeshGroup, SavedPreviewOpacityState>>(
+    new WeakMap()
+  );
 
-  // 模型資料熱替換連動：payload 集合變更時，先釋放舊群組資源再建立新群組
+  // 模型資料熱替換連動：payload 集合變更時，先釋放舊群組資源再建立新群組，並於卸載或重建前清理
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
 
     tempAxisSketchRef.current = null;
+    const modelGroups = modelGroupsRef.current;
+    const savedPreviewOpacityMap = savedPreviewOpacityRef.current;
 
-    // 1. 釋放現存所有舊模型群組 (GPU geometry, material, boundsTree)
-    modelGroupsRef.current.forEach((group) => {
-      scene.remove(group);
-      disposeModelGroup(group);
+    syncMeshGroupsInScene({
+      scene,
+      modelGroups,
+      payloads: activePayloads ?? [],
+      document,
+      viewportStyle,
+      selectionMode,
+      savedPreviewOpacityMap,
     });
-    modelGroupsRef.current.clear();
 
-    // 2. 建立新群組並加入場景
     if (activePayloads && activePayloads.length > 0) {
-      const visibilityMap = new Map<string, boolean>();
-      const sketchMap = new Map<string, SketchFeature>();
-      if (document) {
-        for (const body of document.bodies) {
-          for (const feat of body.features) {
-            visibilityMap.set(feat.id, feat.isVisible ?? true);
-            if (feat.type === 'SKETCH') {
-              sketchMap.set(feat.id, feat as SketchFeature);
-            }
-          }
-        }
-      }
-
-      activePayloads.forEach((payload) => {
-        const sketchFeat = sketchMap.get(payload.featureId);
-        let effectivePayload = payload;
-        let edgeEntityIds: string[] | undefined;
-
-        if (sketchFeat && sketchFeat.plane) {
-          const wf = tessellateSketchWireframe(
-            sketchFeat.id,
-            sketchFeat.entities,
-            sketchFeat.plane
-          );
-          effectivePayload = {
-            ...payload,
-            edgePositions: wf.payload.edgePositions,
-            edgeIdMap: wf.payload.edgeIdMap,
-            vertexPositions:
-              wf.payload.vertexPositions.length > 0
-                ? wf.payload.vertexPositions
-                : payload.vertexPositions,
-          };
-          edgeEntityIds = wf.edgeEntityIds;
-        }
-
-        const group = createModelMeshGroup(effectivePayload);
-        const isCurvePayload = effectivePayload.bodyKind === 'CURVE';
-        if (sketchFeat) {
-          group.userData.isSketchProfile = true;
-          group.faceMesh.visible = false;
-          group.edgeLines.material.color.setHex(0x0ea5e9);
-        } else if (isCurvePayload) {
-          group.userData.isReferenceCurve = true;
-        }
-        if (edgeEntityIds) {
-          group.edgeLines.geometry.userData.edgeEntityIds = edgeEntityIds;
-        }
-        applyViewportStyleToGroup(group, viewportStyle);
-        applySelectionModeToGroup(group, selectionMode);
-        if (isCurvePayload) {
-          group.faceMesh.visible = false;
-          group.edgeLines.visible = true;
-          group.edgeLines.material.color.setHex(0x14b8a6);
-        }
-        const isVis = visibilityMap.get(payload.featureId) ?? true;
-        group.visible = isVis;
-        scene.add(group);
-        modelGroupsRef.current.set(payload.featureId, group);
-      });
       controllerRef.current?.zoomToFit();
     }
+
+    return () => {
+      disposeAllMeshGroups(scene, modelGroups, savedPreviewOpacityMap);
+    };
   }, [activePayloads, document, sceneRef, controllerRef, modelGroupsRef, viewportStyle, selectionMode]);
 
   // 3D 參考曲線 (HELIX) 選取高亮顏色連動
@@ -240,8 +331,7 @@ export function useMeshSync({
       const group = modelGroupsRef.current.get(info.sketchId);
       if (group) {
         if (info.isTemporaryGroup) {
-          scene.remove(group);
-          disposeModelGroup(group);
+          disposeMeshGroupEntry(scene, group, savedPreviewOpacityRef.current);
           modelGroupsRef.current.delete(info.sketchId);
         } else {
           group.visible = info.prevVisible;
@@ -288,8 +378,13 @@ export function useMeshSync({
         if (wf.edgeEntityIds) {
           group.edgeLines.geometry.userData.edgeEntityIds = wf.edgeEntityIds;
         }
-        scene.add(group);
-        modelGroupsRef.current.set(targetAxisSketch.id, group);
+        replaceOrInsertMeshGroup(
+          scene,
+          modelGroupsRef.current,
+          targetAxisSketch.id,
+          group,
+          savedPreviewOpacityRef.current
+        );
         tempAxisSketchRef.current = {
           sketchId: targetAxisSketch.id,
           isTemporaryGroup: true,
@@ -310,7 +405,11 @@ export function useMeshSync({
       activePropertyManager?.featureType === 'MOVE_BODY');
 
   useEffect(() => {
-    previewRendererRef.current?.setPreviewPayload(activePreview ?? null);
+    const previewRenderer = previewRendererRef.current;
+    previewRenderer?.setPreviewPayload(activePreview ?? null);
+    return () => {
+      previewRenderer?.clear();
+    };
   }, [activePreview, previewRendererRef]);
 
   // 3D 陣列/鏡射預覽期間半透明化原有不透明本體與減淡舊接縫邊（保留邊線可見供拾取方向/軸線）

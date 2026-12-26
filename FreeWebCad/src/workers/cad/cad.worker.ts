@@ -18,6 +18,7 @@ import {
   ShellSandboxInputPayload,
   ShellSandboxFailureReason,
   ShellTransferFormat,
+  StlExportOptions,
 } from '../../types/worker-rpc';
 import { DocumentTree, PartBody } from '../../types/document';
 import {
@@ -351,13 +352,33 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
   },
 
   /**
-   * 匯出 STL 二進位網格檔案
+   * 匯出 STL 二進位網格檔案（含前後雙重驗證、版本核實與開放曲面守衛）
    */
-  async exportSTL(doc: DocumentTree, linearDeflection: number): Promise<ArrayBuffer> {
+  async exportSTL(
+    doc: DocumentTree,
+    linearDeflection: number,
+    options?: StlExportOptions
+  ): Promise<ArrayBuffer> {
     const oc = getOC();
-    return exportStlFromDoc(oc, doc, linearDeflection, {
-      isGeometryStale: dagEngine.getLastRecomputeMetadata()?.isGeometryStale === true,
+    ensureCompoundConstructors(oc);
+    const lastMeta = dagEngine.getLastRecomputeMetadata();
+    const lastDoc = dagEngine.getLastDocument();
+    const currentVersion = lastMeta?.recomputeVersion ?? dagEngine.getRecomputeVersion();
+    const solidKeysByBodyId: Record<string, string[]> = {};
+    for (const body of doc.bodies) {
+      solidKeysByBodyId[body.id] = dagEngine.getSolidCatalog(body.id).map((s) => s.solidKey);
+    }
+    const buf = exportStlFromDoc(oc, doc, linearDeflection, {
+      ...options,
+      documentId: doc.id,
+      lastDocumentId: lastDoc?.id,
+      isGeometryStale:
+        options?.isGeometryStale === true || lastMeta?.isGeometryStale === true,
+      currentRecomputeVersion: currentVersion,
+      solidKeysByBodyId,
+      requireSolid: true,
     });
+    return Comlink.transfer(buf, [buf]);
   },
 
   /**
@@ -378,16 +399,17 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
   },
 
   /**
-   * 匯出指定 Body 內單一 solidKey 為獨立 Binary STL ArrayBuffer（Comlink 零拷貝傳輸）
+   * 匯出指定 Body 內單一 solidKey 為獨立 Binary STL ArrayBuffer（Comlink 零拷貝傳輸，含前後雙重驗證與版本核實）
    */
   async exportSolidSTL(
     bodyId: string,
     solidKey: string,
-    linearDeflection: number
+    linearDeflection: number,
+    options?: StlExportOptions
   ): Promise<ArrayBuffer> {
     const oc = getOC();
     ensureCompoundConstructors(oc);
-    const buf = dagEngine.exportSolidSTL(bodyId, solidKey, linearDeflection, oc);
+    const buf = dagEngine.exportSolidSTL(bodyId, solidKey, linearDeflection, oc, options);
     return Comlink.transfer(buf, [buf]);
   },
 
@@ -483,6 +505,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
     dagEngine.clearFeatureTools();
     dagEngine.clearFingerprints();
     dagEngine.clearPrecomputedShellResults();
+    dagEngine.clearDocumentContext();
     dagEngine.resetStats();
   },
 

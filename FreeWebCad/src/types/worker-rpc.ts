@@ -226,6 +226,38 @@ export interface TessellationMetrics {
   identityTransformFaces: number;
 }
 
+/** 單一網格 payload 之結構化網格品質診斷（可回指原 0-based 拓撲面索引） */
+export interface MeshQualityDiagnostics {
+  /** 預期存在拓撲面總數 */
+  totalFaceCount: number;
+  /** 缺少有效三角網格之 0-based 拓撲面索引清單 */
+  missingFaceIndices: number[];
+  /** 頂點座標或法線出現 NaN / Infinity 之總數量 */
+  nonFiniteCount: number;
+  /** 含非有限座標／法線之 0-based 拓撲面索引清單 */
+  nonFiniteFaceIndices: number[];
+  /** 零面積或重複頂點索引之退化三角形數量 */
+  degenerateTriangleCount: number;
+  /** 含退化三角形之 0-based 拓撲面索引清單 */
+  degenerateFaceIndices: number[];
+  /** 預期封閉實體之未配對開邊數量（非封閉曲面／線框則為 0） */
+  openEdgeCount: number;
+  /** 含開邊之 0-based 拓撲面索引清單 */
+  openEdgeFaceIndices: number[];
+  /** 翻面三角形數量（繞序法向與解析曲面法向相反） */
+  flippedTriangleCount: number;
+  /** 含翻面三角形之 0-based 拓撲面索引清單 */
+  flippedFaceIndices: number[];
+  /** 是否對缺陷面與相鄰面執行過局部加密重網格 */
+  localRefinementAttempted: boolean;
+  /** 實際重網格之 0-based 拓撲面索引清單（含問題面與相鄰面） */
+  refinedFaceIndices: number[];
+  /** 局部重網格後相鄰面共邊一致性驗證是否通過 */
+  sharedEdgeConsistencyVerified: boolean;
+  /** 若仍存在缺面或無法修復缺陷則為 true（禁止靜默隱藏） */
+  isIncomplete: boolean;
+}
+
 /**
  * 轉移所有權回傳主執行緒之三角網格與邊線緩衝區
  * 100% 透過 Transferable ArrayBuffer 零拷貝傳遞，零 JSON 負擔！
@@ -242,6 +274,8 @@ export interface TransferableMeshPayload {
   edgeRanges?: SubShapePrimitiveRange[];
   /** 本次細分採用之偏差參數與法線／快速路徑統計 */
   tessellationMeta?: TessellationMetrics;
+  /** 結構化網格品質診斷（缺面、非有限座標、退化三角形、開邊、翻面與局部重網格追蹤） */
+  qualityDiagnostics?: MeshQualityDiagnostics;
   /** 預覽或重建期間產出之輕量結構化幾何驗證診斷（含三態 PASSED | FAILED | INCOMPLETE） */
   previewDiagnostic?: FeatureValidationDiagnostic;
 
@@ -271,6 +305,70 @@ export interface WorkerMemoryTelemetry {
   cachedShapeCount: number;
   solidRegistryCount: number;
   recomputeCount: number;
+}
+
+export type StlExportDefectKind =
+  | 'STALE_GEOMETRY'
+  | 'RECOMPUTE_VERSION_MISMATCH'
+  | 'EMPTY_DOCUMENT'
+  | 'SOLID_NOT_FOUND'
+  | 'OPEN_SURFACE_NOT_SOLID'
+  | 'INCOMPLETE_FACE_COVERAGE'
+  | 'TOPOLOGY_NOT_CLOSED'
+  | 'EMPTY_BUFFER'
+  | 'INVALID_HEADER_SIZE'
+  | 'ZERO_TRIANGLES'
+  | 'BYTE_LENGTH_MISMATCH'
+  | 'NON_FINITE_VALUE'
+  | 'DEGENERATE_TRIANGLE'
+  | 'OPEN_EDGE'
+  | 'NON_MANIFOLD_EDGE'
+  | 'SAME_DIRECTION_EDGE'
+  | 'PINCH_VERTEX'
+  | 'NORMAL_MISMATCH'
+  | 'INVALID_SHELL_VOLUME'
+  | 'INVALID_NET_VOLUME'
+  | 'SELF_INTERSECTING_TRIANGLES';
+
+export interface StlExportPoint3D {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface StlExportStructuredDefect {
+  solidKey: string | null;
+  kind: StlExportDefectKind;
+  count: number;
+  shellIndex?: number | null;
+  faceIndices?: number[];
+  position?: StlExportPoint3D;
+  edgePositions?: [StlExportPoint3D, StlExportPoint3D];
+  intersectionPoints?: StlExportPoint3D[];
+  message: string;
+}
+
+export interface StlExportErrorPayload {
+  code: 'STL_EXPORT_VALIDATION_FAILED';
+  solidKey: string | null;
+  kind: StlExportDefectKind;
+  count: number;
+  position?: StlExportPoint3D;
+  defects: StlExportStructuredDefect[];
+  recomputeVersion?: number;
+  expectedRecomputeVersion?: number;
+  message: string;
+}
+
+export interface StlExportOptions {
+  /** 呼叫端預期對應之重算版本；與 Worker 當前版本不符時立即拒絕 */
+  expectedRecomputeVersion?: number;
+  /** 文件幾何是否處於陳舊或錯誤狀態 */
+  isGeometryStale?: boolean;
+  /** 儲存法向與繞序法向點積最小門檻（預設 > 0.999） */
+  minNormalDotThreshold?: number;
+  /** 是否執行非相鄰三角形穿透自交檢查（預設 true） */
+  checkSelfIntersection?: boolean;
 }
 
 /** CAD 幾何運算核心 Worker API (OpenCASCADE.js) */
@@ -309,8 +407,12 @@ export interface CADWorkerAPI {
   /** 匯出 STEP AP214 實體檔案 */
   exportSTEP(doc: DocumentTree): Promise<ArrayBuffer>;
 
-  /** 匯出 STL 二進位網格檔案 */
-  exportSTL(doc: DocumentTree, linearDeflection: number): Promise<ArrayBuffer>;
+  /** 匯出 STL 二進位網格檔案（含前後雙重驗證與版本核實） */
+  exportSTL(
+    doc: DocumentTree,
+    linearDeflection: number,
+    options?: StlExportOptions
+  ): Promise<ArrayBuffer>;
 
   /** 查詢指定 Body 當前持久化多實體目錄 */
   getSolidCatalog?(bodyId: string): Promise<SolidCatalogEntry[]>;
@@ -318,8 +420,13 @@ export interface CADWorkerAPI {
   /** 匯出指定 Body 內單一 solidKey 為 STEP AP214 ArrayBuffer（零拷貝傳輸） */
   exportSolidSTEP(bodyId: string, solidKey: string): Promise<ArrayBuffer>;
 
-  /** 匯出指定 Body 內單一 solidKey 為 Binary STL ArrayBuffer（零拷貝傳輸） */
-  exportSolidSTL(bodyId: string, solidKey: string, linearDeflection: number): Promise<ArrayBuffer>;
+  /** 匯出指定 Body 內單一 solidKey 為 Binary STL ArrayBuffer（零拷貝傳輸，含前後雙重驗證與版本核實） */
+  exportSolidSTL(
+    bodyId: string,
+    solidKey: string,
+    linearDeflection: number,
+    options?: StlExportOptions
+  ): Promise<ArrayBuffer>;
 
   /** 將草圖圖元轉為 TopoDS_Wire / TopoDS_Face，存入 ShapeRegistry 並細分回傳網格 */
   tessellateSketchProfile(

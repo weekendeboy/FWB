@@ -43,6 +43,7 @@ import {
   ShellTransferFaceAnchor,
   ShellTransferSolidAnchor,
   ShellTransferThicknessOverride,
+  StlExportOptions,
 } from '../../types/worker-rpc';
 import { getCoordSystemAxesFromPlacement } from './operations/makeDatum';
 import { ShapeRegistry } from './ShapeRegistry';
@@ -905,17 +906,22 @@ export class DAGEngine {
     return exportSingleSolidSTEP(oc, this.solidRegistry, bodyId, solidKey);
   }
 
-  /** 匯出指定 Body 內單一 solidKey 為 Binary STL ArrayBuffer */
+  /** 匯出指定 Body 內單一 solidKey 為 Binary STL ArrayBuffer（含前後雙重驗證與版本核實） */
   public exportSolidSTL(
     bodyId: string,
     solidKey: string,
     linearDeflection: number,
-    oc: OpenCascadeInstance
+    oc: OpenCascadeInstance,
+    options?: StlExportOptions
   ): ArrayBuffer {
-    if (this.lastMetadata?.isGeometryStale === true) {
-      throw new Error('模型特徵樹存在錯誤或幾何已陳舊（stale），禁止匯出單體 STL');
-    }
-    return exportSingleSolidSTL(oc, this.solidRegistry, bodyId, solidKey, linearDeflection);
+    const currentVersion = this.lastMetadata?.recomputeVersion ?? this.recomputeVersion;
+    const isGeometryStale =
+      options?.isGeometryStale === true || this.lastMetadata?.isGeometryStale === true;
+    return exportSingleSolidSTL(oc, this.solidRegistry, bodyId, solidKey, linearDeflection, {
+      ...options,
+      isGeometryStale,
+      currentRecomputeVersion: currentVersion,
+    });
   }
 
   private replayCachedSolidBloodline(
@@ -928,6 +934,15 @@ export class DAGEngine {
     replayCachedSolidBloodline(
       oc, bodyId, feat, cachedShape, hadPriorSolid, this.solidRegistry, (id) => this.getFeatureTool(id)
     );
+  }
+
+  public getRecomputeVersion(): number {
+    return this.recomputeVersion;
+  }
+
+  public clearDocumentContext(): void {
+    this.lastMetadata = null;
+    this.lastDocument = null;
   }
 
   public getLastRecomputeMetadata(): DAGRecomputeMetadata | null {

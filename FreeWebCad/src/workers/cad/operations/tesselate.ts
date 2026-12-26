@@ -13,6 +13,7 @@
 import type { OpenCascadeInstance, TopoDS_Shape, TopoDS_Face, TopoDS_Edge, TopoDS_Vertex, GProp_GProps } from '../../../types/occ';
 import { getFaceTriangulation, createProgressRange } from '../occtCompat';
 import type {
+  MeshQualityDiagnostics,
   MeshSolidSubRange,
   SubShapePrimitiveRange,
   TessellationMetrics,
@@ -31,15 +32,21 @@ import {
   type CleanTriangulationResult,
   type SubShapeKind,
   type SubShapeIndex,
+  type SolidEdgeFaceAdjacency,
   buildSubShapeIndex,
   getSubShape,
   buildFaceToSolidMap,
+  buildSolidEdgeFaceAdjacency,
 } from './tessellation/subShapeIndexer';
 import {
   shapeHasCachedTriangulation,
   computeAdaptiveTessellationParams,
   cleanShapeTriangulation,
   cloneShapeWithoutTriangulation,
+  countFaceWires,
+  computeFaceSpanMetrics,
+  alignSharedEdgesAcrossFaces,
+  type FaceMeshData,
 } from './tessellation/triangulationCleaner';
 
 export {
@@ -52,10 +59,14 @@ export {
   type SubShapeIndex,
   buildSubShapeIndex,
   getSubShape,
+  buildSolidEdgeFaceAdjacency,
   shapeHasCachedTriangulation,
   computeAdaptiveTessellationParams,
   cleanShapeTriangulation,
   cloneShapeWithoutTriangulation,
+  countFaceWires,
+  computeFaceSpanMetrics,
+  alignSharedEdgesAcrossFaces,
 };
 
 function computeFaceTriangulationArea(
@@ -93,18 +104,18 @@ function computeFaceTriangulationArea(
   return area;
 }
 
-function copyFaceOrientation(
-  origFace: TopoDS_Face,
-  targetFace: TopoDS_Face
+function copyShapeOrientation(
+  origShape: TopoDS_Shape,
+  targetShape: TopoDS_Shape
 ): void {
   const origOri =
-    typeof origFace.Orientation_1 === 'function'
-      ? origFace.Orientation_1()
-      : origFace.Orientation();
+    typeof origShape.Orientation_1 === 'function'
+      ? origShape.Orientation_1()
+      : origShape.Orientation();
   const curOri =
-    typeof targetFace.Orientation_1 === 'function'
-      ? targetFace.Orientation_1()
-      : targetFace.Orientation();
+    typeof targetShape.Orientation_1 === 'function'
+      ? targetShape.Orientation_1()
+      : targetShape.Orientation();
   const origVal =
     typeof origOri === 'object' && origOri !== null && 'value' in origOri
       ? (origOri as { value: number }).value
@@ -113,9 +124,16 @@ function copyFaceOrientation(
     typeof curOri === 'object' && curOri !== null && 'value' in curOri
       ? (curOri as { value: number }).value
       : Number(curOri);
-  if (origVal !== curVal && typeof targetFace.Orientation_2 === 'function') {
-    targetFace.Orientation_2(origOri);
+  if (origVal !== curVal && typeof targetShape.Orientation_2 === 'function') {
+    targetShape.Orientation_2(origOri);
   }
+}
+
+function copyFaceOrientation(
+  origFace: TopoDS_Face,
+  targetFace: TopoDS_Face
+): void {
+  copyShapeOrientation(origFace, targetFace);
 }
 
 function rebuildPure3dEdge(
@@ -333,7 +351,9 @@ function buildCleanWireFromNonDegenerateEdges(
     }
   }
   if (!wb.IsDone() || pending.length > 0) return null;
-  return scope.track(wb.Wire());
+  const builtWire = scope.track(wb.Wire());
+  copyShapeOrientation(wireShape, builtWire);
+  return builtWire;
 }
 
 interface FaceTriangulationHealth {
@@ -420,7 +440,8 @@ function assessFaceTriangulationHealth(
   scope: OCCTScope
 ): FaceTriangulationHealth {
   const meshArea = computeFaceTriangulationArea(triHandle);
-  const coverage = origBrepArea > 1e-4 ? meshArea / origBrepArea : 1;
+  const hasValidArea = origBrepArea > 1e-7;
+  const coverage = hasValidArea ? meshArea / origBrepArea : 1;
 
   let isPlane = false;
   try {
@@ -532,9 +553,10 @@ function assessFaceTriangulationHealth(
 
   const flippedAreaRatio =
     goodArea + flippedArea > 1e-8 ? flippedArea / (goodArea + flippedArea) : 0;
-  const netCoverage = origBrepArea > 1e-4 ? (goodArea - flippedArea) / origBrepArea : 1;
+  const netCoverage = hasValidArea ? (goodArea - flippedArea) / origBrepArea : 1;
   const needsRepair =
-    origBrepArea > 1e-4 && (coverage < 0.95 || flippedAreaRatio > 0.05);
+    (origBrepArea > 1e-4 && (coverage < 0.95 || coverage > 1.05 || flippedAreaRatio > 0.05)) ||
+    (origBrepArea > 1e-7 && origBrepArea <= 1e-4 && (coverage < 0.85 || flippedAreaRatio > 0.05));
 
   return {
     meshArea,
@@ -589,6 +611,7 @@ function refineCoarseOffsetSurfaceFace(
 } | null {
   if (typeof oc.BRepBuilderAPI_Copy_2 !== 'function') return null;
   const origNbTri = origTriHandle.IsNull() ? 0 : origTriHandle.get().NbTriangles();
+  const origWireCount = countFaceWires(oc, origFace);
   const refLin = Math.max(0.02, baseLinDeflection * 0.5);
   const refAng = Math.max(0.12, Math.min(baseAngDeflection * 0.5, 0.15));
   if (!(refLin < baseLinDeflection - 1e-6 || refAng < baseAngDeflection - 1e-6)) {
@@ -602,6 +625,9 @@ function refineCoarseOffsetSurfaceFace(
     if (!copied || copied.IsNull()) return null;
     const isoFace = scope.track(oc.TopoDS.Face_1(copied));
     copyFaceOrientation(origFace, isoFace);
+    if (origWireCount > 0 && countFaceWires(oc, isoFace) < origWireCount) {
+      return null;
+    }
 
     const im = scope.track(
       new oc.BRepMesh_IncrementalMesh_2(isoFace, refLin, false, refAng, false)
@@ -706,6 +732,13 @@ function recoverNullFaceTriangulation(
     options?.origBrepArea !== undefined
       ? options.origBrepArea
       : getFaceBrepArea(oc, origFace, scope);
+  const origWireCount = countFaceWires(oc, origFace);
+  const faceSpan = computeFaceSpanMetrics(oc, origFace);
+  const sliverLin =
+    faceSpan.minPositiveSpan > 0 && faceSpan.minPositiveSpan < baseLinDeflection * 4
+      ? Math.max(1e-4, Math.min(baseLinDeflection * 0.2, faceSpan.minPositiveSpan * 0.25))
+      : baseLinDeflection;
+  const sliverAng = Math.max(0.1, baseAngDeflection * 0.5);
 
   type RecoveredCandidate = {
     face: TopoDS_Face;
@@ -721,12 +754,21 @@ function recoverNullFaceTriangulation(
     ang: number
   ): RecoveredCandidate | null => {
     try {
+      // 嚴格保護內環（貫穿孔洞）：若 Wire 數目減少，代表內環遭誤刪或封閉，立即拒收
+      if (origWireCount > 0 && countFaceWires(oc, candidate) < origWireCount) {
+        return null;
+      }
       const im = scope.track(new oc.BRepMesh_IncrementalMesh_2(candidate, lin, false, ang, false));
       void im;
       const loc = scope.track(new oc.TopLoc_Location_1());
       const triHandle = scope.track(getFaceTriangulation(oc, candidate, loc));
       if (!triHandle.IsNull() && triHandle.get().NbTriangles() > 0) {
         const health = assessFaceTriangulationHealth(oc, candidate, triHandle, origBrepArea, scope);
+        // 面積覆蓋率顯著超過 1.0 代表內環孔洞可能已被錯誤封填，拒收此候選
+        const maxCov = origBrepArea > 1e-4 ? 1.03 : 1.15;
+        if (origBrepArea > 1e-7 && health.coverage > maxCov) {
+          return null;
+        }
         const cand: RecoveredCandidate = { face: candidate, loc, triHandle, health };
         if (!bestPartial || health.netCoverage > bestPartial.health.netCoverage) {
           bestPartial = cand;
@@ -741,10 +783,13 @@ function recoverNullFaceTriangulation(
     return null;
   };
 
-  // Tier 1: 隔離單面拷貝並嘗試多組離散偏差（非空翻折/欠覆蓋時跳過，避免重複使用損毀 2D PCurve）
+  // Tier 1: 隔離單面拷貝並嘗試多組離散偏差（含狹長面自適應細分；僅在 PCurve 翻折時跳過）
   if (!options?.skipTier1) {
     const deflectionTiers: Array<[number, number]> = [
       [baseLinDeflection, baseAngDeflection],
+      ...(sliverLin < baseLinDeflection - 1e-6
+        ? ([[sliverLin, sliverAng]] as Array<[number, number]>)
+        : []),
       [Math.max(0.02, baseLinDeflection * 0.5), Math.max(0.15, baseAngDeflection * 0.7)],
       [Math.max(0.25, baseLinDeflection * 2.0), Math.min(0.7, baseAngDeflection * 1.4)],
     ];
@@ -763,7 +808,7 @@ function recoverNullFaceTriangulation(
     }
   }
 
-  // Tier 2: 移除退化邊並以原解析曲面 + 乾淨 3D 邊線重建面（修復 STEP 往返畸變 2D p-curve）
+  // Tier 2: 移除退化邊並以原解析曲面 + 乾淨 3D 邊線重建面（修復 STEP 往返畸變 2D p-curve，並保留內環）
   if (
     typeof oc.BRep_Tool?.Surface_2 === 'function' &&
     typeof oc.BRepBuilderAPI_MakeFace_21 === 'function'
@@ -800,6 +845,10 @@ function recoverNullFaceTriangulation(
           }
         }
 
+        const tier2Lin =
+          sliverLin < baseLinDeflection ? sliverLin : baseLinDeflection;
+        const tier2Ang =
+          sliverLin < baseLinDeflection ? sliverAng : baseAngDeflection;
         const stripAttempts = options?.skipTier1 === true ? [true] : [false, true];
         for (const stripPCurves of stripAttempts) {
           const cleanOuter = buildCleanWireFromNonDegenerateEdges(oc, wires[outerIdx], scope, stripPCurves);
@@ -808,13 +857,17 @@ function recoverNullFaceTriangulation(
           const mf = scope.track(
             new oc.BRepBuilderAPI_MakeFace_21(surfHandle, cleanOuter, !stripPCurves)
           );
+          let innerWireFailed = false;
           for (let i = 0; i < wires.length; i++) {
             if (i === outerIdx) continue;
             const cleanInner = buildCleanWireFromNonDegenerateEdges(oc, wires[i], scope, stripPCurves);
-            if (cleanInner && typeof mf.Add === 'function') {
-              mf.Add(cleanInner);
+            if (!cleanInner || typeof mf.Add !== 'function') {
+              innerWireFailed = true;
+              break;
             }
+            mf.Add(cleanInner);
           }
+          if (innerWireFailed) continue;
           if (mf.IsDone()) {
             let rebuiltFace = scope.track(mf.Face());
             if (typeof oc.ShapeFix_Face_2 === 'function') {
@@ -829,8 +882,11 @@ function recoverNullFaceTriangulation(
               const fixed = scope.track(sff.Face());
               if (fixed && !fixed.IsNull()) rebuiltFace = fixed;
             }
+            if (origWireCount > 0 && countFaceWires(oc, rebuiltFace) < origWireCount) {
+              continue;
+            }
             rebuiltFace = alignRebuiltFaceOrientation(oc, origFace, rebuiltFace, scope);
-            const res = tryMeshSingleFace(rebuiltFace, baseLinDeflection, baseAngDeflection);
+            const res = tryMeshSingleFace(rebuiltFace, tier2Lin, tier2Ang);
             if (res) return res;
           }
         }
@@ -1138,13 +1194,854 @@ function computeTightTrimmedDiagonal(
   return bestDiag;
 }
 
+export type TesselateShapeExtendedOptions = TessellationOptions & {
+  /** 明確指定輸入形體是否預期為封閉實體（未指定時依 TopAbs_SOLID 自動判定） */
+  expectedClosedSolid?: boolean;
+};
+
+interface FaceLocalQualityCounts {
+  missing: boolean;
+  nonFiniteCount: number;
+  degenerateTriangleCount: number;
+  flippedTriangleCount: number;
+}
+
+interface BoundaryEdgeSeg {
+  faceIndex: number;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+}
+
+function quantizeCoordF32(x: number, y: number, z: number): string {
+  return `${Math.fround(x)},${Math.fround(y)},${Math.fround(z)}`;
+}
+
+function extractBoundarySegmentsForFace(fm: FaceMeshData): BoundaryEdgeSeg[] {
+  const tris = fm.triangles;
+  const pos = fm.positions;
+  const nbVerts = Math.floor(pos.length / 3);
+  const nbTris = Math.floor(tris.length / 3);
+  if (nbVerts === 0 || nbTris === 0) return [];
+
+  const edgeCounts = new Map<string, number>();
+  const edgeSample = new Map<string, [number, number]>();
+
+  for (let t = 0; t < nbTris; t++) {
+    const i0 = tris[t * 3];
+    const i1 = tris[t * 3 + 1];
+    const i2 = tris[t * 3 + 2];
+    if (
+      i0 < 0 || i1 < 0 || i2 < 0 ||
+      i0 >= nbVerts || i1 >= nbVerts || i2 >= nbVerts ||
+      i0 === i1 || i1 === i2 || i2 === i0
+    ) {
+      continue;
+    }
+    const pairs: Array<[number, number]> = [
+      [i0, i1],
+      [i1, i2],
+      [i2, i0],
+    ];
+    for (const [a, b] of pairs) {
+      const k = `${a}:${b}`;
+      edgeCounts.set(k, (edgeCounts.get(k) ?? 0) + 1);
+      if (!edgeSample.has(k)) {
+        edgeSample.set(k, [a, b]);
+      }
+    }
+  }
+
+  const out: BoundaryEdgeSeg[] = [];
+  for (const [k, cnt] of edgeCounts) {
+    const pair = edgeSample.get(k);
+    if (!pair) continue;
+    const [a, b] = pair;
+    const revCnt = edgeCounts.get(`${b}:${a}`) ?? 0;
+    if (cnt <= revCnt) continue;
+
+    const ax = pos[a * 3];
+    const ay = pos[a * 3 + 1];
+    const az = pos[a * 3 + 2];
+    const bx = pos[b * 3];
+    const by = pos[b * 3 + 1];
+    const bz = pos[b * 3 + 2];
+    if (
+      !Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az) ||
+      !Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz)
+    ) {
+      continue;
+    }
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    if (dx * dx + dy * dy + dz * dz <= 1e-24) continue;
+
+    const repeat = cnt - revCnt;
+    for (let r = 0; r < repeat; r++) {
+      out.push({ faceIndex: fm.faceIndex, ax, ay, az, bx, by, bz });
+    }
+  }
+  return out;
+}
+
+function inspectSingleFaceQuality(
+  fm: FaceMeshData,
+  usedAnalyticalNormals: boolean,
+  brepFlippedCount: number
+): FaceLocalQualityCounts {
+  const pos = fm.positions;
+  const norms = fm.normals;
+  const tris = fm.triangles;
+
+  let nonFiniteCount = 0;
+  for (let i = 0; i < pos.length; i++) {
+    if (!Number.isFinite(pos[i])) nonFiniteCount++;
+  }
+  for (let i = 0; i < norms.length; i++) {
+    if (!Number.isFinite(norms[i])) nonFiniteCount++;
+  }
+
+  const nbVerts = Math.floor(pos.length / 3);
+  const nbTris = Math.floor(tris.length / 3);
+  if (nbVerts === 0 || nbTris === 0) {
+    return {
+      missing: true,
+      nonFiniteCount,
+      degenerateTriangleCount: 0,
+      flippedTriangleCount: 0,
+    };
+  }
+
+  let degenerateTriangleCount = 0;
+  let flippedTriangleCount = 0;
+
+  for (let t = 0; t < nbTris; t++) {
+    const i0 = tris[t * 3];
+    const i1 = tris[t * 3 + 1];
+    const i2 = tris[t * 3 + 2];
+
+    if (
+      i0 < 0 || i1 < 0 || i2 < 0 ||
+      i0 >= nbVerts || i1 >= nbVerts || i2 >= nbVerts ||
+      i0 === i1 || i1 === i2 || i2 === i0
+    ) {
+      degenerateTriangleCount++;
+      continue;
+    }
+
+    const ax = pos[i0 * 3];
+    const ay = pos[i0 * 3 + 1];
+    const az = pos[i0 * 3 + 2];
+    const bx = pos[i1 * 3];
+    const by = pos[i1 * 3 + 1];
+    const bz = pos[i1 * 3 + 2];
+    const cx = pos[i2 * 3];
+    const cy = pos[i2 * 3 + 1];
+    const cz = pos[i2 * 3 + 2];
+
+    if (
+      !Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az) ||
+      !Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz) ||
+      !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)
+    ) {
+      degenerateTriangleCount++;
+      continue;
+    }
+
+    const ux = bx - ax;
+    const uy = by - ay;
+    const uz = bz - az;
+    const vx = cx - ax;
+    const vy = cy - ay;
+    const vz = cz - az;
+    const wx = cx - bx;
+    const wy = cy - by;
+    const wz = cz - bz;
+
+    const maxEdgeLenSq = Math.max(
+      ux * ux + uy * uy + uz * uz,
+      vx * vx + vy * vy + vz * vz,
+      wx * wx + wy * wy + wz * wz
+    );
+
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const area2 = Math.hypot(nx, ny, nz);
+
+    if (!Number.isFinite(area2) || area2 <= 1e-12 * Math.max(1, maxEdgeLenSq)) {
+      degenerateTriangleCount++;
+      continue;
+    }
+
+    if (usedAnalyticalNormals) {
+      const anx = norms[i0 * 3] + norms[i1 * 3] + norms[i2 * 3];
+      const any = norms[i0 * 3 + 1] + norms[i1 * 3 + 1] + norms[i2 * 3 + 1];
+      const anz = norms[i0 * 3 + 2] + norms[i1 * 3 + 2] + norms[i2 * 3 + 2];
+      const anLen = Math.hypot(anx, any, anz);
+      if (Number.isFinite(anLen) && anLen > 1e-7) {
+        const dot = (nx * anx + ny * any + nz * anz) / (area2 * anLen);
+        if (dot < -0.1) {
+          flippedTriangleCount++;
+        }
+      }
+    }
+  }
+
+  if (!usedAnalyticalNormals && brepFlippedCount > 0) {
+    flippedTriangleCount += brepFlippedCount;
+  }
+
+  return {
+    missing: false,
+    nonFiniteCount,
+    degenerateTriangleCount,
+    flippedTriangleCount,
+  };
+}
+
+export function inspectMeshQuality(params: {
+  faceMeshes: FaceMeshData[];
+  faceUsedAnalyticalNormals: boolean[];
+  faceBrepFlippedCounts: number[];
+  expectedClosedSolid?: boolean;
+  localRefinementAttempted: boolean;
+  refinedFaceIndices: number[];
+  sharedEdgeConsistencyVerified?: boolean;
+  extraNonFiniteCount?: number;
+}): MeshQualityDiagnostics {
+  const {
+    faceMeshes,
+    faceUsedAnalyticalNormals,
+    faceBrepFlippedCounts,
+    expectedClosedSolid,
+    localRefinementAttempted,
+    refinedFaceIndices,
+    sharedEdgeConsistencyVerified = true,
+    extraNonFiniteCount = 0,
+  } = params;
+
+  const missingFaceIndices: number[] = [];
+  const nonFiniteFaceIndices: number[] = [];
+  const degenerateFaceIndices: number[] = [];
+  const flippedFaceIndices: number[] = [];
+  const openEdgeFaceSet = new Set<number>();
+
+  let nonFiniteCount = extraNonFiniteCount;
+  let degenerateTriangleCount = 0;
+  let flippedTriangleCount = 0;
+  let openEdgeCount = 0;
+
+  for (let fIdx = 0; fIdx < faceMeshes.length; fIdx++) {
+    const fm = faceMeshes[fIdx];
+    const stats = inspectSingleFaceQuality(
+      fm,
+      Boolean(faceUsedAnalyticalNormals[fIdx]),
+      faceBrepFlippedCounts[fIdx] ?? 0
+    );
+    if (stats.missing) {
+      missingFaceIndices.push(fIdx);
+    }
+    if (stats.nonFiniteCount > 0) {
+      nonFiniteCount += stats.nonFiniteCount;
+      nonFiniteFaceIndices.push(fIdx);
+    }
+    if (stats.degenerateTriangleCount > 0) {
+      degenerateTriangleCount += stats.degenerateTriangleCount;
+      degenerateFaceIndices.push(fIdx);
+    }
+    if (stats.flippedTriangleCount > 0) {
+      flippedTriangleCount += stats.flippedTriangleCount;
+      flippedFaceIndices.push(fIdx);
+    }
+  }
+
+  // 預期封閉實體的開邊檢測（依 solidGroup 分組驗證每條邊界半邊必有反向配對）
+  if (expectedClosedSolid !== false && faceMeshes.length > 0) {
+    const closedGroups = new Map<number, FaceMeshData[]>();
+    let hasPositiveSolidGroup = false;
+    for (const fm of faceMeshes) {
+      if (fm.solidGroup >= 0) {
+        hasPositiveSolidGroup = true;
+        const list = closedGroups.get(fm.solidGroup);
+        if (list) list.push(fm);
+        else closedGroups.set(fm.solidGroup, [fm]);
+      }
+    }
+    if (!hasPositiveSolidGroup && expectedClosedSolid === true) {
+      closedGroups.set(0, faceMeshes);
+    }
+
+    for (const groupFaces of closedGroups.values()) {
+      const directedCounts = new Map<
+        string,
+        { revKey: string; count: number; faceIds: Set<number> }
+      >();
+      for (const fm of groupFaces) {
+        const segs = extractBoundarySegmentsForFace(fm);
+        for (const seg of segs) {
+          const ka = quantizeCoordF32(seg.ax, seg.ay, seg.az);
+          const kb = quantizeCoordF32(seg.bx, seg.by, seg.bz);
+          if (ka === kb) continue;
+          const fwdKey = `${ka}|${kb}`;
+          const existing = directedCounts.get(fwdKey);
+          if (existing) {
+            existing.count++;
+            existing.faceIds.add(seg.faceIndex);
+          } else {
+            directedCounts.set(fwdKey, {
+              revKey: `${kb}|${ka}`,
+              count: 1,
+              faceIds: new Set<number>([seg.faceIndex]),
+            });
+          }
+        }
+      }
+
+      for (const entry of directedCounts.values()) {
+        const revCount = directedCounts.get(entry.revKey)?.count ?? 0;
+        if (entry.count > revCount) {
+          openEdgeCount += entry.count - revCount;
+          for (const fIdx of entry.faceIds) {
+            openEdgeFaceSet.add(fIdx);
+          }
+        }
+      }
+    }
+  }
+
+  const openEdgeFaceIndices = Array.from(openEdgeFaceSet).sort((a, b) => a - b);
+  const isIncomplete =
+    missingFaceIndices.length > 0 ||
+    nonFiniteCount > 0 ||
+    degenerateTriangleCount > 0 ||
+    openEdgeCount > 0 ||
+    flippedTriangleCount > 0 ||
+    !sharedEdgeConsistencyVerified;
+
+  return {
+    totalFaceCount: faceMeshes.length,
+    missingFaceIndices,
+    nonFiniteCount,
+    nonFiniteFaceIndices,
+    degenerateTriangleCount,
+    degenerateFaceIndices,
+    openEdgeCount,
+    openEdgeFaceIndices,
+    flippedTriangleCount,
+    flippedFaceIndices,
+    localRefinementAttempted,
+    refinedFaceIndices: [...refinedFaceIndices],
+    sharedEdgeConsistencyVerified,
+    isIncomplete,
+  };
+}
+
+function verifyRefinedSharedEdgeConsistency(
+  oc: OpenCascadeInstance,
+  subIndex: SubShapeIndex,
+  adjacency: SolidEdgeFaceAdjacency | null,
+  faceMeshes: FaceMeshData[],
+  refinedFaceSet: Set<number>,
+  openEdgeCount: number,
+  effectiveLinDeflection: number
+): boolean {
+  if (openEdgeCount > 0) return false;
+  if (!adjacency || refinedFaceSet.size === 0) return true;
+
+  const segsByFace = new Map<number, BoundaryEdgeSeg[]>();
+  const getFaceSegs = (fIdx: number): BoundaryEdgeSeg[] => {
+    const cached = segsByFace.get(fIdx);
+    if (cached) return cached;
+    const fm = faceMeshes[fIdx];
+    const segs = fm ? extractBoundarySegmentsForFace(fm) : [];
+    segsByFace.set(fIdx, segs);
+    return segs;
+  };
+
+  for (const sg of adjacency.sharedEdges) {
+    if (sg.faceIndices.length < 2) continue;
+    const touchesRefined = sg.faceIndices.some((fIdx) => refinedFaceSet.has(fIdx));
+    if (!touchesRefined) continue;
+
+    // 若相鄰任一面缺網格，代表共邊無法對齊
+    for (const fIdx of sg.faceIndices) {
+      const fm = faceMeshes[fIdx];
+      if (!fm || fm.triangles.length === 0) {
+        return false;
+      }
+    }
+
+    // 若屬開放殼層 (solidGroup < 0)，對共用此拓撲邊之區段驗證半邊反向配對
+    if (sg.solidGroup < 0 && typeof oc.BRepAdaptor_Curve_2 === 'function') {
+      const edgeScope = new OCCTScope();
+      try {
+        const edge: TopoDS_Edge = edgeScope.track(oc.TopoDS.Edge_1(subIndex.edges[sg.edgeIndex]));
+        const curve = edgeScope.track(new oc.BRepAdaptor_Curve_2(edge));
+        const uFirst = curve.FirstParameter();
+        const uLast = curve.LastParameter();
+        if (!Number.isFinite(uFirst) || !Number.isFinite(uLast) || uLast <= uFirst) continue;
+
+        const samples: Array<{ x: number; y: number; z: number }> = [];
+        const steps = 16;
+        for (let k = 0; k <= steps; k++) {
+          const u = uFirst + ((uLast - uFirst) * k) / steps;
+          const p = curve.Value(u);
+          samples.push({ x: p.X(), y: p.Y(), z: p.Z() });
+          p.delete();
+        }
+        const tolSq = Math.pow(Math.max(effectiveLinDeflection * 3, 0.05), 2);
+        const nearCurve = (mx: number, my: number, mz: number): boolean => {
+          for (let i = 0; i < samples.length - 1; i++) {
+            const a = samples[i];
+            const b = samples[i + 1];
+            const abx = b.x - a.x;
+            const aby = b.y - a.y;
+            const abz = b.z - a.z;
+            const abSq = abx * abx + aby * aby + abz * abz;
+            let t = 0;
+            if (abSq > 1e-24) {
+              t = Math.max(0, Math.min(1, ((mx - a.x) * abx + (my - a.y) * aby + (mz - a.z) * abz) / abSq));
+            }
+            const qx = a.x + t * abx;
+            const qy = a.y + t * aby;
+            const qz = a.z + t * abz;
+            const dx = mx - qx;
+            const dy = my - qy;
+            const dz = mz - qz;
+            if (dx * dx + dy * dy + dz * dz <= tolSq) return true;
+          }
+          return false;
+        };
+
+        const edgeDirCounts = new Map<string, { revKey: string; count: number }>();
+        for (const fIdx of sg.faceIndices) {
+          for (const seg of getFaceSegs(fIdx)) {
+            const mx = 0.5 * (seg.ax + seg.bx);
+            const my = 0.5 * (seg.ay + seg.by);
+            const mz = 0.5 * (seg.az + seg.bz);
+            if (!nearCurve(mx, my, mz)) continue;
+            const ka = quantizeCoordF32(seg.ax, seg.ay, seg.az);
+            const kb = quantizeCoordF32(seg.bx, seg.by, seg.bz);
+            if (ka === kb) continue;
+            const fwd = `${ka}|${kb}`;
+            const cur = edgeDirCounts.get(fwd);
+            if (cur) cur.count++;
+            else edgeDirCounts.set(fwd, { revKey: `${kb}|${ka}`, count: 1 });
+          }
+        }
+        for (const entry of edgeDirCounts.values()) {
+          const revCount = edgeDirCounts.get(entry.revKey)?.count ?? 0;
+          if (entry.count !== revCount) {
+            return false;
+          }
+        }
+      } catch {
+        // Fallback: keep true if curve check unavailable
+      } finally {
+        edgeScope.dispose();
+      }
+    }
+  }
+
+  return true;
+}
+
+interface ExtractedFaceResult {
+  faceMesh: FaceMeshData;
+  usedAnalyticalNormals: boolean;
+  usedIdentityTransform: boolean;
+  brepFlippedCount: number;
+}
+
+function extractFaceMeshFromTopoFace(params: {
+  oc: OpenCascadeInstance;
+  faceShape: TopoDS_Shape;
+  fIdx: number;
+  solidGroup: number;
+  ownerSIdx: number;
+  linDeflection: number;
+  angDeflection: number;
+  canUseAnalytical: boolean;
+  hasFacadeNormals: boolean;
+  hasLegacyNormals: boolean;
+  forceCopyAndMesh: boolean;
+  skipTier1OnRepair: boolean;
+}): ExtractedFaceResult {
+  const {
+    oc,
+    faceShape,
+    fIdx,
+    solidGroup,
+    ownerSIdx,
+    linDeflection,
+    angDeflection,
+    canUseAnalytical,
+    hasFacadeNormals,
+    hasLegacyNormals,
+    forceCopyAndMesh,
+    skipTier1OnRepair,
+  } = params;
+
+  const faceScope = new OCCTScope();
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const triangles: number[] = [];
+  let wasRecovered = forceCopyAndMesh;
+  let usedAnalyticalForFace = false;
+  let usedIdentityTransform = false;
+  let brepFlippedCount = 0;
+
+  try {
+    let face: TopoDS_Face = faceScope.track(oc.TopoDS.Face_1(faceShape));
+    let loc = faceScope.track(new oc.TopLoc_Location_1());
+    let triHandle = faceScope.track(getFaceTriangulation(oc, face, loc));
+
+    if (forceCopyAndMesh) {
+      let remeshed = false;
+      if (typeof oc.BRepBuilderAPI_Copy_2 === 'function') {
+        try {
+          const copier = faceScope.track(new oc.BRepBuilderAPI_Copy_2(face, true, false));
+          if (copier.IsDone()) {
+            const copied = faceScope.track(copier.Shape());
+            if (copied && !copied.IsNull()) {
+              const isoFace = faceScope.track(oc.TopoDS.Face_1(copied));
+              copyFaceOrientation(face, isoFace);
+              const im = faceScope.track(
+                new oc.BRepMesh_IncrementalMesh_2(isoFace, linDeflection, false, angDeflection, false)
+              );
+              void im;
+              const isoLoc = faceScope.track(new oc.TopLoc_Location_1());
+              const isoTri = faceScope.track(getFaceTriangulation(oc, isoFace, isoLoc));
+              if (!isoTri.IsNull() && isoTri.get().NbTriangles() > 0) {
+                face = isoFace;
+                loc = isoLoc;
+                triHandle = isoTri;
+                remeshed = true;
+              }
+            }
+          }
+        } catch {
+          remeshed = false;
+        }
+      } else if (typeof oc.BRepMesh_IncrementalMesh_2 === 'function') {
+        try {
+          const im = faceScope.track(
+            new oc.BRepMesh_IncrementalMesh_2(face, linDeflection, false, angDeflection, false)
+          );
+          void im;
+          loc = faceScope.track(new oc.TopLoc_Location_1());
+          triHandle = faceScope.track(getFaceTriangulation(oc, face, loc));
+          remeshed = !triHandle.IsNull() && triHandle.get().NbTriangles() > 0;
+        } catch {
+          remeshed = false;
+        }
+      }
+
+      if (!remeshed || triHandle.IsNull() || triHandle.get().NbTriangles() === 0) {
+        const recovered = recoverNullFaceTriangulation(
+          oc,
+          face,
+          linDeflection,
+          angDeflection,
+          faceScope,
+          { skipTier1: skipTier1OnRepair }
+        );
+        if (recovered) {
+          face = recovered.face;
+          loc = recovered.loc;
+          triHandle = recovered.triHandle;
+          wasRecovered = true;
+        }
+      }
+    }
+
+    const initialNbTri = triHandle.IsNull() ? 0 : triHandle.get().NbTriangles();
+
+    if (triHandle.IsNull() || initialNbTri === 0) {
+      const recovered = recoverNullFaceTriangulation(
+        oc,
+        face,
+        linDeflection,
+        angDeflection,
+        faceScope,
+        { skipTier1: skipTier1OnRepair }
+      );
+      if (recovered) {
+        face = recovered.face;
+        loc = recovered.loc;
+        triHandle = recovered.triHandle;
+        wasRecovered = true;
+      }
+    } else {
+      // A2: Detect non-null faces with corrupted 2D PCurves, capped inner loops, or under-covered sliver faces
+      const origBrepArea = getFaceBrepArea(oc, face, faceScope);
+      if (origBrepArea > 1e-7) {
+        const origHealth = assessFaceTriangulationHealth(
+          oc,
+          face,
+          triHandle,
+          origBrepArea,
+          faceScope
+        );
+        if (origHealth.needsRepair) {
+          const recovered = recoverNullFaceTriangulation(
+            oc,
+            face,
+            linDeflection,
+            angDeflection,
+            faceScope,
+            { skipTier1: skipTier1OnRepair || origHealth.flippedAreaRatio > 0.05, origBrepArea }
+          );
+          if (
+            recovered &&
+            recovered.health.netCoverage > origHealth.netCoverage + 0.01 &&
+            recovered.health.flippedAreaRatio <= origHealth.flippedAreaRatio + 0.005
+          ) {
+            face = recovered.face;
+            loc = recovered.loc;
+            triHandle = recovered.triHandle;
+            wasRecovered = true;
+          } else if (origHealth.flippedAreaRatio > 0.05) {
+            const nbTriNow = triHandle.get().NbTriangles();
+            brepFlippedCount = Math.max(1, Math.round(nbTriNow * origHealth.flippedAreaRatio));
+          }
+        } else if (
+          origBrepArea > 1e-4 &&
+          origHealth.coverage < 0.99 &&
+          isOffsetSurfaceFace(oc, face, faceScope)
+        ) {
+          const refined = refineCoarseOffsetSurfaceFace(
+            oc,
+            face,
+            triHandle,
+            origHealth,
+            origBrepArea,
+            linDeflection,
+            angDeflection,
+            faceScope
+          );
+          if (refined) {
+            face = refined.face;
+            loc = refined.loc;
+            triHandle = refined.triHandle;
+            wasRecovered = true;
+          }
+        }
+      }
+    }
+
+    if (!triHandle.IsNull()) {
+      const tri = triHandle.get();
+      const nbNodes = tri.NbNodes();
+      const nbTriangles = tri.NbTriangles();
+      const isIdentityLoc = typeof loc.IsIdentity === 'function' ? loc.IsIdentity() : false;
+      if (isIdentityLoc) {
+        usedIdentityTransform = true;
+      }
+      const trsf = isIdentityLoc ? null : faceScope.track(loc.Transformation());
+
+      // A. 提取 Face 頂點座標（loc.IsIdentity() 走零配置快速路徑）
+      for (let i = 1; i <= nbNodes; i++) {
+        const node = tri.Node(i);
+        if (isIdentityLoc || !trsf) {
+          positions.push(node.X(), node.Y(), node.Z());
+        } else {
+          const pnt = node.Transformed(trsf);
+          positions.push(pnt.X(), pnt.Y(), pnt.Z());
+          pnt.delete();
+        }
+        normals.push(0, 0, 0);
+        node.delete();
+      }
+
+      // A.2 嘗試透過 FwcKernelFacade.ComputeFaceNormals（或舊版 StdPrs_ToolTriangulatedShape.Normal）求精確解析曲面光滑法線
+      if (canUseAnalytical && nbNodes > 0) {
+        try {
+          const normalsArr = faceScope.track(new oc.TColgp_Array1OfDir_2!(1, nbNodes));
+          let validAll = true;
+          if (hasFacadeNormals) {
+            validAll = oc.FwcKernelFacade!.ComputeFaceNormals(face, normalsArr);
+          } else if (hasLegacyNormals) {
+            const pc = faceScope.track(new oc.Poly_Connect_2!(triHandle));
+            oc.StdPrs_ToolTriangulatedShape!.Normal!(face, pc, normalsArr);
+          } else {
+            validAll = false;
+          }
+
+          if (validAll) {
+            for (let i = 1; i <= nbNodes; i++) {
+              const dir = normalsArr.Value(i);
+              let nx = 0;
+              let ny = 0;
+              let nz = 0;
+              if (isIdentityLoc || !trsf) {
+                nx = dir.X();
+                ny = dir.Y();
+                nz = dir.Z();
+              } else if (typeof dir.Transformed === 'function') {
+                const worldDir = dir.Transformed(trsf);
+                nx = worldDir.X();
+                ny = worldDir.Y();
+                nz = worldDir.Z();
+                worldDir.delete();
+              } else {
+                const lx = dir.X();
+                const ly = dir.Y();
+                const lz = dir.Z();
+                nx = trsf.Value(1, 1) * lx + trsf.Value(1, 2) * ly + trsf.Value(1, 3) * lz;
+                ny = trsf.Value(2, 1) * lx + trsf.Value(2, 2) * ly + trsf.Value(2, 3) * lz;
+                nz = trsf.Value(3, 1) * lx + trsf.Value(3, 2) * ly + trsf.Value(3, 3) * lz;
+              }
+              dir.delete();
+
+              const nLen = Math.hypot(nx, ny, nz);
+              if (!Number.isFinite(nLen) || nLen <= 1e-7) {
+                validAll = false;
+                break;
+              }
+              const baseIdx = (i - 1) * 3;
+              normals[baseIdx] = nx / nLen;
+              normals[baseIdx + 1] = ny / nLen;
+              normals[baseIdx + 2] = nz / nLen;
+            }
+          }
+
+          if (validAll) {
+            usedAnalyticalForFace = true;
+          } else {
+            for (let i = 0; i < nbNodes; i++) {
+              const baseIdx = i * 3;
+              normals[baseIdx] = 0;
+              normals[baseIdx + 1] = 0;
+              normals[baseIdx + 2] = 0;
+            }
+          }
+        } catch {
+          for (let i = 0; i < nbNodes; i++) {
+            const baseIdx = i * 3;
+            normals[baseIdx] = 0;
+            normals[baseIdx + 1] = 0;
+            normals[baseIdx + 2] = 0;
+          }
+        }
+      }
+
+      // B. 提取 Face 三角面索引並判定朝向（含負變換反射修正）
+      const isReversed = getIsFaceReversed(oc, face);
+      const isNegTrsf =
+        trsf !== null &&
+        typeof (trsf as unknown as { IsNegative?: () => boolean }).IsNegative === 'function'
+          ? Boolean((trsf as unknown as { IsNegative: () => boolean }).IsNegative())
+          : false;
+      const shouldSwapWinding = isReversed !== isNegTrsf;
+
+      for (let i = 1; i <= nbTriangles; i++) {
+        const triangle = tri.Triangle(i);
+        let n1 = triangle.Value(1);
+        let n2 = triangle.Value(2);
+        let n3 = triangle.Value(3);
+
+        if (shouldSwapWinding) {
+          const tmp = n2;
+          n2 = n3;
+          n3 = tmp;
+        }
+
+        const i1 = n1 - 1;
+        const i2 = n2 - 1;
+        const i3 = n3 - 1;
+
+        triangles.push(i1, i2, i3);
+
+        if (!usedAnalyticalForFace) {
+          const p1x = positions[i1 * 3];
+          const p1y = positions[i1 * 3 + 1];
+          const p1z = positions[i1 * 3 + 2];
+
+          const p2x = positions[i2 * 3];
+          const p2y = positions[i2 * 3 + 1];
+          const p2z = positions[i2 * 3 + 2];
+
+          const p3x = positions[i3 * 3];
+          const p3y = positions[i3 * 3 + 1];
+          const p3z = positions[i3 * 3 + 2];
+
+          const v12x = p2x - p1x;
+          const v12y = p2y - p1y;
+          const v12z = p2z - p1z;
+
+          const v13x = p3x - p1x;
+          const v13y = p3y - p1y;
+          const v13z = p3z - p1z;
+
+          const nx = v12y * v13z - v12z * v13y;
+          const ny = v12z * v13x - v12x * v13z;
+          const nz = v12x * v13y - v12y * v13x;
+
+          for (const vi of [i1, i2, i3]) {
+            if (vi >= 0 && vi * 3 + 2 < normals.length) {
+              normals[vi * 3] += nx;
+              normals[vi * 3 + 1] += ny;
+              normals[vi * 3 + 2] += nz;
+            }
+          }
+        }
+
+        triangle.delete?.();
+      }
+
+      if (!usedAnalyticalForFace) {
+        for (let i = 0; i < nbNodes; i++) {
+          const baseIdx = i * 3;
+          const nx = normals[baseIdx];
+          const ny = normals[baseIdx + 1];
+          const nz = normals[baseIdx + 2];
+          const len = Math.hypot(nx, ny, nz);
+          if (len > 1e-7) {
+            normals[baseIdx] = nx / len;
+            normals[baseIdx + 1] = ny / len;
+            normals[baseIdx + 2] = nz / len;
+          } else {
+            normals[baseIdx] = 0;
+            normals[baseIdx + 1] = 1;
+            normals[baseIdx + 2] = 0;
+          }
+        }
+      }
+    }
+  } finally {
+    faceScope.dispose();
+  }
+
+  return {
+    faceMesh: {
+      faceIndex: fIdx,
+      solidGroup,
+      ownerSolidIdx: ownerSIdx,
+      positions,
+      normals,
+      triangles,
+      uvs: [],
+      wasRecovered,
+    },
+    usedAnalyticalNormals: usedAnalyticalForFace,
+    usedIdentityTransform,
+    brepFlippedCount,
+  };
+}
+
 export function tesselateShape(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   featureId: string,
-  linDeflectionOrOptions: number | TessellationOptions = 0.1,
+  linDeflectionOrOptions: number | TesselateShapeExtendedOptions = 0.1,
   angDeflection = 0.4,
-  legacyOptions?: TesselateShapeOptions
+  legacyOptions?: TesselateShapeExtendedOptions
 ): TransferableMeshPayload {
   if (isKernelProfilerEnabled()) {
     return profileProcedure(
@@ -1171,14 +2068,30 @@ function tesselateShapeImpl(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   featureId: string,
-  linDeflectionOrOptions: number | TessellationOptions = 0.1,
+  linDeflectionOrOptions: number | TesselateShapeExtendedOptions = 0.1,
   angDeflection = 0.4,
-  legacyOptions?: TesselateShapeOptions
+  legacyOptions?: TesselateShapeExtendedOptions
 ): TransferableMeshPayload {
   if (!shape || shape.IsNull()) {
     return {
       featureId,
       boundingBox: { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 } },
+      qualityDiagnostics: {
+        totalFaceCount: 0,
+        missingFaceIndices: [],
+        nonFiniteCount: 0,
+        nonFiniteFaceIndices: [],
+        degenerateTriangleCount: 0,
+        degenerateFaceIndices: [],
+        openEdgeCount: 0,
+        openEdgeFaceIndices: [],
+        flippedTriangleCount: 0,
+        flippedFaceIndices: [],
+        localRefinementAttempted: false,
+        refinedFaceIndices: [],
+        sharedEdgeConsistencyVerified: true,
+        isIncomplete: false,
+      },
       facePositions: new Float32Array(0),
       faceNormals: new Float32Array(0),
       faceIndices: new Uint32Array(0),
@@ -1194,12 +2107,13 @@ function tesselateShapeImpl(
   try {
     const isOptionsCall =
       typeof linDeflectionOrOptions === 'object' && linDeflectionOrOptions !== null;
-    const opts: TessellationOptions = isOptionsCall
+    const opts: TesselateShapeExtendedOptions = isOptionsCall
       ? linDeflectionOrOptions
       : (legacyOptions ?? {});
     const quality: TessellationQualityPreset = opts.quality ?? 'QUALITY';
     const useAdaptive = isOptionsCall && opts.adaptive !== false;
     const useAnalyticalNormals = opts.useAnalyticalNormals !== false;
+    const expectedClosedSolid = opts.expectedClosedSolid;
 
     let effectiveLinDeflection =
       typeof linDeflectionOrOptions === 'number'
@@ -1270,6 +2184,7 @@ function tesselateShapeImpl(
       opts.solidMetadata && opts.solidMetadata.length > 0
         ? buildFaceToSolidMap(oc, meshTargetShape, subIndex, opts.solidMetadata, scope)
         : null;
+    const adjacency = buildSolidEdgeFaceAdjacency(oc, meshTargetShape, subIndex, scope);
 
     // 2. 提取表面 Face Mesh (三角化與解析光滑法線 / 退化面叉積法線回退)
     const facePositionsList: number[] = [];
@@ -1300,274 +2215,207 @@ function tesselateShapeImpl(
       (hasFacadeNormals || hasLegacyNormals) &&
       typeof oc.TColgp_Array1OfDir_2 === 'function';
 
-    let globalVertexOffset = 0;
+    const faceMeshes: FaceMeshData[] = new Array<FaceMeshData>(subIndex.faceCount);
+    const faceUsedAnalyticalNormals = new Array<boolean>(subIndex.faceCount).fill(false);
+    const faceUsedIdentityTransform = new Array<boolean>(subIndex.faceCount).fill(false);
+    const faceBrepFlippedCounts = new Array<number>(subIndex.faceCount).fill(0);
 
     for (let fIdx = 0; fIdx < subIndex.faceCount; fIdx++) {
       const faceShape = getSubShape(oc, subIndex, 'FACE', fIdx);
-      const faceScope = new OCCTScope();
       const ownerSIdx = solidMapping ? solidMapping.faceOwnerSolidIdx[fIdx] : -1;
-      const faceTriStart = faceIdMapList.length;
+      const solidGroup = adjacency ? adjacency.faceSolidGroup[fIdx] : -1;
 
-      try {
-        let face: TopoDS_Face = faceScope.track(oc.TopoDS.Face_1(faceShape));
-        let loc = faceScope.track(new oc.TopLoc_Location_1());
-        let triHandle = faceScope.track(getFaceTriangulation(oc, face, loc));
+      const extracted = extractFaceMeshFromTopoFace({
+        oc,
+        faceShape,
+        fIdx,
+        solidGroup,
+        ownerSIdx,
+        linDeflection: effectiveLinDeflection,
+        angDeflection: effectiveAngDeflection,
+        canUseAnalytical,
+        hasFacadeNormals,
+        hasLegacyNormals,
+        forceCopyAndMesh: false,
+        skipTier1OnRepair: false,
+      });
 
-        if (triHandle.IsNull()) {
-          const recovered = recoverNullFaceTriangulation(
-            oc,
-            face,
-            effectiveLinDeflection,
-            effectiveAngDeflection,
-            faceScope
-          );
-          if (recovered) {
-            face = recovered.face;
-            loc = recovered.loc;
-            triHandle = recovered.triHandle;
-          }
-        } else {
-          // A2: Detect non-null faces with corrupted 2D PCurves (under-covered or flipped triangles)
-          const origBrepArea = getFaceBrepArea(oc, face, faceScope);
-          if (origBrepArea > 1e-4) {
-            const origHealth = assessFaceTriangulationHealth(
-              oc,
-              face,
-              triHandle,
-              origBrepArea,
-              faceScope
-            );
-            if (origHealth.needsRepair) {
-              const recovered = recoverNullFaceTriangulation(
-                oc,
-                face,
-                effectiveLinDeflection,
-                effectiveAngDeflection,
-                faceScope,
-                { skipTier1: true, origBrepArea }
-              );
-              if (
-                recovered &&
-                recovered.health.netCoverage > origHealth.netCoverage + 0.01 &&
-                recovered.health.flippedAreaRatio <= origHealth.flippedAreaRatio + 0.005
-              ) {
-                face = recovered.face;
-                loc = recovered.loc;
-                triHandle = recovered.triHandle;
-              }
-            } else if (
-              origHealth.coverage < 0.99 &&
-              isOffsetSurfaceFace(oc, face, faceScope)
-            ) {
-              // STEP-imported OffsetSurface faces with coarse edge tolerances can under-cover
-              // at standard deflections even when coverage stays above 0.95.
-              const refined = refineCoarseOffsetSurfaceFace(
-                oc,
-                face,
-                triHandle,
-                origHealth,
-                origBrepArea,
-                effectiveLinDeflection,
-                effectiveAngDeflection,
-                faceScope
-              );
-              if (refined) {
-                face = refined.face;
-                loc = refined.loc;
-                triHandle = refined.triHandle;
+      faceMeshes[fIdx] = extracted.faceMesh;
+      faceUsedAnalyticalNormals[fIdx] = extracted.usedAnalyticalNormals;
+      faceUsedIdentityTransform[fIdx] = extracted.usedIdentityTransform;
+      faceBrepFlippedCounts[fIdx] = extracted.brepFlippedCount;
+    }
+
+    // 2.5 按實體與拓撲邊對齊相鄰面共邊取樣點與頂點座標（保留鋭角分離法向、保護內環/接縫/狹長面/薄壁）
+    alignSharedEdgesAcrossFaces(oc, subIndex, adjacency, faceMeshes, effectiveLinDeflection);
+
+    // 2.55 S6A-2 網格品質診斷與局部缺陷重網格閉環（問題面 + 相鄰面局部加密重網格 + 重新驗證共邊一致性）
+    const initialQuality = inspectMeshQuality({
+      faceMeshes,
+      faceUsedAnalyticalNormals,
+      faceBrepFlippedCounts,
+      expectedClosedSolid,
+      localRefinementAttempted: false,
+      refinedFaceIndices: [],
+    });
+
+    let localRefinementAttempted = false;
+    const refinedFaceIndices: number[] = [];
+    let sharedEdgeConsistencyVerified = initialQuality.openEdgeCount === 0;
+    let effectiveAlignmentDeflection = effectiveLinDeflection;
+
+    if (initialQuality.isIncomplete && subIndex.faceCount > 0) {
+      const defectiveFaceSet = new Set<number>([
+        ...initialQuality.missingFaceIndices,
+        ...initialQuality.nonFiniteFaceIndices,
+        ...initialQuality.degenerateFaceIndices,
+        ...initialQuality.flippedFaceIndices,
+        ...initialQuality.openEdgeFaceIndices,
+      ]);
+
+      const targetFacesToRefine = new Set<number>(defectiveFaceSet);
+      if (adjacency) {
+        for (const fIdx of defectiveFaceSet) {
+          const solidGroup = adjacency.faceSolidGroup[fIdx];
+          const links = adjacency.faceEdges[fIdx] ?? [];
+          for (const link of links) {
+            if (link.isDegenerated) continue;
+            for (const sg of adjacency.sharedEdges) {
+              if (sg.edgeIndex !== link.edgeIndex) continue;
+              if (solidGroup >= 0 && sg.solidGroup !== solidGroup) continue;
+              for (const nIdx of sg.faceIndices) {
+                if (targetFacesToRefine.size < 64) {
+                  targetFacesToRefine.add(nIdx);
+                }
               }
             }
           }
         }
-
-        if (!triHandle.IsNull()) {
-          const tri = triHandle.get();
-          const nbNodes = tri.NbNodes();
-          const nbTriangles = tri.NbTriangles();
-          const isIdentityLoc = typeof loc.IsIdentity === 'function' ? loc.IsIdentity() : false;
-          if (isIdentityLoc) {
-            identityTransformFaces++;
-          }
-          const trsf = isIdentityLoc ? null : faceScope.track(loc.Transformation());
-
-          const currentFaceStart = globalVertexOffset;
-
-          // A. 提取 Face 頂點座標（loc.IsIdentity() 走零配置快速路徑）
-          for (let i = 1; i <= nbNodes; i++) {
-            const node = tri.Node(i);
-            if (isIdentityLoc || !trsf) {
-              facePositionsList.push(node.X(), node.Y(), node.Z());
-            } else {
-              const pnt = node.Transformed(trsf);
-              facePositionsList.push(pnt.X(), pnt.Y(), pnt.Z());
-              pnt.delete();
-            }
-            faceNormalsList.push(0, 0, 0);
-            node.delete();
-            globalVertexOffset++;
-          }
-
-          // A.2 嘗試透過 FwcKernelFacade.ComputeFaceNormals（或舊版 StdPrs_ToolTriangulatedShape.Normal）求精確解析曲面光滑法線
-          let usedAnalyticalForFace = false;
-          if (canUseAnalytical && nbNodes > 0) {
-            try {
-              const normalsArr = faceScope.track(new oc.TColgp_Array1OfDir_2!(1, nbNodes));
-              let validAll = true;
-              if (hasFacadeNormals) {
-                validAll = oc.FwcKernelFacade!.ComputeFaceNormals(face, normalsArr);
-              } else {
-                const pc = faceScope.track(new oc.Poly_Connect_2!(triHandle));
-                oc.StdPrs_ToolTriangulatedShape!.Normal!(face, pc, normalsArr);
-              }
-
-              if (validAll) {
-                for (let i = 1; i <= nbNodes; i++) {
-                  const dir = normalsArr.Value(i);
-                  let nx = 0;
-                  let ny = 0;
-                  let nz = 0;
-                  if (isIdentityLoc || !trsf) {
-                    nx = dir.X();
-                    ny = dir.Y();
-                    nz = dir.Z();
-                  } else if (typeof dir.Transformed === 'function') {
-                    const worldDir = dir.Transformed(trsf);
-                    nx = worldDir.X();
-                    ny = worldDir.Y();
-                    nz = worldDir.Z();
-                    worldDir.delete();
-                  } else {
-                    const lx = dir.X();
-                    const ly = dir.Y();
-                    const lz = dir.Z();
-                    nx = trsf.Value(1, 1) * lx + trsf.Value(1, 2) * ly + trsf.Value(1, 3) * lz;
-                    ny = trsf.Value(2, 1) * lx + trsf.Value(2, 2) * ly + trsf.Value(2, 3) * lz;
-                    nz = trsf.Value(3, 1) * lx + trsf.Value(3, 2) * ly + trsf.Value(3, 3) * lz;
-                  }
-                  dir.delete();
-
-                  const nLen = Math.hypot(nx, ny, nz);
-                  if (!Number.isFinite(nLen) || nLen <= 1e-7) {
-                    validAll = false;
-                    break;
-                  }
-                  const baseIdx = (currentFaceStart + i - 1) * 3;
-                  faceNormalsList[baseIdx] = nx / nLen;
-                  faceNormalsList[baseIdx + 1] = ny / nLen;
-                  faceNormalsList[baseIdx + 2] = nz / nLen;
-                }
-              }
-
-              if (validAll) {
-                usedAnalyticalForFace = true;
-                analyticalNormalFaces++;
-              } else {
-                for (let i = 0; i < nbNodes; i++) {
-                  const baseIdx = (currentFaceStart + i) * 3;
-                  faceNormalsList[baseIdx] = 0;
-                  faceNormalsList[baseIdx + 1] = 0;
-                  faceNormalsList[baseIdx + 2] = 0;
-                }
-              }
-            } catch {
-              for (let i = 0; i < nbNodes; i++) {
-                const baseIdx = (currentFaceStart + i) * 3;
-                faceNormalsList[baseIdx] = 0;
-                faceNormalsList[baseIdx + 1] = 0;
-                faceNormalsList[baseIdx + 2] = 0;
-              }
-            }
-          }
-
-          if (!usedAnalyticalForFace) {
-            fallbackNormalFaces++;
-          }
-
-          // B. 提取 Face 三角面索引並判定朝向（含負變換反射修正）
-          const isReversed = getIsFaceReversed(oc, face);
-          const isNegTrsf =
-            trsf !== null &&
-            typeof (trsf as unknown as { IsNegative?: () => boolean }).IsNegative === 'function'
-              ? Boolean((trsf as unknown as { IsNegative: () => boolean }).IsNegative())
-              : false;
-          const shouldSwapWinding = isReversed !== isNegTrsf;
-
-          for (let i = 1; i <= nbTriangles; i++) {
-            const triangle = tri.Triangle(i);
-            let n1 = triangle.Value(1);
-            let n2 = triangle.Value(2);
-            let n3 = triangle.Value(3);
-
-            if (shouldSwapWinding) {
-              const tmp = n2;
-              n2 = n3;
-              n3 = tmp;
-            }
-
-            const i1 = currentFaceStart + n1 - 1;
-            const i2 = currentFaceStart + n2 - 1;
-            const i3 = currentFaceStart + n3 - 1;
-
-            faceIndicesList.push(i1, i2, i3);
-            faceIdMapList.push(fIdx);
-
-            if (!usedAnalyticalForFace) {
-              const p1x = facePositionsList[i1 * 3];
-              const p1y = facePositionsList[i1 * 3 + 1];
-              const p1z = facePositionsList[i1 * 3 + 2];
-
-              const p2x = facePositionsList[i2 * 3];
-              const p2y = facePositionsList[i2 * 3 + 1];
-              const p2z = facePositionsList[i2 * 3 + 2];
-
-              const p3x = facePositionsList[i3 * 3];
-              const p3y = facePositionsList[i3 * 3 + 1];
-              const p3z = facePositionsList[i3 * 3 + 2];
-
-              const v12x = p2x - p1x;
-              const v12y = p2y - p1y;
-              const v12z = p2z - p1z;
-
-              const v13x = p3x - p1x;
-              const v13y = p3y - p1y;
-              const v13z = p3z - p1z;
-
-              const nx = v12y * v13z - v12z * v13y;
-              const ny = v12z * v13x - v12x * v13z;
-              const nz = v12x * v13y - v12y * v13x;
-
-              for (const vi of [i1, i2, i3]) {
-                faceNormalsList[vi * 3] += nx;
-                faceNormalsList[vi * 3 + 1] += ny;
-                faceNormalsList[vi * 3 + 2] += nz;
-              }
-            }
-
-            triangle.delete?.();
-          }
-
-          if (!usedAnalyticalForFace) {
-            for (let i = 0; i < nbNodes; i++) {
-              const baseIdx = (currentFaceStart + i) * 3;
-              const nx = faceNormalsList[baseIdx];
-              const ny = faceNormalsList[baseIdx + 1];
-              const nz = faceNormalsList[baseIdx + 2];
-              const len = Math.hypot(nx, ny, nz);
-              if (len > 1e-7) {
-                faceNormalsList[baseIdx] = nx / len;
-                faceNormalsList[baseIdx + 1] = ny / len;
-                faceNormalsList[baseIdx + 2] = nz / len;
-              } else {
-                faceNormalsList[baseIdx] = 0;
-                faceNormalsList[baseIdx + 1] = 1;
-                faceNormalsList[baseIdx + 2] = 0;
-              }
-            }
-          }
-        }
-      } finally {
-        faceScope.dispose();
       }
+
+      if (targetFacesToRefine.size > 0) {
+        localRefinementAttempted = true;
+        const refinedLin = Math.max(1e-4, Math.min(effectiveLinDeflection * 0.35, 0.05));
+        const refinedAng = Math.max(0.08, effectiveAngDeflection * 0.5);
+        const flippedFaceSet = new Set<number>(initialQuality.flippedFaceIndices);
+
+        const sortedTargets = Array.from(targetFacesToRefine).sort((a, b) => a - b);
+        for (const fIdx of sortedTargets) {
+          const origFm = faceMeshes[fIdx];
+          const origQ = inspectSingleFaceQuality(
+            origFm,
+            faceUsedAnalyticalNormals[fIdx],
+            faceBrepFlippedCounts[fIdx]
+          );
+          const isDefective = defectiveFaceSet.has(fIdx);
+          const faceShape = getSubShape(oc, subIndex, 'FACE', fIdx);
+
+          const candidate = extractFaceMeshFromTopoFace({
+            oc,
+            faceShape,
+            fIdx,
+            solidGroup: origFm.solidGroup,
+            ownerSIdx: origFm.ownerSolidIdx,
+            linDeflection: refinedLin,
+            angDeflection: refinedAng,
+            canUseAnalytical,
+            hasFacadeNormals,
+            hasLegacyNormals,
+            forceCopyAndMesh: true,
+            skipTier1OnRepair: flippedFaceSet.has(fIdx),
+          });
+
+          const candQ = inspectSingleFaceQuality(
+            candidate.faceMesh,
+            candidate.usedAnalyticalNormals,
+            candidate.brepFlippedCount
+          );
+
+          const origScore =
+            (origQ.missing ? 100000 : 0) +
+            origQ.nonFiniteCount * 1000 +
+            origQ.flippedTriangleCount * 100 +
+            origQ.degenerateTriangleCount * 10;
+          const candScore =
+            (candQ.missing ? 100000 : 0) +
+            candQ.nonFiniteCount * 1000 +
+            candQ.flippedTriangleCount * 100 +
+            candQ.degenerateTriangleCount * 10;
+
+          const shouldAccept = isDefective
+            ? !candQ.missing &&
+              (candScore < origScore ||
+                (candScore === origScore &&
+                  candidate.faceMesh.triangles.length > origFm.triangles.length))
+            : !candQ.missing &&
+              candQ.nonFiniteCount === 0 &&
+              candQ.degenerateTriangleCount === 0 &&
+              candQ.flippedTriangleCount === 0;
+
+          if (shouldAccept) {
+            candidate.faceMesh.wasRecovered = true;
+            faceMeshes[fIdx] = candidate.faceMesh;
+            faceUsedAnalyticalNormals[fIdx] = candidate.usedAnalyticalNormals;
+            faceUsedIdentityTransform[fIdx] = candidate.usedIdentityTransform;
+            faceBrepFlippedCounts[fIdx] = candidate.brepFlippedCount;
+            refinedFaceIndices.push(fIdx);
+          }
+        }
+
+        if (refinedFaceIndices.length > 0) {
+          effectiveAlignmentDeflection = refinedLin;
+          alignSharedEdgesAcrossFaces(oc, subIndex, adjacency, faceMeshes, refinedLin);
+        }
+
+        const postRefinePreEdgeCheck = inspectMeshQuality({
+          faceMeshes,
+          faceUsedAnalyticalNormals,
+          faceBrepFlippedCounts,
+          expectedClosedSolid,
+          localRefinementAttempted,
+          refinedFaceIndices,
+        });
+
+        const refinedSet = new Set<number>([...refinedFaceIndices, ...defectiveFaceSet]);
+        sharedEdgeConsistencyVerified = verifyRefinedSharedEdgeConsistency(
+          oc,
+          subIndex,
+          adjacency,
+          faceMeshes,
+          refinedSet,
+          postRefinePreEdgeCheck.openEdgeCount,
+          effectiveAlignmentDeflection
+        );
+      }
+    }
+
+    for (let fIdx = 0; fIdx < subIndex.faceCount; fIdx++) {
+      if (faceUsedAnalyticalNormals[fIdx]) analyticalNormalFaces++;
+      else fallbackNormalFaces++;
+      if (faceUsedIdentityTransform[fIdx]) identityTransformFaces++;
+    }
+
+    // 2.6 依序打包各面頂點、法線、三角形與子圖元索引範圍
+    let globalVertexOffset = 0;
+    for (let fIdx = 0; fIdx < subIndex.faceCount; fIdx++) {
+      const fm = faceMeshes[fIdx];
+      const faceTriStart = faceIdMapList.length;
+      const nbVerts = Math.floor(fm.positions.length / 3);
+      const nbTris = Math.floor(fm.triangles.length / 3);
+
+      for (let i = 0; i < fm.positions.length; i++) {
+        facePositionsList.push(fm.positions[i]);
+        faceNormalsList.push(fm.normals[i]);
+      }
+      for (let t = 0; t < nbTris; t++) {
+        faceIndicesList.push(
+          globalVertexOffset + fm.triangles[t * 3],
+          globalVertexOffset + fm.triangles[t * 3 + 1],
+          globalVertexOffset + fm.triangles[t * 3 + 2]
+        );
+        faceIdMapList.push(fIdx);
+      }
+      globalVertexOffset += nbVerts;
 
       const triCountAdded = faceIdMapList.length - faceTriStart;
       if (triCountAdded > 0) {
@@ -1578,8 +2426,8 @@ function tesselateShapeImpl(
         });
       }
 
-      if (perSolidStats && ownerSIdx >= 0 && ownerSIdx < perSolidStats.length) {
-        const stat = perSolidStats[ownerSIdx];
+      if (perSolidStats && fm.ownerSolidIdx >= 0 && fm.ownerSolidIdx < perSolidStats.length) {
+        const stat = perSolidStats[fm.ownerSolidIdx];
         stat.faceIndices.push(fIdx);
         if (triCountAdded > 0) {
           if (stat.triangleStart < 0) stat.triangleStart = faceTriStart;
@@ -1813,6 +2661,25 @@ function tesselateShapeImpl(
       identityTransformFaces,
     };
 
+    let edgeVertexNonFiniteCount = 0;
+    for (let i = 0; i < edgePositionsList.length; i++) {
+      if (!Number.isFinite(edgePositionsList[i])) edgeVertexNonFiniteCount++;
+    }
+    for (let i = 0; i < vertexPositionsList.length; i++) {
+      if (!Number.isFinite(vertexPositionsList[i])) edgeVertexNonFiniteCount++;
+    }
+
+    const qualityDiagnostics: MeshQualityDiagnostics = inspectMeshQuality({
+      faceMeshes,
+      faceUsedAnalyticalNormals,
+      faceBrepFlippedCounts,
+      expectedClosedSolid,
+      localRefinementAttempted,
+      refinedFaceIndices,
+      sharedEdgeConsistencyVerified,
+      extraNonFiniteCount: edgeVertexNonFiniteCount,
+    });
+
     return {
       featureId,
       boundingBox,
@@ -1820,6 +2687,7 @@ function tesselateShapeImpl(
       faceRanges,
       edgeRanges,
       tessellationMeta,
+      qualityDiagnostics,
       facePositions: new Float32Array(facePositionsList),
       faceNormals: new Float32Array(faceNormalsList),
       faceIndices: new Uint32Array(faceIndicesList),

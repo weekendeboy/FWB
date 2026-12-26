@@ -36,6 +36,7 @@ import {
 } from '../../utils/sketchPlaneMath';
 import {
   DAGFeatureStatus,
+  MeshQualityDiagnostics,
   TransferableMeshPayload,
   EvaluatedDatumLinePose,
   EvaluatedDatumPointPose,
@@ -59,6 +60,21 @@ export interface TipMeshCacheEntry {
   payload: TransferableMeshPayload;
 }
 
+function cloneMeshQualityDiagnostics(
+  diag: MeshQualityDiagnostics | undefined
+): MeshQualityDiagnostics | undefined {
+  if (!diag) return undefined;
+  return {
+    ...diag,
+    missingFaceIndices: [...diag.missingFaceIndices],
+    nonFiniteFaceIndices: [...diag.nonFiniteFaceIndices],
+    degenerateFaceIndices: [...diag.degenerateFaceIndices],
+    openEdgeFaceIndices: [...diag.openEdgeFaceIndices],
+    flippedFaceIndices: [...diag.flippedFaceIndices],
+    refinedFaceIndices: [...diag.refinedFaceIndices],
+  };
+}
+
 export function cloneMeshPayload(src: TransferableMeshPayload): TransferableMeshPayload {
   return {
     ...src,
@@ -70,6 +86,7 @@ export function cloneMeshPayload(src: TransferableMeshPayload): TransferableMesh
     faceRanges: src.faceRanges?.map((r) => ({ ...r })),
     edgeRanges: src.edgeRanges?.map((r) => ({ ...r })),
     tessellationMeta: src.tessellationMeta ? { ...src.tessellationMeta } : undefined,
+    qualityDiagnostics: cloneMeshQualityDiagnostics(src.qualityDiagnostics),
     facePositions: new Float32Array(src.facePositions),
     faceNormals: new Float32Array(src.faceNormals),
     faceIndices: new Uint32Array(src.faceIndices),
@@ -214,6 +231,7 @@ function tesselateBodyOutputsInner(params: {
               cachedTip.tipShapeRef === tipShape &&
               !isDeletableDeleted(cachedTip.tipShapeRef) &&
               cachedTip.solidKeysSig === solidKeysSig &&
+              !cachedTip.payload.qualityDiagnostics?.isIncomplete &&
               cachedTip.payload.facePositions.buffer.byteLength > 0;
 
             if (isTipMeshCacheHit && cachedTip) {
@@ -224,6 +242,7 @@ function tesselateBodyOutputsInner(params: {
               recordCacheEvent('tipMeshCache', false);
               const mesh = tesselateShape(oc, tipShape, lastSolidId, {
                 quality: 'QUALITY',
+                expectedClosedSolid: true,
                 solidMetadata: bodySolids.map((rec) => ({
                   solidKey: rec.solidKey,
                   volume: rec.volume,
@@ -232,8 +251,18 @@ function tesselateBodyOutputsInner(params: {
                 })),
               });
               mesh.bodyKind = 'SOLID';
-              if (bodyHasFailedFeature) {
-                // 本體含失敗特徵時僅輸出回滾後健康實體網格，絕不標記為最新成功 tipMeshCache
+              const isIncompleteMesh = mesh.qualityDiagnostics?.isIncomplete === true;
+              if (isIncompleteMesh) {
+                console.warn(`DAGEngine: incomplete tip solid mesh for ${lastSolidId}:`, {
+                  missingFaceIndices: mesh.qualityDiagnostics?.missingFaceIndices,
+                  nonFiniteCount: mesh.qualityDiagnostics?.nonFiniteCount,
+                  degenerateTriangleCount: mesh.qualityDiagnostics?.degenerateTriangleCount,
+                  openEdgeCount: mesh.qualityDiagnostics?.openEdgeCount,
+                  flippedTriangleCount: mesh.qualityDiagnostics?.flippedTriangleCount,
+                });
+              }
+              if (bodyHasFailedFeature || isIncompleteMesh) {
+                // 本體含失敗特徵或網格存在未修復缺陷時僅輸出網格，絕不寫入健康 tipMeshCache
                 tipMeshCache.delete(body.id);
               } else {
                 tipMeshCache.set(body.id, {
@@ -296,8 +325,18 @@ function tesselateBodyOutputsInner(params: {
           const surfShape = shapeRegistry.get(feat.id);
           if (surfShape && !isDeletableDeleted(surfShape) && !surfShape.IsNull()) {
             try {
-              const mesh = tesselateShape(oc, surfShape, feat.id);
+              const mesh = tesselateShape(oc, surfShape, feat.id, {
+                expectedClosedSolid: false,
+              });
               mesh.bodyKind = 'SURFACE';
+              if (mesh.qualityDiagnostics?.isIncomplete) {
+                console.warn(`DAGEngine: incomplete surface mesh for ${feat.id}:`, {
+                  missingFaceIndices: mesh.qualityDiagnostics.missingFaceIndices,
+                  nonFiniteCount: mesh.qualityDiagnostics.nonFiniteCount,
+                  degenerateTriangleCount: mesh.qualityDiagnostics.degenerateTriangleCount,
+                  flippedTriangleCount: mesh.qualityDiagnostics.flippedTriangleCount,
+                });
+              }
               payloads.push(mesh);
             } catch (meshErr) {
               console.warn(`DAGEngine: failed to tesselate surface ${feat.id}:`, meshErr);
@@ -312,7 +351,9 @@ function tesselateBodyOutputsInner(params: {
           const curveShape = shapeRegistry.get(feat.id);
           if (curveShape && !isDeletableDeleted(curveShape) && !curveShape.IsNull()) {
             try {
-              const mesh = tesselateShape(oc, curveShape, feat.id);
+              const mesh = tesselateShape(oc, curveShape, feat.id, {
+                expectedClosedSolid: false,
+              });
               mesh.bodyKind = 'CURVE';
               payloads.push(mesh);
             } catch (meshErr) {
@@ -328,7 +369,9 @@ function tesselateBodyOutputsInner(params: {
           const skShape = shapeRegistry.get(feat.id);
           if (skShape && !isDeletableDeleted(skShape) && !skShape.IsNull()) {
             try {
-              const mesh = tesselateShape(oc, skShape, feat.id);
+              const mesh = tesselateShape(oc, skShape, feat.id, {
+                expectedClosedSolid: false,
+              });
               payloads.push(mesh);
             } catch (meshErr) {
               console.warn(`DAGEngine: failed to tesselate visible sketch ${feat.id}:`, meshErr);

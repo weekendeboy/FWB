@@ -461,3 +461,296 @@ export function buildFaceToSolidMap(
 
   return { faceOwnerSolidIdx, matchedKeys };
 }
+
+export interface FaceEdgeLink {
+  edgeIndex: number;
+  isSeam: boolean;
+  isDegenerated: boolean;
+}
+
+export interface SharedEdgeGroup {
+  solidGroup: number;
+  edgeIndex: number;
+  faceIndices: number[];
+  hasSeam: boolean;
+}
+
+export interface SolidEdgeFaceAdjacency {
+  /** 0-based solid group per face (>=0 for solids, <=-2 for shells, -1 for loose faces) */
+  faceSolidGroup: Int32Array;
+  /** Unique topological edge links for each face index */
+  faceEdges: FaceEdgeLink[][];
+  /** Edges grouped by (solidGroup, edgeIndex) for intra-solid shared-edge alignment */
+  sharedEdges: SharedEdgeGroup[];
+}
+
+function getSafeShapeHash(shape: TopoDS_Shape): number {
+  if (typeof shape.HashCode !== 'function') return 0;
+  try {
+    return shape.HashCode(HASH_UPPER_BOUND);
+  } catch {
+    return 0;
+  }
+}
+
+function buildShapeLookupBuckets(
+  shapes: TopoDS_Shape[]
+): Map<number, Array<{ idx: number; shape: TopoDS_Shape }>> {
+  const buckets = new Map<number, Array<{ idx: number; shape: TopoDS_Shape }>>();
+  for (let i = 0; i < shapes.length; i++) {
+    const s = shapes[i];
+    const h = getSafeShapeHash(s);
+    const bucket = buckets.get(h);
+    if (bucket) {
+      bucket.push({ idx: i, shape: s });
+    } else {
+      buckets.set(h, [{ idx: i, shape: s }]);
+    }
+  }
+  return buckets;
+}
+
+function findShapeIndexInBuckets(
+  buckets: Map<number, Array<{ idx: number; shape: TopoDS_Shape }>>,
+  target: TopoDS_Shape
+): number {
+  const h = getSafeShapeHash(target);
+  const bucket = buckets.get(h);
+  if (bucket) {
+    for (const entry of bucket) {
+      if (typeof entry.shape.IsSame === 'function' ? entry.shape.IsSame(target) : entry.shape === target) {
+        return entry.idx;
+      }
+    }
+  }
+  if (h !== 0) {
+    const fallback = buckets.get(0);
+    if (fallback) {
+      for (const entry of fallback) {
+        if (typeof entry.shape.IsSame === 'function' ? entry.shape.IsSame(target) : entry.shape === target) {
+          return entry.idx;
+        }
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * 按「實體 (Solid / Shell)」與「拓撲邊 (Edge)」建立嚴格實體隔離的相鄰面拓撲索引。
+ * - 不同實體絕不跨界共用邊對齊；
+ * - 偵測週期面（圓柱/圓錐/圓環）接縫邊 (IsClosed_2 / 同面雙次出現) 與退化邊 (Degenerated)；
+ * - 所有暫存 OCCT Wrapper 100% 透過 localScope 立即回收，確保萬次細分零洩漏。
+ */
+export function buildSolidEdgeFaceAdjacency(
+  oc: OpenCascadeInstance,
+  targetShape: TopoDS_Shape,
+  subIndex: SubShapeIndex,
+  _scope?: OCCTScope
+): SolidEdgeFaceAdjacency | null {
+  if (
+    !targetShape ||
+    targetShape.IsNull() ||
+    subIndex.faceCount === 0 ||
+    subIndex.edgeCount === 0 ||
+    typeof oc.TopExp_Explorer_2 !== 'function' ||
+    oc.TopAbs_ShapeEnum?.TopAbs_FACE === undefined ||
+    oc.TopAbs_ShapeEnum?.TopAbs_EDGE === undefined
+  ) {
+    return null;
+  }
+
+  const faceBuckets = buildShapeLookupBuckets(subIndex.faces);
+  const edgeBuckets = buildShapeLookupBuckets(subIndex.edges);
+  const faceSolidGroup = new Int32Array(subIndex.faceCount);
+  faceSolidGroup.fill(-1);
+
+  const iterScope = new OCCTScope();
+  try {
+    // 1. 按實體 (TopAbs_SOLID) 標記每個面的所屬實體組別
+    if (oc.TopAbs_ShapeEnum.TopAbs_SOLID !== undefined) {
+      const uniqueSolids: TopoDS_Shape[] = [];
+      const solidExp = iterScope.track(
+        new oc.TopExp_Explorer_2(
+          targetShape,
+          oc.TopAbs_ShapeEnum.TopAbs_SOLID,
+          oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+        )
+      );
+      while (solidExp.More()) {
+        const cur = solidExp.Current();
+        const dup = uniqueSolids.some((s) => (typeof s.IsSame === 'function' ? s.IsSame(cur) : s === cur));
+        if (!dup) {
+          iterScope.track(cur);
+          uniqueSolids.push(cur);
+        } else {
+          cur.delete?.();
+        }
+        solidExp.Next();
+      }
+
+      for (let sIdx = 0; sIdx < uniqueSolids.length; sIdx++) {
+        const fExp = iterScope.track(
+          new oc.TopExp_Explorer_2(
+            uniqueSolids[sIdx],
+            oc.TopAbs_ShapeEnum.TopAbs_FACE,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        while (fExp.More()) {
+          const fCur = fExp.Current();
+          const fIdx = findShapeIndexInBuckets(faceBuckets, fCur);
+          fCur.delete?.();
+          if (fIdx >= 0 && faceSolidGroup[fIdx] === -1) {
+            faceSolidGroup[fIdx] = sIdx;
+          }
+          fExp.Next();
+        }
+      }
+    }
+
+    // 2. 未歸屬實體之開放殼層按 TopAbs_SHELL 分組（group <= -2）
+    if (oc.TopAbs_ShapeEnum.TopAbs_SHELL !== undefined) {
+      let hasUnassigned = false;
+      for (let i = 0; i < faceSolidGroup.length; i++) {
+        if (faceSolidGroup[i] === -1) {
+          hasUnassigned = true;
+          break;
+        }
+      }
+      if (hasUnassigned) {
+        const uniqueShells: TopoDS_Shape[] = [];
+        const shExp = iterScope.track(
+          new oc.TopExp_Explorer_2(
+            targetShape,
+            oc.TopAbs_ShapeEnum.TopAbs_SHELL,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        while (shExp.More()) {
+          const cur = shExp.Current();
+          const dup = uniqueShells.some((s) => (typeof s.IsSame === 'function' ? s.IsSame(cur) : s === cur));
+          if (!dup) {
+            iterScope.track(cur);
+            uniqueShells.push(cur);
+          } else {
+            cur.delete?.();
+          }
+          shExp.Next();
+        }
+
+        for (let shIdx = 0; shIdx < uniqueShells.length; shIdx++) {
+          const fExp = iterScope.track(
+            new oc.TopExp_Explorer_2(
+              uniqueShells[shIdx],
+              oc.TopAbs_ShapeEnum.TopAbs_FACE,
+              oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+            )
+          );
+          while (fExp.More()) {
+            const fCur = fExp.Current();
+            const fIdx = findShapeIndexInBuckets(faceBuckets, fCur);
+            fCur.delete?.();
+            if (fIdx >= 0 && faceSolidGroup[fIdx] === -1) {
+              faceSolidGroup[fIdx] = -(shIdx + 2);
+            }
+            fExp.Next();
+          }
+        }
+      }
+    }
+
+    // 3. 逐面走訪拓撲邊，建立 faceEdges 與同實體內 sharedEdges
+    const faceEdges: FaceEdgeLink[][] = new Array<FaceEdgeLink[]>(subIndex.faceCount);
+    const sharedMap = new Map<string, { solidGroup: number; edgeIndex: number; faceIndices: number[]; hasSeam: boolean }>();
+    const hasDegeneratedFn = typeof oc.BRep_Tool?.Degenerated === 'function';
+    const hasIsClosed2Fn = typeof oc.BRep_Tool?.IsClosed_2 === 'function';
+
+    for (let fIdx = 0; fIdx < subIndex.faceCount; fIdx++) {
+      const faceShape = subIndex.faces[fIdx];
+      const links: FaceEdgeLink[] = [];
+      const edgeLinkByIdx = new Map<number, FaceEdgeLink>();
+      const solidGroup = faceSolidGroup[fIdx];
+
+      const faceScope = new OCCTScope();
+      try {
+        const topoFace = faceScope.track(oc.TopoDS.Face_1(faceShape));
+        const eExp = faceScope.track(
+          new oc.TopExp_Explorer_2(
+            faceShape,
+            oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        while (eExp.More()) {
+          const eCur = eExp.Current();
+          const eIdx = findShapeIndexInBuckets(edgeBuckets, eCur);
+          if (eIdx >= 0) {
+            const topoEdge = oc.TopoDS.Edge_1(eCur);
+            const isDegen = hasDegeneratedFn ? Boolean(oc.BRep_Tool.Degenerated!(topoEdge)) : false;
+            const isClosed =
+              !isDegen && hasIsClosed2Fn ? Boolean(oc.BRep_Tool.IsClosed_2!(topoEdge, topoFace)) : false;
+            topoEdge.delete?.();
+
+            const existing = edgeLinkByIdx.get(eIdx);
+            if (existing) {
+              // 同面多次走訪同一非退化邊即為週期接縫邊 (seam edge)
+              if (!isDegen) {
+                existing.isSeam = true;
+              }
+            } else {
+              const link: FaceEdgeLink = {
+                edgeIndex: eIdx,
+                isSeam: isClosed,
+                isDegenerated: isDegen,
+              };
+              edgeLinkByIdx.set(eIdx, link);
+              links.push(link);
+            }
+          }
+          eCur.delete?.();
+          eExp.Next();
+        }
+      } finally {
+        faceScope.dispose();
+      }
+
+      faceEdges[fIdx] = links;
+
+      for (const link of links) {
+        if (link.isDegenerated) continue;
+        const key = `${solidGroup}:${link.edgeIndex}`;
+        let group = sharedMap.get(key);
+        if (!group) {
+          group = {
+            solidGroup,
+            edgeIndex: link.edgeIndex,
+            faceIndices: [],
+            hasSeam: false,
+          };
+          sharedMap.set(key, group);
+        }
+        group.faceIndices.push(fIdx);
+        if (link.isSeam) {
+          group.hasSeam = true;
+        }
+      }
+    }
+
+    const sharedEdges: SharedEdgeGroup[] = [];
+    for (const entry of sharedMap.values()) {
+      if (entry.faceIndices.length >= 2 || entry.hasSeam) {
+        sharedEdges.push(entry);
+      }
+    }
+
+    return {
+      faceSolidGroup,
+      faceEdges,
+      sharedEdges,
+    };
+  } finally {
+    iterScope.dispose();
+  }
+}
+

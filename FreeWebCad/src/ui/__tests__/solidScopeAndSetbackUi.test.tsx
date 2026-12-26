@@ -542,20 +542,45 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
     expect(treeHtml).toContain('4500 mm³');
 
     const stepBuf = new Uint8Array([83, 84, 69, 80]).buffer;
-    // 構造含 1 個有效正體積三角形的 Binary STL（84 + 50 bytes），符合 S1-SL3 匯出驗證
-    const stlBuf = new ArrayBuffer(84 + 50);
+    // 構造閉合水密四面體 Binary STL（4 片外法向三角形，84 + 4*50 = 284 bytes），符合 Sprint 6A 製造級水密驗證
+    const stlBuf = new ArrayBuffer(84 + 4 * 50);
     const stlView = new DataView(stlBuf);
-    stlView.setUint32(80, 1, true);
-    stlView.setFloat32(84 + 8, 1, true); // normal (0, 0, 1)
-    stlView.setFloat32(84 + 12, 0, true);
-    stlView.setFloat32(84 + 16, 0, true);
-    stlView.setFloat32(84 + 20, 1, true); // v1 = (0, 0, 1)
-    stlView.setFloat32(84 + 24, 1, true);
-    stlView.setFloat32(84 + 28, 0, true);
-    stlView.setFloat32(84 + 32, 1, true); // v2 = (1, 0, 1)
-    stlView.setFloat32(84 + 36, 0, true);
-    stlView.setFloat32(84 + 40, 1, true);
-    stlView.setFloat32(84 + 44, 1, true); // v3 = (0, 1, 1) -> signedVolume = 1/6 > 0
+    stlView.setUint32(80, 4, true);
+    const p0: [number, number, number] = [0, 0, 0];
+    const p1: [number, number, number] = [10, 0, 0];
+    const p2: [number, number, number] = [0, 10, 0];
+    const p3: [number, number, number] = [0, 0, 10];
+    const tetTris: Array<[[number, number, number], [number, number, number], [number, number, number]]> = [
+      [p0, p2, p1], // bottom (-Z)
+      [p0, p1, p3], // front (-Y)
+      [p0, p3, p2], // left (-X)
+      [p1, p2, p3], // slant (+1,+1,+1)
+    ];
+    tetTris.forEach(([a, b, c], idx) => {
+      const ux = b[0] - a[0];
+      const uy = b[1] - a[1];
+      const uz = b[2] - a[2];
+      const vx = c[0] - a[0];
+      const vy = c[1] - a[1];
+      const vz = c[2] - a[2];
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      const nLen = Math.hypot(nx, ny, nz);
+      const base = 84 + idx * 50;
+      stlView.setFloat32(base, nx / nLen, true);
+      stlView.setFloat32(base + 4, ny / nLen, true);
+      stlView.setFloat32(base + 8, nz / nLen, true);
+      stlView.setFloat32(base + 12, a[0], true);
+      stlView.setFloat32(base + 16, a[1], true);
+      stlView.setFloat32(base + 20, a[2], true);
+      stlView.setFloat32(base + 24, b[0], true);
+      stlView.setFloat32(base + 28, b[1], true);
+      stlView.setFloat32(base + 32, b[2], true);
+      stlView.setFloat32(base + 36, c[0], true);
+      stlView.setFloat32(base + 40, c[1], true);
+      stlView.setFloat32(base + 44, c[2], true);
+    });
     const exportStepMock = vi.fn().mockResolvedValue(stepBuf);
     const exportStlMock = vi.fn().mockResolvedValue(stlBuf);
     vi.spyOn(workerPool, 'getCADWorker').mockReturnValue({
@@ -569,7 +594,10 @@ describe('Task 3.86 多實體 Scope、單體匯出、Setback 圓角 UI 與視埠
     expect(okStep).toBe(true);
     expect(okStl).toBe(true);
     expect(exportStepMock).toHaveBeenCalledWith('body-main', 'pad-a');
-    expect(exportStlMock).toHaveBeenCalledWith('body-main', 'pad-b', 0.15);
+    expect(exportStlMock).toHaveBeenCalledWith('body-main', 'pad-b', 0.15, {
+      expectedRecomputeVersion: expect.any(Number),
+      isGeometryStale: false,
+    });
   });
 
   it('RenderPipeline 與 SelectionRaycaster 支援 solidKey 反查、單體高亮及嚴格 GPU .dispose()', () => {

@@ -13,46 +13,259 @@ import React, { useState, useEffect } from 'react';
 import { Download, X, Layers, Box, CheckCircle2, Sliders, AlertCircle, FileCode } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useCadStore } from '../../store/useCadStore';
-import { canExportFormatInCurrentState } from '../../store/slices/cadStoreHelpers';
+import {
+  canExportFormatInCurrentState,
+  triggerBrowserDownload,
+} from '../../store/slices/cadStoreHelpers';
+import {
+  TNP_STATUS_LABELS,
+  evaluateStlExportPreflightGuard,
+  formatWorkerStlExportError,
+  getUnresolvedTnpEntries,
+  resolveSolidTargetIdentity,
+  validateStlBufferForDownload,
+  verifyPostAwaitStlExportState,
+} from '../../store/slices/cadSelectionScopeSlice';
 import { useSketchStore } from '../../store/useSketchStore';
 import { workerPool } from '../../workers/workerPool';
-import { validateBinaryStlBuffer } from '../../workers/cad/io/stlValidation';
 import { WCADWriter } from '../../io/wcad/WCADWriter';
 import { DxfWriter } from '../../io/dxf/DxfWriter';
 import { SvgWriter } from '../../io/svg/SvgWriter';
 import { SupportedFormat } from '../../types/io';
 import { SketchEntity } from '../../types/sketch';
 import { DocumentTree } from '../../types/document';
-import type { TnpFeatureDiagnostic } from '../../types/worker-rpc';
-
-const UNRESOLVED_TNP_STATUSES: ReadonlySet<TnpFeatureDiagnostic['status']> = new Set([
-  'AMBIGUOUS',
-  'MISSING',
-  'DELETED',
-]);
-
-const TNP_STATUS_LABELS: Record<TnpFeatureDiagnostic['status'], string> = {
-  AMBIGUOUS: '參照歧義',
-  MISSING: '參照遺失',
-  DELETED: '來源已刪除',
-};
-
-function getUnresolvedTnpEntries(
-  tnpDiagnostics: Record<string, TnpFeatureDiagnostic[]> | undefined
-): Array<[string, TnpFeatureDiagnostic[]]> {
-  if (!tnpDiagnostics) return [];
-  const entries: Array<[string, TnpFeatureDiagnostic[]]> = [];
-  for (const [featId, diags] of Object.entries(tnpDiagnostics)) {
-    const unresolved = diags.filter((d) => UNRESOLVED_TNP_STATUSES.has(d.status));
-    if (unresolved.length > 0) {
-      entries.push([featId, unresolved]);
-    }
-  }
-  return entries;
-}
+import type { SolidCatalogEntry } from '../../types/features';
+import type { StlExportOptions, TnpFeatureDiagnostic } from '../../types/worker-rpc';
 
 export function serializeDocumentToWcad(document: DocumentTree): Uint8Array {
   return WCADWriter.serialize(document, useCadStore.getState().meshPayloads);
+}
+
+export interface ExecuteExportDialogParams {
+  selectedFormat: SupportedFormat;
+  fileName: string;
+  linearDeflection: number;
+  document: DocumentTree | null;
+  isGeometryStale: boolean;
+  isRecomputing: boolean;
+  recomputeVersion: number;
+  tnpDiagnostics: Record<string, TnpFeatureDiagnostic[]> | undefined;
+  solidCatalog: Record<string, SolidCatalogEntry[]>;
+  sketchEntities: Record<string, SketchEntity>;
+  getLatestCadState?: () => {
+    document: DocumentTree | null;
+    isGeometryStale: boolean;
+    isRecomputing: boolean;
+    recomputeVersion: number;
+    tnpDiagnostics?: Record<string, TnpFeatureDiagnostic[]>;
+  };
+  setIsExporting: (exporting: boolean) => void;
+  setErrorMsg: (msg: string | null) => void;
+  setStatusMessage: (msg: string) => void;
+  closeDialog: () => void;
+}
+
+export async function executeExportDialogAction(
+  params: ExecuteExportDialogParams
+): Promise<boolean> {
+  const {
+    selectedFormat,
+    fileName,
+    linearDeflection,
+    document,
+    isGeometryStale,
+    isRecomputing,
+    recomputeVersion,
+    tnpDiagnostics,
+    solidCatalog,
+    sketchEntities,
+    getLatestCadState,
+    setIsExporting,
+    setErrorMsg,
+    setStatusMessage,
+    closeDialog,
+  } = params;
+
+  if (!document) {
+    const noDocMsg = '當前無有效開啟的文件模型';
+    setErrorMsg(noDocMsg);
+    setStatusMessage(noDocMsg);
+    return false;
+  }
+
+  const targetIdentity = resolveSolidTargetIdentity({
+    document,
+    solidCatalog,
+    bodyId: document.activeBodyId,
+    solidKey: null,
+  });
+
+  if (selectedFormat === 'STL') {
+    const stlGuard = evaluateStlExportPreflightGuard({
+      document,
+      isRecomputing,
+      isGeometryStale,
+      recomputeVersion,
+      tnpDiagnostics,
+      target: targetIdentity,
+    });
+    if (!stlGuard.allowed) {
+      const reason = stlGuard.reason ?? '目前狀態禁止匯出 STL';
+      setErrorMsg(reason);
+      setStatusMessage(reason);
+      return false;
+    }
+  } else {
+    const baseGuard = canExportFormatInCurrentState(selectedFormat, {
+      isGeometryStale,
+      isRecomputing,
+    });
+    if (!baseGuard.allowed) {
+      const reason = baseGuard.reason ?? '目前狀態禁止匯出此格式';
+      setErrorMsg(reason);
+      setStatusMessage(reason);
+      return false;
+    }
+    const unresolvedTnp = getUnresolvedTnpEntries(tnpDiagnostics);
+    if (selectedFormat === 'STEP' && unresolvedTnp.length > 0) {
+      const unresolvedCount = unresolvedTnp.reduce((sum, [, diags]) => sum + diags.length, 0);
+      const reason = `模型尚有 ${unresolvedCount} 處未解除的拓撲參照問題（AMBIGUOUS / MISSING / DELETED），已禁止匯出 STEP / STL；請先返回特徵樹重選修復後再匯出。您仍可匯出 .wcad / .dxf / .svg 保留工作進度。`;
+      setErrorMsg(reason);
+      setStatusMessage(reason);
+      return false;
+    }
+  }
+
+  setIsExporting(true);
+  setErrorMsg(null);
+
+  const safeBaseName = (fileName.trim() || 'Model').replace(/[\\/:*?"<>|]/g, '_');
+
+  try {
+    if (selectedFormat === 'STEP') {
+      setStatusMessage('正在透過 CAD Worker 產生 STEP AP214 實體檔案...');
+      const cadWorker = workerPool.getCADWorker();
+      const stepBuffer = await cadWorker.exportSTEP(document);
+
+      if (!stepBuffer || stepBuffer.byteLength === 0) {
+        throw new Error('CAD 核心未產出有效的 STEP 資料 (請確認模型是否具有實體)');
+      }
+
+      const blob = new Blob([stepBuffer], { type: 'application/step' });
+      triggerBrowserDownload(blob, `${safeBaseName}.step`);
+      setStatusMessage(`已成功匯出 STEP 檔案: ${safeBaseName}.step`);
+    } else if (selectedFormat === 'STL') {
+      setStatusMessage('正在細分網格、核實重算版本並驗證二進位 STL...');
+      const cadWorker = workerPool.getCADWorker();
+      const versionSnapshot = recomputeVersion;
+      const docSnapshot = document;
+      const stlOptions: StlExportOptions = {
+        expectedRecomputeVersion: versionSnapshot,
+        isGeometryStale: false,
+      };
+
+      let stlBuffer: ArrayBuffer;
+      try {
+        stlBuffer = await cadWorker.exportSTL(docSnapshot, linearDeflection, stlOptions);
+      } catch (workerErr) {
+        const formatted = formatWorkerStlExportError({
+          error: workerErr,
+          document: docSnapshot,
+          solidCatalog,
+          bodyId: docSnapshot.activeBodyId,
+          fallbackTarget: targetIdentity,
+        });
+        setErrorMsg(formatted);
+        setStatusMessage(formatted);
+        return false;
+      }
+
+      const latest = getLatestCadState ? getLatestCadState() : useCadStore.getState();
+      const postAwaitCheck = verifyPostAwaitStlExportState({
+        latestDocument: latest.document,
+        expectedDocumentId: docSnapshot.id,
+        latestIsRecomputing: latest.isRecomputing,
+        latestIsGeometryStale: latest.isGeometryStale,
+        latestRecomputeVersion: latest.recomputeVersion,
+        expectedRecomputeVersion: versionSnapshot,
+        latestTnpDiagnostics: latest.tnpDiagnostics,
+        target: targetIdentity,
+      });
+      if (!postAwaitCheck.ok) {
+        setErrorMsg(postAwaitCheck.errorMessage);
+        setStatusMessage(postAwaitCheck.errorMessage);
+        return false;
+      }
+
+      const bufferCheck = validateStlBufferForDownload(stlBuffer, targetIdentity);
+      if (!bufferCheck.valid) {
+        setErrorMsg(bufferCheck.errorMessage);
+        setStatusMessage(bufferCheck.errorMessage);
+        return false;
+      }
+
+      const blob = new Blob([stlBuffer], { type: 'model/stl' });
+      triggerBrowserDownload(blob, `${safeBaseName}.stl`);
+      setStatusMessage(
+        `已成功匯出 STL 檔案: ${safeBaseName}.stl（三角形數: ${bufferCheck.validation.triangleCount}）`
+      );
+    } else if (selectedFormat === 'WCAD') {
+      setStatusMessage('正在打包 FreeWebCad 原生格式 (.wcad)...');
+      const wcadBytes = serializeDocumentToWcad(document);
+      const blob = new Blob([wcadBytes.buffer as ArrayBuffer], {
+        type: 'application/octet-stream',
+      });
+      triggerBrowserDownload(blob, `${safeBaseName}.wcad`);
+      setStatusMessage(`已成功匯出 WCAD 專案: ${safeBaseName}.wcad`);
+    } else if (selectedFormat === 'DXF') {
+      setStatusMessage('正在匯出 2D DXF 草圖輪廓...');
+      let entitiesToExport: Record<string, SketchEntity> = { ...sketchEntities };
+
+      if (Object.keys(entitiesToExport).length === 0) {
+        for (const body of document.bodies) {
+          for (const feat of body.features) {
+            if (feat.type === 'SKETCH' && 'entities' in feat) {
+              entitiesToExport = { ...entitiesToExport, ...feat.entities };
+            }
+          }
+        }
+      }
+
+      const dxfString = DxfWriter.exportSketch(entitiesToExport);
+      const blob = new Blob([dxfString], { type: 'image/vnd.dxf' });
+      triggerBrowserDownload(blob, `${safeBaseName}.dxf`);
+      setStatusMessage(`已成功匯出 DXF 草圖: ${safeBaseName}.dxf`);
+    } else if (selectedFormat === 'SVG') {
+      setStatusMessage('正在匯出 2D SVG 向量草圖輪廓...');
+      let entitiesToExport: Record<string, SketchEntity> = { ...sketchEntities };
+
+      if (Object.keys(entitiesToExport).length === 0) {
+        for (const body of document.bodies) {
+          for (const feat of body.features) {
+            if (feat.type === 'SKETCH' && 'entities' in feat) {
+              entitiesToExport = { ...entitiesToExport, ...feat.entities };
+            }
+          }
+        }
+      }
+
+      const svgString = SvgWriter.exportSketch(entitiesToExport);
+      const blob = new Blob([svgString], { type: 'image/svg+xml' });
+      triggerBrowserDownload(blob, `${safeBaseName}.svg`);
+      setStatusMessage(`已成功匯出 SVG 向量圖: ${safeBaseName}.svg`);
+    }
+
+    closeDialog();
+    return true;
+  } catch (err) {
+    console.error('匯出失敗:', err);
+    const errText = err instanceof Error ? err.message : String(err);
+    setErrorMsg(errText);
+    setStatusMessage(`匯出失敗：${errText}`);
+    return false;
+  } finally {
+    setIsExporting(false);
+  }
 }
 
 export const ExportDialog: React.FC = () => {
@@ -63,6 +276,8 @@ export const ExportDialog: React.FC = () => {
     pausedFeatureIds,
     featureRecoveryHints,
     tnpDiagnostics,
+    solidCatalog,
+    recomputeVersion,
     isGeometryStale,
     isRecomputing,
   } = useCadStore();
@@ -73,6 +288,12 @@ export const ExportDialog: React.FC = () => {
   const [linearDeflection, setLinearDeflection] = useState<number>(0.1);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeDialog === 'EXPORT') {
+      setErrorMsg(null);
+    }
+  }, [activeDialog]);
 
   useEffect(() => {
     if (activeDialog !== 'EXPORT') return;
@@ -88,16 +309,12 @@ export const ExportDialog: React.FC = () => {
 
   if (activeDialog !== 'EXPORT') return null;
 
-  const triggerDownload = (blob: Blob, downloadFileName: string) => {
-    const url = URL.createObjectURL(blob);
-    const link = window.document.createElement('a');
-    link.href = url;
-    link.download = downloadFileName;
-    window.document.body.appendChild(link);
-    link.click();
-    window.document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
+  const targetIdentity = resolveSolidTargetIdentity({
+    document,
+    solidCatalog,
+    bodyId: document?.activeBodyId,
+    solidKey: null,
+  });
 
   const unresolvedTnpEntries = getUnresolvedTnpEntries(tnpDiagnostics);
   const hasUnresolvedTnp = unresolvedTnpEntries.length > 0;
@@ -109,6 +326,16 @@ export const ExportDialog: React.FC = () => {
   const checkFormatExportAllowed = (
     format: SupportedFormat
   ): { allowed: boolean; reason: string | null; badge: string | null } => {
+    if (format === 'STL') {
+      return evaluateStlExportPreflightGuard({
+        document,
+        isRecomputing,
+        isGeometryStale,
+        recomputeVersion,
+        tnpDiagnostics,
+        target: targetIdentity,
+      });
+    }
     const baseGuard = canExportFormatInCurrentState(format, {
       isGeometryStale,
       isRecomputing,
@@ -120,8 +347,7 @@ export const ExportDialog: React.FC = () => {
         badge: isRecomputing ? '重算中停用' : '幾何過期已停用',
       };
     }
-    const isSolidExchangeFormat = format === 'STEP' || format === 'STL';
-    if (isSolidExchangeFormat && hasUnresolvedTnp) {
+    if (format === 'STEP' && hasUnresolvedTnp) {
       return {
         allowed: false,
         reason: `模型尚有 ${unresolvedTnpCount} 處未解除的拓撲參照問題（AMBIGUOUS / MISSING / DELETED），已禁止匯出 STEP / STL；請先返回特徵樹重選修復後再匯出。您仍可匯出 .wcad / .dxf / .svg 保留工作進度。`,
@@ -144,107 +370,23 @@ export const ExportDialog: React.FC = () => {
   };
 
   const handleExport = async () => {
-    if (!document) {
-      setErrorMsg('當前無有效開啟的文件模型');
-      return;
-    }
-    const guard = checkFormatExportAllowed(selectedFormat);
-    if (!guard.allowed) {
-      setErrorMsg(guard.reason ?? '目前狀態禁止匯出此格式');
-      return;
-    }
-
-    setIsExporting(true);
-    setErrorMsg(null);
-
-    const safeBaseName = (fileName.trim() || 'Model').replace(/[\\/:*?"<>|]/g, '_');
-
-    try {
-      if (selectedFormat === 'STEP') {
-        setStatusMessage('正在透過 CAD Worker 產生 STEP AP214 實體檔案...');
-        const cadWorker = workerPool.getCADWorker();
-        const stepBuffer = await cadWorker.exportSTEP(document);
-
-        if (!stepBuffer || stepBuffer.byteLength === 0) {
-          throw new Error('CAD 核心未產出有效的 STEP 資料 (請確認模型是否具有實體)');
-        }
-
-        const blob = new Blob([stepBuffer], { type: 'application/step' });
-        triggerDownload(blob, `${safeBaseName}.step`);
-        setStatusMessage(`已成功匯出 STEP 檔案: ${safeBaseName}.step`);
-      } else if (selectedFormat === 'STL') {
-        setStatusMessage('正在細分網格並建立二進位 STL 檔案...');
-        const cadWorker = workerPool.getCADWorker();
-        const stlBuffer = await cadWorker.exportSTL(document, linearDeflection);
-
-        if (!stlBuffer || stlBuffer.byteLength <= 84) {
-          throw new Error('STL 網格匯出失敗：產出資料為空或僅含 84-byte 空標頭（無有效實體三角形）');
-        }
-        const stlValidation = validateBinaryStlBuffer(stlBuffer, {
-          requirePositiveVolume: true,
-        });
-        if (!stlValidation.valid) {
-          throw new Error(
-            `STL 網格匯出驗證失敗：${stlValidation.reason ?? '二進位內容無效'}`
-          );
-        }
-
-        const blob = new Blob([stlBuffer], { type: 'model/stl' });
-        triggerDownload(blob, `${safeBaseName}.stl`);
-        setStatusMessage(`已成功匯出 STL 檔案: ${safeBaseName}.stl`);
-      } else if (selectedFormat === 'WCAD') {
-        setStatusMessage('正在打包 FreeWebCad 原生格式 (.wcad)...');
-        const wcadBytes = serializeDocumentToWcad(document);
-        const blob = new Blob([wcadBytes.buffer as ArrayBuffer], { type: 'application/octet-stream' });
-        triggerDownload(blob, `${safeBaseName}.wcad`);
-        setStatusMessage(`已成功匯出 WCAD 專案: ${safeBaseName}.wcad`);
-      } else if (selectedFormat === 'DXF') {
-        setStatusMessage('正在匯出 2D DXF 草圖輪廓...');
-        // 優先收集當前草圖或特徵樹內的第一個草圖圖元
-        let entitiesToExport: Record<string, SketchEntity> = { ...sketchEntities };
-
-        if (Object.keys(entitiesToExport).length === 0) {
-          for (const body of document.bodies) {
-            for (const feat of body.features) {
-              if (feat.type === 'SKETCH' && 'entities' in feat) {
-                entitiesToExport = { ...entitiesToExport, ...feat.entities };
-              }
-            }
-          }
-        }
-
-        const dxfString = DxfWriter.exportSketch(entitiesToExport);
-        const blob = new Blob([dxfString], { type: 'image/vnd.dxf' });
-        triggerDownload(blob, `${safeBaseName}.dxf`);
-        setStatusMessage(`已成功匯出 DXF 草圖: ${safeBaseName}.dxf`);
-      } else if (selectedFormat === 'SVG') {
-        setStatusMessage('正在匯出 2D SVG 向量草圖輪廓...');
-        let entitiesToExport: Record<string, SketchEntity> = { ...sketchEntities };
-
-        if (Object.keys(entitiesToExport).length === 0) {
-          for (const body of document.bodies) {
-            for (const feat of body.features) {
-              if (feat.type === 'SKETCH' && 'entities' in feat) {
-                entitiesToExport = { ...entitiesToExport, ...feat.entities };
-              }
-            }
-          }
-        }
-
-        const svgString = SvgWriter.exportSketch(entitiesToExport);
-        const blob = new Blob([svgString], { type: 'image/svg+xml' });
-        triggerDownload(blob, `${safeBaseName}.svg`);
-        setStatusMessage(`已成功匯出 SVG 向量圖: ${safeBaseName}.svg`);
-      }
-
-      closeDialog();
-    } catch (err) {
-      console.error('匯出失敗:', err);
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-      setStatusMessage('匯出失敗');
-    } finally {
-      setIsExporting(false);
-    }
+    await executeExportDialogAction({
+      selectedFormat,
+      fileName,
+      linearDeflection,
+      document,
+      isGeometryStale,
+      isRecomputing,
+      recomputeVersion,
+      tnpDiagnostics,
+      solidCatalog,
+      sketchEntities,
+      getLatestCadState: () => useCadStore.getState(),
+      setIsExporting,
+      setErrorMsg,
+      setStatusMessage,
+      closeDialog,
+    });
   };
 
   const formats: { id: SupportedFormat; label: string; desc: string }[] = [
@@ -421,6 +563,7 @@ export const ExportDialog: React.FC = () => {
                   <button
                     key={fmt.id}
                     type="button"
+                    data-testid={`export-format-${fmt.id}`}
                     onClick={() => {
                       setSelectedFormat(fmt.id);
                       setErrorMsg(null);
@@ -469,6 +612,7 @@ export const ExportDialog: React.FC = () => {
               </div>
               <input
                 type="range"
+                aria-label="弦高誤差"
                 min="0.01"
                 max="0.5"
                 step="0.01"
@@ -486,9 +630,13 @@ export const ExportDialog: React.FC = () => {
 
           {/* 錯誤回報訊息 */}
           {errorMsg && (
-            <div className="flex items-center gap-2 p-2.5 bg-red-900/30 border border-red-700/60 rounded text-red-300 text-xs">
-              <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
-              <span>{errorMsg}</span>
+            <div
+              role="alert"
+              data-testid="export-dialog-error"
+              className="flex items-start gap-2 p-2.5 bg-red-900/30 border border-red-700/60 rounded text-red-300 text-xs max-h-36 overflow-y-auto"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+              <span className="break-words whitespace-pre-wrap leading-relaxed">{errorMsg}</span>
             </div>
           )}
         </div>
@@ -505,6 +653,7 @@ export const ExportDialog: React.FC = () => {
           </button>
           <button
             type="button"
+            data-testid="export-confirm-btn"
             disabled={isExporting || !exportGuard.allowed}
             onClick={handleExport}
             className={`flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-medium text-white transition-colors ${
