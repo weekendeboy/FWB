@@ -196,6 +196,19 @@ export const StatusBar: React.FC = () => {
           fx
         </button>
 
+        {/* AI Headless JSON 除錯面板切換鈕 */}
+        <button
+          type="button"
+          data-testid="headless-panel-toggle"
+          onClick={() => {
+            window.dispatchEvent(new CustomEvent('fwc-toggle-headless-drawer'));
+          }}
+          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/80 font-mono text-[10px] font-semibold transition-colors cursor-pointer"
+          title="AI Headless JSON 除錯面板"
+        >
+          JSON
+        </button>
+
         {/* 單位系統 (MMGS / IPS) */}
         <div className="text-emerald-400 font-semibold tracking-wider bg-slate-800 px-2 py-0.5 rounded border border-slate-700/80">
           {unit}

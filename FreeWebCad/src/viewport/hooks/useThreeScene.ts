@@ -7,6 +7,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { ViewportController } from '../ViewportController';
 import { ViewOrientation } from '../../types/viewport';
+import type { HeadlessOrientationEventDetail } from '../../types/headlessBridge';
 import { CoordinateGizmo } from '../CoordinateGizmo';
 import { SelectionRaycaster } from '../SelectionRaycaster';
 import { PreviewMeshRenderer } from '../PreviewMeshRenderer';
@@ -129,11 +130,20 @@ export function useThreeScene({ containerRef, canvasRef }: UseThreeSceneProps) {
       window.__test_bridge__.selectionRaycaster = raycaster;
     }
 
-    // 監聽 HeadsUpViewToolbar 標準視角方位切換事件
+    // 監聽 HeadsUpViewToolbar 與 window.fwcHeadless 標準視角方位切換事件
     const handleSetOrientationEvent = (ev: Event) => {
-      const customEv = ev as CustomEvent<ViewOrientation>;
-      if (customEv.detail) {
-        controller.setOrientation(customEv.detail, true);
+      const customEv = ev as CustomEvent<ViewOrientation | HeadlessOrientationEventDetail>;
+      const detail = customEv.detail;
+      if (!detail) return;
+      if (typeof detail === 'string') {
+        controller.setOrientation(detail, true);
+        return;
+      }
+      if (typeof detail === 'object' && typeof detail.view === 'string') {
+        controller.setOrientation(detail.view, detail.animate ?? true);
+        if (detail.fitToView === true) {
+          controller.zoomToFit();
+        }
       }
     };
     window.addEventListener('fwc-set-orientation', handleSetOrientationEvent);

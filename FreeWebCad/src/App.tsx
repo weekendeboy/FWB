@@ -7,9 +7,14 @@ import { CADViewport } from './viewport/CADViewport';
 import { StatusBar } from './ui/StatusBar/StatusBar';
 import { OpenFileDialog } from './ui/Dialogs/OpenFileDialog';
 import { ExportDialog } from './ui/Dialogs/ExportDialog';
+import { HeadlessDebugDrawer } from './ui/Dialogs/HeadlessDebugDrawer';
 import { useUIStore } from './store/useUIStore';
 import { workerPool } from './workers/workerPool';
 import { handleGlobalKeyDown } from './utils/hotkeys';
+import {
+  installHeadlessBrowserBridge,
+  uninstallHeadlessBrowserBridge,
+} from './utils/headlessBrowserBridge';
 
 export const App: React.FC = () => {
   const { setStatusMessage } = useUIStore();
@@ -64,6 +69,14 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  // 掛載瀏覽器 Headless AI 幾何橋接層 (window.fwcHeadless)
+  useEffect(() => {
+    installHeadlessBrowserBridge();
+    return () => {
+      uninstallHeadlessBrowserBridge();
+    };
+  }, []);
+
   return (
     <div className="flex flex-col w-full h-full bg-slate-900 text-slate-100 overflow-hidden select-none font-sans">
       {/* 1. CommandManager (視窗最頂部 Ribbon) */}
@@ -96,6 +109,7 @@ export const App: React.FC = () => {
       {/* 6. 模態對話框 (檔案開啟 / 檔案匯出) */}
       <OpenFileDialog />
       <ExportDialog />
+      <HeadlessDebugDrawer />
     </div>
   );
 };
