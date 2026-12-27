@@ -22,6 +22,13 @@ import type {
   ContourResolveDiagnostics,
 } from './sketch';
 import type { AssemblyComponentInstance, AssemblyMate, InterferenceResult } from './assembly';
+import type {
+  HeadlessModelInspection,
+  HeadlessModelInspectionOptions,
+  HeadlessRevisionId,
+  HeadlessRollbackResult,
+  HeadlessTransactionResult,
+} from './headless';
 
 export interface EvaluatedDatumLinePose {
   origin: Vector3D;
@@ -465,6 +472,20 @@ export interface CADWorkerAPI {
     format: ShellTransferFormat,
     errorMessage?: string
   ): Promise<void>;
+
+  /** Headless Session RPC（完全隔離於 UI 主狀態 dagEngine / shapeRegistry） */
+  initHeadlessSession?(
+    doc: DocumentTree
+  ): Promise<{ revision: HeadlessRevisionId; inspection: HeadlessModelInspection | null }>;
+
+  inspectHeadlessModel?(
+    bodyId?: string,
+    options?: HeadlessModelInspectionOptions
+  ): Promise<HeadlessModelInspection | null>;
+
+  executeHeadlessCommand?(rawCommand: unknown): Promise<HeadlessTransactionResult>;
+
+  rollbackHeadlessSession?(targetRevision: HeadlessRevisionId): Promise<HeadlessRollbackResult>;
 }
 
 /** 抽殼跨執行緒二進位交換格式（優先 OCCT BinTools，未重建 WASM 前無縫相容無網格 ASCII BRep） */

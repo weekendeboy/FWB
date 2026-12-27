@@ -1,8 +1,11 @@
 import type {
   AICommandEnvelope,
   GeometryQueryTopoSelector,
+  HeadlessChamferOperation,
   HeadlessCommandMode,
   HeadlessFilletOperation,
+  HeadlessOperation,
+  HeadlessThickSolidOperation,
   HeadlessValidationIssue,
   LocalIndexTopoSelector,
   NumberRange,
@@ -64,6 +67,25 @@ const FILLET_ALLOWED_KEYS = new Set([
   'radius',
   'targets',
   'tangentPropagation',
+]);
+
+const CHAMFER_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'distance',
+  'distance2',
+  'targets',
+  'refFace',
+]);
+
+const THICK_SOLID_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'thickness',
+  'openingFaces',
+  'isOutward',
 ]);
 
 const PERSISTENT_SELECTOR_KEYS = new Set(['kind', 'subType', 'persistentId']);
@@ -285,8 +307,67 @@ export const AI_COMMAND_JSON_SCHEMA = {
         tangentPropagation: { type: 'boolean' },
       },
     },
+    HeadlessChamferOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'distance', 'targets'],
+      properties: {
+        type: { type: 'string', const: 'CHAMFER' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        distance: { type: 'number', exclusiveMinimum: 0 },
+        distance2: { type: 'number', exclusiveMinimum: 0 },
+        targets: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/SemanticTopoSelector' },
+        },
+        refFace: {
+          allOf: [
+            { $ref: '#/definitions/SemanticTopoSelector' },
+            {
+              type: 'object',
+              properties: {
+                subType: { type: 'string', const: 'FACE' },
+              },
+            },
+          ],
+        },
+      },
+    },
+    HeadlessThickSolidOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'thickness', 'openingFaces'],
+      properties: {
+        type: { type: 'string', const: 'THICK_SOLID' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        thickness: { type: 'number', exclusiveMinimum: 0 },
+        openingFaces: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            allOf: [
+              { $ref: '#/definitions/SemanticTopoSelector' },
+              {
+                type: 'object',
+                properties: {
+                  subType: { type: 'string', const: 'FACE' },
+                },
+              },
+            ],
+          },
+        },
+        isOutward: { type: 'boolean' },
+      },
+    },
     HeadlessOperation: {
-      oneOf: [{ $ref: '#/definitions/HeadlessFilletOperation' }],
+      oneOf: [
+        { $ref: '#/definitions/HeadlessFilletOperation' },
+        { $ref: '#/definitions/HeadlessChamferOperation' },
+        { $ref: '#/definitions/HeadlessThickSolidOperation' },
+      ],
     },
   },
 } as const;
@@ -893,6 +974,203 @@ function validateFilletOperation(
   return operation;
 }
 
+function validateChamferOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessChamferOperation | undefined {
+  rejectUnknownKeys(value, CHAMFER_ALLOWED_KEYS, path, issues);
+
+  let ok = true;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({
+      path: `${path}.featureId`,
+      code: 'INVALID_STRING',
+      message: 'featureId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({
+      path: `${path}.name`,
+      code: 'INVALID_STRING',
+      message: 'name must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (!isFiniteNumber(value.distance) || value.distance <= 0) {
+    issues.push({
+      path: `${path}.distance`,
+      code: 'INVALID_NUMBER',
+      message: 'distance must be a finite number greater than 0.',
+    });
+    ok = false;
+  }
+
+  if (value.distance2 !== undefined && (!isFiniteNumber(value.distance2) || value.distance2 <= 0)) {
+    issues.push({
+      path: `${path}.distance2`,
+      code: 'INVALID_NUMBER',
+      message: 'distance2 must be a finite number greater than 0 when provided.',
+    });
+    ok = false;
+  }
+
+  const targets: SemanticTopoSelector[] = [];
+  if (!Array.isArray(value.targets) || value.targets.length === 0) {
+    issues.push({
+      path: `${path}.targets`,
+      code: 'NON_EMPTY_ARRAY_REQUIRED',
+      message: 'targets must be a non-empty array of selectors.',
+    });
+    ok = false;
+  } else {
+    for (let i = 0; i < value.targets.length; i += 1) {
+      const selector = validateSelector(value.targets[i], `${path}.targets[${i}]`, issues);
+      if (selector !== undefined) {
+        targets.push(selector);
+      } else {
+        ok = false;
+      }
+    }
+  }
+
+  let refFace: SemanticTopoSelector | undefined;
+  if (value.refFace !== undefined) {
+    const validatedRefFace = validateSelector(value.refFace, `${path}.refFace`, issues);
+    if (validatedRefFace === undefined) {
+      ok = false;
+    } else if (validatedRefFace.subType !== 'FACE') {
+      issues.push({
+        path: `${path}.refFace.subType`,
+        code: 'INVALID_ENUM',
+        message: 'refFace.subType must be "FACE".',
+      });
+      ok = false;
+    } else {
+      refFace = validatedRefFace;
+    }
+  }
+
+  if (!ok) {
+    return undefined;
+  }
+
+  const operation: HeadlessChamferOperation = {
+    type: 'CHAMFER',
+    distance: value.distance as number,
+    targets,
+  };
+  if (value.featureId !== undefined) {
+    operation.featureId = value.featureId as string;
+  }
+  if (value.name !== undefined) {
+    operation.name = value.name as string;
+  }
+  if (value.distance2 !== undefined) {
+    operation.distance2 = value.distance2 as number;
+  }
+  if (refFace !== undefined) {
+    operation.refFace = refFace;
+  }
+  return operation;
+}
+
+function validateThickSolidOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessThickSolidOperation | undefined {
+  rejectUnknownKeys(value, THICK_SOLID_ALLOWED_KEYS, path, issues);
+
+  let ok = true;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({
+      path: `${path}.featureId`,
+      code: 'INVALID_STRING',
+      message: 'featureId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({
+      path: `${path}.name`,
+      code: 'INVALID_STRING',
+      message: 'name must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (!isFiniteNumber(value.thickness) || value.thickness <= 0) {
+    issues.push({
+      path: `${path}.thickness`,
+      code: 'INVALID_NUMBER',
+      message: 'thickness must be a finite number greater than 0.',
+    });
+    ok = false;
+  }
+
+  if (value.isOutward !== undefined && typeof value.isOutward !== 'boolean') {
+    issues.push({
+      path: `${path}.isOutward`,
+      code: 'INVALID_TYPE',
+      message: 'isOutward must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  const openingFaces: SemanticTopoSelector[] = [];
+  if (!Array.isArray(value.openingFaces) || value.openingFaces.length === 0) {
+    issues.push({
+      path: `${path}.openingFaces`,
+      code: 'NON_EMPTY_ARRAY_REQUIRED',
+      message: 'openingFaces must be a non-empty array of FACE selectors.',
+    });
+    ok = false;
+  } else {
+    for (let i = 0; i < value.openingFaces.length; i += 1) {
+      const selector = validateSelector(value.openingFaces[i], `${path}.openingFaces[${i}]`, issues);
+      if (selector === undefined) {
+        ok = false;
+      } else if (selector.subType !== 'FACE') {
+        issues.push({
+          path: `${path}.openingFaces[${i}].subType`,
+          code: 'INVALID_ENUM',
+          message: 'openingFaces selector subType must be "FACE".',
+        });
+        ok = false;
+      } else {
+        openingFaces.push(selector);
+      }
+    }
+  }
+
+  if (!ok) {
+    return undefined;
+  }
+
+  const operation: HeadlessThickSolidOperation = {
+    type: 'THICK_SOLID',
+    thickness: value.thickness as number,
+    openingFaces,
+  };
+  if (value.featureId !== undefined) {
+    operation.featureId = value.featureId as string;
+  }
+  if (value.name !== undefined) {
+    operation.name = value.name as string;
+  }
+  if (value.isOutward !== undefined) {
+    operation.isOutward = value.isOutward as boolean;
+  }
+  return operation;
+}
+
 /**
  * 純 TypeScript Runtime Validator（無外部依賴、嚴格模式零 any）。
  * 驗證 AI Command JSON 並於合法時回傳完整型別化副本。
@@ -963,7 +1241,7 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     });
   }
 
-  let operation: HeadlessFilletOperation | undefined;
+  let operation: HeadlessOperation | undefined;
   if (!isPlainObject(input.operation)) {
     issues.push({
       path: 'operation',
@@ -972,11 +1250,15 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     });
   } else if (input.operation.type === 'FILLET') {
     operation = validateFilletOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'CHAMFER') {
+    operation = validateChamferOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'THICK_SOLID') {
+    operation = validateThickSolidOperation(input.operation, 'operation', issues);
   } else {
     issues.push({
       path: 'operation.type',
       code: 'UNSUPPORTED_OPERATION',
-      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET.`,
+      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID.`,
     });
   }
 

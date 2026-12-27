@@ -87,8 +87,37 @@ export interface HeadlessFilletOperation {
   tangentPropagation?: boolean;
 }
 
-/** 預留聯合擴充點（未來可加入 CHAMFER / EXTRUDE / CUT 等） */
-export type HeadlessOperation = HeadlessFilletOperation;
+export interface HeadlessChamferOperation {
+  type: 'CHAMFER';
+  featureId?: string;
+  name?: string;
+  /** 倒角距離（必須 > 0 且為有限數值） */
+  distance: number;
+  /** 可選第二距離（雙距離倒角，必須 > 0 且為有限數值） */
+  distance2?: number;
+  /** 目標拓撲選取器（至少 1 項） */
+  targets: SemanticTopoSelector[];
+  /** 可選參照面選取器（subType 必須為 'FACE'） */
+  refFace?: SemanticTopoSelector;
+}
+
+export interface HeadlessThickSolidOperation {
+  type: 'THICK_SOLID';
+  featureId?: string;
+  name?: string;
+  /** 壁厚（必須 > 0 且為有限數值） */
+  thickness: number;
+  /** 開口面語意選取器（至少 1 項，且每項 subType 必須為 'FACE'） */
+  openingFaces: SemanticTopoSelector[];
+  /** 是否向外增厚（預設 false 為向內掏空） */
+  isOutward?: boolean;
+}
+
+/** 預留聯合擴充點（未來可加入 EXTRUDE / CUT 等） */
+export type HeadlessOperation =
+  | HeadlessFilletOperation
+  | HeadlessChamferOperation
+  | HeadlessThickSolidOperation;
 
 export interface AICommandEnvelope {
   schemaVersion: '1.0';
@@ -265,4 +294,44 @@ export interface HeadlessTransactionResult {
   evidence?: BRepEvidenceReport;
   error?: HeadlessError;
   rolledBack: boolean;
+}
+
+export interface HeadlessRollbackResult {
+  ok: boolean;
+  revision: HeadlessRevisionId;
+  evidence?: BRepEvidenceReport;
+  error?: {
+    code: HeadlessErrorCode;
+    message: string;
+  };
+}
+
+export interface HeadlessTopoSubShapeSummary {
+  localIndex: number;
+  persistentId: string;
+  subType: SemanticSubShapeType;
+  surfaceType?: SurfaceType;
+  curveType?: CurveType;
+  areaOrLength: number;
+  centroid: Vector3D;
+  normalOrDirection?: Vector3D;
+}
+
+export interface HeadlessModelInspectionOptions {
+  maxFaces?: number;
+  maxEdges?: number;
+  includeEvidence?: boolean;
+}
+
+export interface HeadlessModelInspection {
+  revision: HeadlessRevisionId;
+  bodyId: string;
+  tipFeatureId: string;
+  evidence?: BRepEvidenceReport;
+  faceCount: number;
+  edgeCount: number;
+  faces: HeadlessTopoSubShapeSummary[];
+  edges: HeadlessTopoSubShapeSummary[];
+  truncatedFaces: boolean;
+  truncatedEdges: boolean;
 }

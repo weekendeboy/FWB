@@ -3,39 +3,65 @@
  * File: FreeWebCad/src/workers/cad/headless/transactionEngine.ts
  *
  * 串接完整交易管線：
- * Schema 驗證 → baseRevision 樂觀鎖 → 定位 Body / 基底實體 → Semantic TopoReference Resolver
- * → (PREVIEW 純沙盒試算 / COMMIT 經 DAGEngine 重算) → B-Rep Evidence Gate → 失敗自動 Rollback
+ * Schema 驗證 → baseRevision 樂觀鎖 → previewId 快取核對 → 定位 Body / 基底實體
+ * → OperationAdapter 派送 (resolveTargets → PREVIEW 沙盒試算 / COMMIT 經 DAGEngine 重算)
+ * → B-Rep Evidence Gate → 失敗自動 Rollback
  */
 
 import type { DocumentTree, PartBody } from '../../../types/document';
-import { isSolidFeature, type FilletFeature } from '../../../types/features';
+import { isSolidFeature } from '../../../types/features';
 import type {
   AICommandEnvelope,
   BRepEvidenceReport,
   HeadlessCommandMode,
   HeadlessErrorCode,
+  HeadlessModelInspection,
+  HeadlessModelInspectionOptions,
   HeadlessRevisionId,
+  HeadlessRollbackResult,
   HeadlessTransactionResult,
   RevisionSnapshotMeta,
+  SemanticResolveOutcome,
 } from '../../../types/headless';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
+import type { TopoSubShapeRef } from '../../../types/tnp';
 import { DAGEngine } from '../DAGEngine';
 import { OCCTScope } from '../OCCTScope';
 import { ShapeRegistry } from '../ShapeRegistry';
-import { validateAndPrecheckFilletInput } from '../executors/dressupModifyExecutor';
-import { makeFilletChamfer } from '../operations/makeFilletChamfer';
-import { cloneShapeWithoutTriangulation } from '../operations/tessellation/triangulationCleaner';
-import { evaluateEvidenceGate, extractBRepEvidence } from './brepEvidence';
+import { evaluateEvidenceGate, extractBRepEvidence, type EvidenceGateRules } from './brepEvidence';
 import { validateAICommand } from './commandSchema';
+import {
+  createDefaultOperationRegistry,
+  type HeadlessOperationAdapter,
+  type HeadlessOperationRegistry,
+} from './operationRegistry';
 import { RevisionManager } from './revisionManager';
-import { resolveSemanticSelectors } from './semanticTopoResolver';
+import { inspectSolidTopology } from './modelInspector';
 
-const SOLID_EVIDENCE_GATE_RULES = {
+export type { HeadlessRollbackResult };
+
+const DEFAULT_SOLID_EVIDENCE_GATE_RULES: EvidenceGateRules = {
   requireValidBRep: true,
   requirePositiveVolume: true,
   forbidOpenEdges: true,
   forbidNonManifoldEdges: true,
-} as const;
+};
+
+interface PreviewCacheEntry {
+  previewId: string;
+  baseRevision: HeadlessRevisionId;
+  commandHash: string;
+  resolvedRefs: TopoSubShapeRef[];
+  namedRefs?: Record<string, TopoSubShapeRef>;
+  resolvedOutcomes: SemanticResolveOutcome[];
+  evidence: BRepEvidenceReport;
+}
+
+interface ResolvedTargetPayload {
+  refs: TopoSubShapeRef[];
+  namedRefs?: Record<string, TopoSubShapeRef>;
+  outcomes: SemanticResolveOutcome[];
+}
 
 export interface HeadlessTransactionEngineOptions {
   oc: OpenCascadeInstance;
@@ -43,16 +69,7 @@ export interface HeadlessTransactionEngineOptions {
   shapeRegistry?: ShapeRegistry;
   dagEngine?: DAGEngine;
   revisionManager?: RevisionManager;
-}
-
-export interface HeadlessRollbackResult {
-  ok: boolean;
-  revision: HeadlessRevisionId;
-  evidence?: BRepEvidenceReport;
-  error?: {
-    code: HeadlessErrorCode;
-    message: string;
-  };
+  registry?: HeadlessOperationRegistry;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -80,16 +97,88 @@ function extractRawMeta(rawCommand: unknown): {
   return { commandId, baseRevision, mode };
 }
 
+function canonicalizeValue(value: unknown): string {
+  if (value === null) {
+    return 'null';
+  }
+  if (typeof value === 'boolean' || typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? JSON.stringify(value) : JSON.stringify(String(value));
+  }
+  if (Array.isArray(value)) {
+    const items = value.map((item) => (item === undefined ? 'null' : canonicalizeValue(item)));
+    return `[${items.join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    const entries: string[] = [];
+    for (const key of keys) {
+      const prop = record[key];
+      if (prop === undefined || typeof prop === 'function' || typeof prop === 'symbol') {
+        continue;
+      }
+      entries.push(`${JSON.stringify(key)}:${canonicalizeValue(prop)}`);
+    }
+    return `{${entries.join(',')}}`;
+  }
+  return 'null';
+}
+
+/**
+ * 計算指令的幾何與目標語意雜湊（忽略 commandId / mode / previewId 以及非幾何命名欄位 featureId / name）。
+ * 確保 PREVIEW 與後續對應 COMMIT（可附加 featureId/name）能安全重用已解析拓撲參照，
+ * 而任何半徑、目標、模式、bodyId 或 baseRevision 異動皆會觸發雜湊不符。
+ */
+function computeCommandHash(cmd: AICommandEnvelope): string {
+  const operationRecord: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(cmd.operation)) {
+    if (key === 'featureId' || key === 'name' || value === undefined) {
+      continue;
+    }
+    operationRecord[key] = value;
+  }
+
+  const normalizedPayload = {
+    schemaVersion: cmd.schemaVersion,
+    baseRevision: cmd.baseRevision,
+    bodyId: cmd.bodyId ?? null,
+    operation: operationRecord,
+  };
+
+  const serialized = canonicalizeValue(normalizedPayload);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x050c5d1f;
+  const prime = 0x01000193;
+
+  for (let i = 0; i < serialized.length; i += 1) {
+    const code = serialized.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, prime) >>> 0;
+
+    h2 ^= code ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+
+  return `cmd-fnv1a64-${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
 export class HeadlessTransactionEngine {
   private readonly oc: OpenCascadeInstance;
   private readonly shapeRegistry: ShapeRegistry;
   private readonly dagEngine: DAGEngine;
+  private readonly registry: HeadlessOperationRegistry;
+  private readonly previewCache = new Map<string, PreviewCacheEntry>();
+  private previewSeq = 0;
   private revisionManager: RevisionManager | null = null;
 
   constructor(options: HeadlessTransactionEngineOptions) {
     this.oc = options.oc;
     this.shapeRegistry = options.shapeRegistry ?? new ShapeRegistry();
     this.dagEngine = options.dagEngine ?? new DAGEngine(this.shapeRegistry);
+    this.registry = options.registry ?? createDefaultOperationRegistry();
 
     if (options.revisionManager) {
       this.revisionManager = options.revisionManager;
@@ -101,6 +190,7 @@ export class HeadlessTransactionEngine {
   }
 
   public initialize(initialDoc: DocumentTree): void {
+    this.previewCache.clear();
     this.dagEngine.clearFingerprints();
     this.dagEngine.clearFeatureTools();
     this.dagEngine.clearDocumentContext();
@@ -136,6 +226,123 @@ export class HeadlessTransactionEngine {
 
   public getDAGEngine(): DAGEngine {
     return this.dagEngine;
+  }
+
+  public getOperationRegistry(): HeadlessOperationRegistry {
+    return this.registry;
+  }
+
+  public inspectModel(
+    bodyId?: string,
+    options?: HeadlessModelInspectionOptions
+  ): HeadlessModelInspection | null {
+    const revManager = this.ensureInitialized();
+    const doc = revManager.getCurrentDocument();
+    const targetBody = this.resolveTargetBody(doc, bodyId);
+    if (!targetBody) {
+      return null;
+    }
+    const baseSolid = this.resolveBaseSolid(targetBody);
+    if (!baseSolid) {
+      return null;
+    }
+
+    const topology = inspectSolidTopology(this.oc, baseSolid.shape, baseSolid.featureId, options);
+    return {
+      revision: revManager.getCurrentRevision(),
+      bodyId: targetBody.id,
+      tipFeatureId: baseSolid.featureId,
+      ...topology,
+    };
+  }
+
+  private createPreviewId(baseRevision: HeadlessRevisionId): string {
+    this.previewSeq += 1;
+    return `preview-${baseRevision}-${this.previewSeq}`;
+  }
+
+  private validatePreviewBinding(
+    cmd: AICommandEnvelope,
+    currentRevision: HeadlessRevisionId
+  ):
+    | { ok: true; entry: PreviewCacheEntry }
+    | { ok: false; result: HeadlessTransactionResult } {
+    const requestedPreviewId = cmd.previewId;
+    if (requestedPreviewId === undefined) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          mode: 'COMMIT',
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          error: {
+            code: 'PRECHECK_FAILED',
+            message: 'Missing previewId for preview binding validation.',
+          },
+          rolledBack: false,
+        },
+      };
+    }
+
+    const entry = this.previewCache.get(requestedPreviewId);
+    if (!entry) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          mode: 'COMMIT',
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          error: {
+            code: 'PRECHECK_FAILED',
+            message: `Preview "${requestedPreviewId}" was not found or has expired.`,
+          },
+          rolledBack: false,
+        },
+      };
+    }
+
+    if (entry.baseRevision !== cmd.baseRevision) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          mode: 'COMMIT',
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          error: {
+            code: 'REVISION_CONFLICT',
+            message: `Preview "${requestedPreviewId}" targets baseRevision "${entry.baseRevision}", not "${cmd.baseRevision}".`,
+          },
+          rolledBack: false,
+        },
+      };
+    }
+
+    const expectedHash = computeCommandHash(cmd);
+    if (entry.commandHash !== expectedHash) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          mode: 'COMMIT',
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          error: {
+            code: 'PRECHECK_FAILED',
+            message: `Preview "${requestedPreviewId}" command hash does not match the commit command.`,
+          },
+          rolledBack: false,
+        },
+      };
+    }
+
+    return { ok: true, entry };
   }
 
   private resolveTargetBody(doc: DocumentTree, bodyId?: string): PartBody | null {
@@ -275,7 +482,34 @@ export class HeadlessTransactionEngine {
       };
     }
 
-    // 3. 定位目標 Body 與基底實體
+    // 3. 若 COMMIT 攜帶 previewId，於執行任何 OCCT 之前核對快取與命令雜湊
+    let cachedPreview: PreviewCacheEntry | null = null;
+    if (cmd.mode === 'COMMIT' && cmd.previewId !== undefined) {
+      const previewCheck = this.validatePreviewBinding(cmd, currentRevision);
+      if (!previewCheck.ok) {
+        return previewCheck.result;
+      }
+      cachedPreview = previewCheck.entry;
+    }
+
+    // 4. 取得操作配接器
+    const adapter = this.registry.get(cmd.operation.type);
+    if (!adapter) {
+      return {
+        ok: false,
+        mode: cmd.mode,
+        commandId: cmd.commandId,
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        error: {
+          code: 'SCHEMA_VALIDATION_ERROR',
+          message: `No operation adapter registered for type "${cmd.operation.type}".`,
+        },
+        rolledBack: false,
+      };
+    }
+
+    // 5. 定位目標 Body 與基底實體
     const prevDoc = revManager.getCurrentDocument();
     const targetBody = this.resolveTargetBody(prevDoc, cmd.bodyId);
     if (!targetBody) {
@@ -311,71 +545,88 @@ export class HeadlessTransactionEngine {
       };
     }
 
-    // 4. 擷取 beforeEvidence
-    const beforeEvidence = extractBRepEvidence(this.oc, baseSolid.shape);
+    // 6. 擷取 beforeEvidence
+    const beforeEvidence = extractBRepEvidence(this.oc, baseSolid.shape, {
+      operationType: cmd.operation.type,
+    });
 
-    // 5. Semantic 拓撲解析
-    const resolved = resolveSemanticSelectors(
-      this.oc,
-      baseSolid.shape,
-      baseSolid.featureId,
-      cmd.operation.targets
-    );
-    if (!resolved.ok) {
-      return {
-        ok: false,
-        mode: cmd.mode,
-        commandId: cmd.commandId,
-        baseRevision: cmd.baseRevision,
-        newRevision: currentRevision,
-        resolvedTargets: resolved.outcomes,
-        evidence: beforeEvidence,
-        error: {
-          code: resolved.errorCode ?? 'TOPO_REF_MISSING',
-          message: resolved.errorMessage ?? 'Failed to resolve target topology references.',
-        },
-        rolledBack: false,
+    // 7. 語意拓撲解析（若 COMMIT 命中有效 previewId，則重用快取之 resolvedRefs）
+    let resolvedPayload: ResolvedTargetPayload;
+    if (cachedPreview) {
+      resolvedPayload = {
+        refs: structuredClone(cachedPreview.resolvedRefs),
+        ...(cachedPreview.namedRefs
+          ? { namedRefs: structuredClone(cachedPreview.namedRefs) }
+          : {}),
+        outcomes: structuredClone(cachedPreview.resolvedOutcomes),
+      };
+    } else {
+      const resolved = adapter.resolveTargets({
+        oc: this.oc,
+        baseShape: baseSolid.shape,
+        baseFeatureId: baseSolid.featureId,
+        operation: cmd.operation,
+      });
+      if (!resolved.ok) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          resolvedTargets: resolved.outcomes,
+          evidence: beforeEvidence,
+          error: {
+            code: resolved.errorCode ?? 'TOPO_REF_MISSING',
+            message: resolved.errorMessage ?? 'Failed to resolve target topology references.',
+          },
+          rolledBack: false,
+        };
+      }
+      resolvedPayload = {
+        refs: resolved.refs,
+        ...(resolved.namedRefs ? { namedRefs: resolved.namedRefs } : {}),
+        outcomes: resolved.outcomes,
       };
     }
 
-    // 6. 依 mode 分流執行
+    // 8. 依 mode 分流執行
     if (cmd.mode === 'PREVIEW') {
-      return this.executeFilletPreview(cmd, baseSolid.shape, beforeEvidence, resolved);
+      return this.executeAdapterPreview(adapter, cmd, baseSolid.shape, beforeEvidence, resolvedPayload);
     }
 
-    return this.executeFilletCommit(
+    return this.executeAdapterCommit(
+      adapter,
       revManager,
       prevDoc,
       targetBody.id,
       baseSolid.featureId,
       cmd,
       beforeEvidence,
-      resolved
+      resolvedPayload
     );
   }
 
-  private executeFilletPreview(
+  private executeAdapterPreview(
+    adapter: HeadlessOperationAdapter,
     cmd: AICommandEnvelope,
     baseShape: TopoDS_Shape,
     beforeEvidence: BRepEvidenceReport,
-    resolved: ReturnType<typeof resolveSemanticSelectors>
+    resolved: ResolvedTargetPayload
   ): HeadlessTransactionResult {
     const scope = new OCCTScope();
     try {
-      const clonedBase = cloneShapeWithoutTriangulation(this.oc, baseShape, scope);
-      const filletOp = cmd.operation;
+      const previewResult = adapter.preview({
+        oc: this.oc,
+        commandId: cmd.commandId,
+        baseShape,
+        operation: cmd.operation,
+        resolvedRefs: resolved.refs,
+        ...(resolved.namedRefs ? { namedRefs: resolved.namedRefs } : {}),
+        scope,
+      });
 
-      try {
-        validateAndPrecheckFilletInput(this.oc, {
-          baseShape: clonedBase,
-          mode: filletOp.mode ?? 'CONSTANT',
-          radius: filletOp.radius,
-          targetEdges: resolved.refs,
-          scope,
-          prefix: `HeadlessFilletPreview(${cmd.commandId})`,
-          resolveTnpRefs: true,
-        });
-      } catch (err) {
+      if (!previewResult.ok) {
         return {
           ok: false,
           mode: 'PREVIEW',
@@ -385,48 +636,20 @@ export class HeadlessTransactionEngine {
           resolvedTargets: resolved.outcomes,
           evidence: beforeEvidence,
           error: {
-            code: 'PRECHECK_FAILED',
-            message: formatErrorMessage(err),
+            code: previewResult.code,
+            message: previewResult.message,
+            ...(previewResult.details ? { details: previewResult.details } : {}),
           },
           rolledBack: false,
         };
       }
 
-      let previewSolid: TopoDS_Shape;
-      try {
-        previewSolid = makeFilletChamfer(
-          this.oc,
-          {
-            type: 'FILLET',
-            baseShape: clonedBase,
-            mode: filletOp.mode ?? 'CONSTANT',
-            radius: filletOp.radius,
-            targetEdges: resolved.refs,
-            ...(filletOp.tangentPropagation !== undefined
-              ? { tangentPropagation: filletOp.tangentPropagation }
-              : {}),
-          },
-          scope
-        );
-      } catch (err) {
-        return {
-          ok: false,
-          mode: 'PREVIEW',
-          commandId: cmd.commandId,
-          baseRevision: cmd.baseRevision,
-          newRevision: cmd.baseRevision,
-          resolvedTargets: resolved.outcomes,
-          evidence: beforeEvidence,
-          error: {
-            code: 'KERNEL_EXECUTION_FAILED',
-            message: formatErrorMessage(err),
-          },
-          rolledBack: false,
-        };
-      }
-
-      const evidence = extractBRepEvidence(this.oc, previewSolid, { beforeEvidence });
-      const gate = evaluateEvidenceGate(evidence, SOLID_EVIDENCE_GATE_RULES);
+      const evidence = extractBRepEvidence(this.oc, previewResult.shape, {
+        beforeEvidence,
+        operationType: cmd.operation.type,
+      });
+      const gateRules = adapter.evidenceGateRules ?? DEFAULT_SOLID_EVIDENCE_GATE_RULES;
+      const gate = evaluateEvidenceGate(evidence, gateRules);
 
       if (!gate.passed) {
         return {
@@ -446,12 +669,25 @@ export class HeadlessTransactionEngine {
         };
       }
 
+      const previewId = this.createPreviewId(cmd.baseRevision);
+      const commandHash = computeCommandHash(cmd);
+      this.previewCache.set(previewId, {
+        previewId,
+        baseRevision: cmd.baseRevision,
+        commandHash,
+        resolvedRefs: structuredClone(resolved.refs),
+        ...(resolved.namedRefs ? { namedRefs: structuredClone(resolved.namedRefs) } : {}),
+        resolvedOutcomes: structuredClone(resolved.outcomes),
+        evidence: structuredClone(evidence),
+      });
+
       return {
         ok: true,
         mode: 'PREVIEW',
         commandId: cmd.commandId,
         baseRevision: cmd.baseRevision,
         newRevision: cmd.baseRevision,
+        previewId,
         resolvedTargets: resolved.outcomes,
         evidence,
         rolledBack: false,
@@ -461,14 +697,15 @@ export class HeadlessTransactionEngine {
     }
   }
 
-  private executeFilletCommit(
+  private executeAdapterCommit(
+    adapter: HeadlessOperationAdapter,
     revManager: RevisionManager,
     prevDoc: DocumentTree,
     targetBodyId: string,
     baseFeatureId: string,
     cmd: AICommandEnvelope,
     beforeEvidence: BRepEvidenceReport,
-    resolved: ReturnType<typeof resolveSemanticSelectors>
+    resolved: ResolvedTargetPayload
   ): HeadlessTransactionResult {
     const nextDoc = structuredClone(prevDoc);
     const nextBody = nextDoc.bodies.find((b) => b.id === targetBodyId);
@@ -488,24 +725,33 @@ export class HeadlessTransactionEngine {
       };
     }
 
-    const filletOp = cmd.operation;
-    const featureId = filletOp.featureId ?? `fillet-${cmd.commandId}`;
-    const newFeature: FilletFeature = {
-      id: featureId,
-      name: filletOp.name ?? `Fillet_${featureId}`,
-      type: 'FILLET',
-      isVisible: true,
-      isSuppressed: false,
-      parentFeatureId: baseFeatureId,
-      mode: filletOp.mode ?? 'CONSTANT',
-      radius: filletOp.radius,
-      targetEdges: resolved.refs,
-      ...(filletOp.tangentPropagation !== undefined
-        ? { tangentPropagation: filletOp.tangentPropagation }
-        : {}),
-    };
+    const buildResult = adapter.buildFeature({
+      commandId: cmd.commandId,
+      baseFeatureId,
+      operation: cmd.operation,
+      resolvedRefs: resolved.refs,
+      ...(resolved.namedRefs ? { namedRefs: resolved.namedRefs } : {}),
+    });
+    if (!buildResult.ok) {
+      return {
+        ok: false,
+        mode: 'COMMIT',
+        commandId: cmd.commandId,
+        baseRevision: cmd.baseRevision,
+        newRevision: cmd.baseRevision,
+        resolvedTargets: resolved.outcomes,
+        evidence: beforeEvidence,
+        error: {
+          code: buildResult.code,
+          message: buildResult.message,
+          ...(buildResult.details ? { details: buildResult.details } : {}),
+        },
+        rolledBack: false,
+      };
+    }
 
-    nextBody.features.push(newFeature);
+    const { featureId, feature } = buildResult;
+    nextBody.features.push(feature);
     nextBody.tipFeatureId = featureId;
 
     const failWithRollback = (
@@ -578,8 +824,12 @@ export class HeadlessTransactionEngine {
       );
     }
 
-    const afterEvidence = extractBRepEvidence(this.oc, newTipShape, { beforeEvidence });
-    const gate = evaluateEvidenceGate(afterEvidence, SOLID_EVIDENCE_GATE_RULES);
+    const afterEvidence = extractBRepEvidence(this.oc, newTipShape, {
+      beforeEvidence,
+      operationType: cmd.operation.type,
+    });
+    const gateRules = adapter.evidenceGateRules ?? DEFAULT_SOLID_EVIDENCE_GATE_RULES;
+    const gate = evaluateEvidenceGate(afterEvidence, gateRules);
     if (!gate.passed) {
       return failWithRollback(
         'EVIDENCE_GATE_FAILED',
@@ -590,6 +840,8 @@ export class HeadlessTransactionEngine {
     }
 
     const committedMeta = revManager.commitNext(cmd.baseRevision, nextDoc, cmd.commandId);
+    this.previewCache.clear();
+
     return {
       ok: true,
       mode: 'COMMIT',
@@ -597,6 +849,7 @@ export class HeadlessTransactionEngine {
       baseRevision: cmd.baseRevision,
       newRevision: committedMeta.revision,
       featureId,
+      ...(cmd.previewId !== undefined ? { previewId: cmd.previewId } : {}),
       resolvedTargets: resolved.outcomes,
       evidence: afterEvidence,
       rolledBack: false,
@@ -607,6 +860,31 @@ export class HeadlessTransactionEngine {
     const revManager = this.ensureInitialized();
     const prevRevision = revManager.getCurrentRevision();
 
+    if (!revManager.hasRevision(targetRevision)) {
+      return {
+        ok: false,
+        revision: prevRevision,
+        error: {
+          code: 'REVISION_CONFLICT',
+          message: `Cannot rollback: revision "${targetRevision}" does not exist.`,
+        },
+      };
+    }
+
+    const targetDoc = revManager.getDocumentAt(targetRevision);
+    try {
+      this.dagEngine.recomputeDocument(targetDoc, this.oc);
+    } catch (err) {
+      return {
+        ok: false,
+        revision: prevRevision,
+        error: {
+          code: 'ROLLBACK_FAILED',
+          message: formatErrorMessage(err),
+        },
+      };
+    }
+
     let restored: { revision: HeadlessRevisionId; document: DocumentTree };
     try {
       restored = revManager.rollbackTo(targetRevision);
@@ -615,24 +893,13 @@ export class HeadlessTransactionEngine {
         ok: false,
         revision: prevRevision,
         error: {
-          code: 'REVISION_CONFLICT',
-          message: formatErrorMessage(err),
-        },
-      };
-    }
-
-    try {
-      this.dagEngine.recomputeDocument(restored.document, this.oc);
-    } catch (err) {
-      return {
-        ok: false,
-        revision: restored.revision,
-        error: {
           code: 'ROLLBACK_FAILED',
           message: formatErrorMessage(err),
         },
       };
     }
+
+    this.previewCache.clear();
 
     const targetBody = this.resolveTargetBody(restored.document);
     const tipSolid = targetBody ? this.resolveBaseSolid(targetBody) : null;
@@ -646,6 +913,7 @@ export class HeadlessTransactionEngine {
   }
 
   public dispose(): void {
+    this.previewCache.clear();
     this.dagEngine.clearFingerprints();
     this.dagEngine.clearFeatureTools();
     this.dagEngine.clearDocumentContext();

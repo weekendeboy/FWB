@@ -42,6 +42,14 @@ import { OCCTScope } from './OCCTScope';
 import {
   DAGEngine,
 } from './DAGEngine';
+import {
+  HeadlessTransactionEngine,
+  type HeadlessModelInspection,
+  type HeadlessModelInspectionOptions,
+  type HeadlessRevisionId,
+  type HeadlessRollbackResult,
+  type HeadlessTransactionResult,
+} from './headless';
 import { makeWireFaces } from './operations/makeWireFace';
 import {
   ensureCompoundConstructors,
@@ -90,6 +98,7 @@ export function transferMeshPayloads(payloads: TransferableMeshPayload[]): Trans
 }
 
 const dagEngine = new DAGEngine(shapeRegistry);
+let headlessEngine: HeadlessTransactionEngine | null = null;
 
 function createEmptyMeshPayload(featureId: string = ''): TransferableMeshPayload {
   return {
@@ -501,6 +510,8 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
    * 釋放所有特徵快取形體與工具體快取
    */
   async disposeAll(): Promise<void> {
+    headlessEngine?.dispose();
+    headlessEngine = null;
     shapeRegistry.clear();
     dagEngine.clearFeatureTools();
     dagEngine.clearFingerprints();
@@ -603,6 +614,81 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
     } finally {
       scope.dispose();
     }
+  },
+
+  /**
+   * 初始化完全隔離之 Headless Session（獨立 ShapeRegistry 與 DAGEngine，不影響 UI 主狀態）
+   */
+  async initHeadlessSession(
+    doc: DocumentTree
+  ): Promise<{ revision: HeadlessRevisionId; inspection: HeadlessModelInspection | null }> {
+    if (!isOCCTLoaded()) {
+      throw new Error('CAD kernel is not initialized. Call initKernel() first.');
+    }
+    headlessEngine?.dispose();
+    headlessEngine = new HeadlessTransactionEngine({
+      oc: getOC(),
+      initialDoc: doc,
+    });
+    return {
+      revision: headlessEngine.getCurrentRevision(),
+      inspection: headlessEngine.inspectModel(),
+    };
+  },
+
+  /**
+   * 唯讀檢視隔離 Headless Session 當前實體拓撲與持久參照
+   */
+  async inspectHeadlessModel(
+    bodyId?: string,
+    options?: HeadlessModelInspectionOptions
+  ): Promise<HeadlessModelInspection | null> {
+    if (!headlessEngine || !isOCCTLoaded()) return null;
+    return headlessEngine.inspectModel(bodyId, options);
+  },
+
+  /**
+   * 執行 Headless AI 指令（PREVIEW / COMMIT）
+   */
+  async executeHeadlessCommand(rawCommand: unknown): Promise<HeadlessTransactionResult> {
+    if (!headlessEngine || !isOCCTLoaded()) {
+      const raw =
+        typeof rawCommand === 'object' && rawCommand !== null && !Array.isArray(rawCommand)
+          ? (rawCommand as Record<string, unknown>)
+          : null;
+      return {
+        ok: false,
+        mode: raw?.mode === 'COMMIT' ? 'COMMIT' : 'PREVIEW',
+        commandId: typeof raw?.commandId === 'string' ? raw.commandId : '',
+        baseRevision: typeof raw?.baseRevision === 'string' ? raw.baseRevision : '',
+        newRevision: '',
+        error: {
+          code: 'PRECHECK_FAILED',
+          message: 'Headless session is not initialized. Call initHeadlessSession() first.',
+        },
+        rolledBack: false,
+      };
+    }
+    return headlessEngine.execute(rawCommand);
+  },
+
+  /**
+   * 將隔離 Headless Session 回滾至指定版本
+   */
+  async rollbackHeadlessSession(
+    targetRevision: HeadlessRevisionId
+  ): Promise<HeadlessRollbackResult> {
+    if (!headlessEngine || !isOCCTLoaded()) {
+      return {
+        ok: false,
+        revision: '',
+        error: {
+          code: 'ROLLBACK_FAILED',
+          message: 'Headless session is not initialized. Call initHeadlessSession() first.',
+        },
+      };
+    }
+    return headlessEngine.rollbackTo(targetRevision);
   },
 };
 

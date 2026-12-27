@@ -6,6 +6,15 @@ import {
   RevisionManager,
   computeDocumentHash,
 } from '../cad/headless/revisionManager';
+import {
+  HeadlessOperationRegistry,
+  createDefaultOperationRegistry,
+  type HeadlessOperationAdapter,
+} from '../cad/headless/operationRegistry';
+import { filletAdapter } from '../cad/headless/adapters/filletAdapter';
+import { chamferAdapter } from '../cad/headless/adapters/chamferAdapter';
+import { thickSolidAdapter } from '../cad/headless/adapters/thickSolidAdapter';
+import type { HeadlessFilletOperation } from '../../types/headless';
 
 function createSampleDoc(name = 'TestPart', featureCount = 0): DocumentTree {
   return {
@@ -66,8 +75,11 @@ describe('Headless Command Schema & Runtime Validator', () => {
     expect(result.valid).toBe(true);
     if (result.valid) {
       expect(result.command.mode).toBe('PREVIEW');
-      expect(result.command.operation.radius).toBe(2.5);
-      expect(result.command.operation.targets[0].kind).toBe('PERSISTENT_ID');
+      expect(result.command.operation.type).toBe('FILLET');
+      if (result.command.operation.type === 'FILLET') {
+        expect(result.command.operation.radius).toBe(2.5);
+        expect(result.command.operation.targets[0].kind).toBe('PERSISTENT_ID');
+      }
     }
   });
 
@@ -124,9 +136,12 @@ describe('Headless Command Schema & Runtime Validator', () => {
     if (result.valid) {
       expect(result.command.mode).toBe('COMMIT');
       expect(result.command.previewId).toBe('prev-10');
-      expect(result.command.operation.targets).toHaveLength(2);
-      expect(result.command.operation.targets[0].kind).toBe('LOCAL_INDEX');
-      expect(result.command.operation.targets[1].kind).toBe('GEOMETRY_QUERY');
+      expect(result.command.operation.type).toBe('FILLET');
+      if (result.command.operation.type === 'FILLET') {
+        expect(result.command.operation.targets).toHaveLength(2);
+        expect(result.command.operation.targets[0].kind).toBe('LOCAL_INDEX');
+        expect(result.command.operation.targets[1].kind).toBe('GEOMETRY_QUERY');
+      }
     }
   });
 
@@ -318,7 +333,238 @@ describe('Headless Command Schema & Runtime Validator', () => {
       'targets',
     ]);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessFilletOperation.properties.radius.exclusiveMinimum).toBe(0);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessChamferOperation.required).toEqual([
+      'type',
+      'distance',
+      'targets',
+    ]);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessChamferOperation.properties.distance.exclusiveMinimum).toBe(0);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessChamferOperation.properties.distance2.exclusiveMinimum).toBe(0);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessThickSolidOperation.required).toEqual([
+      'type',
+      'thickness',
+      'openingFaces',
+    ]);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessThickSolidOperation.properties.thickness.exclusiveMinimum).toBe(0);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(3);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.SemanticTopoSelector.oneOf).toHaveLength(3);
+  });
+
+  it('accepts valid equidistant and dual-distance CHAMFER commands', () => {
+    const eqRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-chamfer-eq',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'CHAMFER',
+        distance: 2,
+        targets: [{ kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 0 }],
+      },
+    });
+    expect(eqRes.valid).toBe(true);
+    if (eqRes.valid && eqRes.command.operation.type === 'CHAMFER') {
+      expect(eqRes.command.operation.distance).toBe(2);
+      expect(eqRes.command.operation.distance2).toBeUndefined();
+      expect(eqRes.command.operation.refFace).toBeUndefined();
+    }
+
+    const dualRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-chamfer-dual',
+      baseRevision: 'rev-1',
+      mode: 'COMMIT',
+      operation: {
+        type: 'CHAMFER',
+        featureId: 'chamfer-1',
+        name: 'DualChamfer',
+        distance: 2,
+        distance2: 4,
+        targets: [
+          {
+            kind: 'GEOMETRY_QUERY',
+            subType: 'EDGE',
+            cardinality: 'SINGLE',
+            query: {
+              adjacentFaceNormals: [
+                { x: 0, y: 0, z: 1 },
+                { x: 1, y: 0, z: 0 },
+              ],
+            },
+          },
+        ],
+        refFace: {
+          kind: 'GEOMETRY_QUERY',
+          subType: 'FACE',
+          cardinality: 'SINGLE',
+          query: {
+            normal: { x: 0, y: 0, z: 1 },
+          },
+        },
+      },
+    });
+    expect(dualRes.valid).toBe(true);
+    if (dualRes.valid && dualRes.command.operation.type === 'CHAMFER') {
+      expect(dualRes.command.operation.distance).toBe(2);
+      expect(dualRes.command.operation.distance2).toBe(4);
+      expect(dualRes.command.operation.refFace?.subType).toBe('FACE');
+    }
+  });
+
+  it('rejects invalid CHAMFER commands (missing/bad distance, bad distance2, non-FACE refFace)', () => {
+    const missingDistance = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-chamfer-no-dist',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'CHAMFER',
+        targets: [{ kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 0 }],
+      },
+    });
+    expect(missingDistance.valid).toBe(false);
+    if (!missingDistance.valid) {
+      expect(missingDistance.issues.some((i) => i.path === 'operation.distance')).toBe(true);
+    }
+
+    for (const badDist of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = validateAICommand({
+        schemaVersion: '1.0',
+        commandId: 'cmd-chamfer-bad-d2',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'CHAMFER',
+          distance: 2,
+          distance2: badDist,
+          targets: [{ kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 0 }],
+        },
+      });
+      expect(res.valid).toBe(false);
+      if (!res.valid) {
+        expect(res.issues.some((i) => i.path === 'operation.distance2')).toBe(true);
+      }
+    }
+
+    const nonFaceRefFace = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-chamfer-bad-refface',
+      baseRevision: 'rev-0',
+      mode: 'COMMIT',
+      operation: {
+        type: 'CHAMFER',
+        distance: 2,
+        distance2: 4,
+        targets: [{ kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 0 }],
+        refFace: {
+          kind: 'LOCAL_INDEX',
+          subType: 'EDGE',
+          localIndex: 1,
+        },
+      },
+    });
+    expect(nonFaceRefFace.valid).toBe(false);
+    if (!nonFaceRefFace.valid) {
+      expect(nonFaceRefFace.issues.some((i) => i.path === 'operation.refFace.subType')).toBe(true);
+    }
+  });
+
+  it('accepts valid THICK_SOLID commands and rejects invalid thickness, empty openingFaces, and non-FACE openingFaces', () => {
+    const validRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-shell-ok',
+      baseRevision: 'rev-0',
+      mode: 'COMMIT',
+      operation: {
+        type: 'THICK_SOLID',
+        featureId: 'shell-1',
+        name: 'TopOpenShell',
+        thickness: 2,
+        isOutward: false,
+        openingFaces: [
+          {
+            kind: 'GEOMETRY_QUERY',
+            subType: 'FACE',
+            cardinality: 'SINGLE',
+            query: {
+              surfaceType: 'PLANE',
+              normal: { x: 0, y: 0, z: 1 },
+            },
+          },
+        ],
+      },
+    });
+    expect(validRes.valid).toBe(true);
+    if (validRes.valid && validRes.command.operation.type === 'THICK_SOLID') {
+      expect(validRes.command.operation.thickness).toBe(2);
+      expect(validRes.command.operation.isOutward).toBe(false);
+      expect(validRes.command.operation.openingFaces[0].subType).toBe('FACE');
+    }
+
+    const negThickness = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-shell-neg',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'THICK_SOLID',
+        thickness: -1.5,
+        openingFaces: [{ kind: 'LOCAL_INDEX', subType: 'FACE', localIndex: 0 }],
+      },
+    });
+    expect(negThickness.valid).toBe(false);
+    if (!negThickness.valid) {
+      expect(negThickness.issues.some((i) => i.path === 'operation.thickness')).toBe(true);
+    }
+
+    const emptyFaces = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-shell-empty',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'THICK_SOLID',
+        thickness: 2,
+        openingFaces: [],
+      },
+    });
+    expect(emptyFaces.valid).toBe(false);
+    if (!emptyFaces.valid) {
+      expect(emptyFaces.issues.some((i) => i.path === 'operation.openingFaces')).toBe(true);
+    }
+
+    const edgeOpeningFace = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-shell-edge',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'THICK_SOLID',
+        thickness: 2,
+        openingFaces: [{ kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 0 }],
+      },
+    });
+    expect(edgeOpeningFace.valid).toBe(false);
+    if (!edgeOpeningFace.valid) {
+      expect(edgeOpeningFace.issues.some((i) => i.path === 'operation.openingFaces[0].subType')).toBe(true);
+    }
+
+    const badOutward = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-shell-outward',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'THICK_SOLID',
+        thickness: 2,
+        isOutward: 'yes',
+        openingFaces: [{ kind: 'LOCAL_INDEX', subType: 'FACE', localIndex: 0 }],
+      },
+    });
+    expect(badOutward.valid).toBe(false);
+    if (!badOutward.valid) {
+      expect(badOutward.issues.some((i) => i.path === 'operation.isOutward')).toBe(true);
+    }
   });
 });
 
@@ -471,5 +717,112 @@ describe('RevisionManager', () => {
     expect(computeDocumentHash(stillRev1.document)).toBe(rev1.docHash);
 
     expect(() => manager.rollbackTo('rev-999')).toThrow();
+  });
+
+  it('supports hasRevision and getDocumentAt with deep-copy isolation and without moving pointer', () => {
+    const manager = new RevisionManager(createSampleDoc('Base', 0));
+    manager.commitNext('rev-0', createSampleDoc('V1', 1), 'cmd-1');
+    manager.commitNext('rev-1', createSampleDoc('V2', 2), 'cmd-2');
+
+    expect(manager.hasRevision('rev-0')).toBe(true);
+    expect(manager.hasRevision('rev-1')).toBe(true);
+    expect(manager.hasRevision('rev-2')).toBe(true);
+    expect(manager.hasRevision('rev-99')).toBe(false);
+
+    const snap0 = manager.getDocumentAt('rev-0');
+    expect(snap0.name).toBe('Base');
+    expect(snap0.bodies[0].features).toHaveLength(0);
+    // Current pointer must remain at rev-2
+    expect(manager.getCurrentRevision()).toBe('rev-2');
+
+    // Mutating returned snapshot must not affect stored rev-0 snapshot
+    snap0.name = 'Tampered';
+    snap0.bodies[0].name = 'TamperedBody';
+    const snap0Again = manager.getDocumentAt('rev-0');
+    expect(snap0Again.name).toBe('Base');
+    expect(snap0Again.bodies[0].name).toBe('Body1');
+
+    expect(() => manager.getDocumentAt('rev-404')).toThrow(/rev-404/);
+  });
+});
+
+describe('HeadlessOperationRegistry', () => {
+  it('registers filletAdapter, chamferAdapter, and thickSolidAdapter by default and exposes lookup helpers', () => {
+    const registry = createDefaultOperationRegistry();
+
+    expect(registry.listTypes()).toEqual(['FILLET', 'CHAMFER', 'THICK_SOLID']);
+    expect(registry.has('FILLET')).toBe(true);
+    expect(registry.has('CHAMFER')).toBe(true);
+    expect(registry.has('THICK_SOLID')).toBe(true);
+    expect(registry.has('UNKNOWN')).toBe(false);
+    expect(registry.get('UNKNOWN')).toBeUndefined();
+
+    const fillet = registry.get('FILLET');
+    expect(fillet).toBeDefined();
+    expect(fillet?.type).toBe('FILLET');
+    expect(typeof fillet?.resolveTargets).toBe('function');
+    expect(typeof fillet?.preview).toBe('function');
+    expect(typeof fillet?.buildFeature).toBe('function');
+
+    const chamfer = registry.get('CHAMFER');
+    expect(chamfer).toBeDefined();
+    expect(chamfer?.type).toBe('CHAMFER');
+    expect(typeof chamfer?.resolveTargets).toBe('function');
+    expect(typeof chamfer?.preview).toBe('function');
+    expect(typeof chamfer?.buildFeature).toBe('function');
+
+    const thickSolid = registry.get('THICK_SOLID');
+    expect(thickSolid).toBeDefined();
+    expect(thickSolid?.type).toBe('THICK_SOLID');
+    expect(typeof thickSolid?.resolveTargets).toBe('function');
+    expect(typeof thickSolid?.preview).toBe('function');
+    expect(typeof thickSolid?.buildFeature).toBe('function');
+  });
+
+  it('prevents duplicate registration unless override is explicitly enabled', () => {
+    const registry = createDefaultOperationRegistry();
+    expect(() => registry.register(filletAdapter)).toThrow(/already registered/i);
+    expect(() => registry.register(chamferAdapter)).toThrow(/already registered/i);
+    expect(() => registry.register(thickSolidAdapter)).toThrow(/already registered/i);
+
+    let customBuildCalled = false;
+    const customFillet: HeadlessOperationAdapter<HeadlessFilletOperation> = {
+      type: 'FILLET',
+      resolveTargets: (ctx) => filletAdapter.resolveTargets(ctx),
+      preview: (ctx) => filletAdapter.preview(ctx),
+      buildFeature: (ctx) => {
+        customBuildCalled = true;
+        return filletAdapter.buildFeature(ctx);
+      },
+    };
+
+    registry.register(customFillet, { override: true });
+    expect(registry.listTypes()).toEqual(['FILLET', 'CHAMFER', 'THICK_SOLID']);
+
+    const overridden = registry.get('FILLET');
+    expect(overridden).toBeDefined();
+    const buildRes = overridden?.buildFeature({
+      commandId: 'cmd-override',
+      baseFeatureId: 'pad-1',
+      operation: {
+        type: 'FILLET',
+        radius: 2,
+        targets: [{ kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 0 }],
+      },
+      resolvedRefs: [],
+    });
+    expect(customBuildCalled).toBe(true);
+    expect(buildRes?.ok).toBe(true);
+  });
+
+  it('starts empty when constructed directly', () => {
+    const empty = new HeadlessOperationRegistry();
+    expect(empty.listTypes()).toEqual([]);
+    expect(empty.has('FILLET')).toBe(false);
+    expect(empty.get('FILLET')).toBeUndefined();
+
+    empty.register(filletAdapter);
+    expect(empty.listTypes()).toEqual(['FILLET']);
+    expect(empty.has('FILLET')).toBe(true);
   });
 });
