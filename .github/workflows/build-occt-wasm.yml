@@ -373,27 +373,22 @@ jobs:
           fi
           echo "Selected WORK_PY=${WORK_PY}"
 
-          # Unify /opencascade.js/.venv and PATH so both .venv/bin/python and bare python3 resolve identically
-          if [ ! -x /opencascade.js/.venv/bin/python ] || ! /opencascade.js/.venv/bin/python -c "import yaml, clang.cindex, cerberus" >/dev/null 2>&1; then
-            echo "Bootstrapping /opencascade.js/.venv from ${WORK_PY} with --system-site-packages..."
-            rm -rf /opencascade.js/.venv
-            "${WORK_PY}" -m venv --system-site-packages /opencascade.js/.venv \
-              || (mkdir -p /opencascade.js/.venv/bin && ln -sf "${WORK_PY}" /opencascade.js/.venv/bin/python && ln -sf "${WORK_PY}" /opencascade.js/.venv/bin/python3)
+          # Unify /opencascade.js/.venv and PATH directly via symlinks (avoid python3 -m venv leaving a broken pyvenv.cfg without ensurepip)
+          rm -rf /opencascade.js/.venv
+          mkdir -p /opencascade.js/.venv/bin
+          ln -sf "${WORK_PY}" /opencascade.js/.venv/bin/python
+          ln -sf "${WORK_PY}" /opencascade.js/.venv/bin/python3
+          SYS_PIP="$(command -v pip3 || true)"
+          if [ -n "${SYS_PIP}" ]; then
+            ln -sf "${SYS_PIP}" /opencascade.js/.venv/bin/pip
           fi
-          if [ -x /opencascade.js/.venv/bin/python ] && [ ! -e /opencascade.js/.venv/bin/python3 ]; then
-            ln -sf /opencascade.js/.venv/bin/python /opencascade.js/.venv/bin/python3
-          fi
-          if [ -f /opencascade.js/requirements.txt ] && [ -x /opencascade.js/.venv/bin/pip ]; then
-            /opencascade.js/.venv/bin/pip install --no-cache-dir -r /opencascade.js/requirements.txt || true
+          if [ -f /opencascade.js/requirements.txt ]; then
+            "${WORK_PY}" -m pip install --no-cache-dir --break-system-packages -r /opencascade.js/requirements.txt || true
           fi
           export PATH="/opencascade.js/.venv/bin:${PATH}"
 
           # Fail-fast Python dependency check for both .venv/bin/python and bare python3
-          if ! /opencascade.js/.venv/bin/python -c "import yaml, clang.cindex, cerberus; print('VENV_PY_OK')"; then
-            echo "Fallback: installing pyyaml/libclang/cerberus into .venv/bin/python..."
-            /opencascade.js/.venv/bin/python -m pip install --no-cache-dir pyyaml libclang cerberus
-            /opencascade.js/.venv/bin/python -c "import yaml, clang.cindex, cerberus; print('VENV_PY_OK')"
-          fi
+          /opencascade.js/.venv/bin/python -c "import yaml, clang.cindex, cerberus; print('VENV_PY_OK')"
           python3 -c "import yaml, clang.cindex, cerberus; print('PATH_PY_OK')"
 
           echo "--- DEPS.json ---"
