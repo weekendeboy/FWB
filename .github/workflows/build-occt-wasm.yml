@@ -386,6 +386,7 @@ jobs:
               -e "OCJS_OPT=-O3" \
               -e "OCJS_LTO=1" \
               -e "OCJS_EXCEPTIONS=1" \
+              -e "OCJS_EXTRA_CFLAGS=-sWASM_LEGACY_EXCEPTIONS=0" \
               -e "OCJS_SIMD=0" \
               -e "OCJS_RELAXED_SIMD=0" \
               -e "THREADING=single-threaded" \
@@ -519,16 +520,22 @@ jobs:
           rj = root / "rapidjson"
           if not rj.exists():
               ensure_rapidjson_fallback(rj)
+
+          # Copy CMake-generated OCCT headers (e.g. Standard_Version.hxx) from /opt/occt/include/opencascade into OCCT src tree
+          import shutil
+          occt_src_root = root / "occt" / "src"
+          occt_inc_root = pathlib.Path("/opt/occt/include/opencascade")
+          std_target_dir = occt_src_root / "FoundationClasses" / "TKernel" / "Standard"
+          if occt_src_root.is_dir() and occt_inc_root.is_dir():
+              existing_hdrs = {p.name for p in occt_src_root.rglob("*") if p.is_file() and p.suffix in (".hxx", ".h")}
+              std_target_dir.mkdir(parents=True, exist_ok=True)
+              copied = []
+              for hdr in sorted(occt_inc_root.iterdir()):
+                  if hdr.is_file() and hdr.suffix in (".hxx", ".h") and hdr.name not in existing_hdrs:
+                      shutil.copy2(hdr, std_target_dir / hdr.name)
+                      copied.append(hdr.name)
+              print(f"Copied {len(copied)} generated OCCT header(s) into {std_target_dir}: {copied}")
           PY_DEPS
-
-          echo "--- ocjs_bindgen/config/paths.py (top 120 lines) ---"
-          head -n 120 /opencascade.js/src/ocjs_bindgen/config/paths.py 2>/dev/null || true
-
-          echo "--- configurations.json ---"
-          cat /opencascade.js/configurations.json 2>/dev/null || true
-
-          echo "--- build-wasm.sh subcommand case block ---"
-          grep -nE "^\s*(case |full\)|link\)|validate\)|bindings\)|generate\)|pch\)|sources\)|setup\))" /opencascade.js/build-wasm.sh -A 4 2>/dev/null | head -n 90 || true
 
           if [ ! -f /opencascade.js/build-wasm.sh ]; then
             echo "::error::Could not locate /opencascade.js/build-wasm.sh"
@@ -536,47 +543,44 @@ jobs:
             exit 1
           fi
 
-          echo "--- ocjs_bindgen Cerberus schema lookup ---"
-          SCHEMA_FILES=$(grep -rlE "cerberus|Validator\(" /opencascade.js/src/ocjs_bindgen 2>/dev/null | sort || true)
-          echo "SCHEMA_FILES=${SCHEMA_FILES}"
-          for SF in ${SCHEMA_FILES}; do
-            echo "=== ${SF} ==="
-            cat "${SF}"
-          done
-
-          # Auto-adapt additionalCppCode -> top-level additionalCppFiles into /tmp YAML (keeps Docker cache)
+          # Auto-adapt additionalCppCode -> top-level additionalCppFiles & ensure required EH runtime methods
           EFFECTIVE_YML="/src/custom-occt-8.0.yml"
           python3 - <<'PY_ADAPT'
           import pathlib, re, yaml
 
           src = pathlib.Path("/src/custom-occt-8.0.yml")
           cfg = yaml.safe_load(src.read_text(encoding="utf-8"))
-          if not isinstance(cfg, dict) or "additionalCppCode" not in cfg:
-              print("ADAPT: no top-level additionalCppCode found")
-              raise SystemExit(0)
+          if not isinstance(cfg, dict):
+              raise SystemExit("ERROR: Invalid YAML root")
 
-          # Discover schema keys from real Cerberus / Validator files only
-          schema_text = ""
-          for p in sorted(pathlib.Path("/opencascade.js/src/ocjs_bindgen").rglob("*.py")):
-              t = p.read_text(encoding="utf-8", errors="ignore")
-              if "cerberus" in t or "Validator(" in t:
-                  schema_text += f"\n# {p}\n" + t
-
-          cpp_keys = sorted(set(re.findall(r"['\"](additionalCpp\w*)['\"]", schema_text)))
-          print("ADAPT_SCHEMA_CPP_KEYS=" + ",".join(cpp_keys))
-
-          cfg.pop("additionalCppCode")
-          hpp = pathlib.Path("/src/FwcKernelFacade.hpp")
-          if "additionalCppFiles" in cpp_keys or not cpp_keys:
-              # Confirmed: mainBuild.additionalCppFiles is rejected as unknown field -> place at top level
+          if "additionalCppCode" in cfg:
+              cfg.pop("additionalCppCode")
+              hpp = pathlib.Path("/src/FwcKernelFacade.hpp")
               cfg["additionalCppFiles"] = [str(hpp if hpp.is_file() else "/src/FwcKernelFacade.hpp")]
               print("ADAPT: mapped additionalCppCode -> top-level additionalCppFiles")
-          else:
-              print("ADAPT_WARN: additionalCppFiles not found in Cerberus schema; leaving omitted for validate probe")
 
           mb = cfg.get("mainBuild") if isinstance(cfg.get("mainBuild"), dict) else {}
+          flags = list(mb.get("emccFlags") or [])
+          req_eh = ["getExceptionMessage", "incrementExceptionRefcount", "decrementExceptionRefcount"]
+          updated = False
+          for idx, fl in enumerate(flags):
+              if "EXPORTED_RUNTIME_METHODS" in str(fl):
+                  m = re.search(r"\[(.+)\]", str(fl))
+                  items = [x.strip().strip("'\"") for x in m.group(1).split(",") if x.strip()] if m else []
+                  for r in req_eh:
+                      if r not in items:
+                          items.append(r)
+                  flags[idx] = "-sEXPORTED_RUNTIME_METHODS=[" + ",".join(f"'{x}'" for x in items) + "]"
+                  updated = True
+                  break
+          if not updated:
+              flags.append("-sEXPORTED_RUNTIME_METHODS=['FS','HEAPU8','UTF8ToString','getExceptionMessage','incrementExceptionRefcount','decrementExceptionRefcount']")
+          mb["emccFlags"] = flags
+          cfg["mainBuild"] = mb
+
           print("ADAPT_TOP_KEYS=" + ",".join(cfg.keys()))
           print("ADAPT_MAINBUILD_KEYS=" + ",".join(mb.keys()))
+          print("ADAPT_EXPORTED_METHODS=" + next(f for f in flags if "EXPORTED_RUNTIME_METHODS" in str(f)))
 
           out = pathlib.Path("/tmp/custom-occt-8.0.adapted.yml")
           out.write_text(yaml.safe_dump(cfg, sort_keys=False, width=4096), encoding="utf-8")
@@ -588,15 +592,9 @@ jobs:
           echo "Running: bash /opencascade.js/build-wasm.sh validate ${EFFECTIVE_YML}"
           bash /opencascade.js/build-wasm.sh validate "${EFFECTIVE_YML}"
 
-          echo "--- ocjs_bindgen/config/flags.py ---"
-          cat /opencascade.js/src/ocjs_bindgen/config/flags.py 2>/dev/null || true
-
-          echo "--- ocjs_bindgen/link/libraries.py ---"
-          cat /opencascade.js/src/ocjs_bindgen/link/libraries.py 2>/dev/null || true
-
           # Fail-fast verify exception ABI flags match prebuilt /opt/occt/lib/*.a (-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
           python3 - <<'PY_WIRE_LIBS'
-          import hashlib, inspect, json, pathlib, sys
+          import hashlib, json, pathlib, sys
           sys.path.insert(0, "/opencascade.js/src")
 
           from ocjs_bindgen.config import flags as ocjs_flags
@@ -606,7 +604,6 @@ jobs:
               raise SystemExit("ERROR: flags.py emits -sWASM_LEGACY_EXCEPTIONS=1, incompatible with prebuilt exnref /opt/occt/lib/*.a")
 
           from ocjs_bindgen.link.libraries import immutable_cmake_libraries
-          print("immutable_cmake_libraries sig=" + str(inspect.signature(immutable_cmake_libraries)))
 
           src_lib_dir = pathlib.Path("/opt/occt/lib")
           dst_lib_dir = pathlib.Path("/opencascade.js/build/occt-libraries")
@@ -619,44 +616,20 @@ jobs:
               if old.is_symlink():
                   old.unlink()
 
-          entries = []
+          files = []
           for lib in libs:
               target = dst_lib_dir / lib.name
               if not target.exists():
                   target.symlink_to(lib)
               digest = hashlib.sha256(lib.read_bytes()).hexdigest()
-              entries.append({"name": lib.name, "file": lib.name, "path": lib.name, "size": lib.stat().st_size, "sha256": digest})
+              files.append({"path": lib.name, "size": lib.stat().st_size, "sha256": digest})
 
-          print(f"Symlinked {len(libs)} prebuilt OCCT static libraries -> {dst_lib_dir}")
-
-          # Probe libraries.py source to match exact manifest schema
-          lib_src = pathlib.Path("/opencascade.js/src/ocjs_bindgen/link/libraries.py").read_text(encoding="utf-8", errors="ignore")
-          candidates = [
-              {"libraries": entries},
-              {"libraries": [e["name"] for e in entries]},
-              {"archives": [e["name"] for e in entries]},
-              {"archives": entries},
-              {"files": [e["name"] for e in entries]},
-              {"files": entries},
-              entries,
-          ]
-          # Prioritize schema hinted by libraries.py keys
-          manifest_path = dst_lib_dir / "manifest.json"
-          matched = None
-          last_err = None
-          for cand in candidates:
-              try:
-                  res = list(immutable_cmake_libraries(str(dst_lib_dir), cand))
-                  if len(res) == len(libs):
-                      manifest_path.write_text(json.dumps(cand, indent=2) + "\n", encoding="utf-8")
-                      matched = cand
-                      print(f"VERIFIED manifest.json schema OK (matched {len(res)} libs)")
-                      break
-              except Exception as exc:
-                  last_err = exc
-          if matched is None:
-              print("LAST_MANIFEST_ERR=" + repr(last_err))
-              raise SystemExit("ERROR: Could not auto-match immutable_cmake_libraries manifest.json schema; inspect libraries.py printed above.")
+          manifest = {"files": files}
+          res = list(immutable_cmake_libraries(str(dst_lib_dir), manifest))
+          if len(res) != len(libs):
+              raise SystemExit(f"ERROR: manifest mismatch ({len(res)} vs {len(libs)})")
+          (dst_lib_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(f"VERIFIED manifest.json OK ({len(res)} prebuilt OCCT static libs)")
           PY_WIRE_LIBS
 
           echo "--- Running stage pipeline (skipping step_sources_cmake to reuse /opt/occt/lib/*.a) ---"
@@ -666,13 +639,18 @@ jobs:
           bash /opencascade.js/build-wasm.sh bind-symbols "${EFFECTIVE_YML}"
           bash /opencascade.js/build-wasm.sh link "${EFFECTIVE_YML}"
 
-          # Collect outputs into /src if emitted under /opencascade.js/dist or /opencascade.js/build
+          # Collect outputs into /src (note yaml_build.py writes .d.ts to os.getcwd() = /opencascade.js/)
           for EXT in wasm js d.ts; do
             if [ ! -f "/src/opencascade.wasm.${EXT}" ]; then
-              FOUND_OUT=$(find /opencascade.js/dist /opencascade.js/build /src -maxdepth 4 -type f -name "opencascade.wasm.${EXT}" 2>/dev/null | head -n 1 || true)
-              if [ -n "${FOUND_OUT}" ] && [ "${FOUND_OUT}" != "/src/opencascade.wasm.${EXT}" ]; then
-                echo "Collecting ${FOUND_OUT} -> /src/opencascade.wasm.${EXT}"
-                cp -f "${FOUND_OUT}" "/src/opencascade.wasm.${EXT}"
+              if [ -f "/opencascade.js/opencascade.wasm.${EXT}" ]; then
+                echo "Collecting /opencascade.js/opencascade.wasm.${EXT} -> /src/opencascade.wasm.${EXT}"
+                cp -f "/opencascade.js/opencascade.wasm.${EXT}" "/src/opencascade.wasm.${EXT}"
+              else
+                FOUND_OUT=$(find /opencascade.js/dist /opencascade.js/build /src -maxdepth 4 -type f -name "opencascade.wasm.${EXT}" 2>/dev/null | head -n 1 || true)
+                if [ -n "${FOUND_OUT}" ] && [ "${FOUND_OUT}" != "/src/opencascade.wasm.${EXT}" ]; then
+                  echo "Collecting ${FOUND_OUT} -> /src/opencascade.wasm.${EXT}"
+                  cp -f "${FOUND_OUT}" "/src/opencascade.wasm.${EXT}"
+                fi
               fi
             fi
           done
