@@ -18,6 +18,11 @@ export interface TopoDS_Shape extends Deletable {
   HashCode?(upper: number): number;
   Reverse?(): void;
   Reversed?(): TopoDS_Shape;
+  Located?(loc: TopLoc_Location, raiseExc?: boolean): TopoDS_Shape;
+  Located_1?(loc: TopLoc_Location): TopoDS_Shape;
+  Moved?(loc: TopLoc_Location, raiseExc?: boolean): TopoDS_Shape;
+  Moved_1?(loc: TopLoc_Location): TopoDS_Shape;
+  Location_1?(): TopLoc_Location;
 }
 
 export interface TopoDS_Solid extends TopoDS_Shape {}
@@ -269,6 +274,11 @@ export interface gp_Trsf extends Deletable {
   SetMirror_3(axis2: gp_Ax2): void;
   Multiply?(other: gp_Trsf): void;
   PreMultiply?(other: gp_Trsf): void;
+  SetValues?(
+    a11: number, a12: number, a13: number, a14: number,
+    a21: number, a22: number, a23: number, a24: number,
+    a31: number, a32: number, a33: number, a34: number
+  ): void;
   Value(row: number, col: number): number;
 }
 

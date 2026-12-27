@@ -29,6 +29,8 @@ import type { useContextToolbarState } from '../hooks/useContextToolbarState';
 import type { ViewportController } from '../ViewportController';
 import type { DatumPlaneRenderer } from '../DatumPlaneRenderer';
 import type { ModelMeshGroup } from '../RenderPipeline';
+import type { AssemblyRenderer } from '../AssemblyRenderer';
+import type { AssemblyDatumEntity, MateTarget } from '../../types/assembly';
 import type { SelectionMode } from '../../types/viewport';
 import type { FeatureType } from '../../types/features';
 
@@ -96,6 +98,7 @@ export interface ViewportClickAndBoxSelectParams {
   variableFilletOverlayRef: React.MutableRefObject<VariableFilletOverlay | null>;
   isSketching: boolean;
   modelGroupsRef: React.MutableRefObject<Map<string, ModelMeshGroup>>;
+  assemblyRendererRef?: React.MutableRefObject<AssemblyRenderer | null>;
   raycasterRef: React.MutableRefObject<SelectionRaycaster | null>;
   isMouseDownRef: React.MutableRefObject<boolean>;
   dragStartRef: React.MutableRefObject<{ x: number; y: number } | null>;
@@ -119,6 +122,7 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
     variableFilletOverlayRef,
     isSketching,
     modelGroupsRef,
+    assemblyRendererRef,
     raycasterRef,
     isMouseDownRef,
     dragStartRef,
@@ -154,6 +158,57 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
             activeProp?.featureType,
             isPickingScopeSolid
           );
+
+          // 組合件模式單擊選取與待結合幾何拾取
+          if (useAssemblyStore.getState().isAssemblyMode && assemblyRendererRef?.current) {
+            const asmHit = assemblyRendererRef.current.raycast(
+              mouseNDC,
+              activeCam,
+              effectiveMode,
+              rect.height
+            );
+            const asmState = useAssemblyStore.getState();
+            if (asmHit) {
+              const isMulti = e.ctrlKey || e.metaKey;
+              asmState.selectInstance(asmHit.instanceId, isMulti);
+              const isMatePicking =
+                activeProp?.data?.assemblyPanel === 'MATE' || isMulti;
+              if (isMatePicking) {
+                const proto = asmState.prototypes[asmHit.contentHash];
+                const catalogDatum: AssemblyDatumEntity | undefined = proto?.entityCatalog.find(
+                  (d) => d.subType === asmHit.subType && d.localIndex === asmHit.localIndex
+                );
+                const fallbackRef: TopoSubShapeRef = catalogDatum?.subShapeRef ?? {
+                  persistentId: `${asmHit.partDocumentId}:${asmHit.subType}:${asmHit.localIndex}`,
+                  sourceFeatureId: asmHit.partDocumentId,
+                  subType: asmHit.subType,
+                  localIndex: asmHit.localIndex,
+                  fingerprint: {
+                    areaOrLength: 1,
+                    centroid: { x: asmHit.point.x, y: asmHit.point.y, z: asmHit.point.z },
+                    normalOrDirection: asmHit.normal
+                      ? { x: asmHit.normal.x, y: asmHit.normal.y, z: asmHit.normal.z }
+                      : undefined,
+                    adjacentSubShapeHashes: [],
+                  },
+                };
+                const target: MateTarget = {
+                  instanceId: asmHit.instanceId,
+                  instancePath: [asmHit.instanceId],
+                  partId: proto?.partId ?? asmHit.partDocumentId,
+                  subShapeRef: fallbackRef,
+                  cachedLocalDatum: catalogDatum,
+                };
+                asmState.pushPendingMateTarget(target, {
+                  x: currentPos.x,
+                  y: currentPos.y,
+                });
+              }
+            } else if (!e.ctrlKey && !e.metaKey) {
+              asmState.clearSelection();
+            }
+            return;
+          }
           const groups = Array.from(modelGroupsRef.current.values());
           let hit = raycasterRef.current?.castRay(
             mouseNDC,

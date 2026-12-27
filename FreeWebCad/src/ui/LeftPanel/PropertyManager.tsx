@@ -35,6 +35,7 @@ import { SurfaceHybridPropertyManager } from './surface/SurfaceHybridPropertyMan
 import { SurfaceSweepPropertyManager } from './surface/SurfaceSweepPropertyManager';
 import { SurfaceLoftPropertyManager } from './surface/SurfaceLoftPropertyManager';
 import { SurfaceBoundaryPropertyManager } from './surface/SurfaceBoundaryPropertyManager';
+import { MatePropertyManager } from './MatePropertyManager';
 
 export const PropertyManager: React.FC = () => {
   const {
@@ -50,6 +51,10 @@ export const PropertyManager: React.FC = () => {
 
   if (!activePropertyManager) {
     return null;
+  }
+
+  if (activePropertyManager.data?.assemblyPanel === 'MATE') {
+    return <MatePropertyManager />;
   }
 
   if (activePropertyManager.featureType === 'PAD') {

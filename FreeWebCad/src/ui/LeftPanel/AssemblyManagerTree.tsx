@@ -1,0 +1,343 @@
+/**
+ * SolidWorks 風格組合件管理樹 (AssemblyManagerTree)
+ * File: FreeWebCad/src/ui/LeftPanel/AssemblyManagerTree.tsx
+ *
+ * 顯示標準前綴：(f) 固定、(-) 欠定義、空白 完全定義、(+) 過定義衝突、(?) 遺失參考
+ */
+
+import React, { useState } from 'react';
+import {
+  Anchor,
+  Box,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Eye,
+  EyeOff,
+  Link2,
+  PauseCircle,
+  PlayCircle,
+  Trash2,
+  Unlock,
+  ArrowLeftRight,
+} from 'lucide-react';
+import { useAssemblyStore } from '../../store/useAssemblyStore';
+import { useUIStore } from '../../store/useUIStore';
+import type { AssemblyComponentInstance, MateType } from '../../types/assembly';
+import { assemblyController } from '../../utils/assemblyController';
+
+const MATE_SHORT_LABEL: Record<MateType, string> = {
+  COINCIDENT: '重合',
+  CONCENTRIC: '同軸',
+  PARALLEL: '平行',
+  PERPENDICULAR: '垂直',
+  TANGENT: '相切',
+  DISTANCE: '距離',
+  ANGLE: '角度',
+  LOCK: '鎖定',
+};
+
+function getInstancePrefix(inst: AssemblyComponentInstance): {
+  label: string;
+  className: string;
+} {
+  if (inst.isFixed) {
+    return { label: '(f)', className: 'text-amber-400 font-mono' };
+  }
+  if (inst.dofStatus === 'OVER_DEFINED') {
+    return { label: '(+)', className: 'text-rose-400 font-mono font-bold' };
+  }
+  if (inst.dofStatus === 'BROKEN_REF') {
+    return { label: '(?)', className: 'text-yellow-300 font-mono font-bold' };
+  }
+  if (inst.dofStatus === 'FULLY_DEFINED') {
+    return { label: '', className: '' };
+  }
+  return { label: '(-)', className: 'text-sky-400 font-mono' };
+}
+
+export const AssemblyManagerTree: React.FC = () => {
+  const assemblyName = useAssemblyStore((s) => s.assemblyName);
+  const instances = useAssemblyStore((s) => s.instances);
+  const mates = useAssemblyStore((s) => s.mates);
+  const selectedInstanceIds = useAssemblyStore((s) => s.selectedInstanceIds);
+  const selectedMateIds = useAssemblyStore((s) => s.selectedMateIds);
+  const lastDofReport = useAssemblyStore((s) => s.lastDofReport);
+  const conflictingMateIds = useAssemblyStore((s) => s.conflictingMateIds);
+  const selectInstance = useAssemblyStore((s) => s.selectInstance);
+  const selectMate = useAssemblyStore((s) => s.selectMate);
+  const toggleFixInstance = useAssemblyStore((s) => s.toggleFixInstance);
+  const toggleSuppressInstance = useAssemblyStore((s) => s.toggleSuppressInstance);
+  const toggleVisibilityInstance = useAssemblyStore((s) => s.toggleVisibilityInstance);
+  const removeInstance = useAssemblyStore((s) => s.removeInstance);
+  const toggleSuppressMate = useAssemblyStore((s) => s.toggleSuppressMate);
+  const flipMateAlignment = useAssemblyStore((s) => s.flipMateAlignment);
+  const removeMate = useAssemblyStore((s) => s.removeMate);
+  const openDialog = useUIStore((s) => s.openDialog);
+  const openPropertyManager = useUIStore((s) => s.openPropertyManager);
+
+  const [matesExpanded, setMatesExpanded] = useState(true);
+
+  const instanceList = Object.values(instances);
+  const mateList = Object.values(mates);
+  const conflictSet = new Set(conflictingMateIds);
+
+  return (
+    <div
+      data-testid="assembly-manager-tree"
+      className="flex-1 flex flex-col overflow-y-auto px-2 py-2 text-xs text-slate-200 select-none"
+    >
+      {/* Root Assembly Header */}
+      <div className="flex items-center justify-between px-2 py-1.5 rounded bg-slate-900/70 border border-slate-700/80 mb-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Box className="w-4 h-4 text-blue-400 shrink-0" />
+          <span className="font-semibold truncate">{assemblyName}</span>
+        </div>
+        <span
+          data-testid="assembly-total-dof"
+          className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+            lastDofReport?.status === 'OVERCONSTRAINED_CONFLICT'
+              ? 'bg-rose-900/70 text-rose-300'
+              : (lastDofReport?.totalDof ?? 0) === 0 && instanceList.length > 0
+              ? 'bg-emerald-900/70 text-emerald-300'
+              : 'bg-slate-800 text-sky-300'
+          }`}
+        >
+          DOF: {lastDofReport ? lastDofReport.totalDof : instanceList.filter((i) => !i.isFixed && !i.isSuppressed).length * 6}
+        </span>
+      </div>
+
+      {/* Instances List */}
+      <div className="flex flex-col gap-0.5 mb-3">
+        {instanceList.length === 0 ? (
+          <div className="text-center text-slate-500 py-6 px-2">
+            尚無零組件。<br />
+            <button
+              type="button"
+              onClick={() => openDialog('INSERT_COMPONENT')}
+              className="mt-2 px-3 py-1 rounded bg-blue-600/80 hover:bg-blue-500 text-white text-[11px]"
+            >
+              插入零組件
+            </button>
+          </div>
+        ) : (
+          instanceList.map((inst) => {
+            const prefix = getInstancePrefix(inst);
+            const isSelected = selectedInstanceIds.includes(inst.instanceId);
+            const isHidden = inst.isVisible === false;
+            const isSuppressed = inst.isSuppressed === true;
+
+            return (
+              <div
+                key={inst.instanceId}
+                data-testid={`asm-tree-instance-${inst.instanceId}`}
+                onClick={(e) => selectInstance(inst.instanceId, e.ctrlKey || e.metaKey)}
+                className={`group flex items-center gap-1.5 px-2 py-1 rounded cursor-pointer transition-colors ${
+                  isSelected
+                    ? 'bg-blue-600/30 border border-blue-500/50 text-white'
+                    : 'hover:bg-slate-800/80 border border-transparent'
+                } ${isSuppressed ? 'opacity-45 line-through' : ''}`}
+              >
+                <Box className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                {prefix.label && (
+                  <span className={`${prefix.className} text-[11px] shrink-0`}>
+                    {prefix.label}
+                  </span>
+                )}
+                <span className="truncate flex-1">{inst.name}</span>
+
+                {/* Inline Action Icons */}
+                <div
+                  className="hidden group-hover:flex items-center gap-0.5"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    data-testid={`asm-toggle-fix-${inst.instanceId}`}
+                    title={inst.isFixed ? '改為浮動 (Float)' : '固定 (Fix)'}
+                    onClick={() => {
+                      toggleFixInstance(inst.instanceId);
+                      void assemblyController.solveAndCommit();
+                    }}
+                    className="p-0.5 rounded hover:bg-slate-700 text-slate-300"
+                  >
+                    {inst.isFixed ? (
+                      <Anchor className="w-3 h-3 text-amber-400" />
+                    ) : (
+                      <Unlock className="w-3 h-3 text-sky-400" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    title={isHidden ? '顯示' : '隱藏'}
+                    onClick={() => toggleVisibilityInstance(inst.instanceId)}
+                    className="p-0.5 rounded hover:bg-slate-700 text-slate-300"
+                  >
+                    {isHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    title={isSuppressed ? '解除抑制' : '抑制'}
+                    onClick={() => {
+                      toggleSuppressInstance(inst.instanceId);
+                      void assemblyController.solveAndCommit();
+                    }}
+                    className="p-0.5 rounded hover:bg-slate-700 text-slate-300"
+                  >
+                    {isSuppressed ? (
+                      <PlayCircle className="w-3 h-3 text-emerald-400" />
+                    ) : (
+                      <PauseCircle className="w-3 h-3" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    title="複製實例"
+                    onClick={() => assemblyController.duplicateInstance(inst.instanceId)}
+                    className="p-0.5 rounded hover:bg-slate-700 text-slate-300"
+                  >
+                    <Copy className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title="刪除實例"
+                    onClick={() => {
+                      removeInstance(inst.instanceId);
+                      void assemblyController.solveAndCommit();
+                    }}
+                    className="p-0.5 rounded hover:bg-rose-900/70 text-rose-300"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Mates Folder */}
+      <div className="border-t border-slate-700/70 pt-2">
+        <div className="flex items-center justify-between px-1 py-1">
+          <button
+            type="button"
+            onClick={() => setMatesExpanded((v) => !v)}
+            className="flex items-center gap-1 font-semibold text-slate-300 hover:text-white"
+          >
+            {matesExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+            <Link2 className="w-3.5 h-3.5 text-emerald-400" />
+            <span>結合 ({mateList.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              openPropertyManager({
+                title: '結合 (Mates)',
+                data: { assemblyPanel: 'MATE' },
+              })
+            }
+            className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300"
+          >
+            + 新增
+          </button>
+        </div>
+
+        {matesExpanded && (
+          <div className="flex flex-col gap-0.5 pl-2 mt-1">
+            {mateList.length === 0 ? (
+              <div className="text-[11px] text-slate-500 italic px-2 py-1">
+                尚未建立任何結合約束
+              </div>
+            ) : (
+              mateList.map((mate) => {
+                const isConflict = conflictSet.has(mate.id) || mate.status === 'CONFLICT';
+                const isRedundant = mate.status === 'REDUNDANT';
+                const isSelected = selectedMateIds.includes(mate.id);
+                return (
+                  <div
+                    key={mate.id}
+                    onClick={() => selectMate(mate.id)}
+                    className={`group flex items-center gap-1.5 px-2 py-1 rounded cursor-pointer ${
+                      isSelected
+                        ? 'bg-emerald-600/25 border border-emerald-500/50'
+                        : 'hover:bg-slate-800/70 border border-transparent'
+                    } ${mate.isSuppressed ? 'opacity-45 line-through' : ''}`}
+                  >
+                    <Link2
+                      className={`w-3 h-3 shrink-0 ${
+                        isConflict
+                          ? 'text-rose-400'
+                          : isRedundant
+                          ? 'text-amber-400'
+                          : 'text-emerald-400'
+                      }`}
+                    />
+                    <span className="truncate flex-1">
+                      {MATE_SHORT_LABEL[mate.type]}: {mate.name}
+                    </span>
+                    {isConflict && (
+                      <span className="text-[9px] bg-rose-900/80 text-rose-200 px-1 rounded">
+                        衝突
+                      </span>
+                    )}
+                    {isRedundant && (
+                      <span className="text-[9px] bg-amber-900/70 text-amber-200 px-1 rounded">
+                        冗餘
+                      </span>
+                    )}
+                    <div
+                      className="hidden group-hover:flex items-center gap-0.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        title="反轉對齊"
+                        onClick={() => {
+                          flipMateAlignment(mate.id);
+                          void assemblyController.solveAndCommit();
+                        }}
+                        className="p-0.5 rounded hover:bg-slate-700"
+                      >
+                        <ArrowLeftRight className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title={mate.isSuppressed ? '解除抑制' : '抑制'}
+                        onClick={() => {
+                          toggleSuppressMate(mate.id);
+                          void assemblyController.solveAndCommit();
+                        }}
+                        className="p-0.5 rounded hover:bg-slate-700"
+                      >
+                        {mate.isSuppressed ? (
+                          <PlayCircle className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <PauseCircle className="w-3 h-3" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        title="刪除結合"
+                        onClick={() => {
+                          removeMate(mate.id);
+                          void assemblyController.solveAndCommit();
+                        }}
+                        className="p-0.5 rounded hover:bg-rose-900/70 text-rose-300"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

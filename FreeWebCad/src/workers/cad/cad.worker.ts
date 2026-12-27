@@ -10,6 +10,7 @@
 import * as Comlink from 'comlink';
 import {
   CADWorkerAPI,
+  AssemblyPartRegistrationResult,
   BRepMassProperties,
   TransferableMeshPayload,
   DAGRecomputeMetadata,
@@ -20,6 +21,14 @@ import {
   ShellTransferFormat,
   StlExportOptions,
 } from '../../types/worker-rpc';
+import type { AssemblyPrimitiveSpec } from '../../types/assembly';
+import {
+  partShapeCache,
+  createAssemblyPrimitiveShape,
+  extractPartEntityCatalog,
+  computeCachedBoundingBox,
+} from './assembly/PartShapeCache';
+import { ShapeRegistry as LocalShapeRegistry } from './ShapeRegistry';
 import { DocumentTree, PartBody } from '../../types/document';
 import {
   FeatureNode,
@@ -782,6 +791,252 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
       result.data.byteOffset + result.data.byteLength
     ) as ArrayBuffer;
     return Comlink.transfer(buf, [buf]);
+  },
+
+  // Phase 4A: Assembly PartShapeCache RPC
+  async registerAssemblyPartFromPrimitive(
+    contentHash: string,
+    partId: string,
+    spec: AssemblyPrimitiveSpec
+  ): Promise<AssemblyPartRegistrationResult> {
+    if (!isOCCTLoaded()) {
+      await initOCCT();
+    }
+    const oc = getOC();
+    ensureCompoundConstructors(oc);
+    const scope = new OCCTScope();
+    try {
+      const existing = partShapeCache.get(contentHash);
+      if (existing) {
+        partShapeCache.acquire(contentHash);
+        const meshPayload = tesselateShape(oc, existing.protoShape, partId, undefined, undefined, {
+          quality: 'QUALITY',
+        });
+        const res: AssemblyPartRegistrationResult = {
+          contentHash,
+          partId,
+          boundingBox: existing.boundingBox,
+          entityCatalog: existing.entityCatalog,
+          meshPayload,
+        };
+        return Comlink.transfer(res, [
+          meshPayload.facePositions.buffer,
+          meshPayload.faceNormals.buffer,
+          meshPayload.faceIndices.buffer,
+          meshPayload.faceIdMap.buffer,
+          meshPayload.edgePositions.buffer,
+          meshPayload.edgeIdMap.buffer,
+          meshPayload.vertexPositions.buffer,
+        ]);
+      }
+
+      const shape = createAssemblyPrimitiveShape(oc, spec, scope);
+      const boundingBox = computeCachedBoundingBox(oc, shape, scope);
+      const entityCatalog = extractPartEntityCatalog(oc, shape, partId, scope);
+      const meshPayload = tesselateShape(oc, shape, partId, undefined, undefined, {
+        quality: 'QUALITY',
+      });
+      partShapeCache.put(contentHash, shape, boundingBox, entityCatalog);
+
+      const res: AssemblyPartRegistrationResult = {
+        contentHash,
+        partId,
+        boundingBox,
+        entityCatalog,
+        meshPayload,
+      };
+      return Comlink.transfer(res, [
+        meshPayload.facePositions.buffer,
+        meshPayload.faceNormals.buffer,
+        meshPayload.faceIndices.buffer,
+        meshPayload.faceIdMap.buffer,
+        meshPayload.edgePositions.buffer,
+        meshPayload.edgeIdMap.buffer,
+        meshPayload.vertexPositions.buffer,
+      ]);
+    } finally {
+      scope.dispose();
+    }
+  },
+
+  async registerAssemblyPartFromDoc(
+    contentHash: string,
+    partId: string,
+    doc: DocumentTree
+  ): Promise<AssemblyPartRegistrationResult> {
+    if (!isOCCTLoaded()) {
+      await initOCCT();
+    }
+    const oc = getOC();
+    ensureCompoundConstructors(oc);
+    const scope = new OCCTScope();
+    const tempRegistry = new LocalShapeRegistry();
+    try {
+      const tempDag = new DAGEngine(tempRegistry);
+      tempDag.recomputeDocument(doc, oc);
+      const activeBody = doc.bodies.find((b) => b.id === doc.activeBodyId) ?? doc.bodies[0];
+      const tipId = activeBody?.tipFeatureId;
+      const tipShape = tipId ? tempRegistry.get(tipId) : undefined;
+      if (!tipShape || tipShape.IsNull()) {
+        throw new Error(`registerAssemblyPartFromDoc: no valid tip solid for ${partId}`);
+      }
+      if (!oc.BRepBuilderAPI_Copy_2) {
+        throw new Error('registerAssemblyPartFromDoc: BRepBuilderAPI_Copy_2 unavailable');
+      }
+      // 複製引用至獨立長期 Handle，避免 tempRegistry.clear() 刪除已快取之 Shape
+      const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(tipShape, true, false));
+      const persistentShape = copier.Shape();
+      const boundingBox = computeCachedBoundingBox(oc, persistentShape, scope);
+      const entityCatalog = extractPartEntityCatalog(oc, persistentShape, partId, scope);
+      const meshPayload = tesselateShape(oc, persistentShape, partId, undefined, undefined, {
+        quality: 'QUALITY',
+      });
+      partShapeCache.put(contentHash, persistentShape, boundingBox, entityCatalog);
+
+      const res: AssemblyPartRegistrationResult = {
+        contentHash,
+        partId,
+        boundingBox,
+        entityCatalog,
+        meshPayload,
+      };
+      return Comlink.transfer(res, [
+        meshPayload.facePositions.buffer,
+        meshPayload.faceNormals.buffer,
+        meshPayload.faceIndices.buffer,
+        meshPayload.faceIdMap.buffer,
+        meshPayload.edgePositions.buffer,
+        meshPayload.edgeIdMap.buffer,
+        meshPayload.vertexPositions.buffer,
+      ]);
+    } finally {
+      tempRegistry.clear();
+      scope.dispose();
+    }
+  },
+
+  async registerAssemblyPartFromStep(
+    contentHash: string,
+    partId: string,
+    stepBuffer: ArrayBuffer
+  ): Promise<AssemblyPartRegistrationResult> {
+    if (!isOCCTLoaded()) {
+      await initOCCT();
+    }
+    const oc = getOC();
+    ensureCompoundConstructors(oc);
+    const scope = new OCCTScope();
+    try {
+      const meshResult = loadStepToMesh(oc, partId, stepBuffer, true);
+      const importedShape = shapeRegistry.get(partId);
+      if (!importedShape || importedShape.IsNull()) {
+        throw new Error(`registerAssemblyPartFromStep: failed to load STEP for ${partId}`);
+      }
+      if (!oc.BRepBuilderAPI_Copy_2) {
+        throw new Error('registerAssemblyPartFromStep: BRepBuilderAPI_Copy_2 unavailable');
+      }
+      const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(importedShape, true, false));
+      const persistentShape = copier.Shape();
+      shapeRegistry.delete(partId);
+
+      const boundingBox = computeCachedBoundingBox(oc, persistentShape, scope);
+      const entityCatalog = extractPartEntityCatalog(oc, persistentShape, partId, scope);
+      partShapeCache.put(contentHash, persistentShape, boundingBox, entityCatalog);
+
+      const res: AssemblyPartRegistrationResult = {
+        contentHash,
+        partId,
+        boundingBox,
+        entityCatalog,
+        meshPayload: meshResult,
+      };
+      return Comlink.transfer(res, [
+        meshResult.facePositions.buffer,
+        meshResult.faceNormals.buffer,
+        meshResult.faceIndices.buffer,
+        meshResult.faceIdMap.buffer,
+        meshResult.edgePositions.buffer,
+        meshResult.edgeIdMap.buffer,
+        meshResult.vertexPositions.buffer,
+      ]);
+    } finally {
+      scope.dispose();
+    }
+  },
+
+  async registerAssemblyPartFromActiveBody(
+    contentHash: string,
+    partId: string,
+    bodyId?: string
+  ): Promise<AssemblyPartRegistrationResult> {
+    if (!isOCCTLoaded()) {
+      await initOCCT();
+    }
+    const oc = getOC();
+    ensureCompoundConstructors(oc);
+    const scope = new OCCTScope();
+    try {
+      const candidateKey = bodyId ? `${bodyId}` : undefined;
+      let sourceShape = candidateKey ? shapeRegistry.get(candidateKey) : undefined;
+      if (!sourceShape) {
+        const allKeys = Array.from(shapeRegistry.keys());
+        for (let i = allKeys.length - 1; i >= 0; i--) {
+          const k = allKeys[i];
+          if (!k.toLowerCase().includes('sketch') && !k.toLowerCase().includes('datum')) {
+            const s = shapeRegistry.get(k);
+            if (s && !s.IsNull()) {
+              sourceShape = s;
+              break;
+            }
+          }
+        }
+      }
+      if (!sourceShape || sourceShape.IsNull()) {
+        throw new Error(`registerAssemblyPartFromActiveBody: no active solid found`);
+      }
+      if (!oc.BRepBuilderAPI_Copy_2) {
+        throw new Error('registerAssemblyPartFromActiveBody: BRepBuilderAPI_Copy_2 unavailable');
+      }
+      const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(sourceShape, true, false));
+      const persistentShape = copier.Shape();
+      const boundingBox = computeCachedBoundingBox(oc, persistentShape, scope);
+      const entityCatalog = extractPartEntityCatalog(oc, persistentShape, partId, scope);
+      const meshPayload = tesselateShape(oc, persistentShape, partId, undefined, undefined, {
+        quality: 'QUALITY',
+      });
+      partShapeCache.put(contentHash, persistentShape, boundingBox, entityCatalog);
+
+      const res: AssemblyPartRegistrationResult = {
+        contentHash,
+        partId,
+        boundingBox,
+        entityCatalog,
+        meshPayload,
+      };
+      return Comlink.transfer(res, [
+        meshPayload.facePositions.buffer,
+        meshPayload.faceNormals.buffer,
+        meshPayload.faceIndices.buffer,
+        meshPayload.faceIdMap.buffer,
+        meshPayload.edgePositions.buffer,
+        meshPayload.edgeIdMap.buffer,
+        meshPayload.vertexPositions.buffer,
+      ]);
+    } finally {
+      scope.dispose();
+    }
+  },
+
+  async releaseAssemblyPart(contentHash: string): Promise<void> {
+    partShapeCache.release(contentHash);
+  },
+
+  async getAssemblyPartCacheStats() {
+    return partShapeCache.getStats();
+  },
+
+  async clearAssemblyPartCache(): Promise<void> {
+    partShapeCache.clear();
   },
 };
 

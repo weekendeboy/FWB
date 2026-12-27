@@ -21,7 +21,13 @@ import type {
   ContourRegion,
   ContourResolveDiagnostics,
 } from './sketch';
-import type { AssemblyComponentInstance, AssemblyMate, InterferenceResult } from './assembly';
+import type {
+  AssemblyComponentInstance,
+  AssemblyDatumEntity,
+  AssemblyMate,
+  AssemblyPrimitiveSpec,
+  InterferenceResult,
+} from './assembly';
 import type {
   HeadlessAuditLogEntry,
   HeadlessBatchOptions,
@@ -505,6 +511,49 @@ export interface CADWorkerAPI {
     bodyId?: string,
     options?: { includeMeshCache?: boolean }
   ): Promise<ArrayBuffer>;
+
+  // Phase 4A: Assembly PartShapeCache RPC
+  registerAssemblyPartFromPrimitive?(
+    contentHash: string,
+    partId: string,
+    spec: AssemblyPrimitiveSpec
+  ): Promise<AssemblyPartRegistrationResult>;
+
+  registerAssemblyPartFromDoc?(
+    contentHash: string,
+    partId: string,
+    doc: DocumentTree
+  ): Promise<AssemblyPartRegistrationResult>;
+
+  registerAssemblyPartFromStep?(
+    contentHash: string,
+    partId: string,
+    stepBuffer: ArrayBuffer
+  ): Promise<AssemblyPartRegistrationResult>;
+
+  registerAssemblyPartFromActiveBody?(
+    contentHash: string,
+    partId: string,
+    bodyId?: string
+  ): Promise<AssemblyPartRegistrationResult>;
+
+  releaseAssemblyPart?(contentHash: string): Promise<void>;
+
+  getAssemblyPartCacheStats?(): Promise<{
+    entryCount: number;
+    totalRefCount: number;
+    hashes: string[];
+  }>;
+
+  clearAssemblyPartCache?(): Promise<void>;
+}
+
+export interface AssemblyPartRegistrationResult {
+  contentHash: string;
+  partId: string;
+  boundingBox: BoundingBox3D;
+  entityCatalog: AssemblyDatumEntity[];
+  meshPayload: TransferableMeshPayload;
 }
 
 /** 抽殼跨執行緒二進位交換格式（優先 OCCT BinTools，未重建 WASM 前無縫相容無網格 ASCII BRep） */

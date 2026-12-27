@@ -1,6 +1,6 @@
 import { DocumentTree } from './document';
 
-export type SupportedFormat = 'FCSTD' | 'STEP' | 'STL' | 'DXF' | 'SVG' | 'WCAD';
+export type SupportedFormat = 'FCSTD' | 'STEP' | 'STL' | 'DXF' | 'SVG' | 'WCAD' | 'WCASM';
 
 export interface FCStdMetadata {
   author?: string;

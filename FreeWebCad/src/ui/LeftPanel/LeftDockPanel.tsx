@@ -3,7 +3,9 @@ import { Settings2, Palette } from 'lucide-react';
 import { FeatureTreeTabIcon, PropertyTabIcon } from '../../components/icons/CadIcons';
 import { useUIStore } from '../../store/useUIStore';
 import { useSketchStore } from '../../store/useSketchStore';
+import { useAssemblyStore } from '../../store/useAssemblyStore';
 import { FeatureManagerTree } from './FeatureManagerTree';
+import { AssemblyManagerTree } from './AssemblyManagerTree';
 import { PropertyManager } from './PropertyManager';
 import { SketchRelationsPanel } from './SketchRelationsPanel';
 import { RectanglePropertyPanel } from './RectanglePropertyPanel';
@@ -22,6 +24,7 @@ import { SketchTextPropertyPanel } from './SketchTextPropertyPanel';
 export const LeftDockPanel: React.FC = () => {
   const { leftPanelMode, setLeftPanelMode, activePropertyManager } = useUIStore();
   const { isSketching, activeTool, selectedEntityIds, entities } = useSketchStore();
+  const isAssemblyMode = useAssemblyStore((s) => s.isAssemblyMode);
 
   const selectedFirstEntity = selectedEntityIds.length === 1 ? entities[selectedEntityIds[0]] : null;
 
@@ -116,7 +119,9 @@ export const LeftDockPanel: React.FC = () => {
 
       {/* 面板內容區域 */}
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-        {leftPanelMode === 'FEATURE_MANAGER' && <FeatureManagerTree />}
+        {leftPanelMode === 'FEATURE_MANAGER' && (
+          isAssemblyMode ? <AssemblyManagerTree /> : <FeatureManagerTree />
+        )}
         {leftPanelMode === 'PROPERTY_MANAGER' && (
           isSketching ? (
             activeTool === 'RECT' && selectedEntityIds.length === 0 ? (

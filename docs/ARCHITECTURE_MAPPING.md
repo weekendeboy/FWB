@@ -44,7 +44,7 @@
    - 5.2 `OCCTScope` RAII 核心實作樣式
    - 5.3 `ShapeRegistry` 快取生命週期與覆寫汰換原則
    - 5.4 主執行緒 Three.js GPU 顯存釋放規範
-   - 5.5 Phase 1 ～ Phase 4（Task 1.1 ～ Task 4.4）章節精準查閱索引陣列
+   - 5.5 Phase 1 ～ Phase 4（Task 1.1 ～ Task 4.15）章節精準查閱索引陣列
    - 5.6 Phase 2 階段二自動化測試套件對照表 (Gate 2.A ～ Gate 2.G)
    - 5.7 Phase 3 階段三自動化測試套件與 Gate 3.A ～ Gate 3.F 終局驗收矩陣 (解鎖 Phase 4)
 
@@ -1960,10 +1960,13 @@ export function disposeThreeMesh(mesh: THREE.Mesh | THREE.LineSegments | THREE.P
 | **Task 3.85** | P0 曲線/曲面/縮進之 Worker 指紋、TNP 修復、降載預覽與 `tesselate.ts` (`CURVE`/`solidSubRanges`) | 第 1.1, 2.5, 5.7 節 | 無需讀取 C++ 檔案（Worker 執行緒隔離與零拷貝 Transferable） |
 | **Task 3.86 ～ 3.88** | 多實體 Scope/單體右鍵匯出、Setback 頂點、蝸線/投影曲線、`SURFACE_SWEEP`/`LOFT`/`BOUNDARY` 前端 UI 與視埠渲染 | 第 1.1, 1.3, 5.7 節 | 無需讀取 C++ 檔案（純前端 React UI + Three.js 雙面微染色渲染） |
 | **Task 3.89** | Gate 3.K P0 Stage 1～6 全 UI E2E、五大自我檢查閘門與既有考題全量終局驗收閘門 | 第 5.7 節 | 無需讀取 C++ 檔案（全量 Vitest / OCCT / WASM Stress / Playwright E2E 驗收） |
-| **Task 4.1** | Component Instancing 實例記憶體共享 | 第 2.4 節, 第 3.4 節 | `src/App/Part.h`<br>`src/Mod/Assembly/App/AssemblyObject.cpp` |
-| **Task 4.2** | 標準結合 (Mates) 與 6-DOF 機構拖曳求解 | 第 2.4 節, 第 3.4 節 | `src/Mod/Assembly/App/JointObject.py`<br>`src/Mod/Assembly/App/UtilsAssembly.py` |
-| **Task 4.3** | 干涉檢查 (AABB + BRepAlgoAPI_Common) | 第 2.4 節, 第 3.4 節, 第 4.4 節 | `src/Mod/Part/App/FCBRepAlgoAPI_Common.cpp` |
-| **Task 4.4** | SolidWorks UX 拋光 (快捷鍵 S/Space/Ctrl+8) | 第 1.3 節, 第 4.7 節 | 無需讀取 C++ 檔案（純前端 UI/UX 事件與樣式優化） |
+| **Task 4.1** | **[Phase 4A]** 組合件資料契約、`.wcasm` ZIP、三色 DFS 環保護與 `useAssemblyStore` | 第 2.4 節, `reports/phase4-assembly-architecture-research.md` §1.1 | 無需讀取 C++ 檔案（純 TS / `fflate` / Zustand） |
+| **Task 4.2** | **[Phase 4A]** `AssemblyRenderer` (方案 A 共享幾何/BVH)、`PartShapeCache` (`TopLoc_Location`)、`InsertComponentDialog`、`AssemblyManagerTree` | 第 1.1, 1.3, 2.4, 4.1 節 | 僅依 `src/types/occ.ts` 查核 `TopLoc_Location` / `BRepAdaptor_*` |
+| **Task 4.3** | **[Phase 4A]** 零 WASM `Assembly Solver Worker` (8 標準結合、雙重縮放 $\mathbb{R}^3 \times SO(3)$ LM、解析快解、SVD/QR 診斷) | 第 2.4 節, `reports/phase4-assembly-architecture-research.md` §2 | 無需讀取 C++ 檔案（純 TS `Float64Array`） |
+| **Task 4.4** | **[Phase 4A]** SmartMate 8×8、`MatePopupToolbar`、`MatePropertyManager` 與 Headless `window.fwcHeadless.asm.*` | 第 1.1, 1.3, 2.4 節 | 無需讀取 C++ 檔案 |
+| **Task 4.5** | **[Phase 4A]** Gate 4.A 組合件基礎架構 E2E 與五維品質簽核 | 第 5.7 節 | 無需讀取 C++ 檔案 |
+| **Task 4.6～4.10** | **[Phase 4B]** RCR + Soft-Target 拖曳、進階/機械結合、沙盒干涉與烘焙間隙 (`#0032960`)、多色 Stencil 剖面、平行軸慣性、Gate 4.B | 第 2.4, 3.4, 4.4 節 | `src/Mod/Part/App/FCBRepAlgoAPI_Common.cpp` |
+| **Task 4.11～4.15** | **[Phase 4C]** 多層子組裝、Lightweight、跨件 TNP `(?)`、陣列/爆炸圖/BOM、最小 C++ XCAF Facade (`.FCStd`/STEP)、OPFS/`S` 輪盤、Gate 4.C | `reports/phase4-assembly-architecture-research.md` §1, §4, §5 | `tools/occt-custom-build/custom-occt-7.8.yml` |
 
 ### 5.6 Phase 2 階段二自動化測試套件對照表 (Gate 2.A ～ Gate 2.G)
 
@@ -2068,7 +2071,7 @@ export function disposeThreeMesh(mesh: THREE.Mesh | THREE.LineSegments | THREE.P
   - **Sprint 1–6A 幾何強韌度與製造驗證**：完成布林穩定化／SL1–SL3、TNP 持久演變（T01–T04）、變化半徑／縮進圓角（F01–F04）、拔模／掃掠／放樣三態診斷（D01–D02 / S01–S02 / L01–L02）與水密 Binary STL 製造驗證（M01–M03）。
   - **丙級考題與 OCCT 歷史債清零**：完成 `exam-301-1`～`308-3`、`301-3` Loft 與 **9/9 OCCT 歷史技術債清零（`96/96 GREEN`，tag: `baseline-occt-debt-9of9-pass`）**。
   - **Headless 幾何交易管線 Phase 1–5 (`tag: baseline-headless-phase5`)**：完成 `workers/cad/headless/`（11 核心 + 9 adapters）、`window.fwcHeadless` 瀏覽器 AI 橋接、`HeadlessDebugDrawer.tsx`、`e2e/headlessBridge.spec.ts` 與 Y-up 指令 Schema 文件（`a11bd61`）。
-  - **Phase 4 組裝件現況盤點（準備啟動）**：已具備 `types/assembly.ts`、`store/useAssemblyStore.ts`、`ui/CommandManager/AssemblyRibbon.tsx`、`utils/hotkeys.ts`、`HeadsUpViewToolbar.tsx` 視角面板；待實作 `AssemblyRenderer.ts`、`InsertComponentDialog.tsx`、`AssemblyManagerTree.tsx`、`workers/assembly/*`、`SmartMateManager.ts`、`MatePopupToolbar.tsx`、`MatePropertyManager.tsx`、`InterferenceChecker.ts`、`InterferenceModal.tsx`、`SectionViewManager.ts`、`ShortcutPalette.tsx`、`io/opfs/*` 與 `io/fcstd/ParametricMapper.ts`。
+  - **Phase 4 組裝件架構定案與 Phase 4A 模組骨架**：依 [`docs/reports/phase4-assembly-architecture-research.md`](reports/phase4-assembly-architecture-research.md) 拆分為 Phase 4A (`Task 4.1`–`4.5`) / 4B (`4.6`–`4.10`) / 4C (`4.11`–`4.15`)。Phase 4A 新增/擴充模組：`src/io/wcasm/` (`sha256.ts`、`assemblyDagGuard.ts`、`WCASMWriter.ts`、`WCASMReader.ts`)、`src/utils/` (`assemblyMath.ts`、`assemblyController.ts`、`headlessAssemblyBridge.ts`)、`src/workers/cad/assembly/PartShapeCache.ts`、`src/workers/assembly/` (`so3Math.ts`、`mateResiduals.ts`、`analyticalFastPath.ts`、`KinematicSolver.ts`、`assembly.worker.ts`)、`src/viewport/` (`AssemblyRenderer.ts`、`SmartMateManager.ts`、`MatePopupToolbar.tsx`)、`src/ui/Dialogs/InsertComponentDialog.tsx`、`src/ui/LeftPanel/` (`AssemblyManagerTree.tsx`、`MatePropertyManager.tsx`)。
 
 ---
 *文件修訂記錄：v2.1 (2026-12-27 全面同步 OCCT 7.6.2-2947da0 2 分塊 WASM、Shell 隔離沙盒、4 層 Profiler、Sprint 1–6A、9/9 OCCT 債清零、P1/P3 輪廓與效能引擎、Headless Pipeline Phase 1–5、雙色 SVG 圖示庫與 42 種特徵契約；實測目錄規模：生產碼 458 檔 233,857 LOC、單元/OCCT 測試 220 檔 121,915 LOC（含 110 支 `.occt.test.*`）、E2E 63 支 `.spec.ts` 35,476 LOC，全庫合計 741 檔 391,248 LOC)*

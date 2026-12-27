@@ -11,8 +11,8 @@
 | 任務類型 | 必讀（精準範圍） | 禁止／免讀 |
 | :--- | :--- | :--- |
 | **純前端 UI / React / Zustand / Ribbon** | `docs/INDEX.md` + `ARCHITECTURE_MAPPING.md` 第 1～2 節相關區段（`L53–L481` / `L738–L1079`） | 免讀第 3～5 節 OCCT 簽章表、免讀任何 `.h`/`.hxx`/`.cpp` |
-| **Phase 4 組合圖：Task 4.1 / 4.4 (前端 UI / Instancing / OPFS)** | `docs/INDEX.md` + `ARCHITECTURE_MAPPING.md` 第 1.1/1.3 節 + 第 2.4 節（`L951–L1001`）+ 對應 `docs/tasks/task-4.X-*.md` | 零 C++ 讀取；勿重複新建已存在之 `AssemblyRibbon.tsx` / `hotkeys.ts` |
-| **Phase 4 組合圖：Task 4.2 / 4.3 (6-DOF 求解 / 干涉檢查)** | `docs/INDEX.md` + `ARCHITECTURE_MAPPING.md` 第 2.4/2.6 節（`L951–L1209`）+ 第 3.4 節（`L1257–L1266`）+ 第 4.4 節（`L1437–L1476`） | 僅允許點讀任務指定之 FreeCAD `Assembly/` 或 `FCBRepAlgoAPI_Common.cpp` |
+| **Phase 4A 組合圖：Task 4.1 / 4.2 / 4.4 (`.wcasm` / UI / SmartMate / Headless)** | `docs/INDEX.md` + `docs/reports/phase4-assembly-architecture-research.md` §1/§4 + 對應 `docs/tasks/task-4.X-*.md` | 零 C++ 讀取；勿重複新建已存在之 `AssemblyRibbon.tsx` / `hotkeys.ts` |
+| **Phase 4A/4B 組合圖：Task 4.3 / 4.6–4.9 (6-DOF 求解 / 干涉 / 剖面)** | `docs/INDEX.md` + `docs/reports/phase4-assembly-architecture-research.md` §2/§3 + `ARCHITECTURE_MAPPING.md` 第 2.4/4.4 節 | 僅允許查核 `src/types/occ.ts` 或指定 `FCBRepAlgoAPI_Common.cpp` |
 | **Headless AI 幾何交易管線** | `docs/INDEX.md` + `types/headless.ts` / `types/headlessBridge.ts` + `workers/cad/headless/commandSchema.ts` | 免讀舊版 UI 面板與 `catalog.md` 全文 |
 | **新零件建模：階段一（無頭 OCCT）** | 先跑 `inspect-step.mjs` 取 `.stp` 基準 + `cad-full-ui-modeling-playbook.md`（`§1–§4`, `§6.1`, `§7.1`） | 免讀雙邊全庫對照表、免讀 `§5` UI 拾取細節 |
 | **新零件建模：階段二（全 UI E2E）** | 階段一定案之《特徵樹＋每步 `{ step, faces, vol }` 基準》+ `cad-full-ui-modeling-playbook.md`（`§2.2`, `§5`, `§6`, `§7.2–§7.3`） | 建議**開新對話或 `/compact` 後啟動**；免讀 70KB 舊 `spec.ts` 全文 |

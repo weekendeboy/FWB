@@ -33,6 +33,7 @@ import {
   SHELL_DEGRADED_HARD_TIMEOUT_MS,
   SHELL_NORMAL_HARD_TIMEOUT_MS,
 } from './shellSandboxPool';
+import type { AssemblySolverWorkerAPI } from './assembly/assembly.worker';
 
 export type WorkerErrorListener = (event: ErrorEvent) => void;
 
@@ -111,6 +112,9 @@ export class WorkerPool {
   private sketchWorkerInstance: Worker | null = null;
   private sketchWorkerRemote: Comlink.Remote<SketchWorkerAPI> | null = null;
   private sketchReady = false;
+
+  private assemblySolverWorkerInstance: Worker | null = null;
+  private assemblySolverWorkerRemote: Comlink.Remote<AssemblySolverWorkerAPI> | null = null;
 
   private cadErrorListeners: Set<WorkerErrorListener> = new Set();
   private sketchErrorListeners: Set<WorkerErrorListener> = new Set();
@@ -1185,11 +1189,49 @@ export class WorkerPool {
   }
 
   /**
+   * 取得或延遲建立零 WASM 負擔之 Assembly Solver Worker
+   */
+  public getAssemblySolverWorker(): Comlink.Remote<AssemblySolverWorkerAPI> {
+    if (!this.assemblySolverWorkerRemote) {
+      if (typeof Worker === 'undefined') {
+        throw new Error('Assembly Solver Worker is unavailable in non-Worker environment');
+      }
+      this.assemblySolverWorkerInstance = new Worker(
+        new URL('./assembly/assembly.worker.ts', import.meta.url),
+        { type: 'module' }
+      );
+      this.assemblySolverWorkerRemote = Comlink.wrap<AssemblySolverWorkerAPI>(
+        this.assemblySolverWorkerInstance
+      );
+    }
+    return this.assemblySolverWorkerRemote;
+  }
+
+  /**
+   * 終止 Assembly Solver Worker 實例並釋放資源
+   */
+  public terminateAssemblySolverWorker(): void {
+    if (this.assemblySolverWorkerRemote) {
+      try {
+        this.assemblySolverWorkerRemote[Comlink.releaseProxy]();
+      } catch {
+        // ignore
+      }
+      this.assemblySolverWorkerRemote = null;
+    }
+    if (this.assemblySolverWorkerInstance) {
+      this.assemblySolverWorkerInstance.terminate();
+      this.assemblySolverWorkerInstance = null;
+    }
+  }
+
+  /**
    * 終止所有 Worker 實例
    */
   public terminateAll(): void {
     this.terminateCADWorker();
     this.terminateSketchWorker();
+    this.terminateAssemblySolverWorker();
   }
 }
 

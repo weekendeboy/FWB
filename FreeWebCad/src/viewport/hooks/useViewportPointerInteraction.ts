@@ -29,6 +29,7 @@ import type { CoordinateGizmo } from '../CoordinateGizmo';
 import type { PreviewMeshRenderer } from '../PreviewMeshRenderer';
 import type { DatumPlaneRenderer } from '../DatumPlaneRenderer';
 import type { ModelMeshGroup } from '../RenderPipeline';
+import type { AssemblyRenderer } from '../AssemblyRenderer';
 import {
   executeViewportClickAndBoxSelect,
   getEffectiveSelectionMode,
@@ -52,6 +53,7 @@ export interface UseViewportPointerInteractionParams {
   isSketching: boolean;
   modelGroupsRef: React.MutableRefObject<Map<string, ModelMeshGroup>>;
   transformGizmoRef: React.MutableRefObject<TransformDraggerGizmo | null>;
+  assemblyRendererRef?: React.MutableRefObject<AssemblyRenderer | null>;
   gizmoDragSnapshotRef: React.MutableRefObject<GizmoDragSnapshot | null>;
   selectionMode: ReturnType<typeof useCadStore.getState>['selectionMode'];
   select: ReturnType<typeof useCadStore.getState>['select'];
@@ -108,6 +110,7 @@ export function useViewportPointerInteraction({
   isSketching,
   modelGroupsRef,
   transformGizmoRef,
+  assemblyRendererRef,
   gizmoDragSnapshotRef,
   selectionMode,
   select,
@@ -247,6 +250,7 @@ export function useViewportPointerInteraction({
             transformGizmo.updateScale(activeCam, rect.height);
 
             const targetGroup =
+              assemblyRendererRef?.current?.getInstanceObject(snap.instanceId) ??
               modelGroupsRef.current.get(snap.instanceId) ??
               modelGroupsRef.current.get(snap.partDocumentId);
             if (targetGroup) {
@@ -304,6 +308,19 @@ export function useViewportPointerInteraction({
         activeProp?.featureType,
         isPickingScopeSolid
       );
+
+      // 組合件模式：兩階段 World AABB -> MeshBVH 懸停拾取
+      if (useAssemblyStore.getState().isAssemblyMode && assemblyRendererRef?.current) {
+        const asmHit = assemblyRendererRef.current.raycast(
+          mouseNDC,
+          activeCam,
+          effectiveMode,
+          rect.height
+        );
+        assemblyRendererRef.current.setHoverHit(asmHit);
+        raycasterRef.current?.clearHighlight();
+        return;
+      }
 
       const groups = Array.from(modelGroupsRef.current.values());
       let hit = raycasterRef.current?.castRay(
@@ -580,6 +597,7 @@ export function useViewportPointerInteraction({
         variableFilletOverlayRef,
         isSketching,
         modelGroupsRef,
+        assemblyRendererRef,
         raycasterRef,
         isMouseDownRef,
         dragStartRef,

@@ -39,6 +39,8 @@ import { useCadStore } from '../store/useCadStore';
 import { useUIStore } from '../store/useUIStore';
 import { useSketchStore } from '../store/useSketchStore';
 import { useAssemblyStore } from '../store/useAssemblyStore';
+import { AssemblyRenderer } from './AssemblyRenderer';
+import { MatePopupToolbar } from './MatePopupToolbar';
 import { Vector3D } from '../types/math';
 import {
   getSketchPlaneFromId,
@@ -85,7 +87,8 @@ export const CADViewport: React.FC<CADViewportProps> = ({
   const hoveredContourId = useCadStore((s) => s.hoveredContourId);
   const selectedContourIds = useCadStore((s) => s.selectedContourIds);
   const { isSketching, plane: storeSketchPlane, supportPlaneId } = useSketchStore();
-  const { isAssemblyMode, instances, selectedInstanceIds } = useAssemblyStore();
+  const { isAssemblyMode, instances, prototypes, selectedInstanceIds } = useAssemblyStore();
+  const viewportStyle = useUIStore((s) => s.viewportStyle);
 
   const activeSketchPlane =
     storeSketchPlane ?? getSketchPlaneFromId(supportPlaneId, document, storeSketchPlane);
@@ -119,6 +122,7 @@ export const CADViewport: React.FC<CADViewportProps> = ({
   const contourRegionOverlayRef = useRef<ContourRegionOverlay | null>(null);
   const variableFilletOverlayRef = useRef<VariableFilletOverlay | null>(null);
   const transformGizmoRef = useRef<TransformDraggerGizmo | null>(null);
+  const assemblyRendererRef = useRef<AssemblyRenderer | null>(null);
   const [varFilletState, setVarFilletState] = useState<VariableFilletOverlayState | null>(
     () => getVariableFilletOverlayState()
   );
@@ -146,6 +150,9 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     variableFilletOverlayRef.current = varFilletOverlay;
     const transformGizmo = new TransformDraggerGizmo(scene);
     transformGizmoRef.current = transformGizmo;
+    const assemblyRenderer = new AssemblyRenderer(scene);
+    assemblyRenderer.setVisible(useAssemblyStore.getState().isAssemblyMode);
+    assemblyRendererRef.current = assemblyRenderer;
     return () => {
       renderer.dispose();
       datumGeometryRendererRef.current = null;
@@ -155,8 +162,55 @@ export const CADViewport: React.FC<CADViewportProps> = ({
       variableFilletOverlayRef.current = null;
       transformGizmo.dispose();
       transformGizmoRef.current = null;
+      assemblyRenderer.dispose();
+      assemblyRendererRef.current = null;
     };
   }, [sceneRef]);
+
+  // 同步組合件共享幾何渲染器 (Scheme A) 與零件模式顯隱隔離
+  const hasFittedAssemblyRef = useRef(false);
+  useEffect(() => {
+    const asmRenderer = assemblyRendererRef.current;
+    if (!asmRenderer) return;
+    asmRenderer.setVisible(isAssemblyMode);
+    modelGroupsRef.current.forEach((group) => {
+      if (isAssemblyMode) {
+        group.visible = false;
+      } else {
+        group.visible = true;
+      }
+    });
+    if (isAssemblyMode) {
+      asmRenderer.syncInstances(
+        instances,
+        prototypes,
+        viewportStyle,
+        selectionMode,
+        selectedInstanceIds
+      );
+      const count = Object.keys(instances).length;
+      if (count === 0) {
+        hasFittedAssemblyRef.current = false;
+      } else if (!hasFittedAssemblyRef.current) {
+        const box = new THREE.Box3().setFromObject(asmRenderer.getRootGroup());
+        if (!box.isEmpty()) {
+          controllerRef.current?.zoomToFit(box);
+          hasFittedAssemblyRef.current = true;
+        }
+      }
+    } else {
+      hasFittedAssemblyRef.current = false;
+    }
+  }, [
+    isAssemblyMode,
+    instances,
+    prototypes,
+    viewportStyle,
+    selectionMode,
+    selectedInstanceIds,
+    modelGroupsRef,
+    controllerRef,
+  ]);
 
   useEffect(() => {
     return subscribeTransformGizmoState((nextState) => {
@@ -335,6 +389,7 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     variableFilletOverlayRef,
     modelGroupsRef,
     transformGizmoRef,
+    assemblyRendererRef,
     gizmoDragSnapshotRef,
     isSketching,
     selectionMode,
@@ -398,6 +453,9 @@ export const CADViewport: React.FC<CADViewportProps> = ({
 
       {/* SolidWorks 藍綠框選覆蓋層 */}
       {!isSketching && <BoxSelectionOverlay selectionState={boxSelection} />}
+
+      {/* 組合件 Quick Mates 懸浮操作列 */}
+      {!isSketching && isAssemblyMode && <MatePopupToolbar />}
 
       {/* 3D 實體表面選取懸浮迷你工具列 (SolidWorks Context Toolbar) */}
       {!isSketching && (

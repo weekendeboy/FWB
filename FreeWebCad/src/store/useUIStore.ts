@@ -15,6 +15,7 @@ export type LeftPanelMode =
 export type DialogType =
   | 'OPEN_FILE'
   | 'EXPORT'
+  | 'INSERT_COMPONENT'
   | 'MEASURE'
   | 'INTERFERENCE'
   | 'EQUATIONS'

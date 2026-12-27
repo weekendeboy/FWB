@@ -27,6 +27,7 @@ import type { CADWorkerAPI } from '../types/worker-rpc';
 import { AI_COMMAND_JSON_SCHEMA } from '../workers/cad/headless/commandSchema';
 import { workerPool as defaultWorkerPool } from '../workers/workerPool';
 import { getDefaultDatumPlanes } from './datumPlanes';
+import { createHeadlessAssemblyAPI } from './headlessAssemblyBridge';
 
 /**
  * 瀏覽器主執行緒 Headless AI 幾何橋接層（window.fwcHeadless）
@@ -557,6 +558,8 @@ export function createHeadlessBrowserBridge(
       dispatchOrientationEvent(detail);
       await waitAnimationFrames(2);
     },
+
+    asm: createHeadlessAssemblyAPI(),
   };
 }
 

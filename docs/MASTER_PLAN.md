@@ -263,16 +263,33 @@ flowchart TD
         T376 -.-> T377
     end
 
-    subgraph Phase4["Phase 4: 3D 機構組裝、干涉檢驗與 UX 驗收 (即將啟動)"]
-        T41["Task 4.1: Component Instancing 記憶體共享 + 裝配 UI (3.8 Low)"]
-        T42["Task 4.2: 裝配結合 (Mates) + 6-DOF 機構拖曳求解 (Argon)"]
-        T43["Task 4.3: 碰撞干涉檢查 (AABB + Common) + 動態剖面 (3.8 High)"]
-        T44["Task 4.4: SolidWorks UX 快捷鍵 + OPFS 防崩潰自動備份 (3.8 Low)"]
+    subgraph Phase4["Phase 4: 3D 機構組裝、干涉檢驗與全系統驗收 (進行中: Phase 4A)"]
+        subgraph Phase4A["Phase 4A: 最小可行組合與基礎結合"]
+            T41["Task 4.1: 資料契約 + .wcasm ZIP + DAG 環保護"]
+            T42["Task 4.2: AssemblyRenderer + PartShapeCache + UI"]
+            T43["Task 4.3: 純 TS 6-DOF Assembly Solver Worker"]
+            T44["Task 4.4: SmartMate 8×8 + Mate UI + Headless asm.*"]
+            T45["Task 4.5: Gate 4.A 終局驗收閘門"]
+        end
+        subgraph Phase4B["Phase 4B: 閉環運動學、干涉與動態剖面"]
+            T46["Task 4.6: RCR + 60 FPS Soft-Target 拖曳 + SVD/QR"]
+            T47["Task 4.7: 進階/機械結合 (Width/Limit/Gear/Screw)"]
+            T48["Task 4.8: 雙階段沙盒干涉 + 間隙 (#0032960 烘焙)"]
+            T49["Task 4.9: 多色 Stencil 剖面 + 平行軸慣性"]
+            T410["Task 4.10: Gate 4.B 驗收閘門"]
+        end
+        subgraph Phase4C["Phase 4C: 子組裝、XCAF、OPFS 與壓測"]
+            T411["Task 4.11: 多層子組裝 + Lightweight + 跨件 TNP (?)"]
+            T412["Task 4.12: 組件陣列 + 爆炸圖 + BOM + 截圖自檢"]
+            T413["Task 4.13: 最小 C++ XCAF Facade + .FCStd 組裝"]
+            T414["Task 4.14: OPFS 快取/備份 + S 輪盤 + ParametricMapper"]
+            T415["Task 4.15: Gate 4.C 150 實例壓測與總驗收"]
+        end
         T361 --> T41
         T376 -.-> T41
-        T41 --> T42
-        T42 --> T43
-        T43 --> T44
+        T41 --> T42 --> T43 --> T44 --> T45
+        T45 --> T46 --> T47 --> T48 --> T49 --> T410
+        T410 --> T411 --> T412 --> T413 --> T414 --> T415
     end
 ```
 
@@ -291,7 +308,7 @@ flowchart TD
 │       ├── task-1.1-project-and-ui-shell.md
 │       ├── task-1.2-dual-worker-occt-wasm.md
 │       ├── ...
-│       └── task-4.4-solidworks-ux-opfs-polish.md
+│       └── task-4.5-gate-4a-assembly-foundation-gate.md
 │
 ├── FreeWebCad/                          # 【唯一前端工程目錄】所有前端程式碼與設定檔集中於此
 │   ├── index.html
@@ -490,10 +507,21 @@ flowchart TD
 | [x] | **Task 3.95** | P3 Stage 3 — DAG 重算網格快取跳過、預覽畫質降載（`PREVIEW`/`QUALITY`）、非活躍歷史網格清理與四階段 TNP 演變映射 | `Argon` | Task 3.91, Task 3.92 | `docs/tasks/task-3.95-p3-stage3-dag-cache-preview-downgrade-and-tnp-evolution.md` |
 | [x] | **Task 3.96** | P3 Stage 4 — OCCT WASM 平行分塊啟動加速、Cache Storage 快取、高水位記憶體監測與搶佔式雙 Worker 熱回收重水合 | `Argon` | Task 3.95 | `docs/tasks/task-3.96-p3-stage4-parallel-wasm-loader-and-worker-hot-recycle.md` |
 | [ ] | **Task 3.97** | Gate 3.L — 共用草圖輪廓解析與 OCCT/視埠五大效能引擎終局品質驗收閘門（測試檔 `e2e/contour-resolver-and-perf-gate3l.spec.ts` 已就緒，待正式簽核） | `3.8 High` | Task 3.93, Task 3.94, Task 3.96 | `docs/tasks/task-3.97-gate-3l-contour-resolver-and-perf-verification-gate.md` |
-| [ ] | **Task 4.1** | 組裝件 Component Instancing 實例記憶體共享架構與插入/固定/浮動 UI（前置已就緒；`types/assembly.ts`、`useAssemblyStore.ts`、`AssemblyRibbon.tsx` 骨架已存在） | `3.8 Low` | Gate 3.K / Headless Phase 5 | `docs/tasks/task-4.1-assembly-instancing.md` |
-| [ ] | **Task 4.2** | 標準結合 (Mates) 定義、SmartMate 預判與 6-DOF 剛體機構連動拖曳求解器 (`KinematicSolver.ts`) | `Argon` | Task 4.1 | `docs/tasks/task-4.2-mates-6dof-solver.md` |
-| [ ] | **Task 4.3** | 組裝干涉檢查 (AABB 快篩 + `BRepAlgoAPI_Common` 紅色干涉體積) 與動態剖面檢視 | `3.8 High` | Task 4.2 | `docs/tasks/task-4.3-interference-section.md` |
-| [ ] | **Task 4.4** | SolidWorks 全域快捷鍵拋光 (`S` 輪盤待補 / `hotkeys.ts` 與 `HeadsUpViewToolbar` 視角面板已就緒)、OPFS 防崩潰自動備份 (`BackupManager.ts`)、`.FCStd` 第二層參數映射與全系統驗收 | `3.8 Low` | Task 4.3 | `docs/tasks/task-4.4-solidworks-ux-opfs-polish.md` |
+| [x] | **Task 4.1** | **[Phase 4A]** 組合件資料契約、自包含 `.wcasm` ZIP（`fflate` SHA-256 去重）、三色 DFS 循環參照阻斷與 `useAssemblyStore` 狀態擴充 | `3.8 High` | Gate 3.K / Headless Phase 5 | `docs/tasks/task-4.1-assembly-data-wcasm-store.md` |
+| [x] | **Task 4.2** | **[Phase 4A]** 方案 A 共享 `BufferGeometry`+`MeshBVH` `AssemblyRenderer`、OCCT 7.6.2 `PartShapeCache`（`TopLoc_Location`）、`InsertComponentDialog` 與 `AssemblyManagerTree` | `3.8 High` | Task 4.1 | `docs/tasks/task-4.2-assembly-renderer-part-cache-ui.md` |
+| [x] | **Task 4.3** | **[Phase 4A]** 零 WASM `Assembly Solver Worker`（8 大標準結合、雙重縮放 $\mathbb{R}^3 \times SO(3)$ LM、無環解析快解、SVD 左零空間衝突見證與列主元 QR 診斷） | `Argon` | Task 4.2 | `docs/tasks/task-4.3-assembly-solver-worker-6dof.md` |
+| [x] | **Task 4.4** | **[Phase 4A]** SmartMate 8×8 對稱決策矩陣、`MatePopupToolbar`（含 `Tab` 翻轉）、`MatePropertyManager` 與 Headless `window.fwcHeadless.asm.*` 交易式 API | `3.8 High` | Task 4.3 | `docs/tasks/task-4.4-smartmate-ui-headless-asm.md` |
+| [x] | **Task 4.5** | **[Phase 4A]** Gate 4.A — 組合件基礎架構端到端 Playwright E2E（栓孔結合、衝突回滾、20 實例 `.wcasm` 往返）與五大自我檢查閘門簽核 | `3.8 High` | Task 4.1 ～ Task 4.4 | `docs/tasks/task-4.5-gate-4a-assembly-foundation-gate.md` |
+| [ ] | **Task 4.6** | **[Phase 4B]** 連通分量拆解、剛體叢集約簡（RCR）、60 FPS Soft-Target 拖曳（Warm-Start / 子步 / 死點阻尼）與衝突高亮診斷 UI | `Argon` | Task 4.5 (Gate 4.A) | *(Phase 4B 待建)* |
+| [ ] | **Task 4.7** | **[Phase 4B]** 進階與機械結合（`Width` / `Symmetric` / `Limit Distance & Angle` / `Gear` / `Screw` 含 Phase Unwrapping） | `Argon` | Task 4.6 | *(Phase 4B 待建)* |
+| [ ] | **Task 4.8** | **[Phase 4B]** 雙階段干涉檢驗（AABB+OBB+BVH → Sandbox Worker `BRepAlgoAPI_Common` + 4 層貼合濾網 + Watchdog 硬擊殺）與烘焙相對變換間隙分析（OCCT `#0032960`） | `3.8 High` | Task 4.7 | *(Phase 4B 待建)* |
+| [ ] | **Task 4.9** | **[Phase 4B]** 1–3 平面多零件獨立色彩 Stencil `SectionViewManager`（啟用 `stencil: true` / `localClippingEnabled`）與組裝質量/平行軸慣性計算 | `3.8 High` | Task 4.8 | *(Phase 4B 待建)* |
+| [ ] | **Task 4.10** | **[Phase 4B]** Gate 4.B — 閉環運動學、干涉/間隙基準、三剖面多色視覺回歸與平行軸慣性驗證閘門 | `3.8 High` | Task 4.6 ～ Task 4.9 | *(Phase 4B 待建)* |
+| [ ] | **Task 4.11** | **[Phase 4C]** 多層子組裝（`Rigid`/`Flexible` 切換）、`Lightweight` 按需自動升級與跨零件三級 TNP 容錯重綁及懸空凍結 `(?)` | `Argon` | Task 4.10 (Gate 4.B) | *(Phase 4C 待建)* |
+| [ ] | **Task 4.12** | **[Phase 4C]** 組件陣列、非破壞性爆炸視圖與軌跡線、三視圖 BOM 匯出與 Headless `asm.captureInspectionViews` | `3.8 High` | Task 4.11 | *(Phase 4C 待建)* |
+| [ ] | **Task 4.13** | **[Phase 4C]** 最小 C++ XCAF Facade（客製 OCCT 7.6.2 WASM 重編、延遲 `UpdateAssemblies`、AP214/AP242 色彩與 Bug `#32977`）與 FreeCAD `.FCStd` 組合件匯入 | `Argon` | Task 4.12 | *(Phase 4C 待建)* |
+| [ ] | **Task 4.14** | **[Phase 4C]** OPFS 同步快取與防崩潰自動備份（`BackupManager`/`StorageQuota`）、`S` 鍵 `ShortcutPalette` 與 `.FCStd` `ParametricMapper` | `3.8 Low` | Task 4.13 | *(Phase 4C 待建)* |
+| [ ] | **Task 4.15** | **[Phase 4C]** Gate 4.C — 150 實例（50 獨立零件）端到端效能/記憶體壓測與 Phase 4 全系統總驗收簽核 | `3.8 High` | Task 4.11 ～ Task 4.14 | *(Phase 4C 待建)* |
 
 ---
 
@@ -514,13 +542,12 @@ flowchart TD
 | [x] | **OCCT 歷史債 9/9 清零 (`96/96 GREEN`)** | `baseline-occt-debt-9of9-pass` (`fc7ce46`) | 完成 `exam-301-3` Loft Stage 1–3 與全部 9 支 Sprint 3–5 遺留 OCCT 測試全綠。 |
 | [x] | **Headless 幾何交易管線 Phase 1–5** | `baseline-headless-phase5` (`8676ec7` + `a11bd61`) | 建立 `workers/cad/headless/`（11 核心 + 9 adapters）、`window.fwcHeadless` AI 橋接、`HeadlessDebugDrawer.tsx`、`e2e/headlessBridge.spec.ts` 與 Y-up 指令 Schema。 |
 
-### Phase 4（組合圖）啟動前現況盤點
+### Phase 4（組合圖）架構研究定案與分期現況盤點
+- **權威架構指南**：[`docs/reports/phase4-assembly-architecture-research.md`](reports/phase4-assembly-architecture-research.md)（確立自包含 `.wcasm` ZIP、方案 A 共享 `BufferGeometry`+`MeshBVH`、零 WASM 純 TS 混合 6-DOF 求解器、Sandbox 隔離干涉與 OCCT 7.6.2 `#0032960` / `#32977` 避坑規範）。
 - **已具備骨架（勿重複新建）**：`src/types/assembly.ts`、`src/store/useAssemblyStore.ts`、`src/ui/CommandManager/AssemblyRibbon.tsx`、`src/utils/hotkeys.ts`、`src/viewport/HeadsUpViewToolbar.tsx`（含 `isOrientationDialogOpen` 視角方位面板）。
-- **待補實作**：
-  - **Task 4.1**：`AssemblyRenderer.ts`、`InsertComponentDialog.tsx`、`AssemblyManagerTree.tsx`、`useAssemblyStore.toggleFixInstance`、`AssemblyRibbon.tsx` 事件接線。
-  - **Task 4.2**：`workers/assembly/KinematicSolver.ts`、`assembly.worker.ts`、`SmartMateManager.ts`、`MatePopupToolbar.tsx`、`MatePropertyManager.tsx`、`PropertyManager.tsx` 結合路由。
-  - **Task 4.3**：`workers/assembly/InterferenceChecker.ts`、`ui/Dialogs/InterferenceModal.tsx`、`viewport/SectionViewManager.ts`（需相容 OCCT 7.6.2 `occtCompat.ts` `buildMakeShape`）。
-  - **Task 4.4**：`ui/Dialogs/ShortcutPalette.tsx`（`S` 鍵 UI 尚未渲染）、`io/opfs/BackupManager.ts`、`io/opfs/StorageQuota.ts`、`io/fcstd/ParametricMapper.ts` 與全系統 E2E 驗收。
+- **Phase 4A (`Task 4.1`–`4.5`) 交付目標**：`.wcasm` ZIP + 三色 DFS 環保護、`PartShapeCache` + `AssemblyRenderer` + `InsertComponentDialog` + `AssemblyManagerTree`、零 WASM `Assembly Solver Worker`（8 標準結合 / 雙重縮放 LM / SVD+QR）、SmartMate 8×8 + `MatePopupToolbar` + `MatePropertyManager` + `window.fwcHeadless.asm.*`、Gate 4.A。
+- **Phase 4B (`Task 4.6`–`4.10`)**：RCR + 60 FPS Soft-Target 拖曳、進階/機械結合、雙階段沙盒干涉 + 烘焙間隙、多色 Stencil 剖面 + 平行軸慣性。
+- **Phase 4C (`Task 4.11`–`4.15`)**：多層子組裝 / Lightweight / 跨件 TNP `(?)`、陣列 / 爆炸圖 / BOM、最小 C++ XCAF Facade / `.FCStd` 匯入、OPFS / `S` 輪盤 / `ParametricMapper`、150 實例壓測。
 
 ---
 *閘門備註：Task 1.6 的 V1 為 Task 3.1 前置、V3 為 Task 3.4 前置、V2 待補 placed-body.FCStd 測資（維持既有 G2 備註留待 Task 4.4 結案）。Task 2.6 聯合驗證閘門已通過 G1～G5 自我檢查閘門全數驗證，正式勾選 [x]。Gate 2.A、Gate 2.B、Gate 2.C、Task 2.13、Gate 2.D 以及 Task 2.20 雙波 E2E 審計均已 100% 完成。Task 2.21 ～ Task 2.25 經由 Gate 2.E 終局驗收閘門全數合格簽核通過。Task 2.26 ～ Task 2.29 經由 Gate 2.F 終局放行閘門（102/102 全量 Playwright E2E 測試 100% PASS、4 種槽口真實 OCCT WASM 成面誤差 < 0.1% 與 1,000 次長跑零洩漏、單元測試 410/410 PASS、正式打包零錯誤）全數合格簽核放行，Phase 2 正式圓滿完結，正式授權解鎖進入 Phase 3（Task 3.1）。Gate 3.A 終局放行驗收閘門（Phase 3 全部 7 項缺陷 P3-FAIL-01～P3-FAIL-07 全數 RESOLVED、20/20 全量 Playwright E2E 測試 100% PASS、511/511 Vitest PASS、75/75 OCCT PASS、正式打包零錯誤）全數合格簽核放行。Task 3.10 ～ Task 3.14 五維度深度審計已完成並於 `UNIFIED_FAILURE_REGISTER.md` 登錄 30 項缺陷，Task 3.15 跨模組根因分析 (RCA) 完工，排定 Task 3.16 ～ Task 3.19 修補藍圖。Gate 3.B 終局驗收放行閘門（階段一至階段三五維度審計 30 項缺陷 P13-GEOM-01~05、P13-SYNTAX-01~08、P13-NAV-01~08、P13-VIS-01~04、P13-BOUND-01~05 全數 100% RESOLVED、7 大深度審計測試全數轉正為嚴格硬斷言 100% PASS、五大自我檢查閘門 tsc --noEmit / vitest / test:occt / test:e2e / vite build 全數零錯誤通過）正式合格簽核放行！Gate 3.C 終局手動回歸品質驗收閘門（Task 3.21 游標表面支點旋轉/相機極點解鎖、Task 3.22 實體表面點選開草圖二次伸長閉環、Task 3.23 成型後草圖自動吸收與藍底殘影消除、Task 3.24 等距平移/夾角旋轉/兩面中性面進階基準面）經由專屬 E2E 測試套件 `manual-issues-regression-gate3c.spec.ts` (9/9 PASS) 與五大自我檢查閘門全數零錯誤通過。Gate 3.D 手動三大缺陷終局品質放行閘門（Task 3.26 BVH indirect:true 索引零原地重排與整面天藍持續亮顯、Task 3.27 特徵樹回溯棒真實滑鼠上下拖曳調度與基準面底緣清空保護、Task 3.28 前置草圖編輯確認/跨回溯/全域設計變數聯動下游 3D DAG 重算）經由專屬 E2E 測試套件 `manual-issues-regression-gate3d.spec.ts` (4/4 PASS) 與全量品質閘門（tsc 零型別錯誤、vitest 641/641 PASS、test:occt 109/109 PASS、test:e2e 199/199 全量 PASS、vite build 正式打包零錯誤）全數零錯誤通過！正式簽核通過 Gate 3.D。Gate 3.E 雙報告全數問題端到端終局品質放行閘門（Task 3.30 3D 拾取/圓弧指紋/背面遮擋防誤選、Task 3.31 3D 工具體分離/除料孔陣列/方向2/獨立實體、Task 3.32 STEP 匯入防歸零/失敗特徵顯式紅字報錯/相交圓成面攔截、Task 3.33 3D 無開口薄殼/動態貫穿/雙距離倒角、Task 3.34 2D 複合鎖點/首尺寸等比縮放/幽靈圓防護、Task 3.35 2D 線弧等距閉合/非相交雙弧圓角/槽口修剪與鏡射 DSU）經由專屬 E2E 測試套件 `audit-issues-regression-gate3e.spec.ts` (17/17 PASS) 與全量 5 大品質閘門全數零錯誤通過！為使草圖與 3D 造型具備工業級完備度，Phase 3 深化拓展 Task 3.37 ～ Task 3.42 全量解鎖圓錐曲線（橢圓、橢圓弧、雙曲線、拋物線）與 B-Spline 自由曲線。Gate 3.F 圓錐曲線與自由曲線全量終局品質放行閘門（Task 3.37 圓錐曲線與 B-Spline 資料契約/空間幾何投影/OCCT 成邊成面、Task 3.38 PlaneGCS 約束映射與拖曳運動學/DOF 自由度計算、Task 3.39 視埠繪製工具/橡皮筋/鎖點/屬性面板、Task 3.40 複合曲線修剪/等距/DXF與SVG進階交換、Task 3.41 3D 參數化 Pad/Pocket/Revolve/Shell 與 TNP 拓撲保護）經由專屬 E2E 測試套件 `conics-bspline-gate3f.spec.ts` (6/6 硬斷言 100% PASS) 與全量 5 大品質閘門（tsc 零型別錯誤、vitest 699/699 PASS、test:occt 142/142 PASS、test:e2e 36/36 核心閘門測試 100% PASS、vite build 正式打包零錯誤）全數零錯誤通過！正式合格簽核通過 Gate 3.F，Phase 3 圓滿完工！在此基礎上，Stage 6 規劃並追加 **Task 3.43 ～ Task 3.50**：包含修復實測陣列/鏡射未合併 (`UnifySameDomain`) 與 2D 圓錐曲線/B-Spline 選取全鏈路及舉一反三 10 項問題（Task 3.43），並補齊工業級參考基準軸/點/局部座標系（Task 3.44）、螺紋孔精靈 `Hole`（Task 3.45）、路徑掃掠 `Sweep`（Task 3.46）、多截面放樣 `Loft`（Task 3.47）、獨立拔模 `Draft`/加強肋 `Rib`/多實體布林 `Boolean`（Task 3.48）、3D 互動操控手柄 `TransformDraggerGizmo`（Task 3.49）與終局驗收閘門 Gate 3.G（Task 3.50）。*
@@ -534,5 +561,7 @@ flowchart TD
 *備註 (Stage 8 實體分割、分模線階梯拔模、草圖文字與曲面包覆浮雕完工與 Gate 3.I 終局簽核)：Stage 8 **Task 3.57 ～ Task 3.61** 已全數實作完工並通過 **Gate 3.I 終局品質驗收閘門**：`tsc --noEmit` 0 錯誤、`vitest run --pool=forks --no-file-parallelism` **79/79 檔 735/735 PASS**、`vitest.occt.config.ts --pool=forks --no-file-parallelism` **41/41 檔 214/214 PASS**（含 `makeSplit`、`partingLineDraft`、`sketchTextExtrude`、`embossWrap` 及 30,000 次 WASM Heap 固定 `64.00 MB` 零洩漏壓測）、Playwright `e2e/advanced-split-draft-text-wrap-gate3i.spec.ts` **5/5 全 UI 硬斷言與 STEP 往返閉環 100% PASS**（`gate3h` 6/6、`exam-308-*` 0 回歸）、`vite build` 正式打包 0 錯誤。正式簽核放行 Stage 8，並無縫銜接 Phase 4（Task 4.1）。*
 
 *備註 (P0 Stage 1～6 與 Gate 3.K 終局品質驗收簽核 — Task 3.78 ～ Task 3.89)：P0 六大階段核心與全端 UI（`solidScopeEngine.ts` 多實體作用域與單體 STEP/STL 匯出、`makeSpiral.ts` 平面蝸線、`makeProjectedCurve.ts` 3D 空間投影曲線、`makeSurfaceSweep.ts` RMF 掃出曲面、`makeBoundaryAndGuidedLoft.ts` 多導引放樣／統一邊界曲面、`makeSetbackFillet.ts` 圓角頂點縮進）已全數實作完工，並一併完成 `localizedBooleanFuse.ts`、`filletSeamRelocation.ts`（`BRepTools_ReShape` 局部面替換）與單實體 `AUTO_SELECTED` 旁路修復，正式通過 **Gate 3.K 終局品質驗收閘門**：`tsc --noEmit` **0 錯誤**；`vitest run --pool=forks --no-file-parallelism` **86/86 檔 / 766/766 測試 100% PASS**；`vitest.occt.config.ts --pool=forks --no-file-parallelism` **67/67 檔 / 311/311 測試 100% PASS**；`vitest.occt.stress.config.ts --pool=forks --no-file-parallelism` **3/3 檔 / 4/4 壓測 100% PASS**（`HEAPU8` 固定 `67,108,864 bytes / 64.00 MB` 零洩漏）；`vite build` **0 錯誤**（2330 模組）；Playwright 全 UI 回歸（Gate 3.G～3.K 批次 **36/36 PASS**，含 `p0-advanced-modeling-gate3k.spec.ts` 6/6、`gate3g` 16/16、`gate3h` 6/6、`gate3i` 5/5、`gate3j` 3/3；丙級考題批次 `301-1` & `302-1` **2/2 PASS** 及 `303-2` / `304-3-3` / `308-1`～`308-3` **5/5 PASS**）共 **12 套件 / 43 測項 100% PASS**。*
+
+*備註 (Gate 4.A — Phase 4A 終局品質驗收簽核 — Task 4.1 ～ Task 4.5)：Phase 4A（自包含 `.wcasm` ZIP + 三色 DFS 環保護、方案 A 共享 `BufferGeometry`+`MeshBVH` `AssemblyRenderer`、OCCT 7.6.2 `PartShapeCache`、`InsertComponentDialog`、`AssemblyManagerTree`、零 WASM `Assembly Solver Worker`［8 標準結合／雙重縮放 $\mathbb{R}^3 \times SO(3)$ LM／無環解析快解／SVD+QR 衝突見證］、SmartMate 8×8、`MatePopupToolbar`、`MatePropertyManager` 與 `window.fwcHeadless.asm.*`）已全數完工並通過五大自我檢查閘門：`tsc --noEmit` **0 錯誤**；全量 `vitest run` **112 檔 / 960 測試 100% PASS**（含修復 `MatePropertyManager.tsx` `useEffect` 依賴陣列後重驗 `phase1To3SyntaxArchitectureAudit.test.ts` **15/15 PASS**，Zero-Any / 執行緒隔離 / 無循環依賴 / `OCCTScope` 全綠）；`vitest.occt.config.ts` `partShapeCache.occt.test.ts` **1/1 PASS**（50 實例 `TopLoc_Location` 零 WASM Heap 增長）；Playwright `e2e/assembly-foundation-gate4a.spec.ts` **3/3 PASS (12.4s)**；`vite build` **0 錯誤**（2437 模組，零 WASM `assembly.worker` 僅 **26.75 kB**）。正式放行 Phase 4A，可進入 Phase 4B（`Task 4.6`）。*
 
 *文件更新機制：每當任一子任務經由自我檢查閘門（Self-Check Gate）驗證完全通過後，執行該任務之代理人必須主動將上述清單對應之 `[ ]` 變更為 `[x]`。*

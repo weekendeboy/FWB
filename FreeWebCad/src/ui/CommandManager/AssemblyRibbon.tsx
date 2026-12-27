@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import {
   AssemblyInsertIcon,
   AssemblyMateIcon,
@@ -6,13 +6,18 @@ import {
   AssemblyRotateIcon,
   AssemblyInterferenceIcon,
 } from '../../components/icons/CadIcons';
+import { FileNewCadIcon, FileOpenCadIcon, FileExportCadIcon } from '../../components/icons/CadIcons';
+import { ArrowLeft } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
+import { useAssemblyStore } from '../../store/useAssemblyStore';
+import { assemblyController } from '../../utils/assemblyController';
 
 interface RibbonButtonProps {
   label: string;
   icon: React.ReactNode;
   active?: boolean;
   disabled?: boolean;
+  testId?: string;
   onClick: () => void;
   badge?: string;
 }
@@ -22,11 +27,13 @@ const RibbonButton: React.FC<RibbonButtonProps> = ({
   icon,
   active = false,
   disabled = false,
+  testId,
   onClick,
   badge,
 }) => (
   <button
     type="button"
+    data-testid={testId}
     disabled={disabled}
     onClick={onClick}
     className={`flex flex-col items-center justify-center px-2 py-1 min-w-[54px] h-[60px] rounded transition-colors text-xs select-none relative ${
@@ -55,60 +62,174 @@ const RibbonDivider: React.FC = () => (
 );
 
 export const AssemblyRibbon: React.FC = () => {
-  const { openDialog, setStatusMessage } = useUIStore();
+  const { openDialog, openPropertyManager, setStatusMessage, setLeftPanelMode } = useUIStore();
+  const isAssemblyMode = useAssemblyStore((s) => s.isAssemblyMode);
+  const activeTransformTool = useAssemblyStore((s) => s.activeTransformTool);
+  const assemblyName = useAssemblyStore((s) => s.assemblyName);
+  const createNewAssembly = useAssemblyStore((s) => s.createNewAssembly);
+  const setAssemblyMode = useAssemblyStore((s) => s.setAssemblyMode);
+  const setActiveTransformTool = useAssemblyStore((s) => s.setActiveTransformTool);
+  const openWcasmRef = useRef<HTMLInputElement>(null);
+
+  const handleNewAssembly = () => {
+    createNewAssembly('Assembly1');
+    setLeftPanelMode('FEATURE_MANAGER');
+    setStatusMessage('已建立新組合件 (Assembly1)');
+  };
 
   const handleInsertComponent = () => {
-    openDialog('OPEN_FILE');
-    setStatusMessage('請選擇欲插入的 3D 零組件模型 (.FCStd / .STEP / .wcad)');
+    if (!isAssemblyMode) {
+      setAssemblyMode(true);
+    }
+    setLeftPanelMode('FEATURE_MANAGER');
+    openDialog('INSERT_COMPONENT');
+    setStatusMessage('請選擇欲插入之 3D 零組件');
   };
 
   const handleStandardMate = () => {
-    // 修正 P13-SYNTAX-03 錯接 PAD 的問題，對接組裝結合模式
-    setStatusMessage('裝配結合 (Mates)：請選取兩個配合幾何面進行同軸/重合/平行結合');
+    if (!isAssemblyMode) {
+      setAssemblyMode(true);
+    }
+    openPropertyManager({
+      title: '結合 (Mates)',
+      data: { assemblyPanel: 'MATE' },
+    });
+    setStatusMessage('裝配結合 (Mates)：請於視埠選取兩個配合幾何面、圓柱或邊線');
   };
 
   const handleMoveComponent = () => {
-    setStatusMessage('移動組件：請在 3D 視埠選取組件並以左鍵拖曳平移');
+    const next = activeTransformTool === 'MOVE' ? null : 'MOVE';
+    setActiveTransformTool(next);
+    setStatusMessage(
+      next ? '移動組件：選取浮動組件並拖曳 Triad 手柄' : '已結束移動組件模式'
+    );
   };
 
   const handleRotateComponent = () => {
-    setStatusMessage('旋轉組件：請在 3D 視埠選取組件並以右鍵拖曳旋轉自由度');
+    const next = activeTransformTool === 'ROTATE' ? null : 'ROTATE';
+    setActiveTransformTool(next);
+    setStatusMessage(
+      next ? '旋轉組件：選取浮動組件並拖曳旋轉環' : '已結束旋轉組件模式'
+    );
+  };
+
+  const handleSaveWCASM = () => {
+    try {
+      const bytes = assemblyController.exportToWCASM();
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blob = new Blob([copy], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${assemblyName || 'Assembly'}.wcasm`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setStatusMessage(`已匯出組合件 ${assemblyName}.wcasm (${bytes.byteLength} bytes)`);
+    } catch (err) {
+      setStatusMessage(`匯出 .wcasm 失敗: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleOpenWCASM = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      await assemblyController.loadFromWCASM(buf);
+      setLeftPanelMode('FEATURE_MANAGER');
+    } catch (err) {
+      setStatusMessage(`開啟 .wcasm 失敗: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (openWcasmRef.current) openWcasmRef.current.value = '';
+    }
   };
 
   const handleInterferenceCheck = () => {
     openDialog('INTERFERENCE');
-    setStatusMessage('執行組件干涉與碰撞檢查分析');
+    setStatusMessage('干涉檢查將於 Phase 4B 沙盒干涉引擎啟用');
   };
 
   return (
     <div className="flex items-center gap-0.5">
       <RibbonButton
+        testId="asm-btn-new"
+        label="新建組裝"
+        icon={<FileNewCadIcon className="w-6 h-6" />}
+        onClick={handleNewAssembly}
+      />
+      <RibbonButton
+        testId="asm-btn-insert"
         label="插入零組件"
         icon={<AssemblyInsertIcon className="w-6 h-6" />}
         onClick={handleInsertComponent}
       />
       <RibbonButton
+        testId="asm-btn-mate"
         label="標準結合"
         icon={<AssemblyMateIcon className="w-6 h-6" />}
         onClick={handleStandardMate}
       />
       <RibbonDivider />
       <RibbonButton
+        testId="asm-btn-move"
         label="移動組件"
+        active={activeTransformTool === 'MOVE'}
         icon={<AssemblyMoveIcon className="w-6 h-6" />}
         onClick={handleMoveComponent}
       />
       <RibbonButton
+        testId="asm-btn-rotate"
         label="旋轉組件"
+        active={activeTransformTool === 'ROTATE'}
         icon={<AssemblyRotateIcon className="w-6 h-6" />}
         onClick={handleRotateComponent}
       />
       <RibbonDivider />
       <RibbonButton
+        testId="asm-btn-open-wcasm"
+        label="開啟 .wcasm"
+        icon={<FileOpenCadIcon className="w-6 h-6" />}
+        onClick={() => openWcasmRef.current?.click()}
+      />
+      <RibbonButton
+        testId="asm-btn-save-wcasm"
+        label="儲存 .wcasm"
+        icon={<FileExportCadIcon className="w-6 h-6" />}
+        onClick={handleSaveWCASM}
+      />
+      <input
+        ref={openWcasmRef}
+        type="file"
+        accept=".wcasm"
+        onChange={(e) => {
+          void handleOpenWCASM(e);
+        }}
+        className="hidden"
+      />
+      <RibbonDivider />
+      <RibbonButton
+        testId="asm-btn-interference"
         label="干涉檢查"
         icon={<AssemblyInterferenceIcon className="w-6 h-6" />}
         onClick={handleInterferenceCheck}
       />
+      {isAssemblyMode && (
+        <>
+          <RibbonDivider />
+          <RibbonButton
+            testId="asm-btn-exit-mode"
+            label="返回零件"
+            icon={<ArrowLeft className="w-5 h-5" />}
+            onClick={() => {
+              setAssemblyMode(false);
+              setStatusMessage('已切換回零件編輯模式');
+            }}
+          />
+        </>
+      )}
     </div>
   );
 };
