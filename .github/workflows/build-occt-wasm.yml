@@ -345,7 +345,7 @@ jobs:
           ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
           WORKDIR="${{ github.workspace }}/tools/occt-custom-build"
           if [ "${{ steps.params.outputs.mode }}" = "occt8-source" ]; then
-            docker run --rm \
+            docker run --rm -i \
               --entrypoint bash \
               -e "HOST_UID=$(id -u)" \
               -e "HOST_GID=$(id -g)" \
@@ -356,49 +356,165 @@ jobs:
               -v "${WORKDIR}:/src" \
               -w /opencascade.js \
               "${ACTIVE_IMAGE}" \
-              -lc '
-                set -euo pipefail
-                # Bootstrap /opencascade.js/.venv using preinstalled system site-packages (no Dockerfile rebuild)
-                if [ ! -x /opencascade.js/.venv/bin/python ]; then
-                  echo "Bootstrapping /opencascade.js/.venv with --system-site-packages..."
-                  python3 -m venv --system-site-packages /opencascade.js/.venv \
-                    || (mkdir -p /opencascade.js/.venv/bin && ln -sf "$(command -v python3)" /opencascade.js/.venv/bin/python)
-                fi
-                if [ -f /opencascade.js/requirements.txt ] && [ -x /opencascade.js/.venv/bin/pip ]; then
-                  /opencascade.js/.venv/bin/pip install --no-cache-dir -r /opencascade.js/requirements.txt || true
-                fi
+              -s <<'DOCKER_EOF'
+          set -euo pipefail
+          # Bootstrap /opencascade.js/.venv using preinstalled system site-packages (no Dockerfile rebuild)
+          if [ ! -x /opencascade.js/.venv/bin/python ]; then
+            echo "Bootstrapping /opencascade.js/.venv with --system-site-packages..."
+            python3 -m venv --system-site-packages /opencascade.js/.venv \
+              || (mkdir -p /opencascade.js/.venv/bin && ln -sf "$(command -v python3)" /opencascade.js/.venv/bin/python)
+          fi
+          if [ -f /opencascade.js/requirements.txt ] && [ -x /opencascade.js/.venv/bin/pip ]; then
+            /opencascade.js/.venv/bin/pip install --no-cache-dir -r /opencascade.js/requirements.txt || true
+          fi
 
-                echo "--- ocjs_bindgen/config/paths.py (key paths) ---"
-                grep -nE "OCCT|occt|include|lib|build|install|dist" /opencascade.js/src/ocjs_bindgen/config/paths.py 2>/dev/null | head -n 50 || true
-                echo "--- configurations.json ---"
-                head -n 50 /opencascade.js/configurations.json 2>/dev/null || true
-                echo "--- scripts/clone-deps.sh ---"
-                head -n 50 /opencascade.js/scripts/clone-deps.sh 2>/dev/null || true
+          echo "--- DEPS.json ---"
+          cat /opencascade.js/DEPS.json 2>/dev/null || true
 
-                if [ -f /opencascade.js/build-wasm.sh ]; then
-                  echo "Running: OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml"
-                  OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml
-                  echo "Running: OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh --config single-threaded full /src/custom-occt-8.0.yml"
-                  OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh --config single-threaded full /src/custom-occt-8.0.yml
-                else
-                  echo "::error::Could not locate /opencascade.js/build-wasm.sh"
-                  find /opencascade.js -maxdepth 4 -type f
-                  exit 1
-                fi
+          # Populate missing DEPS.json dependency roots (no OCCT recompile)
+          python3 - <<'PY_DEPS'
+          import json, subprocess, pathlib
 
-                # Collect outputs into /src if emitted under /opencascade.js/dist or /opencascade.js/build
-                for EXT in wasm js d.ts; do
-                  if [ ! -f "/src/opencascade.wasm.${EXT}" ]; then
-                    FOUND_OUT=$(find /opencascade.js/dist /opencascade.js/build /src -maxdepth 4 -type f -name "opencascade.wasm.${EXT}" 2>/dev/null | head -n 1 || true)
-                    if [ -n "${FOUND_OUT}" ] && [ "${FOUND_OUT}" != "/src/opencascade.wasm.${EXT}" ]; then
-                      echo "Collecting ${FOUND_OUT} -> /src/opencascade.wasm.${EXT}"
-                      cp -f "${FOUND_OUT}" "/src/opencascade.wasm.${EXT}"
-                    fi
-                  fi
-                done
+          root = pathlib.Path("/opencascade.js")
+          deps_file = root / "DEPS.json"
 
-                chown "${HOST_UID}:${HOST_GID}" /src/opencascade.wasm.* 2>/dev/null || true
-              '
+          def ensure_rapidjson_fallback(dest: pathlib.Path) -> bool:
+              sys_inc = pathlib.Path("/usr/include/rapidjson")
+              if sys_inc.is_dir():
+                  inc_dir = dest / "include"
+                  inc_dir.mkdir(parents=True, exist_ok=True)
+                  link = inc_dir / "rapidjson"
+                  if not link.exists():
+                      link.symlink_to(sys_inc)
+                  print(f"DEPS fallback symlink: {link} -> {sys_inc}")
+                  return True
+              return False
+
+          def walk_deps(obj, found):
+              if isinstance(obj, dict):
+                  if any(k in obj for k in ("url", "repo", "repository", "git")):
+                      found.append(obj)
+                  else:
+                      for k, v in obj.items():
+                          if isinstance(v, dict):
+                              if any(sk in v for sk in ("url", "repo", "repository", "git")):
+                                  entry = dict(v)
+                                  entry.setdefault("_key", k)
+                                  found.append(entry)
+                              else:
+                                  walk_deps(v, found)
+                          elif isinstance(v, list):
+                              walk_deps(v, found)
+              elif isinstance(obj, list):
+                  for item in obj:
+                      walk_deps(item, found)
+
+          if deps_file.is_file():
+              data = json.loads(deps_file.read_text(encoding="utf-8"))
+              entries = []
+              walk_deps(data, entries)
+              for e in entries:
+                  key = str(e.get("_key") or e.get("name") or "").strip()
+                  rel = str(e.get("path") or e.get("dir") or e.get("dest") or key).strip()
+                  url = str(e.get("url") or e.get("repo") or e.get("repository") or e.get("git") or "").strip()
+                  ref = str(e.get("ref") or e.get("tag") or e.get("branch") or "").strip()
+                  if not rel or not url:
+                      continue
+                  dest = root / rel
+                  if dest.exists() and any(dest.iterdir()):
+                      print(f"DEPS OK (exists): {dest}")
+                      continue
+                  name_l = (key + " " + rel).lower()
+                  if "occt" in name_l:
+                      print(f"DEPS clone OCCT V8_0_2 (shallow, no compile) -> {dest}")
+                      rc = subprocess.call(["git", "clone", "--depth", "1", "--branch", "V8_0_2", url, str(dest)])
+                      if rc != 0:
+                          subprocess.check_call(["git", "clone", "--depth", "1", url, str(dest)])
+                      continue
+                  print(f"DEPS clone {rel} from {url} (ref={ref or 'default'}) -> {dest}")
+                  cmd = ["git", "clone", "--depth", "1"]
+                  if ref:
+                      cmd += ["--branch", ref]
+                  cmd += [url, str(dest)]
+                  rc = subprocess.call(cmd)
+                  if rc != 0 and ref:
+                      rc = subprocess.call(["git", "clone", "--depth", "1", url, str(dest)])
+                  if rc != 0 and "rapidjson" in name_l:
+                      if not ensure_rapidjson_fallback(dest):
+                          raise RuntimeError(f"Failed to populate {dest}")
+                  elif rc != 0:
+                      print(f"WARN: clone failed for {rel} ({url}), continuing with OCJS_STRICT_DEPS=0")
+          else:
+              print("No DEPS.json found.")
+
+          # Ensure /opencascade.js/rapidjson exists even if DEPS.json schema omitted URL
+          rj = root / "rapidjson"
+          if not rj.exists():
+              ensure_rapidjson_fallback(rj)
+          PY_DEPS
+
+          echo "--- ocjs_bindgen/config/paths.py ---"
+          cat /opencascade.js/src/ocjs_bindgen/config/paths.py 2>/dev/null || true
+
+          if [ ! -f /opencascade.js/build-wasm.sh ]; then
+            echo "::error::Could not locate /opencascade.js/build-wasm.sh"
+            find /opencascade.js -maxdepth 4 -type f
+            exit 1
+          fi
+
+          echo "Running: OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml"
+          OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml
+
+          echo "--- build-wasm.sh subcommand/OCCT lines ---"
+          grep -nE "occt|OCCT|cmake|bindings|link|generate|pch|full|case " /opencascade.js/build-wasm.sh | tail -n 60 || true
+
+          echo "--- Prebuilt /opt/occt/lib check ---"
+          ls -lh /opt/occt/lib/libTKernel.a 2>/dev/null || ls -la /opt/occt/lib 2>/dev/null | head -n 20 || true
+
+          # Inspect ocjs_bindgen.config.paths for expected OCCT lib/build dirs
+          OCCT_PATHS=$(python3 - <<'PY_PATHS'
+          import importlib
+          try:
+              mod = importlib.import_module("ocjs_bindgen.config.paths")
+              for name, val in vars(mod).items():
+                  if name.isupper() and any(k in name for k in ("OCCT", "LIB", "BUILD", "INCLUDE", "INSTALL", "DIST")):
+                      print(f"{name}={val}")
+          except Exception as exc:
+              print(f"PATHS_IMPORT_ERR={exc}")
+          PY_PATHS
+          )
+          echo "${OCCT_PATHS}"
+
+          # Guard: do NOT invoke `build-wasm.sh full` unless prebuilt OCCT libs are wired in place
+          # (avoid accidental 50-minute OCCT recompile inside the compile step).
+          CAN_BUILD=0
+          if echo "${OCCT_PATHS}" | grep -qE "OCCT.*LIB=/opt/occt/lib"; then
+            CAN_BUILD=1
+          elif [ -f /opencascade.js/build/occt/lib/libTKernel.a ] || [ -f /opencascade.js/build/occt/lin64/clang/lib/libTKernel.a ]; then
+            CAN_BUILD=1
+          fi
+
+          if [ "${CAN_BUILD}" = "1" ]; then
+            echo "Verified prebuilt OCCT static libs are visible; running build-wasm.sh --config single-threaded full..."
+            OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh --config single-threaded full /src/custom-occt-8.0.yml
+          else
+            echo "::error::GUARD: Refusing to trigger blind build-wasm.sh full before confirming prebuilt /opt/occt/lib wiring (prevents 50-min OCCT recompile). Inspect paths.py and build-wasm.sh lines printed above."
+            exit 1
+          fi
+
+          # Collect outputs into /src if emitted under /opencascade.js/dist or /opencascade.js/build
+          for EXT in wasm js d.ts; do
+            if [ ! -f "/src/opencascade.wasm.${EXT}" ]; then
+              FOUND_OUT=$(find /opencascade.js/dist /opencascade.js/build /src -maxdepth 4 -type f -name "opencascade.wasm.${EXT}" 2>/dev/null | head -n 1 || true)
+              if [ -n "${FOUND_OUT}" ] && [ "${FOUND_OUT}" != "/src/opencascade.wasm.${EXT}" ]; then
+                echo "Collecting ${FOUND_OUT} -> /src/opencascade.wasm.${EXT}"
+                cp -f "${FOUND_OUT}" "/src/opencascade.wasm.${EXT}"
+              fi
+            fi
+          done
+
+          chown "${HOST_UID}:${HOST_GID}" /src/opencascade.wasm.* 2>/dev/null || true
+          DOCKER_EOF
           else
             docker run --rm \
               -v "${WORKDIR}:/src" \
