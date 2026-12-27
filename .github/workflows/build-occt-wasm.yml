@@ -358,38 +358,44 @@ jobs:
               "${ACTIVE_IMAGE}" \
               -lc '
                 set -euo pipefail
-                FOUND_DRIVER=""
-                for CAND in \
-                  /opencascade.js/src/ocjs_bindgen/build_drivers/buildFromYaml.py \
-                  /opencascade.js/src/ocjs_bindgen/build_drivers/build_from_yaml.py \
-                  /opencascade.js/src/ocjs_bindgen/build_drivers/custom_build.py \
-                  /opencascade.js/src/buildFromYaml.py \
-                  /opencascade.js/buildFromYaml.py; do
-                  if [ -f "${CAND}" ]; then
-                    FOUND_DRIVER="${CAND}"
-                    break
-                  fi
-                done
+                # Bootstrap /opencascade.js/.venv using preinstalled system site-packages (no Dockerfile rebuild)
+                if [ ! -x /opencascade.js/.venv/bin/python ]; then
+                  echo "Bootstrapping /opencascade.js/.venv with --system-site-packages..."
+                  python3 -m venv --system-site-packages /opencascade.js/.venv \
+                    || (mkdir -p /opencascade.js/.venv/bin && ln -sf "$(command -v python3)" /opencascade.js/.venv/bin/python)
+                fi
+                if [ -f /opencascade.js/requirements.txt ] && [ -x /opencascade.js/.venv/bin/pip ]; then
+                  /opencascade.js/.venv/bin/pip install --no-cache-dir -r /opencascade.js/requirements.txt || true
+                fi
 
-                if [ -n "${FOUND_DRIVER}" ]; then
-                  echo "Running YAML driver: ${FOUND_DRIVER}"
-                  cd /src
-                  python3 "${FOUND_DRIVER}" /src/custom-occt-8.0.yml
-                elif [ -f /opencascade.js/build-wasm.sh ]; then
-                  echo "--- build-wasm.sh --help ---"
-                  bash /opencascade.js/build-wasm.sh --help || true
-                  if grep -qE "\bcustom\b" /opencascade.js/build-wasm.sh; then
-                    echo "Running: bash /opencascade.js/build-wasm.sh custom /src/custom-occt-8.0.yml"
-                    bash /opencascade.js/build-wasm.sh custom /src/custom-occt-8.0.yml
-                  else
-                    echo "Running: bash /opencascade.js/build-wasm.sh /src/custom-occt-8.0.yml"
-                    bash /opencascade.js/build-wasm.sh /src/custom-occt-8.0.yml
-                  fi
+                echo "--- ocjs_bindgen/config/paths.py (key paths) ---"
+                grep -nE "OCCT|occt|include|lib|build|install|dist" /opencascade.js/src/ocjs_bindgen/config/paths.py 2>/dev/null | head -n 50 || true
+                echo "--- configurations.json ---"
+                head -n 50 /opencascade.js/configurations.json 2>/dev/null || true
+                echo "--- scripts/clone-deps.sh ---"
+                head -n 50 /opencascade.js/scripts/clone-deps.sh 2>/dev/null || true
+
+                if [ -f /opencascade.js/build-wasm.sh ]; then
+                  echo "Running: OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml"
+                  OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml
+                  echo "Running: OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh --config single-threaded full /src/custom-occt-8.0.yml"
+                  OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh --config single-threaded full /src/custom-occt-8.0.yml
                 else
-                  echo "::error::Could not locate YAML build driver or build-wasm.sh inside /opencascade.js"
+                  echo "::error::Could not locate /opencascade.js/build-wasm.sh"
                   find /opencascade.js -maxdepth 4 -type f
                   exit 1
                 fi
+
+                # Collect outputs into /src if emitted under /opencascade.js/dist or /opencascade.js/build
+                for EXT in wasm js d.ts; do
+                  if [ ! -f "/src/opencascade.wasm.${EXT}" ]; then
+                    FOUND_OUT=$(find /opencascade.js/dist /opencascade.js/build /src -maxdepth 4 -type f -name "opencascade.wasm.${EXT}" 2>/dev/null | head -n 1 || true)
+                    if [ -n "${FOUND_OUT}" ] && [ "${FOUND_OUT}" != "/src/opencascade.wasm.${EXT}" ]; then
+                      echo "Collecting ${FOUND_OUT} -> /src/opencascade.wasm.${EXT}"
+                      cp -f "${FOUND_OUT}" "/src/opencascade.wasm.${EXT}"
+                    fi
+                  fi
+                done
 
                 chown "${HOST_UID}:${HOST_GID}" /src/opencascade.wasm.* 2>/dev/null || true
               '
