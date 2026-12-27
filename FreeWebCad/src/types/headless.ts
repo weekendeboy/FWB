@@ -75,16 +75,38 @@ export type SemanticTopoSelector =
   | LocalIndexTopoSelector
   | GeometryQueryTopoSelector;
 
+export interface HeadlessVariableFilletControlPoint {
+  /** 沿邊線正規化參數比例，嚴格範圍 (0, 1) */
+  u: number;
+  /** 控制站點圓角半徑（必須 > 0 且為有限數值） */
+  radius: number;
+}
+
+export interface HeadlessVariableFilletEdgeSpec {
+  /** 目標邊線選取器（須解析為單一 EDGE） */
+  target: SemanticTopoSelector;
+  /** 起點半徑（必須 > 0 且為有限數值） */
+  startRadius: number;
+  /** 終點半徑（必須 > 0 且為有限數值） */
+  endRadius: number;
+  /** 依 u 嚴格遞增排序之中間控制站點 */
+  controlPoints?: HeadlessVariableFilletControlPoint[];
+  /** 半徑過渡法則（預設 'SMOOTH'） */
+  transitionMode?: 'LINEAR' | 'SMOOTH';
+}
+
 export interface HeadlessFilletOperation {
   type: 'FILLET';
   featureId?: string;
   name?: string;
-  /** 預留未來擴充 'VARIABLE' */
-  mode?: 'CONSTANT';
-  /** 圓角半徑（必須 > 0 且為有限數值） */
-  radius: number;
-  /** 目標拓撲選取器（至少 1 項） */
-  targets: SemanticTopoSelector[];
+  /** 圓角模式（預設 'CONSTANT'） */
+  mode?: 'CONSTANT' | 'VARIABLE';
+  /** 圓角半徑（CONSTANT 必填且 > 0；VARIABLE 選填，若提供須 > 0） */
+  radius?: number;
+  /** 目標拓撲選取器（CONSTANT 必填至少 1 項；VARIABLE 改由 variableSpecs 指定） */
+  targets?: SemanticTopoSelector[];
+  /** 變半徑圓角逐邊規格（mode === 'VARIABLE' 時必填至少 1 項） */
+  variableSpecs?: HeadlessVariableFilletEdgeSpec[];
   tangentPropagation?: boolean;
 }
 
@@ -150,10 +172,52 @@ export interface HeadlessPolygonProfile {
   points: Point2D[];
 }
 
+export interface HeadlessSlotProfile {
+  kind: 'SLOT';
+  center1: Point2D;
+  center2: Point2D;
+  radius: number;
+}
+
+export interface HeadlessLineEntitySpec {
+  type: 'LINE';
+  id?: string;
+  start: Point2D;
+  end: Point2D;
+}
+
+export interface HeadlessArcEntitySpec {
+  type: 'ARC';
+  id?: string;
+  center: Point2D;
+  radius: number;
+  startAngle: number;
+  endAngle: number;
+}
+
+export interface HeadlessCircleEntitySpec {
+  type: 'CIRCLE';
+  id?: string;
+  center: Point2D;
+  radius: number;
+}
+
+export type HeadlessSketchEntitySpec =
+  | HeadlessLineEntitySpec
+  | HeadlessArcEntitySpec
+  | HeadlessCircleEntitySpec;
+
+export interface HeadlessEntitiesProfile {
+  kind: 'ENTITIES';
+  entities: HeadlessSketchEntitySpec[];
+}
+
 export type HeadlessSketchProfile =
   | HeadlessRectangleProfile
   | HeadlessCircleProfile
-  | HeadlessPolygonProfile;
+  | HeadlessPolygonProfile
+  | HeadlessSlotProfile
+  | HeadlessEntitiesProfile;
 
 export interface HeadlessPadOperation {
   type: 'PAD';
@@ -191,13 +255,109 @@ export interface HeadlessPocketOperation {
   isReversed?: boolean;
 }
 
-/** 預留聯合擴充點（未來可加入 REVOLVE / GROOVE 等） */
+export type HeadlessRevolveNamedAxis =
+  | 'axis-x'
+  | 'axis-y'
+  | 'axis-z'
+  | 'u-axis'
+  | 'v-axis';
+
+export interface HeadlessRevolveLine2DAxis {
+  kind: 'LINE_2D';
+  start: Point2D;
+  end: Point2D;
+}
+
+export type HeadlessRevolveAxisSpec =
+  | HeadlessRevolveNamedAxis
+  | HeadlessRevolveLine2DAxis;
+
+export interface HeadlessRevolveOperation {
+  type: 'REVOLVE';
+  featureId?: string;
+  sketchId?: string;
+  name?: string;
+  plane: HeadlessSketchPlaneSpec;
+  profile: HeadlessSketchProfile;
+  axis: HeadlessRevolveAxisSpec;
+  /** 旋轉角度（預設 360，嚴格範圍 0 < angle <= 360） */
+  angle?: number;
+  /** 是否反轉旋轉方向（預設 false） */
+  isReversed?: boolean;
+  /** 是否合併至基底實體（預設 true） */
+  mergeSolids?: boolean;
+}
+
+export interface HeadlessGrooveOperation {
+  type: 'GROOVE';
+  featureId?: string;
+  sketchId?: string;
+  name?: string;
+  plane: HeadlessSketchPlaneSpec;
+  profile: HeadlessSketchProfile;
+  axis: HeadlessRevolveAxisSpec;
+  /** 旋轉切除角度（預設 360，嚴格範圍 0 < angle <= 360） */
+  angle?: number;
+  /** 是否反轉旋轉方向（預設 false） */
+  isReversed?: boolean;
+}
+
+export type HeadlessHoleType = 'SIMPLE' | 'COUNTERBORE' | 'COUNTERSUNK';
+
+export interface HeadlessHoleOperation {
+  type: 'HOLE';
+  featureId?: string;
+  sketchId?: string;
+  name?: string;
+  plane: HeadlessSketchPlaneSpec;
+  /** 孔心 2D 座標清單（至少 1 點） */
+  centers: Point2D[];
+  holeType: HeadlessHoleType;
+  /** 主孔直徑（必須 > 0 且為有限數值） */
+  diameter: number;
+  /** 盲孔深度（isThroughAll !== true 時必填且為有限正數；isThroughAll === true 時可省略） */
+  depth?: number;
+  /** 是否完全貫穿（預設 false） */
+  isThroughAll?: boolean;
+  /** 沉頭直徑（holeType === 'COUNTERBORE' 時必填且 > diameter） */
+  cboreDiameter?: number;
+  /** 沉頭深度（holeType === 'COUNTERBORE' 時必填且 > 0） */
+  cboreDepth?: number;
+  /** 皿頭外徑（holeType === 'COUNTERSUNK' 時必填且 > diameter） */
+  csinkDiameter?: number;
+  /** 皿頭錐角（deg，預設 90） */
+  csinkAngle?: number;
+  /** 鑽尖角度（deg，預設 180 平底；< 180 時為 ANGLED 鑽尖） */
+  tipAngle?: number;
+  /** 是否反轉打孔方向（預設 false） */
+  isReversed?: boolean;
+}
+
+export interface HeadlessDraftOperation {
+  type: 'DRAFT';
+  featureId?: string;
+  name?: string;
+  /** 目標拔模側面（至少 1 項且每項 subType 必須為 'FACE'） */
+  targetFaces: SemanticTopoSelector[];
+  /** 中性平面（DEFAULT_PLANE 或 FACE selector） */
+  neutralPlane: HeadlessSketchPlaneSpec;
+  /** 拔模角度（deg，嚴格範圍 0.1 <= angle <= 45） */
+  angle: number;
+  /** 是否反轉拔模角度或方向（預設 false） */
+  isReversed?: boolean;
+}
+
+/** 預留聯合擴充點（未來可加入 SWEEP / LOFT 等） */
 export type HeadlessOperation =
   | HeadlessFilletOperation
   | HeadlessChamferOperation
   | HeadlessThickSolidOperation
   | HeadlessPadOperation
-  | HeadlessPocketOperation;
+  | HeadlessPocketOperation
+  | HeadlessRevolveOperation
+  | HeadlessGrooveOperation
+  | HeadlessHoleOperation
+  | HeadlessDraftOperation;
 
 export interface AICommandEnvelope {
   schemaVersion: '1.0';
@@ -374,6 +534,23 @@ export interface HeadlessTransactionResult {
   evidence?: BRepEvidenceReport;
   error?: HeadlessError;
   rolledBack: boolean;
+}
+
+export interface HeadlessBatchOptions {
+  /** 任一步驟失敗時是否整批回滾至 startRevision（預設 true） */
+  atomic?: boolean;
+  /** 是否自動將後續步驟之 baseRevision 串接為前一步成功 COMMIT 的 newRevision（預設 true） */
+  autoChainRevision?: boolean;
+}
+
+export interface HeadlessBatchResult {
+  ok: boolean;
+  startRevision: HeadlessRevisionId;
+  finalRevision: HeadlessRevisionId;
+  rolledBack: boolean;
+  failedStepIndex?: number;
+  results: HeadlessTransactionResult[];
+  error?: HeadlessError;
 }
 
 export interface HeadlessRollbackResult {

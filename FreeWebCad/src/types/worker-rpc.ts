@@ -24,6 +24,8 @@ import type {
 import type { AssemblyComponentInstance, AssemblyMate, InterferenceResult } from './assembly';
 import type {
   HeadlessAuditLogEntry,
+  HeadlessBatchOptions,
+  HeadlessBatchResult,
   HeadlessModelInspection,
   HeadlessModelInspectionOptions,
   HeadlessRevisionId,
@@ -486,6 +488,11 @@ export interface CADWorkerAPI {
 
   executeHeadlessCommand?(rawCommand: unknown): Promise<HeadlessTransactionResult>;
 
+  executeHeadlessBatch?(
+    commands: readonly unknown[],
+    options?: HeadlessBatchOptions
+  ): Promise<HeadlessBatchResult>;
+
   rollbackHeadlessSession?(targetRevision: HeadlessRevisionId): Promise<HeadlessRollbackResult>;
 
   getHeadlessAuditLog?(): Promise<readonly HeadlessAuditLogEntry[]>;
@@ -493,6 +500,11 @@ export interface CADWorkerAPI {
   exportHeadlessSTEP?(bodyId?: string): Promise<ArrayBuffer>;
 
   exportHeadlessSTL?(bodyId?: string, linearDeflection?: number): Promise<ArrayBuffer>;
+
+  exportHeadlessWCAD?(
+    bodyId?: string,
+    options?: { includeMeshCache?: boolean }
+  ): Promise<ArrayBuffer>;
 }
 
 /** 抽殼跨執行緒二進位交換格式（優先 OCCT BinTools，未重建 WASM 前無縫相容無網格 ASCII BRep） */

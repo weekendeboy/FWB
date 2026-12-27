@@ -18,10 +18,12 @@ import type {
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import type {
   Point2D,
+  SketchArcEntity,
   SketchCircleEntity,
   SketchEntity,
   SketchLineEntity,
   SketchPlaneDefinition,
+  SketchSlotEntity,
 } from '../../../types/sketch';
 import type { TopoSubShapeRef } from '../../../types/tnp';
 import { getDefaultDatumPlanes } from '../../../utils/datumPlanes';
@@ -333,6 +335,163 @@ export function buildSketchEntitiesFromProfile(
       ok: true,
       entities: { [circle.id]: circle },
     };
+  }
+
+  if (profile.kind === 'SLOT') {
+    if (!isFinitePoint2D(profile.center1) || !isFinitePoint2D(profile.center2)) {
+      return {
+        ok: false,
+        code: 'PRECHECK_FAILED',
+        message: 'SLOT center1 and center2 must be finite Point2D values.',
+      };
+    }
+    if (!Number.isFinite(profile.radius) || profile.radius <= DEGENERATE_LENGTH_EPS) {
+      return {
+        ok: false,
+        code: 'PRECHECK_FAILED',
+        message: `SLOT radius must be a finite positive number (got ${String(profile.radius)}).`,
+      };
+    }
+    const slotLen = Math.hypot(
+      profile.center2.x - profile.center1.x,
+      profile.center2.y - profile.center1.y
+    );
+    if (!Number.isFinite(slotLen) || slotLen <= DEGENERATE_LENGTH_EPS) {
+      return {
+        ok: false,
+        code: 'PRECHECK_FAILED',
+        message: `SLOT center1 and center2 distance must be greater than ${DEGENERATE_LENGTH_EPS} (got ${String(slotLen)}).`,
+      };
+    }
+
+    const slot: SketchSlotEntity = {
+      id: `${sketchId}-s1`,
+      type: 'SLOT',
+      isConstruction: false,
+      center1: { x: profile.center1.x, y: profile.center1.y },
+      center2: { x: profile.center2.x, y: profile.center2.y },
+      radius: profile.radius,
+    };
+
+    return {
+      ok: true,
+      entities: { [slot.id]: slot },
+    };
+  }
+
+  if (profile.kind === 'ENTITIES') {
+    if (!Array.isArray(profile.entities) || profile.entities.length === 0) {
+      return {
+        ok: false,
+        code: 'PRECHECK_FAILED',
+        message: 'ENTITIES profile must contain at least one sketch entity.',
+      };
+    }
+
+    const entities: Record<string, SketchEntity> = {};
+    for (let i = 0; i < profile.entities.length; i += 1) {
+      const spec = profile.entities[i];
+      const entityId =
+        spec.id !== undefined && spec.id.trim().length > 0
+          ? spec.id.trim()
+          : `${sketchId}-e${i + 1}`;
+      if (entityId in entities) {
+        return {
+          ok: false,
+          code: 'PRECHECK_FAILED',
+          message: `ENTITIES profile contains duplicate entity id "${entityId}".`,
+        };
+      }
+
+      if (spec.type === 'LINE') {
+        if (!isFinitePoint2D(spec.start) || !isFinitePoint2D(spec.end)) {
+          return {
+            ok: false,
+            code: 'PRECHECK_FAILED',
+            message: `ENTITIES[${i}] LINE start and end must be finite Point2D values.`,
+          };
+        }
+        if (pointsAlmostEqual(spec.start, spec.end)) {
+          return {
+            ok: false,
+            code: 'PRECHECK_FAILED',
+            message: `ENTITIES[${i}] LINE is degenerate (zero length).`,
+          };
+        }
+        const line: SketchLineEntity = {
+          id: entityId,
+          type: 'LINE',
+          isConstruction: false,
+          start: { x: spec.start.x, y: spec.start.y },
+          end: { x: spec.end.x, y: spec.end.y },
+        };
+        entities[entityId] = line;
+      } else if (spec.type === 'ARC') {
+        if (!isFinitePoint2D(spec.center)) {
+          return {
+            ok: false,
+            code: 'PRECHECK_FAILED',
+            message: `ENTITIES[${i}] ARC center must be a finite Point2D.`,
+          };
+        }
+        if (!Number.isFinite(spec.radius) || spec.radius <= DEGENERATE_LENGTH_EPS) {
+          return {
+            ok: false,
+            code: 'PRECHECK_FAILED',
+            message: `ENTITIES[${i}] ARC radius must be a finite positive number (got ${String(spec.radius)}).`,
+          };
+        }
+        if (!Number.isFinite(spec.startAngle) || !Number.isFinite(spec.endAngle)) {
+          return {
+            ok: false,
+            code: 'PRECHECK_FAILED',
+            message: `ENTITIES[${i}] ARC startAngle and endAngle must be finite numbers.`,
+          };
+        }
+        if (Math.abs(spec.endAngle - spec.startAngle) <= 1e-9) {
+          return {
+            ok: false,
+            code: 'PRECHECK_FAILED',
+            message: `ENTITIES[${i}] ARC sweep angle must be non-zero.`,
+          };
+        }
+        const arc: SketchArcEntity = {
+          id: entityId,
+          type: 'ARC',
+          isConstruction: false,
+          center: { x: spec.center.x, y: spec.center.y },
+          radius: spec.radius,
+          startAngle: spec.startAngle,
+          endAngle: spec.endAngle,
+        };
+        entities[entityId] = arc;
+      } else {
+        if (!isFinitePoint2D(spec.center)) {
+          return {
+            ok: false,
+            code: 'PRECHECK_FAILED',
+            message: `ENTITIES[${i}] CIRCLE center must be a finite Point2D.`,
+          };
+        }
+        if (!Number.isFinite(spec.radius) || spec.radius <= DEGENERATE_LENGTH_EPS) {
+          return {
+            ok: false,
+            code: 'PRECHECK_FAILED',
+            message: `ENTITIES[${i}] CIRCLE radius must be a finite positive number (got ${String(spec.radius)}).`,
+          };
+        }
+        const circle: SketchCircleEntity = {
+          id: entityId,
+          type: 'CIRCLE',
+          isConstruction: false,
+          center: { x: spec.center.x, y: spec.center.y },
+          radius: spec.radius,
+        };
+        entities[entityId] = circle;
+      }
+    }
+
+    return { ok: true, entities };
   }
 
   // kind === 'POLYGON'

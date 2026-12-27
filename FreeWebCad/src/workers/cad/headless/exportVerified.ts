@@ -8,8 +8,10 @@
  * - 直接呼叫 exportStepFromShapes(oc, [shape]) 與 exportValidatedStlFromShapes(oc, [...], linearDeflection)。
  */
 
+import type { DocumentTree } from '../../../types/document';
 import type { BRepEvidenceReport, HeadlessErrorCode } from '../../../types/headless';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
+import { WCADWriter } from '../../../io/wcad/WCADWriter';
 import { exportStepFromShapes } from '../io/stepWriter';
 import {
   StlExportValidationError,
@@ -47,6 +49,20 @@ export type HeadlessStlExportResult =
   | {
       ok: true;
       data: ArrayBuffer;
+      evidence: BRepEvidenceReport;
+    }
+  | HeadlessExportFailure;
+
+export interface ExportVerifiedWCADOptions {
+  includeMeshCache?: boolean;
+  application?: string;
+  rules?: EvidenceGateRules;
+}
+
+export type HeadlessWcadExportResult =
+  | {
+      ok: true;
+      data: Uint8Array;
       evidence: BRepEvidenceReport;
     }
   | HeadlessExportFailure;
@@ -167,6 +183,60 @@ export function exportVerifiedSTL(
       ok: false,
       errorCode: 'KERNEL_EXECUTION_FAILED',
       message: `STL export failed: ${formatErrorMessage(err)}`,
+      evidence,
+    };
+  }
+}
+
+/**
+ * 針對 tipShape 先通過 B-Rep Evidence Gate，再透過 WCADWriter.serialize 匯出無網格快取之原生 .wcad 參數化專案檔。
+ */
+export function exportVerifiedWCAD(
+  oc: OpenCascadeInstance,
+  doc: DocumentTree,
+  tipShape: TopoDS_Shape | null | undefined,
+  options?: ExportVerifiedWCADOptions
+): HeadlessWcadExportResult {
+  if (isShapeMissing(tipShape)) {
+    return {
+      ok: false,
+      errorCode: 'BASE_SOLID_MISSING',
+      message: 'Cannot export WCAD: no valid solid shape is available.',
+    };
+  }
+
+  const evidence = extractBRepEvidence(oc, tipShape);
+  const gate = evaluateEvidenceGate(evidence, options?.rules ?? DEFAULT_EXPORT_EVIDENCE_GATE_RULES);
+  if (!gate.passed) {
+    return {
+      ok: false,
+      errorCode: 'EVIDENCE_GATE_FAILED',
+      message: `WCAD export blocked by evidence gate: ${gate.failedChecks.join(', ')}`,
+      evidence,
+    };
+  }
+
+  try {
+    const data = WCADWriter.serialize(
+      doc,
+      [],
+      { application: options?.application ?? 'FreeWebCad-Headless' },
+      { includeMeshCache: false }
+    );
+    if (data.byteLength === 0) {
+      return {
+        ok: false,
+        errorCode: 'KERNEL_EXECUTION_FAILED',
+        message: 'WCAD export produced empty output.',
+        evidence,
+      };
+    }
+    return { ok: true, data, evidence };
+  } catch (err) {
+    return {
+      ok: false,
+      errorCode: 'KERNEL_EXECUTION_FAILED',
+      message: `WCAD export failed: ${formatErrorMessage(err)}`,
       evidence,
     };
   }

@@ -66,6 +66,22 @@ export {
   pocketAdapter,
 } from './adapters/pocketAdapter';
 export {
+  REVOLVE_EVIDENCE_GATE_RULES,
+  revolveAdapter,
+} from './adapters/revolveAdapter';
+export {
+  GROOVE_EVIDENCE_GATE_RULES,
+  grooveAdapter,
+} from './adapters/grooveAdapter';
+export {
+  HOLE_EVIDENCE_GATE_RULES,
+  holeAdapter,
+} from './adapters/holeAdapter';
+export {
+  DRAFT_EVIDENCE_GATE_RULES,
+  draftAdapter,
+} from './adapters/draftAdapter';
+export {
   buildHeadlessSketchFeature,
   buildSketchEntitiesFromProfile,
   resolveHeadlessSketchPlane,
@@ -82,9 +98,12 @@ export {
   DEFAULT_EXPORT_EVIDENCE_GATE_RULES,
   exportVerifiedSTEP,
   exportVerifiedSTL,
+  exportVerifiedWCAD,
+  type ExportVerifiedWCADOptions,
   type HeadlessExportFailure,
   type HeadlessStepExportResult,
   type HeadlessStlExportResult,
+  type HeadlessWcadExportResult,
 } from './exportVerified';
 export {
   HeadlessTransactionEngine,
