@@ -338,6 +338,36 @@ jobs:
             python3 -c "import yaml; cfg = yaml.safe_load(open(\"/src/custom-occt-8.0.yml\")); syms = [b[\"symbol\"] for b in cfg[\"mainBuild\"][\"bindings\"]]; fwc = [s for s in syms if s.startswith(\"Fwc\")]; print(f\"YAML symbols total={len(syms)} (OCCT={len(syms)-len(fwc)}, Fwc={len(fwc)})\")"
           '
 
+      - name: Cache slim LLVM 17.0.6 headers for libclang 18 (occt8-source)
+        if: ${{ steps.params.outputs.mode == 'occt8-source' }}
+        uses: actions/cache@v4
+        with:
+          path: /tmp/fwc-llvm17
+          key: fwc-llvm17-headers-17.0.6-linux-x86_64-v1
+
+      - name: Prepare vendored LLVM 17.0.6 headers for libclang 18 (occt8-source)
+        if: ${{ steps.params.outputs.mode == 'occt8-source' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEST="/tmp/fwc-llvm17"
+          if [ ! -d "${DEST}/include/c++/v1" ]; then
+            echo "Downloading pinned LLVM 17.0.6 tarball (DEPS.json sha256)..."
+            mkdir -p "${DEST}"
+            curl -fsSL \
+              "https://github.com/llvm/llvm-project/releases/download/llvmorg-17.0.6/clang+llvm-17.0.6-x86_64-linux-gnu-ubuntu-22.04.tar.xz" \
+              -o /tmp/llvm17.tar.xz
+            echo "884ee67d647d77e58740c1e645649e29ae9e8a6fe87c1376be0f3a30f3cc9ab3  /tmp/llvm17.tar.xz" | sha256sum -c -
+            echo "Extracting ONLY include/ and lib/clang/ headers..."
+            tar -xJf /tmp/llvm17.tar.xz -C "${DEST}" --strip-components=1 --wildcards '*/include/*' '*/lib/clang/*'
+            rm -f /tmp/llvm17.tar.xz
+          else
+            echo "LLVM 17.0.6 headers restored from GHA cache."
+          fi
+          test -d "${DEST}/include/c++/v1"
+          find "${DEST}/include" -name "__config_site" | head -n 3
+          du -sh "${DEST}"
+
       - name: Compile custom-occt-8.0.yml via builder container
         shell: bash
         run: |
@@ -350,9 +380,21 @@ jobs:
               -e "HOST_UID=$(id -u)" \
               -e "HOST_GID=$(id -g)" \
               -e "PYTHONPATH=/opencascade.js/src" \
-              -e "OCCT_ROOT=/opt/occt" \
+              -e "OCCT_ROOT=/opencascade.js/occt" \
               -e "OCCT_INCLUDE_DIR=/opt/occt/include/opencascade" \
               -e "OCCT_LIB_DIR=/opt/occt/lib" \
+              -e "OCJS_OPT=-O3" \
+              -e "OCJS_LTO=1" \
+              -e "OCJS_EXCEPTIONS=1" \
+              -e "OCJS_SIMD=0" \
+              -e "OCJS_RELAXED_SIMD=0" \
+              -e "THREADING=single-threaded" \
+              -e "OCJS_MALLOC=dlmalloc" \
+              -e "OCJS_WASM_OPT_LEVEL=-O3" \
+              -e "OCJS_STRICT_DEPS=0" \
+              -e "OCJS_STRICT_TYPES=0" \
+              -e "OCJS_OUTPUT_DIR=/src" \
+              -v "/tmp/fwc-llvm17:/opencascade.js/deps/llvm-17:ro" \
               -v "${WORKDIR}:/src" \
               -w /opencascade.js \
               "${ACTIVE_IMAGE}" \
@@ -448,6 +490,9 @@ jobs:
                       print(f"DEPS OK (exists): {dest}")
                       continue
                   name_l = (key + " " + rel).lower()
+                  if "emscripten" in name_l:
+                      print(f"DEPS skip emscripten (using /emsdk inside container)")
+                      continue
                   if "occt" in name_l:
                       print(f"DEPS clone OCCT V8_0_2 (shallow, no compile) -> {dest}")
                       rc = subprocess.call(["git", "clone", "--depth", "1", "--branch", "V8_0_2", url, str(dest)])
@@ -540,45 +585,86 @@ jobs:
             EFFECTIVE_YML="/tmp/custom-occt-8.0.adapted.yml"
           fi
 
-          echo "Running: OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate ${EFFECTIVE_YML}"
-          OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate "${EFFECTIVE_YML}"
+          echo "Running: bash /opencascade.js/build-wasm.sh validate ${EFFECTIVE_YML}"
+          bash /opencascade.js/build-wasm.sh validate "${EFFECTIVE_YML}"
 
-          echo "--- Prebuilt /opt/occt/lib check ---"
-          ls -lh /opt/occt/lib/libTKernel.a 2>/dev/null || ls -la /opt/occt/lib 2>/dev/null | head -n 20 || true
+          echo "--- ocjs_bindgen/config/flags.py ---"
+          cat /opencascade.js/src/ocjs_bindgen/config/flags.py 2>/dev/null || true
 
-          # Inspect ocjs_bindgen.config.paths for expected OCCT lib/build dirs
-          OCCT_PATHS=$(python3 - <<'PY_PATHS'
-          import importlib
-          try:
-              mod = importlib.import_module("ocjs_bindgen.config.paths")
-              for name, val in vars(mod).items():
-                  if name.isupper() and any(k in name for k in ("OCCT", "LIB", "BUILD", "INCLUDE", "INSTALL", "DIST")):
-                      print(f"{name}={val}")
-          except Exception as exc:
-              print(f"PATHS_IMPORT_ERR={exc}")
-          PY_PATHS
-          )
+          echo "--- ocjs_bindgen/link/libraries.py ---"
+          cat /opencascade.js/src/ocjs_bindgen/link/libraries.py 2>/dev/null || true
 
-          # Guard: do NOT invoke `build-wasm.sh full` unless prebuilt OCCT libs are wired in place
-          # (avoid accidental 50-minute OCCT recompile inside the compile step).
-          CAN_BUILD=0
-          if echo "${OCCT_PATHS}" | grep -qE "OCCT.*LIB=/opt/occt/lib"; then
-            CAN_BUILD=1
-          elif [ -f /opencascade.js/build/occt/lib/libTKernel.a ] || [ -f /opencascade.js/build/occt/lin64/clang/lib/libTKernel.a ]; then
-            CAN_BUILD=1
-          fi
+          # Fail-fast verify exception ABI flags match prebuilt /opt/occt/lib/*.a (-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
+          python3 - <<'PY_WIRE_LIBS'
+          import hashlib, inspect, json, pathlib, sys
+          sys.path.insert(0, "/opencascade.js/src")
 
-          if [ "${CAN_BUILD}" = "1" ]; then
-            echo "Verified prebuilt OCCT static libs are visible; running build-wasm.sh --config single-threaded full..."
-            OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh --config single-threaded full "${EFFECTIVE_YML}"
-          else
-            echo "--- build-wasm.sh subcommand/OCCT lines (last 30) ---"
-            grep -nE "occt|OCCT|cmake|bindings|link|generate|pch|full|case |OCJS_LTO" /opencascade.js/build-wasm.sh | tail -n 30 || true
-            echo "--- ocjs_bindgen.config.paths ---"
-            echo "${OCCT_PATHS}"
-            echo "::error::GUARD: Refusing to trigger blind build-wasm.sh full before confirming prebuilt /opt/occt/lib wiring (prevents 50-min OCCT recompile)."
-            exit 1
-          fi
+          from ocjs_bindgen.config import flags as ocjs_flags
+          exc_flags = list(getattr(ocjs_flags, "WASM_EXCEPTION_FLAGS", []))
+          print("WASM_EXCEPTION_FLAGS=" + repr(exc_flags))
+          if any("WASM_LEGACY_EXCEPTIONS=1" in f for f in exc_flags):
+              raise SystemExit("ERROR: flags.py emits -sWASM_LEGACY_EXCEPTIONS=1, incompatible with prebuilt exnref /opt/occt/lib/*.a")
+
+          from ocjs_bindgen.link.libraries import immutable_cmake_libraries
+          print("immutable_cmake_libraries sig=" + str(inspect.signature(immutable_cmake_libraries)))
+
+          src_lib_dir = pathlib.Path("/opt/occt/lib")
+          dst_lib_dir = pathlib.Path("/opencascade.js/build/occt-libraries")
+          dst_lib_dir.mkdir(parents=True, exist_ok=True)
+          libs = sorted(src_lib_dir.glob("libTK*.a"))
+          if not libs:
+              raise SystemExit("ERROR: No libTK*.a found under /opt/occt/lib")
+
+          for old in dst_lib_dir.glob("libTK*.a"):
+              if old.is_symlink():
+                  old.unlink()
+
+          entries = []
+          for lib in libs:
+              target = dst_lib_dir / lib.name
+              if not target.exists():
+                  target.symlink_to(lib)
+              digest = hashlib.sha256(lib.read_bytes()).hexdigest()
+              entries.append({"name": lib.name, "file": lib.name, "path": lib.name, "size": lib.stat().st_size, "sha256": digest})
+
+          print(f"Symlinked {len(libs)} prebuilt OCCT static libraries -> {dst_lib_dir}")
+
+          # Probe libraries.py source to match exact manifest schema
+          lib_src = pathlib.Path("/opencascade.js/src/ocjs_bindgen/link/libraries.py").read_text(encoding="utf-8", errors="ignore")
+          candidates = [
+              {"libraries": entries},
+              {"libraries": [e["name"] for e in entries]},
+              {"archives": [e["name"] for e in entries]},
+              {"archives": entries},
+              {"files": [e["name"] for e in entries]},
+              {"files": entries},
+              entries,
+          ]
+          # Prioritize schema hinted by libraries.py keys
+          manifest_path = dst_lib_dir / "manifest.json"
+          matched = None
+          last_err = None
+          for cand in candidates:
+              try:
+                  res = list(immutable_cmake_libraries(str(dst_lib_dir), cand))
+                  if len(res) == len(libs):
+                      manifest_path.write_text(json.dumps(cand, indent=2) + "\n", encoding="utf-8")
+                      matched = cand
+                      print(f"VERIFIED manifest.json schema OK (matched {len(res)} libs)")
+                      break
+              except Exception as exc:
+                  last_err = exc
+          if matched is None:
+              print("LAST_MANIFEST_ERR=" + repr(last_err))
+              raise SystemExit("ERROR: Could not auto-match immutable_cmake_libraries manifest.json schema; inspect libraries.py printed above.")
+          PY_WIRE_LIBS
+
+          echo "--- Running stage pipeline (skipping step_sources_cmake to reuse /opt/occt/lib/*.a) ---"
+          bash /opencascade.js/build-wasm.sh pch
+          bash /opencascade.js/build-wasm.sh generate
+          bash /opencascade.js/build-wasm.sh bindings
+          bash /opencascade.js/build-wasm.sh bind-symbols "${EFFECTIVE_YML}"
+          bash /opencascade.js/build-wasm.sh link "${EFFECTIVE_YML}"
 
           # Collect outputs into /src if emitted under /opencascade.js/dist or /opencascade.js/build
           for EXT in wasm js d.ts; do
