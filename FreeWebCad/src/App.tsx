@@ -8,6 +8,8 @@ import { StatusBar } from './ui/StatusBar/StatusBar';
 import { OpenFileDialog } from './ui/Dialogs/OpenFileDialog';
 import { ExportDialog } from './ui/Dialogs/ExportDialog';
 import { InsertComponentDialog } from './ui/Dialogs/InsertComponentDialog';
+import { InterferenceModal } from './ui/Dialogs/InterferenceModal';
+import { AssemblyMassPropertiesModal } from './ui/Dialogs/AssemblyMassPropertiesModal';
 import { HeadlessDebugDrawer } from './ui/Dialogs/HeadlessDebugDrawer';
 import { useUIStore } from './store/useUIStore';
 import { workerPool } from './workers/workerPool';
@@ -107,10 +109,12 @@ export const App: React.FC = () => {
       {/* 5. Status Bar (視窗最底部狀態列) */}
       <StatusBar />
 
-      {/* 6. 模態對話框 (檔案開啟 / 檔案匯出 / 插入組件) */}
+      {/* 6. 模態對話框 (檔案開啟 / 檔案匯出 / 插入組件 / 干涉檢查 / 質量特性) */}
       <OpenFileDialog />
       <ExportDialog />
       <InsertComponentDialog />
+      <InterferenceModal />
+      <AssemblyMassPropertiesModal />
       <HeadlessDebugDrawer />
     </div>
   );

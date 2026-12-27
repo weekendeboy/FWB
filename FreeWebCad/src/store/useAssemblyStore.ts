@@ -4,15 +4,17 @@ import type {
   AssemblyComponentInstance,
   AssemblyDocument,
   AssemblyDofReport,
+  AssemblyInterferenceReport,
   AssemblyMate,
   AssemblyPartIndexEntry,
   AssemblyPartPrototype,
   AssemblyPoseUpdate,
-  AssemblySolveOverallStatus,
   AssemblySubAssemblyNode,
+  AssemblySolveOverallStatus,
   MateSolveStatus,
   MateTarget,
   MateType,
+  SectionPlaneConfig,
 } from '../types/assembly';
 import type { Matrix4x4, Placement } from '../types/math';
 import { matrix4x4ToPlacement, placementToMatrix4x4 } from '../utils/assemblyMath';
@@ -38,6 +40,8 @@ export interface AssemblyState {
   lastDofReport: AssemblyDofReport | null;
   lastSolveStatus: AssemblySolveOverallStatus | null;
   conflictingMateIds: string[];
+  sectionPlanes: SectionPlaneConfig[];
+  lastInterferenceReport: AssemblyInterferenceReport | null;
   version: number;
 }
 
@@ -95,6 +99,8 @@ export interface AssemblyActions {
   ) => void;
   clearPendingMateTargets: () => void;
   clearSelection: () => void;
+  setSectionPlanes: (planes: SectionPlaneConfig[]) => void;
+  setLastInterferenceReport: (report: AssemblyInterferenceReport | null) => void;
 }
 
 function createInitialState(): AssemblyState {
@@ -117,6 +123,8 @@ function createInitialState(): AssemblyState {
     lastDofReport: null,
     lastSolveStatus: null,
     conflictingMateIds: [],
+    sectionPlanes: [],
+    lastInterferenceReport: null,
     version: 0,
   };
 }
@@ -489,6 +497,16 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
       set((state) => {
         state.selectedInstanceIds = [];
         state.selectedMateIds = [];
+      }),
+
+    setSectionPlanes: (planes) =>
+      set((state) => {
+        state.sectionPlanes = planes.slice(0, 3);
+      }),
+
+    setLastInterferenceReport: (report) =>
+      set((state) => {
+        state.lastInterferenceReport = report;
       }),
   }))
 );

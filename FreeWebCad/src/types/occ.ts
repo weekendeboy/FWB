@@ -458,6 +458,8 @@ export interface BRepAlgoAPI_BatchOptions {
   SetTools?(tools: TopTools_ListOfShape): void;
   SetNonDestructive?(theFlag: boolean): void;
   NonDestructive?(): boolean;
+  SetFuzzyValue?(theValue: number): void;
+  FuzzyValue?(): number;
   SetGlue?(theGlue: unknown): void;
   Glue?(): unknown;
   SetToFillHistory?(theHist: boolean): void;
@@ -956,6 +958,7 @@ export interface BRepBndLib_Static {
 export interface GProp_GProps extends Deletable {
   Mass(): number;
   CentreOfMass(): gp_Pnt;
+  MomentOfInertia?(Axis: gp_Ax1): number;
 }
 
 export interface BRepGProp_Static {

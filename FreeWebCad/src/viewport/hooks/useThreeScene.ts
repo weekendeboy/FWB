@@ -53,17 +53,19 @@ export function useThreeScene({ containerRef, canvasRef }: UseThreeSceneProps) {
     camera.lookAt(0, 0, 0);
     cameraRef.current = camera;
 
-    // 3. 建立 WebGLRenderer
+    // 3. 建立 WebGLRenderer (啟用 stencil 供多色動態剖面封口)
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
       alpha: false,
+      stencil: true,
       powerPreference: 'high-performance',
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height, false);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.localClippingEnabled = true;
     rendererRef.current = renderer;
 
     // 4. SolidWorks 專業 CAD 光照管線

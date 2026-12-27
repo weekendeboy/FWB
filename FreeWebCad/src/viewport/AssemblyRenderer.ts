@@ -114,14 +114,19 @@ export class AssemblyRenderer {
   private readonly materialPool = new Map<string, PooledMaterialEntry>();
   private readonly sharedEdgeMaterial: THREE.LineBasicMaterial;
   private readonly sharedSelectedEdgeMaterial: THREE.LineBasicMaterial;
+  private readonly sharedConflictEdgeMaterial: THREE.LineBasicMaterial;
   private readonly sharedVertexMaterial: THREE.PointsMaterial;
   private readonly highlightLayers: HighlightLayers;
+  private readonly interferenceGroup: THREE.Group;
+  private readonly interferenceMaterial: THREE.MeshStandardMaterial;
   private readonly raycaster: THREE.Raycaster;
   private readonly tempBox = new THREE.Box3();
   private readonly tempMatrix = new THREE.Matrix4();
   private readonly tempQuat = new THREE.Quaternion();
   private readonly tempVec = new THREE.Vector3();
   private readonly tempScale = new THREE.Vector3();
+  private activeClippingPlanes: THREE.Plane[] = [];
+  private conflictingInstanceIds = new Set<string>();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -139,11 +144,34 @@ export class AssemblyRenderer {
       linewidth: 1,
       depthTest: true,
     });
+    this.sharedConflictEdgeMaterial = new THREE.LineBasicMaterial({
+      color: 0xfb7185,
+      linewidth: 1,
+      depthTest: true,
+    });
     this.sharedVertexMaterial = new THREE.PointsMaterial({
       color: 0x0284c7,
       size: 6,
       sizeAttenuation: false,
       depthTest: true,
+    });
+
+    this.interferenceGroup = new THREE.Group();
+    this.interferenceGroup.name = 'AssemblyInterferenceGroup';
+    this.rootGroup.add(this.interferenceGroup);
+    this.interferenceMaterial = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0x7f1d1d,
+      emissiveIntensity: 0.45,
+      transparent: true,
+      opacity: 0.65,
+      roughness: 0.3,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
 
     this.highlightLayers = createHighlightLayers(this.rootGroup as unknown as THREE.Scene);
@@ -262,9 +290,10 @@ export class AssemblyRenderer {
     colorHex: number,
     opacity: number,
     wireframe: boolean,
-    selected: boolean
+    selected: boolean,
+    conflicting = false
   ): { key: string; material: THREE.MeshStandardMaterial } {
-    const effectiveHex = selected ? 0x7dd3fc : colorHex;
+    const effectiveHex = conflicting ? 0xf43f5e : selected ? 0x7dd3fc : colorHex;
     const isTransparent = opacity < 0.999;
     const key = `${effectiveHex.toString(16)}_${opacity.toFixed(3)}_${wireframe ? 1 : 0}`;
     let entry = this.materialPool.get(key);
@@ -280,12 +309,91 @@ export class AssemblyRenderer {
         polygonOffset: true,
         polygonOffsetFactor: 1,
         polygonOffsetUnits: 1,
+        clippingPlanes: this.activeClippingPlanes,
       });
       entry = { key, material, refCount: 0 };
       this.materialPool.set(key, entry);
+    } else if (materialHasStaleClipping(entry.material, this.activeClippingPlanes)) {
+      entry.material.clippingPlanes = this.activeClippingPlanes;
+      entry.material.needsUpdate = true;
     }
     entry.refCount += 1;
     return { key, material: entry.material };
+  }
+
+  public setClippingPlanes(planes: THREE.Plane[]): void {
+    this.activeClippingPlanes = planes.slice();
+    for (const entry of this.materialPool.values()) {
+      entry.material.clippingPlanes = this.activeClippingPlanes;
+      entry.material.needsUpdate = true;
+    }
+    this.sharedEdgeMaterial.clippingPlanes = this.activeClippingPlanes;
+    this.sharedEdgeMaterial.needsUpdate = true;
+    this.sharedSelectedEdgeMaterial.clippingPlanes = this.activeClippingPlanes;
+    this.sharedSelectedEdgeMaterial.needsUpdate = true;
+    this.sharedConflictEdgeMaterial.clippingPlanes = this.activeClippingPlanes;
+    this.sharedConflictEdgeMaterial.needsUpdate = true;
+  }
+
+  public setConflictingInstances(instanceIds: string[]): void {
+    this.conflictingInstanceIds = new Set(instanceIds);
+  }
+
+  public getActiveInstanceRenderEntries(): Array<{
+    instanceId: string;
+    group: AssemblyInstanceObject;
+    colorHex: number;
+    localBoundingBox: BoundingBox3D;
+  }> {
+    const out: Array<{
+      instanceId: string;
+      group: AssemblyInstanceObject;
+      colorHex: number;
+      localBoundingBox: BoundingBox3D;
+    }> = [];
+    for (const [id, group] of this.instances.entries()) {
+      if (!group.visible) continue;
+      const proto = this.prototypes.get(group.userData.contentHash);
+      if (!proto) continue;
+      const mat = group.faceMesh.material;
+      out.push({
+        instanceId: id,
+        group,
+        colorHex: mat.color.getHex(),
+        localBoundingBox: proto.localBoundingBox,
+      });
+    }
+    return out;
+  }
+
+  public setInterferenceMeshes(payloads: TransferableMeshPayload[]): void {
+    this.clearInterferenceMeshes();
+    for (const payload of payloads) {
+      if (!payload.facePositions || payload.facePositions.length === 0) continue;
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.BufferAttribute(payload.facePositions, 3));
+      if (payload.faceNormals && payload.faceNormals.length === payload.facePositions.length) {
+        geom.setAttribute('normal', new THREE.BufferAttribute(payload.faceNormals, 3));
+      } else {
+        geom.computeVertexNormals();
+      }
+      if (payload.faceIndices && payload.faceIndices.length > 0) {
+        geom.setIndex(new THREE.BufferAttribute(payload.faceIndices, 1));
+      }
+      const mesh = new THREE.Mesh(geom, this.interferenceMaterial);
+      mesh.renderOrder = 5;
+      this.interferenceGroup.add(mesh);
+    }
+  }
+
+  public clearInterferenceMeshes(): void {
+    while (this.interferenceGroup.children.length > 0) {
+      const child = this.interferenceGroup.children[0] as THREE.Mesh;
+      this.interferenceGroup.remove(child);
+      if (child.geometry) {
+        child.geometry.dispose();
+      }
+    }
   }
 
   private releaseMaterial(key: string): void {
@@ -329,6 +437,8 @@ export class AssemblyRenderer {
       const hash = inst.contentHash ?? inst.partDocumentId;
       const proto = prototypes[hash];
       const isSelected = selectedSet.has(inst.instanceId);
+      const isConflicting =
+        inst.dofStatus === 'OVER_DEFINED' || this.conflictingInstanceIds.has(inst.instanceId);
       const isHidden = inst.isSuppressed === true || inst.isVisible === false;
       const opacity = inst.opacity ?? 1.0;
       const baseColor = rgbTupleToHex(inst.color);
@@ -339,7 +449,7 @@ export class AssemblyRenderer {
         const gpuEntry = this.acquirePrototype(hash, proto);
         if (!gpuEntry) continue;
 
-        const matRef = this.acquireMaterial(baseColor, opacity, isWireframe, isSelected);
+        const matRef = this.acquireMaterial(baseColor, opacity, isWireframe, isSelected, isConflicting);
         group = new THREE.Group() as AssemblyInstanceObject;
         group.name = `AsmInstance_${inst.instanceId}`;
         group.userData = {
@@ -356,7 +466,11 @@ export class AssemblyRenderer {
         faceMesh.name = `${inst.instanceId}_faces`;
         const edgeLines = new THREE.LineSegments(
           gpuEntry.edgeGeometry,
-          isSelected ? this.sharedSelectedEdgeMaterial : this.sharedEdgeMaterial
+          isConflicting
+            ? this.sharedConflictEdgeMaterial
+            : isSelected
+            ? this.sharedSelectedEdgeMaterial
+            : this.sharedEdgeMaterial
         );
         edgeLines.name = `${inst.instanceId}_edges`;
         const vertexPoints = new THREE.Points(gpuEntry.vertexGeometry, this.sharedVertexMaterial);
@@ -369,10 +483,10 @@ export class AssemblyRenderer {
         this.rootGroup.add(group);
         this.instances.set(inst.instanceId, group);
       } else {
-        // 更新材質池參考 (顏色 / 選取 / 透明度 / 線框改變時)
-        const wantKey = `${(isSelected ? 0x7dd3fc : baseColor).toString(16)}_${opacity.toFixed(3)}_${isWireframe ? 1 : 0}`;
+        // 更新材質池參考 (顏色 / 選取 / 衝突 / 透明度 / 線框改變時)
+        const wantKey = `${(isConflicting ? 0xf43f5e : isSelected ? 0x7dd3fc : baseColor).toString(16)}_${opacity.toFixed(3)}_${isWireframe ? 1 : 0}`;
         if (wantKey !== group.userData.materialKey) {
-          const nextMat = this.acquireMaterial(baseColor, opacity, isWireframe, isSelected);
+          const nextMat = this.acquireMaterial(baseColor, opacity, isWireframe, isSelected, isConflicting);
           this.releaseMaterial(group.userData.materialKey);
           group.faceMesh.material = nextMat.material;
           group.userData.materialKey = nextMat.key;
@@ -382,7 +496,9 @@ export class AssemblyRenderer {
       group.visible = !isHidden;
       group.faceMesh.visible = !isWireframe;
       group.edgeLines.visible = showEdges;
-      group.edgeLines.material = isSelected
+      group.edgeLines.material = isConflicting
+        ? this.sharedConflictEdgeMaterial
+        : isSelected
         ? this.sharedSelectedEdgeMaterial
         : this.sharedEdgeMaterial;
       group.vertexPoints.visible = showVertices;
@@ -596,6 +712,9 @@ export class AssemblyRenderer {
 
   public dispose(): void {
     this.clearHighlights();
+    this.clearInterferenceMeshes();
+    this.interferenceMaterial.dispose();
+    this.rootGroup.remove(this.interferenceGroup);
     disposeHighlightLayers(this.highlightLayers);
 
     for (const group of this.instances.values()) {
@@ -617,7 +736,20 @@ export class AssemblyRenderer {
 
     this.sharedEdgeMaterial.dispose();
     this.sharedSelectedEdgeMaterial.dispose();
+    this.sharedConflictEdgeMaterial.dispose();
     this.sharedVertexMaterial.dispose();
     this.scene.remove(this.rootGroup);
   }
+}
+
+function materialHasStaleClipping(
+  mat: THREE.MeshStandardMaterial,
+  planes: THREE.Plane[]
+): boolean {
+  const cur = mat.clippingPlanes ?? [];
+  if (cur.length !== planes.length) return true;
+  for (let i = 0; i < planes.length; i++) {
+    if (cur[i] !== planes[i]) return true;
+  }
+  return false;
 }

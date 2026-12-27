@@ -33,6 +33,7 @@ import {
   SHELL_DEGRADED_HARD_TIMEOUT_MS,
   SHELL_NORMAL_HARD_TIMEOUT_MS,
 } from './shellSandboxPool';
+import { InterferenceSandboxPool } from './interferenceSandboxPool';
 import type { AssemblySolverWorkerAPI } from './assembly/assembly.worker';
 
 export type WorkerErrorListener = (event: ErrorEvent) => void;
@@ -115,6 +116,7 @@ export class WorkerPool {
 
   private assemblySolverWorkerInstance: Worker | null = null;
   private assemblySolverWorkerRemote: Comlink.Remote<AssemblySolverWorkerAPI> | null = null;
+  private interferenceSandboxPool: InterferenceSandboxPool | null = null;
 
   private cadErrorListeners: Set<WorkerErrorListener> = new Set();
   private sketchErrorListeners: Set<WorkerErrorListener> = new Set();
@@ -1226,12 +1228,31 @@ export class WorkerPool {
   }
 
   /**
+   * 取得隔離干涉檢驗沙盒 Watchdog 管理器
+   */
+  public getInterferenceSandboxPool(): InterferenceSandboxPool {
+    if (!this.interferenceSandboxPool) {
+      this.interferenceSandboxPool = new InterferenceSandboxPool();
+    }
+    this.interferenceSandboxPool.setWasmSource(this.cachedWasmModule, this.lastWasmBinary);
+    return this.interferenceSandboxPool;
+  }
+
+  public terminateInterferenceSandboxPool(): void {
+    if (this.interferenceSandboxPool) {
+      this.interferenceSandboxPool.dispose();
+      this.interferenceSandboxPool = null;
+    }
+  }
+
+  /**
    * 終止所有 Worker 實例
    */
   public terminateAll(): void {
     this.terminateCADWorker();
     this.terminateSketchWorker();
     this.terminateAssemblySolverWorker();
+    this.terminateInterferenceSandboxPool();
   }
 }
 

@@ -18,6 +18,7 @@ export type DialogType =
   | 'INSERT_COMPONENT'
   | 'MEASURE'
   | 'INTERFERENCE'
+  | 'MASS_PROPERTIES'
   | 'EQUATIONS'
   | 'ORIENTATION';
 

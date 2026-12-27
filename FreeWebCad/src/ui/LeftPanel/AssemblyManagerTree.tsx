@@ -35,6 +35,12 @@ const MATE_SHORT_LABEL: Record<MateType, string> = {
   DISTANCE: '距離',
   ANGLE: '角度',
   LOCK: '鎖定',
+  WIDTH: '寬度',
+  SYMMETRIC: '對稱',
+  LIMIT_DISTANCE: '限距',
+  LIMIT_ANGLE: '限角',
+  GEAR: '齒輪',
+  SCREW: '螺桿',
 };
 
 function getInstancePrefix(inst: AssemblyComponentInstance): {
@@ -106,6 +112,49 @@ export const AssemblyManagerTree: React.FC = () => {
           DOF: {lastDofReport ? lastDofReport.totalDof : instanceList.filter((i) => !i.isFixed && !i.isSuppressed).length * 6}
         </span>
       </div>
+
+      {/* Conflict Diagnostic Banner */}
+      {conflictingMateIds.length > 0 && (
+        <div
+          data-testid="asm-conflict-banner"
+          className="mb-2 p-2 rounded border border-rose-500/60 bg-rose-950/50 text-rose-200 text-[11px] space-y-1"
+        >
+          <div className="font-semibold text-rose-300">
+            偵測到過定義衝突 ({conflictingMateIds.length})
+          </div>
+          {conflictingMateIds.map((mId) => {
+            const m = mates[mId];
+            if (!m) return null;
+            return (
+              <div key={mId} className="flex items-center justify-between gap-1">
+                <span className="truncate font-mono">(+) {m.name}</span>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleSuppressMate(mId, true);
+                      void assemblyController.solveAndCommit();
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-amber-300"
+                  >
+                    抑制
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      removeMate(mId);
+                      void assemblyController.solveAndCommit();
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-rose-800/80 hover:bg-rose-700 text-[10px] text-white"
+                  >
+                    刪除
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Instances List */}
       <div className="flex flex-col gap-0.5 mb-3">

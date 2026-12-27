@@ -1,4 +1,4 @@
-import type { BoundingBox3D, Placement, Vector3D } from './math';
+import type { BoundingBox3D, Matrix4x4, Placement, Vector3D } from './math';
 import type { DocumentTree } from './document';
 import type {
   FeatureNode,
@@ -24,8 +24,10 @@ import type {
 import type {
   AssemblyComponentInstance,
   AssemblyDatumEntity,
+  AssemblyLocalMassProps,
   AssemblyMate,
   AssemblyPrimitiveSpec,
+  InterferenceClassification,
   InterferenceResult,
 } from './assembly';
 import type {
@@ -539,6 +541,10 @@ export interface CADWorkerAPI {
 
   releaseAssemblyPart?(contentHash: string): Promise<void>;
 
+  exportAssemblyPrototypeBin?(
+    contentHash: string
+  ): Promise<{ format: ShellTransferFormat; buffer: ArrayBuffer } | null>;
+
   getAssemblyPartCacheStats?(): Promise<{
     entryCount: number;
     totalRefCount: number;
@@ -554,6 +560,51 @@ export interface AssemblyPartRegistrationResult {
   boundingBox: BoundingBox3D;
   entityCatalog: AssemblyDatumEntity[];
   meshPayload: TransferableMeshPayload;
+  localMassProps?: AssemblyLocalMassProps;
+}
+
+export interface InterferenceSandboxPairRequest {
+  instance1Id: string;
+  instance2Id: string;
+  contentHash1: string;
+  contentHash2: string;
+  matrix1: Matrix4x4;
+  matrix2: Matrix4x4;
+  shape1Buffer?: ArrayBuffer;
+  shape1Format?: ShellTransferFormat;
+  shape2Buffer?: ArrayBuffer;
+  shape2Format?: ShellTransferFormat;
+  fuzzyToleranceMm?: number;
+  volumeThresholdMm3?: number;
+  thicknessThresholdMm?: number;
+  treatCoincidenceAsInterference?: boolean;
+  includeMesh?: boolean;
+  computeClearance?: boolean;
+}
+
+export interface InterferenceSandboxPairResponse {
+  ok: boolean;
+  instance1Id: string;
+  instance2Id: string;
+  classification: InterferenceClassification;
+  hasCollision: boolean;
+  volumeMm3: number;
+  surfaceAreaMm2: number;
+  effectiveThicknessMm: number;
+  centroid?: Vector3D;
+  clearanceMm?: number;
+  closestPoint1?: Vector3D;
+  closestPoint2?: Vector3D;
+  interferenceMesh?: TransferableMeshPayload;
+  heapBytes: number;
+  errorMessage?: string;
+}
+
+export interface InterferenceSandboxWorkerAPI {
+  initFromModule(wasmModule: WebAssembly.Module): Promise<boolean>;
+  initFromBinary(wasmBinary: ArrayBuffer): Promise<boolean>;
+  checkPair(request: InterferenceSandboxPairRequest): Promise<InterferenceSandboxPairResponse>;
+  clearCache(): Promise<void>;
 }
 
 /** 抽殼跨執行緒二進位交換格式（優先 OCCT BinTools，未重建 WASM 前無縫相容無網格 ASCII BRep） */

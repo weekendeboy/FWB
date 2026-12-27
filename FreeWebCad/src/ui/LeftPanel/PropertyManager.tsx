@@ -36,6 +36,7 @@ import { SurfaceSweepPropertyManager } from './surface/SurfaceSweepPropertyManag
 import { SurfaceLoftPropertyManager } from './surface/SurfaceLoftPropertyManager';
 import { SurfaceBoundaryPropertyManager } from './surface/SurfaceBoundaryPropertyManager';
 import { MatePropertyManager } from './MatePropertyManager';
+import { SectionViewPropertyManager } from './SectionViewPropertyManager';
 
 export const PropertyManager: React.FC = () => {
   const {
@@ -55,6 +56,10 @@ export const PropertyManager: React.FC = () => {
 
   if (activePropertyManager.data?.assemblyPanel === 'MATE') {
     return <MatePropertyManager />;
+  }
+
+  if (activePropertyManager.data?.assemblyPanel === 'SECTION_VIEW') {
+    return <SectionViewPropertyManager />;
   }
 
   if (activePropertyManager.featureType === 'PAD') {

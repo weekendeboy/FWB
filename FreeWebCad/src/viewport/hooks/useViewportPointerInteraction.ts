@@ -30,6 +30,9 @@ import type { PreviewMeshRenderer } from '../PreviewMeshRenderer';
 import type { DatumPlaneRenderer } from '../DatumPlaneRenderer';
 import type { ModelMeshGroup } from '../RenderPipeline';
 import type { AssemblyRenderer } from '../AssemblyRenderer';
+import type { AssemblyDragController } from '../AssemblyDragController';
+import type { SectionViewManager } from '../SectionViewManager';
+import { assemblyController } from '../../utils/assemblyController';
 import {
   executeViewportClickAndBoxSelect,
   getEffectiveSelectionMode,
@@ -54,6 +57,8 @@ export interface UseViewportPointerInteractionParams {
   modelGroupsRef: React.MutableRefObject<Map<string, ModelMeshGroup>>;
   transformGizmoRef: React.MutableRefObject<TransformDraggerGizmo | null>;
   assemblyRendererRef?: React.MutableRefObject<AssemblyRenderer | null>;
+  assemblyDragRef?: React.MutableRefObject<AssemblyDragController | null>;
+  sectionViewManagerRef?: React.MutableRefObject<SectionViewManager | null>;
   gizmoDragSnapshotRef: React.MutableRefObject<GizmoDragSnapshot | null>;
   selectionMode: ReturnType<typeof useCadStore.getState>['selectionMode'];
   select: ReturnType<typeof useCadStore.getState>['select'];
@@ -111,6 +116,8 @@ export function useViewportPointerInteraction({
   modelGroupsRef,
   transformGizmoRef,
   assemblyRendererRef,
+  assemblyDragRef,
+  sectionViewManagerRef,
   gizmoDragSnapshotRef,
   selectionMode,
   select,
@@ -140,6 +147,18 @@ export function useViewportPointerInteraction({
       const activeCam = controllerRef.current?.activeCamera ?? cameraRef.current;
       if (!containerRef.current || !activeCam) return;
       const rect = containerRef.current.getBoundingClientRect();
+
+      // 0a. 若正在進行組合件 60 FPS Soft-Target 拖曳 (零 React 重繪)
+      if (assemblyDragRef?.current?.isDragging()) {
+        const localX = e.clientX - rect.left;
+        const localY = e.clientY - rect.top;
+        const mouseNDC = new THREE.Vector2(
+          (localX / rect.width) * 2 - 1,
+          -(localY / rect.height) * 2 + 1
+        );
+        assemblyDragRef.current.updateDrag(mouseNDC, activeCam);
+        return;
+      }
 
       // 0. 若正在拖曳 TransformDraggerGizmo，以 60 FPS 即時更新預覽矩陣與 HUD 數值標尺
       const transformGizmo = transformGizmoRef.current;
@@ -539,6 +558,40 @@ export function useViewportPointerInteraction({
       }
     }
 
+    // 組合件 60 FPS Soft-Target 拖曳啟動 (activeTransformTool === 'MOVE' 時直接抓取浮動件)
+    const asmState = useAssemblyStore.getState();
+    if (
+      activeCam &&
+      asmState.isAssemblyMode &&
+      asmState.activeTransformTool === 'MOVE' &&
+      assemblyRendererRef?.current &&
+      assemblyDragRef?.current
+    ) {
+      const mouseNDC = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      const hit = assemblyRendererRef.current.raycast(mouseNDC, activeCam, 'FACE', rect.height);
+      if (hit) {
+        const started = assemblyDragRef.current.startDrag(
+          hit.instanceId,
+          hit.point,
+          activeCam,
+          assemblyRendererRef.current,
+          () => sectionViewManagerRef?.current?.syncTransforms()
+        );
+        if (started) {
+          controllerRef.current?.setInteractionLocked(true);
+          try {
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+          } catch {
+            // Ignore synthetic pointer capture failures
+          }
+          return;
+        }
+      }
+    }
+
     isMouseDownRef.current = true;
     hasMovedRef.current = false;
     dragStartRef.current = {
@@ -557,6 +610,20 @@ export function useViewportPointerInteraction({
       if (useSketchStore.getState().isSketching) return;
       const activeCam = controllerRef.current?.activeCamera ?? cameraRef.current;
       if (e.button !== 0 || !containerRef.current || !activeCam) return;
+
+      // 若正在進行組合件 Soft-Target 拖曳，放開後單次提交 Zustand 與 SVD/QR 診斷
+      if (assemblyDragRef?.current?.isDragging()) {
+        controllerRef.current?.setInteractionLocked(false);
+        try {
+          e.currentTarget.releasePointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore synthetic pointer capture release failures
+        }
+        void assemblyDragRef.current.endDrag(async () => {
+          await assemblyController.solveAndCommit();
+        });
+        return;
+      }
 
       // 若正在拖曳 TransformDraggerGizmo，放開後提交最終數值並觸發 Preview / Recompute
       const transformGizmo = transformGizmoRef.current;

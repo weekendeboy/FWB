@@ -7,11 +7,16 @@ import { useAssemblyStore } from '../store/useAssemblyStore';
 import type {
   AssemblyDatumKind,
   AssemblyDofReport,
+  AssemblyInterferenceReport,
+  AssemblyMassPropertiesReport,
   AssemblyPrimitiveSpec,
   MateAlignment,
   MateTarget,
   MateType,
+  SectionPlaneConfig,
+  WidthMateMode,
 } from '../types/assembly';
+import { computeAssemblyMassProperties } from './assemblyMassProperties';
 import type { DocumentTree } from '../types/document';
 import type { BoundingBox3D, Matrix4x4, Placement, Vector3D } from '../types/math';
 import type { TopoShapeType } from '../types/tnp';
@@ -66,6 +71,23 @@ export interface HeadlessAsmAddMateParams {
   value?: number;
   lockRotation?: boolean;
   dryRun?: boolean;
+  targetA2?: MateTarget;
+  targetB2?: MateTarget;
+  symmetryPlane?: MateTarget;
+  widthMode?: WidthMateMode;
+  limitMin?: number;
+  limitMax?: number;
+  gearRatio?: number;
+  screwPitch?: number;
+}
+
+export interface HeadlessAsmCheckInterferenceParams {
+  scope?: 'all' | string[];
+  treatCoincidenceAsInterference?: boolean;
+  minClearance?: number;
+  fuzzyToleranceMm?: number;
+  includeMesh?: boolean;
+  timeoutMs?: number;
 }
 
 export interface WindowFwcHeadlessAssemblyAPI {
@@ -76,6 +98,11 @@ export interface WindowFwcHeadlessAssemblyAPI {
   getDofReport(params?: { instanceIds?: string[] }): Promise<AssemblyDofReport>;
   toggleFix(instanceId: string, fixed?: boolean): Promise<AssemblyDofReport>;
   removeMate(mateId: string): Promise<AssemblyDofReport>;
+  checkInterference(
+    params?: HeadlessAsmCheckInterferenceParams
+  ): Promise<AssemblyInterferenceReport>;
+  setSectionPlanes(planes: SectionPlaneConfig[]): { ok: true; activeCount: number };
+  getMassProperties(defaultDensityKgPerMm3?: number): AssemblyMassPropertiesReport;
   exportWCASM(): Uint8Array;
   loadWCASM(
     bytes: ArrayBuffer | Uint8Array
@@ -247,6 +274,14 @@ export function createHeadlessAssemblyAPI(): WindowFwcHeadlessAssemblyAPI {
           alignment: params.alignment,
           value: params.value,
           lockRotation: params.lockRotation,
+          targetA2: params.targetA2,
+          targetB2: params.targetB2,
+          symmetryPlane: params.symmetryPlane,
+          widthMode: params.widthMode,
+          limitMin: params.limitMin,
+          limitMax: params.limitMax,
+          gearRatio: params.gearRatio,
+          screwPitch: params.screwPitch,
         },
         { dryRun: params.dryRun, rejectOnConflict: true }
       );
@@ -279,6 +314,27 @@ export function createHeadlessAssemblyAPI(): WindowFwcHeadlessAssemblyAPI {
       useAssemblyStore.getState().removeMate(mateId);
       const res = await assemblyController.solveAndCommit();
       return res.dofReport;
+    },
+
+    async checkInterference(params) {
+      return assemblyController.checkInterference(params);
+    },
+
+    setSectionPlanes(planes) {
+      useAssemblyStore.getState().setSectionPlanes(planes);
+      return {
+        ok: true,
+        activeCount: planes.filter((p) => p.enabled).slice(0, 3).length,
+      };
+    },
+
+    getMassProperties(defaultDensityKgPerMm3) {
+      const s = useAssemblyStore.getState();
+      return computeAssemblyMassProperties(
+        Object.values(s.instances),
+        s.prototypes,
+        defaultDensityKgPerMm3
+      );
     },
 
     exportWCASM() {

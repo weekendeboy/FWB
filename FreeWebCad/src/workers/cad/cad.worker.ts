@@ -28,6 +28,7 @@ import {
   extractPartEntityCatalog,
   computeCachedBoundingBox,
 } from './assembly/PartShapeCache';
+import { computePrototypeLocalMassProps } from './assembly/massPropertiesKernel';
 import { ShapeRegistry as LocalShapeRegistry } from './ShapeRegistry';
 import { DocumentTree, PartBody } from '../../types/document';
 import {
@@ -73,7 +74,10 @@ import { readBrepStream } from './io/brepReader';
 import { loadStepToMesh } from './io/stepReader';
 import { exportStepFromDoc } from './io/stepWriter';
 import { exportStlFromDoc } from './io/stlWriter';
-import { decodeShapeFromSandboxTransfer } from './operations/thickSolid/shellBinTransfer';
+import {
+  decodeShapeFromSandboxTransfer,
+  encodeShapeForSandboxTransfer,
+} from './operations/thickSolid/shellBinTransfer';
 
 export { tesselateShape };
 
@@ -812,12 +816,14 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
         const meshPayload = tesselateShape(oc, existing.protoShape, partId, undefined, undefined, {
           quality: 'QUALITY',
         });
+        const localMassProps = computePrototypeLocalMassProps(oc, existing.protoShape, scope);
         const res: AssemblyPartRegistrationResult = {
           contentHash,
           partId,
           boundingBox: existing.boundingBox,
           entityCatalog: existing.entityCatalog,
           meshPayload,
+          localMassProps,
         };
         return Comlink.transfer(res, [
           meshPayload.facePositions.buffer,
@@ -833,6 +839,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
       const shape = createAssemblyPrimitiveShape(oc, spec, scope);
       const boundingBox = computeCachedBoundingBox(oc, shape, scope);
       const entityCatalog = extractPartEntityCatalog(oc, shape, partId, scope);
+      const localMassProps = computePrototypeLocalMassProps(oc, shape, scope);
       const meshPayload = tesselateShape(oc, shape, partId, undefined, undefined, {
         quality: 'QUALITY',
       });
@@ -844,6 +851,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
         boundingBox,
         entityCatalog,
         meshPayload,
+        localMassProps,
       };
       return Comlink.transfer(res, [
         meshPayload.facePositions.buffer,
@@ -888,6 +896,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
       const persistentShape = copier.Shape();
       const boundingBox = computeCachedBoundingBox(oc, persistentShape, scope);
       const entityCatalog = extractPartEntityCatalog(oc, persistentShape, partId, scope);
+      const localMassProps = computePrototypeLocalMassProps(oc, persistentShape, scope);
       const meshPayload = tesselateShape(oc, persistentShape, partId, undefined, undefined, {
         quality: 'QUALITY',
       });
@@ -899,6 +908,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
         boundingBox,
         entityCatalog,
         meshPayload,
+        localMassProps,
       };
       return Comlink.transfer(res, [
         meshPayload.facePositions.buffer,
@@ -941,6 +951,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
 
       const boundingBox = computeCachedBoundingBox(oc, persistentShape, scope);
       const entityCatalog = extractPartEntityCatalog(oc, persistentShape, partId, scope);
+      const localMassProps = computePrototypeLocalMassProps(oc, persistentShape, scope);
       partShapeCache.put(contentHash, persistentShape, boundingBox, entityCatalog);
 
       const res: AssemblyPartRegistrationResult = {
@@ -949,6 +960,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
         boundingBox,
         entityCatalog,
         meshPayload: meshResult,
+        localMassProps,
       };
       return Comlink.transfer(res, [
         meshResult.facePositions.buffer,
@@ -1001,6 +1013,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
       const persistentShape = copier.Shape();
       const boundingBox = computeCachedBoundingBox(oc, persistentShape, scope);
       const entityCatalog = extractPartEntityCatalog(oc, persistentShape, partId, scope);
+      const localMassProps = computePrototypeLocalMassProps(oc, persistentShape, scope);
       const meshPayload = tesselateShape(oc, persistentShape, partId, undefined, undefined, {
         quality: 'QUALITY',
       });
@@ -1012,6 +1025,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
         boundingBox,
         entityCatalog,
         meshPayload,
+        localMassProps,
       };
       return Comlink.transfer(res, [
         meshPayload.facePositions.buffer,
@@ -1029,6 +1043,27 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
 
   async releaseAssemblyPart(contentHash: string): Promise<void> {
     partShapeCache.release(contentHash);
+  },
+
+  async exportAssemblyPrototypeBin(
+    contentHash: string
+  ): Promise<{ format: ShellTransferFormat; buffer: ArrayBuffer } | null> {
+    if (!isOCCTLoaded()) {
+      await initOCCT();
+    }
+    const entry = partShapeCache.get(contentHash);
+    if (!entry) return null;
+    const oc = getOC();
+    const scope = new OCCTScope();
+    try {
+      const encoded = encodeShapeForSandboxTransfer(oc, entry.protoShape, scope);
+      return Comlink.transfer(
+        { format: encoded.format, buffer: encoded.buffer },
+        [encoded.buffer]
+      );
+    } finally {
+      scope.dispose();
+    }
   },
 
   async getAssemblyPartCacheStats() {

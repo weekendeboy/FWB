@@ -11,13 +11,16 @@ import { useUIStore } from '../store/useUIStore';
 import type {
   AssemblyComponentInstance,
   AssemblyDatumEntity,
+  AssemblyInterferenceReport,
   AssemblyMate,
   AssemblyPartPrototype,
   AssemblyPrimitiveSpec,
   AssemblySolveResponse,
+  InterferencePairReport,
   MateAlignment,
   MateTarget,
   MateType,
+  WidthMateMode,
 } from '../types/assembly';
 import type { DocumentTree } from '../types/document';
 import type { Matrix4x4, Placement } from '../types/math';
@@ -26,6 +29,8 @@ import { WCASMWriter } from '../io/wcasm/WCASMWriter';
 import { WCASMReader } from '../io/wcasm/WCASMReader';
 import { assertNoAssemblyCycle } from '../io/wcasm/assemblyDagGuard';
 import { solveAssembly as solveAssemblySync } from '../workers/assembly/KinematicSolver';
+import { initializeMechanicalMateRef } from '../workers/assembly/advancedMateResiduals';
+import { findBroadPhaseCandidatePairs } from './interferenceBroadPhase';
 import { workerPool } from '../workers/workerPool';
 import {
   IDENTITY_PLACEMENT,
@@ -71,6 +76,15 @@ export interface AddMateTransactionInput {
   alignment?: MateAlignment;
   value?: number;
   lockRotation?: boolean;
+  // Phase 4B 進階與機械結合欄位
+  targetA2?: MateTarget;
+  targetB2?: MateTarget;
+  symmetryPlane?: MateTarget;
+  widthMode?: WidthMateMode;
+  limitMin?: number;
+  limitMax?: number;
+  gearRatio?: number;
+  screwPitch?: number;
 }
 
 export interface AddMateTransactionOptions {
@@ -227,6 +241,7 @@ export class AssemblyController {
             boundingBox: reg.boundingBox,
             entityCatalog: reg.entityCatalog,
             meshPayload: reg.meshPayload,
+            localMassProps: reg.localMassProps,
           };
           store.registerPrototype(proto);
         }
@@ -275,6 +290,7 @@ export class AssemblyController {
           boundingBox: reg.boundingBox,
           entityCatalog: reg.entityCatalog,
           meshPayload: reg.meshPayload,
+          localMassProps: reg.localMassProps,
         };
       } else {
         proto = {
@@ -324,6 +340,7 @@ export class AssemblyController {
         boundingBox: reg.boundingBox,
         entityCatalog: reg.entityCatalog,
         meshPayload: reg.meshPayload,
+        localMassProps: reg.localMassProps,
       };
       store.registerPrototype(proto);
     }
@@ -485,6 +502,14 @@ export class AssemblyController {
       type: input.type,
       entity1,
       entity2,
+      entity1Secondary: input.targetA2 ? hydrateTargetLocalDatum(input.targetA2) : undefined,
+      entity2Secondary: input.targetB2 ? hydrateTargetLocalDatum(input.targetB2) : undefined,
+      symmetryPlane: input.symmetryPlane ? hydrateTargetLocalDatum(input.symmetryPlane) : undefined,
+      widthMode: input.widthMode,
+      limitMin: input.limitMin,
+      limitMax: input.limitMax,
+      gearRatio: input.gearRatio,
+      screwPitch: input.screwPitch,
       value: input.value,
       isFlipped: alignment === 'ANTI_ALIGNED',
       alignment,
@@ -501,6 +526,24 @@ export class AssemblyController {
       const RRel = mat3Mul(mat3Transpose(RA), RB);
       mate.lockedRelPos = { x: tRel[0], y: tRel[1], z: tRel[2] };
       mate.lockedRelRot = mat3ToQuat(RRel);
+    } else if (input.type === 'GEAR' || input.type === 'SCREW') {
+      mate.mechanicalRef = initializeMechanicalMateRef(
+        mate,
+        {
+          instanceId: instA.instanceId,
+          p: toVec3(instA.placement.position),
+          R: quatToMat3(instA.placement.rotation),
+          isFixed: instA.isFixed,
+          freeIndex: -1,
+        },
+        {
+          instanceId: instB.instanceId,
+          p: toVec3(instB.placement.position),
+          R: quatToMat3(instB.placement.rotation),
+          isFixed: instB.isFixed,
+          freeIndex: -1,
+        }
+      );
     }
 
     const nextMates = [...Object.values(store.mates), mate];
@@ -543,6 +586,113 @@ export class AssemblyController {
     };
   }
 
+  public async checkInterference(options: {
+    scope?: 'all' | string[];
+    treatCoincidenceAsInterference?: boolean;
+    minClearance?: number;
+    fuzzyToleranceMm?: number;
+    includeMesh?: boolean;
+    timeoutMs?: number;
+  } = {}): Promise<AssemblyInterferenceReport> {
+    const t0 = performance.now();
+    const store = useAssemblyStore.getState();
+    const instances = Object.values(store.instances);
+    const prototypes = store.prototypes;
+    const minClearance = options.minClearance ?? 0;
+    const inflateMm = Math.max(0.05, minClearance);
+    const scopeIds = options.scope === 'all' || !options.scope ? undefined : options.scope;
+
+    const candidates = findBroadPhaseCandidatePairs(instances, prototypes, {
+      scopeIds,
+      inflateMm,
+      useObbSat: true,
+    });
+
+    const pairs: InterferencePairReport[] = [];
+    let interferenceCount = 0;
+    let touchingCount = 0;
+    let timeoutCount = 0;
+
+    if (candidates.length > 0 && workerPool.isCADReady() && typeof Worker !== 'undefined') {
+      const cadWorker = workerPool.getCADWorker();
+      const sandbox = workerPool.getInterferenceSandboxPool();
+      const binCache = new Map<string, { format: 'BINTOOLS' | 'BREP_ASCII'; buffer: ArrayBuffer }>();
+
+      const getProtoBin = async (hash: string) => {
+        const cached = binCache.get(hash);
+        if (cached) return cached;
+        if (typeof cadWorker.exportAssemblyPrototypeBin !== 'function') return null;
+        const exported = await cadWorker.exportAssemblyPrototypeBin(hash);
+        if (exported) binCache.set(hash, exported);
+        return exported;
+      };
+
+      for (const cand of candidates) {
+        const inst1 = store.instances[cand.instance1Id];
+        const inst2 = store.instances[cand.instance2Id];
+        if (!inst1 || !inst2) continue;
+
+        const need1 = !sandbox.hasUploadedHash(cand.contentHash1);
+        const need2 = !sandbox.hasUploadedHash(cand.contentHash2);
+        const bin1 = need1 ? await getProtoBin(cand.contentHash1) : null;
+        const bin2 = need2 ? await getProtoBin(cand.contentHash2) : null;
+
+        const resp = await sandbox.checkPairWithWatchdog(
+          {
+            instance1Id: cand.instance1Id,
+            instance2Id: cand.instance2Id,
+            contentHash1: cand.contentHash1,
+            contentHash2: cand.contentHash2,
+            matrix1: inst1.transformMatrix,
+            matrix2: inst2.transformMatrix,
+            shape1Buffer: bin1?.buffer.slice(0),
+            shape1Format: bin1?.format,
+            shape2Buffer: bin2?.buffer.slice(0),
+            shape2Format: bin2?.format,
+            fuzzyToleranceMm: options.fuzzyToleranceMm ?? 1e-4,
+            treatCoincidenceAsInterference: options.treatCoincidenceAsInterference ?? false,
+            includeMesh: options.includeMesh ?? true,
+            computeClearance: minClearance > 0,
+          },
+          options.timeoutMs
+        );
+
+        const pair: InterferencePairReport = {
+          instance1Id: resp.instance1Id,
+          instance2Id: resp.instance2Id,
+          classification: resp.classification,
+          hasCollision: resp.hasCollision,
+          volumeMm3: resp.volumeMm3,
+          surfaceAreaMm2: resp.surfaceAreaMm2,
+          effectiveThicknessMm: resp.effectiveThicknessMm,
+          centroid: resp.centroid,
+          clearanceMm: resp.clearanceMm,
+          closestPoint1: resp.closestPoint1,
+          closestPoint2: resp.closestPoint2,
+          timedOut: resp.classification === 'TIMEOUT_FALLBACK',
+          degradedNote: resp.errorMessage,
+          interferenceMesh: resp.interferenceMesh,
+        };
+        if (pair.classification === 'INTERFERENCE') interferenceCount += 1;
+        else if (pair.classification === 'TOUCHING') touchingCount += 1;
+        else if (pair.classification === 'TIMEOUT_FALLBACK') timeoutCount += 1;
+        pairs.push(pair);
+      }
+    }
+
+    const report: AssemblyInterferenceReport = {
+      ok: true,
+      pairs,
+      interferenceCount,
+      touchingCount,
+      timeoutCount,
+      broadPhaseCandidateCount: candidates.length,
+      elapsedMs: performance.now() - t0,
+    };
+    store.setLastInterferenceReport(report);
+    return report;
+  }
+
   public exportToWCASM(): Uint8Array {
     const store = useAssemblyStore.getState();
     const doc = store.toAssemblyDocument();
@@ -575,6 +725,9 @@ export class AssemblyController {
             }
             if (proto.entityCatalog.length === 0) {
               proto.entityCatalog = reg.entityCatalog;
+            }
+            if (!proto.localMassProps && reg.localMassProps) {
+              proto.localMassProps = reg.localMassProps;
             }
           } catch {
             // 保持既有 mesh cache 輕量還原

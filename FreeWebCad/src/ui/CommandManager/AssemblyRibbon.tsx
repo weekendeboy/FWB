@@ -7,7 +7,7 @@ import {
   AssemblyInterferenceIcon,
 } from '../../components/icons/CadIcons';
 import { FileNewCadIcon, FileOpenCadIcon, FileExportCadIcon } from '../../components/icons/CadIcons';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Scale, Scissors } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useAssemblyStore } from '../../store/useAssemblyStore';
 import { assemblyController } from '../../utils/assemblyController';
@@ -149,7 +149,20 @@ export const AssemblyRibbon: React.FC = () => {
 
   const handleInterferenceCheck = () => {
     openDialog('INTERFERENCE');
-    setStatusMessage('干涉檢查將於 Phase 4B 沙盒干涉引擎啟用');
+    setStatusMessage('已開啟雙階段隔離沙盒干涉與間隙檢查');
+  };
+
+  const handleSectionView = () => {
+    openPropertyManager({
+      title: '動態剖面檢視 (Stencil)',
+      data: { assemblyPanel: 'SECTION_VIEW' },
+    });
+    setStatusMessage('已開啟 1–3 平面多色 Stencil 動態剖面檢視');
+  };
+
+  const handleMassProperties = () => {
+    openDialog('MASS_PROPERTIES');
+    setStatusMessage('已開啟組合件質量特性與平行軸慣性面板');
   };
 
   return (
@@ -215,6 +228,18 @@ export const AssemblyRibbon: React.FC = () => {
         label="干涉檢查"
         icon={<AssemblyInterferenceIcon className="w-6 h-6" />}
         onClick={handleInterferenceCheck}
+      />
+      <RibbonButton
+        testId="asm-btn-section-view"
+        label="動態剖面"
+        icon={<Scissors className="w-5 h-5 text-amber-400" />}
+        onClick={handleSectionView}
+      />
+      <RibbonButton
+        testId="asm-btn-mass-props"
+        label="質量特性"
+        icon={<Scale className="w-5 h-5 text-sky-400" />}
+        onClick={handleMassProperties}
       />
       {isAssemblyMode && (
         <>

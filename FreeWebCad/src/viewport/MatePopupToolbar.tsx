@@ -27,6 +27,12 @@ const MATE_LABELS: Record<MateType, string> = {
   DISTANCE: '距離',
   ANGLE: '角度',
   LOCK: '鎖定',
+  WIDTH: '寬度',
+  SYMMETRIC: '對稱',
+  LIMIT_DISTANCE: '限距',
+  LIMIT_ANGLE: '限角',
+  GEAR: '齒輪',
+  SCREW: '螺桿',
 };
 
 export const MatePopupToolbar: React.FC = () => {

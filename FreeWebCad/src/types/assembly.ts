@@ -75,6 +75,73 @@ export type AssemblyPrimitiveSpec =
 /**
  * 內容尋址之組合件零件原型（依 SHA-256 去重共享幾何與 B-Rep）
  */
+export interface AssemblyLocalMassProps {
+  volume: number; // mm^3
+  surfaceArea: number; // mm^2
+  localCenterOfMass: Vector3D; // mm (prototype local frame)
+  /** Unit-density inertia tensor at local COM: [Ixx, Iyy, Izz, Ixy, Ixz, Iyz] (mm^5, products as -∫xy dV) */
+  unitInertiaTensor: [number, number, number, number, number, number];
+}
+
+export interface AssemblyMassPropertiesReport {
+  totalMassKg: number;
+  totalVolumeMm3: number;
+  totalSurfaceAreaMm2: number;
+  centerOfMassMm: Vector3D;
+  /** World-frame inertia tensor at assembly COM: [Ixx, Iyy, Izz, Ixy, Ixz, Iyz] (kg·mm^2, products as -∫xy dm) */
+  inertiaTensorAtCom: [number, number, number, number, number, number];
+  /** Principal moments sorted ascending [I1, I2, I3] (kg·mm^2) */
+  principalMoments: [number, number, number];
+  /** Orthonormal unit eigenvectors corresponding to principalMoments */
+  principalAxes: [Vector3D, Vector3D, Vector3D];
+  includedInstanceCount: number;
+  skippedInstanceIds: string[];
+}
+
+export interface SectionPlaneConfig {
+  id: string;
+  enabled: boolean;
+  /** Unit normal pointing toward the retained (visible) side or clipped side; clipped side is dot(p, n) + offset < 0 */
+  normal: Vector3D;
+  offset: number;
+  flipped?: boolean;
+  color?: string;
+}
+
+export type InterferenceClassification =
+  | 'INTERFERENCE'
+  | 'TOUCHING'
+  | 'CLEAR'
+  | 'TIMEOUT_FALLBACK'
+  | 'ERROR';
+
+export interface InterferencePairReport {
+  instance1Id: string;
+  instance2Id: string;
+  classification: InterferenceClassification;
+  hasCollision: boolean;
+  volumeMm3: number;
+  surfaceAreaMm2: number;
+  effectiveThicknessMm: number;
+  centroid?: Vector3D;
+  clearanceMm?: number;
+  closestPoint1?: Vector3D;
+  closestPoint2?: Vector3D;
+  timedOut?: boolean;
+  degradedNote?: string;
+  interferenceMesh?: TransferableMeshPayload;
+}
+
+export interface AssemblyInterferenceReport {
+  ok: boolean;
+  pairs: InterferencePairReport[];
+  interferenceCount: number;
+  touchingCount: number;
+  timeoutCount: number;
+  broadPhaseCandidateCount: number;
+  elapsedMs: number;
+}
+
 export interface AssemblyPartPrototype {
   partId: string;
   contentHash: string;
@@ -88,6 +155,7 @@ export interface AssemblyPartPrototype {
   meshPayload?: TransferableMeshPayload;
   wcadBytes?: Uint8Array;
   brepBinBytes?: Uint8Array;
+  localMassProps?: AssemblyLocalMassProps;
 }
 
 export interface AssemblyComponentInstance {
@@ -98,6 +166,7 @@ export interface AssemblyComponentInstance {
   transformMatrix: Matrix4x4; // 4x4 矩陣 (Col-Major)
   isFixed: boolean; // 是否固定本體 (Ground/Fix)
   color?: [number, number, number];
+  densityKgPerMm3?: number; // 材質密度 (預設鋼材 7.85e-6 kg/mm^3)
   // Phase 4A 擴充欄位 (皆為選填以維持舊呼叫端 100% 相容)
   instancePath?: string[];
   contentHash?: string;
@@ -119,7 +188,24 @@ export type MateType =
   | 'TANGENT' // 相切 (面-圓柱、面-球、圓柱-圓柱)
   | 'DISTANCE' // 距離約束
   | 'ANGLE' // 角度約束
-  | 'LOCK'; // 相對鎖定 (6-DOF)
+  | 'LOCK' // 相對鎖定 (6-DOF)
+  | 'WIDTH' // 寬度對中/百分比/間隙結合 (Phase 4B)
+  | 'SYMMETRIC' // 三剛體對稱結合 (Phase 4B)
+  | 'LIMIT_DISTANCE' // 單/雙邊限位距離 Active-Set (Phase 4B)
+  | 'LIMIT_ANGLE' // 單/雙邊限位角度 Active-Set (Phase 4B)
+  | 'GEAR' // 齒輪比傳動含連續 Phase Unwrapping (Phase 4B)
+  | 'SCREW'; // 螺桿進給含連續 Phase Unwrapping (Phase 4B)
+
+export type WidthMateMode = 'CENTERED' | 'FREE' | 'DIMENSION' | 'PERCENT';
+
+export interface MechanicalMateRef {
+  angleA0: number;
+  angleB0: number;
+  axialDist0: number;
+  unwrappedAngleA?: number;
+  unwrappedAngleB?: number;
+  unwrappedRelAngle?: number;
+}
 
 export interface MateTarget {
   instanceId: string;
@@ -147,6 +233,16 @@ export interface AssemblyMate {
   lockedRelPos?: Vector3D;
   /** LOCK 結合鎖存之相對旋轉 (q_rel = q_A^-1 * q_B) */
   lockedRelRot?: Quaternion;
+  // Phase 4B 進階與機械結合欄位
+  entity1Secondary?: MateTarget;
+  entity2Secondary?: MateTarget;
+  widthMode?: WidthMateMode;
+  symmetryPlane?: MateTarget;
+  limitMin?: number;
+  limitMax?: number;
+  gearRatio?: number;
+  screwPitch?: number;
+  mechanicalRef?: MechanicalMateRef;
 }
 
 export interface AssemblySubAssemblyNode {
@@ -214,13 +310,21 @@ export interface AssemblySolveRequest {
   tolerance?: number;
   /** 啟用時對單連通無環開鏈執行閉式快解 */
   enableAnalyticalFastPath?: boolean;
-  /** 拖曳模式軟目標 (預留 Phase 4B Soft-Target) */
+  /** 拖曳模式軟目標 (Phase 4B Soft-Target) */
   softTarget?: {
     instanceId: string;
     localGrabPoint: Vector3D;
     worldTarget: Vector3D;
     weight: number;
   };
+  /** 拖曳模式：跳過完整 SVD/QR 與 preAlignMateHemisphere 確保 60 FPS 與連續分支 */
+  dragMode?: boolean;
+  /** 拖曳期間對非抓持自由度施加的微弱錨定阻尼權重 (預設 1e-4) */
+  dampingWeight?: number;
+  /** 跨幀連續展開角狀態 (GEAR/SCREW Phase Unwrapping) */
+  phaseState?: Record<string, number>;
+  /** 是否啟用剛體叢集約簡 (RCR, 預設 true) */
+  enableRcr?: boolean;
 }
 
 export interface AssemblyPoseUpdate {
@@ -244,6 +348,9 @@ export interface AssemblySolveResponse {
   iterations: number;
   conditionNumber: number;
   usedFastPath: boolean;
+  phaseState?: Record<string, number>;
+  rcrClusterCount?: number;
+  rcrReducedVariableCount?: number;
 }
 
 export interface SmartMateCandidate {

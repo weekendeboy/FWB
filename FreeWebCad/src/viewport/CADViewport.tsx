@@ -40,6 +40,8 @@ import { useUIStore } from '../store/useUIStore';
 import { useSketchStore } from '../store/useSketchStore';
 import { useAssemblyStore } from '../store/useAssemblyStore';
 import { AssemblyRenderer } from './AssemblyRenderer';
+import { AssemblyDragController } from './AssemblyDragController';
+import { SectionViewManager } from './SectionViewManager';
 import { MatePopupToolbar } from './MatePopupToolbar';
 import { Vector3D } from '../types/math';
 import {
@@ -87,7 +89,15 @@ export const CADViewport: React.FC<CADViewportProps> = ({
   const hoveredContourId = useCadStore((s) => s.hoveredContourId);
   const selectedContourIds = useCadStore((s) => s.selectedContourIds);
   const { isSketching, plane: storeSketchPlane, supportPlaneId } = useSketchStore();
-  const { isAssemblyMode, instances, prototypes, selectedInstanceIds } = useAssemblyStore();
+  const {
+    isAssemblyMode,
+    instances,
+    prototypes,
+    selectedInstanceIds,
+    sectionPlanes,
+    lastInterferenceReport,
+  } = useAssemblyStore();
+  const isSectionViewActive = useUIStore((s) => s.isSectionViewActive);
   const viewportStyle = useUIStore((s) => s.viewportStyle);
 
   const activeSketchPlane =
@@ -123,6 +133,8 @@ export const CADViewport: React.FC<CADViewportProps> = ({
   const variableFilletOverlayRef = useRef<VariableFilletOverlay | null>(null);
   const transformGizmoRef = useRef<TransformDraggerGizmo | null>(null);
   const assemblyRendererRef = useRef<AssemblyRenderer | null>(null);
+  const assemblyDragRef = useRef<AssemblyDragController | null>(null);
+  const sectionViewManagerRef = useRef<SectionViewManager | null>(null);
   const [varFilletState, setVarFilletState] = useState<VariableFilletOverlayState | null>(
     () => getVariableFilletOverlayState()
   );
@@ -153,6 +165,9 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     const assemblyRenderer = new AssemblyRenderer(scene);
     assemblyRenderer.setVisible(useAssemblyStore.getState().isAssemblyMode);
     assemblyRendererRef.current = assemblyRenderer;
+    const sectionViewManager = new SectionViewManager(scene);
+    sectionViewManagerRef.current = sectionViewManager;
+    assemblyDragRef.current = new AssemblyDragController();
     return () => {
       renderer.dispose();
       datumGeometryRendererRef.current = null;
@@ -162,10 +177,39 @@ export const CADViewport: React.FC<CADViewportProps> = ({
       variableFilletOverlayRef.current = null;
       transformGizmo.dispose();
       transformGizmoRef.current = null;
+      assemblyDragRef.current?.cancelDrag();
+      assemblyDragRef.current = null;
+      sectionViewManager.dispose(assemblyRenderer);
+      sectionViewManagerRef.current = null;
       assemblyRenderer.dispose();
       assemblyRendererRef.current = null;
     };
   }, [sceneRef]);
+
+  // 同步多色 Stencil 動態剖面 (1–3 平面) 與干涉紅色重疊網格
+  useEffect(() => {
+    const mgr = sectionViewManagerRef.current;
+    const asmRenderer = assemblyRendererRef.current;
+    if (!mgr || !asmRenderer) return;
+    if (!isAssemblyMode || (!isSectionViewActive && sectionPlanes.every((p) => !p.enabled))) {
+      mgr.clear(asmRenderer);
+      return;
+    }
+    mgr.update(sectionPlanes, asmRenderer);
+  }, [isAssemblyMode, isSectionViewActive, sectionPlanes, instances, prototypes]);
+
+  useEffect(() => {
+    const asmRenderer = assemblyRendererRef.current;
+    if (!asmRenderer) return;
+    if (!isAssemblyMode || !lastInterferenceReport) {
+      asmRenderer.clearInterferenceMeshes();
+      return;
+    }
+    const meshes = lastInterferenceReport.pairs
+      .filter((p) => p.classification === 'INTERFERENCE' && p.interferenceMesh)
+      .map((p) => p.interferenceMesh!);
+    asmRenderer.setInterferenceMeshes(meshes);
+  }, [isAssemblyMode, lastInterferenceReport]);
 
   // 同步組合件共享幾何渲染器 (Scheme A) 與零件模式顯隱隔離
   const hasFittedAssemblyRef = useRef(false);
@@ -390,6 +434,8 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     modelGroupsRef,
     transformGizmoRef,
     assemblyRendererRef,
+    assemblyDragRef,
+    sectionViewManagerRef,
     gizmoDragSnapshotRef,
     isSketching,
     selectionMode,

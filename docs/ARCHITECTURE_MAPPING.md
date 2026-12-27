@@ -1965,7 +1965,11 @@ export function disposeThreeMesh(mesh: THREE.Mesh | THREE.LineSegments | THREE.P
 | **Task 4.3** | **[Phase 4A]** 零 WASM `Assembly Solver Worker` (8 標準結合、雙重縮放 $\mathbb{R}^3 \times SO(3)$ LM、解析快解、SVD/QR 診斷) | 第 2.4 節, `reports/phase4-assembly-architecture-research.md` §2 | 無需讀取 C++ 檔案（純 TS `Float64Array`） |
 | **Task 4.4** | **[Phase 4A]** SmartMate 8×8、`MatePopupToolbar`、`MatePropertyManager` 與 Headless `window.fwcHeadless.asm.*` | 第 1.1, 1.3, 2.4 節 | 無需讀取 C++ 檔案 |
 | **Task 4.5** | **[Phase 4A]** Gate 4.A 組合件基礎架構 E2E 與五維品質簽核 | 第 5.7 節 | 無需讀取 C++ 檔案 |
-| **Task 4.6～4.10** | **[Phase 4B]** RCR + Soft-Target 拖曳、進階/機械結合、沙盒干涉與烘焙間隙 (`#0032960`)、多色 Stencil 剖面、平行軸慣性、Gate 4.B | 第 2.4, 3.4, 4.4 節 | `src/Mod/Part/App/FCBRepAlgoAPI_Common.cpp` |
+| **Task 4.6** | **[Phase 4B]** `rigidClusterReduction.ts` (RCR)、`KinematicSolver.ts` Soft-Target 子步/阻尼、`AssemblyDragController.ts` (60 FPS 直寫 `Object3D`)、`AssemblyRenderer` 衝突高亮與 `AssemblyManagerTree` 診斷橫幅 | 第 2.4 節, `reports/phase4-assembly-architecture-research.md` §2.1, §2.3 | 無需讀取 C++ 檔案（純 TS `Float64Array`） |
+| **Task 4.7** | **[Phase 4B]** `advancedMateResiduals.ts` (`WIDTH`/`SYMMETRIC`/`LIMIT_DISTANCE`/`LIMIT_ANGLE`/`GEAR`/`SCREW`)、Active-Set 拉格朗日釋放與 Phase Unwrapping | 第 2.4 節, `reports/phase4-assembly-architecture-research.md` §2.2 | 無需讀取 C++ 檔案（純 TS） |
+| **Task 4.8** | **[Phase 4B]** `interferenceBroadPhase.ts` (AABB+OBB SAT)、`interferenceKernel.ts` (`FuzzyBoolean` + 4 層貼合過濾 + `#0032960` 烘焙間隙)、`interferenceSandbox.worker.ts`、`interferenceSandboxPool.ts`、`InterferenceModal.tsx` | 第 2.4, 4.4 節, `reports/phase4-assembly-architecture-research.md` §3.1 | `FwcKernelFacade.FuzzyBoolean` / `BRepExtrema_DistShapeShape_2` |
+| **Task 4.9** | **[Phase 4B]** `SectionViewManager.ts` (1–3 平面多色 Stencil 三階段、`ZeroStencilOp`、`1e-4 mm` 微重疊)、`SectionViewPropertyManager.tsx`、`massPropertiesKernel.ts` (6 軸慣性重建)、`assemblyMassProperties.ts`、`AssemblyMassPropertiesModal.tsx` | 第 1.3, 2.4 節, `reports/phase4-assembly-architecture-research.md` §3.2, §4.2 | `GProp_GProps.MomentOfInertia`（無需 `gp_Mat`） |
+| **Task 4.10** | **[Phase 4B]** Gate 4.B 閉環運動學、干涉/間隙基準、三剖面多色 Stencil 像素回歸 (`assembly-phase4b-gate4b.spec.ts`) 與五維品質簽核 | 第 5.7 節 | 無需讀取 C++ 檔案 |
 | **Task 4.11～4.15** | **[Phase 4C]** 多層子組裝、Lightweight、跨件 TNP `(?)`、陣列/爆炸圖/BOM、最小 C++ XCAF Facade (`.FCStd`/STEP)、OPFS/`S` 輪盤、Gate 4.C | `reports/phase4-assembly-architecture-research.md` §1, §4, §5 | `tools/occt-custom-build/custom-occt-7.8.yml` |
 
 ### 5.6 Phase 2 階段二自動化測試套件對照表 (Gate 2.A ～ Gate 2.G)

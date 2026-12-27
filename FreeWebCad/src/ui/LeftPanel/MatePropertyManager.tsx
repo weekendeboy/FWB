@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, X, ArrowLeftRight, Lock, Link2, Trash2 } from 'lucide-react';
 import { useAssemblyStore } from '../../store/useAssemblyStore';
 import { useUIStore } from '../../store/useUIStore';
-import type { MateAlignment, MateType } from '../../types/assembly';
+import type { MateAlignment, MateType, WidthMateMode } from '../../types/assembly';
 import { transformDirectionByMatrix, transformPointByMatrix } from '../../utils/assemblyMath';
 import { SmartMateManager } from '../../viewport/SmartMateManager';
 import { assemblyController } from '../../utils/assemblyController';
@@ -21,6 +21,15 @@ const STANDARD_MATES: Array<{ type: MateType; label: string }> = [
   { type: 'DISTANCE', label: '距離' },
   { type: 'ANGLE', label: '角度' },
   { type: 'LOCK', label: '鎖定' },
+];
+
+const ADVANCED_MATES: Array<{ type: MateType; label: string }> = [
+  { type: 'WIDTH', label: '寬度' },
+  { type: 'SYMMETRIC', label: '對稱' },
+  { type: 'LIMIT_DISTANCE', label: '限位距離' },
+  { type: 'LIMIT_ANGLE', label: '限位角度' },
+  { type: 'GEAR', label: '齒輪比' },
+  { type: 'SCREW', label: '螺桿進給' },
 ];
 
 export const MatePropertyManager: React.FC = () => {
@@ -58,6 +67,12 @@ export const MatePropertyManager: React.FC = () => {
   const [alignment, setAlignment] = useState<MateAlignment>('ALIGNED');
   const [lockRotation, setLockRotation] = useState(false);
   const [valueStr, setValueStr] = useState('10');
+  const [limitMinStr, setLimitMinStr] = useState('0');
+  const [limitMaxStr, setLimitMaxStr] = useState('50');
+  const [gearRatioStr, setGearRatioStr] = useState('1');
+  const [screwPitchStr, setScrewPitchStr] = useState('2');
+  const [widthMode, setWidthMode] = useState<WidthMateMode>('CENTERED');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
@@ -79,6 +94,10 @@ export const MatePropertyManager: React.FC = () => {
     }
     const [tA, tB] = pendingMateTargets;
     const parsedVal = parseFloat(valueStr);
+    const parsedMin = parseFloat(limitMinStr);
+    const parsedMax = parseFloat(limitMaxStr);
+    const parsedRatio = parseFloat(gearRatioStr);
+    const parsedPitch = parseFloat(screwPitchStr);
     const res = await assemblyController.addMateWithSolve(
       {
         type: mateType,
@@ -87,10 +106,27 @@ export const MatePropertyManager: React.FC = () => {
         alignment,
         lockRotation: mateType === 'CONCENTRIC' ? lockRotation : undefined,
         value:
-          mateType === 'DISTANCE' || mateType === 'ANGLE'
+          mateType === 'DISTANCE' || mateType === 'ANGLE' || (mateType === 'WIDTH' && (widthMode === 'DIMENSION' || widthMode === 'PERCENT'))
             ? Number.isFinite(parsedVal)
               ? parsedVal
               : 0
+            : undefined,
+        widthMode: mateType === 'WIDTH' ? widthMode : undefined,
+        limitMin:
+          mateType === 'LIMIT_DISTANCE' || mateType === 'LIMIT_ANGLE'
+            ? Number.isFinite(parsedMin) ? parsedMin : 0
+            : undefined,
+        limitMax:
+          mateType === 'LIMIT_DISTANCE' || mateType === 'LIMIT_ANGLE'
+            ? Number.isFinite(parsedMax) ? parsedMax : 50
+            : undefined,
+        gearRatio:
+          mateType === 'GEAR'
+            ? Number.isFinite(parsedRatio) ? parsedRatio : 1
+            : undefined,
+        screwPitch:
+          mateType === 'SCREW'
+            ? Number.isFinite(parsedPitch) ? parsedPitch : 2
             : undefined,
       },
       { rejectOnConflict: true }
@@ -107,6 +143,11 @@ export const MatePropertyManager: React.FC = () => {
   }, [
     pendingMateTargets,
     valueStr,
+    limitMinStr,
+    limitMaxStr,
+    gearRatioStr,
+    screwPitchStr,
+    widthMode,
     mateType,
     alignment,
     lockRotation,
@@ -237,6 +278,37 @@ export const MatePropertyManager: React.FC = () => {
         </div>
       </section>
 
+      {/* Advanced & Mechanical Mates Section */}
+      <section className="flex flex-col gap-1.5 border-t border-slate-700/70 pt-2">
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((v) => !v)}
+          className="text-left text-[11px] font-medium text-sky-300 hover:text-sky-200 flex items-center justify-between"
+        >
+          <span>進階與機械結合</span>
+          <span className="text-[10px]">{showAdvanced ? '▲' : '▼'}</span>
+        </button>
+        {showAdvanced && (
+          <div className="grid grid-cols-2 gap-1">
+            {ADVANCED_MATES.map((m) => (
+              <button
+                key={m.type}
+                type="button"
+                data-testid={`mate-pm-type-${m.type}`}
+                onClick={() => setMateType(m.type)}
+                className={`px-2 py-1.5 rounded text-left border transition-colors ${
+                  mateType === m.type
+                    ? 'bg-sky-600/40 border-sky-400 text-white font-medium'
+                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Parameters */}
       <section className="flex flex-col gap-2 border-t border-slate-700/70 pt-2">
         {(mateType === 'DISTANCE' || mateType === 'ANGLE') && (
@@ -249,6 +321,90 @@ export const MatePropertyManager: React.FC = () => {
               step={mateType === 'DISTANCE' ? '1' : '5'}
               value={valueStr}
               onChange={(e) => setValueStr(e.target.value)}
+              className="w-24 px-2 py-1 rounded bg-slate-900 border border-slate-600 text-right font-mono"
+            />
+          </label>
+        )}
+
+        {mateType === 'WIDTH' && (
+          <div className="flex flex-col gap-1.5">
+            <label className="flex items-center justify-between">
+              <span className="text-slate-300">寬度模式</span>
+              <select
+                value={widthMode}
+                onChange={(e) => setWidthMode(e.target.value as WidthMateMode)}
+                className="w-28 px-1.5 py-1 rounded bg-slate-900 border border-slate-600 text-xs"
+              >
+                <option value="CENTERED">置中 (Centered)</option>
+                <option value="FREE">自由 (Free)</option>
+                <option value="DIMENSION">偏移 (Dim)</option>
+                <option value="PERCENT">百分比 (%)</option>
+              </select>
+            </label>
+            {(widthMode === 'DIMENSION' || widthMode === 'PERCENT') && (
+              <label className="flex items-center justify-between">
+                <span className="text-slate-300">
+                  {widthMode === 'PERCENT' ? '百分比 (%)' : '偏移 (mm)'}
+                </span>
+                <input
+                  type="number"
+                  value={valueStr}
+                  onChange={(e) => setValueStr(e.target.value)}
+                  className="w-24 px-2 py-1 rounded bg-slate-900 border border-slate-600 text-right font-mono"
+                />
+              </label>
+            )}
+          </div>
+        )}
+
+        {(mateType === 'LIMIT_DISTANCE' || mateType === 'LIMIT_ANGLE') && (
+          <div className="flex flex-col gap-1.5">
+            <label className="flex items-center justify-between">
+              <span className="text-slate-300">
+                {mateType === 'LIMIT_DISTANCE' ? '最小 (mm)' : '最小角 (°)'}
+              </span>
+              <input
+                type="number"
+                value={limitMinStr}
+                onChange={(e) => setLimitMinStr(e.target.value)}
+                className="w-24 px-2 py-1 rounded bg-slate-900 border border-slate-600 text-right font-mono"
+              />
+            </label>
+            <label className="flex items-center justify-between">
+              <span className="text-slate-300">
+                {mateType === 'LIMIT_DISTANCE' ? '最大 (mm)' : '最大角 (°)'}
+              </span>
+              <input
+                type="number"
+                value={limitMaxStr}
+                onChange={(e) => setLimitMaxStr(e.target.value)}
+                className="w-24 px-2 py-1 rounded bg-slate-900 border border-slate-600 text-right font-mono"
+              />
+            </label>
+          </div>
+        )}
+
+        {mateType === 'GEAR' && (
+          <label className="flex items-center justify-between">
+            <span className="text-slate-300">齒輪比 (zB/zA)</span>
+            <input
+              type="number"
+              step="0.25"
+              value={gearRatioStr}
+              onChange={(e) => setGearRatioStr(e.target.value)}
+              className="w-24 px-2 py-1 rounded bg-slate-900 border border-slate-600 text-right font-mono"
+            />
+          </label>
+        )}
+
+        {mateType === 'SCREW' && (
+          <label className="flex items-center justify-between">
+            <span className="text-slate-300">螺距 (mm/rev)</span>
+            <input
+              type="number"
+              step="0.5"
+              value={screwPitchStr}
+              onChange={(e) => setScrewPitchStr(e.target.value)}
               className="w-24 px-2 py-1 rounded bg-slate-900 border border-slate-600 text-right font-mono"
             />
           </label>

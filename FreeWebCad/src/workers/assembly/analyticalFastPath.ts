@@ -51,6 +51,10 @@ export function findConnectedComponents(
     if (parent.has(a) && parent.has(b)) {
       union(a, b);
     }
+    const c = mate.symmetryPlane?.instanceId;
+    if (c && parent.has(a) && parent.has(c)) {
+      union(a, c);
+    }
   }
 
   const groups = new Map<string, string[]>();
