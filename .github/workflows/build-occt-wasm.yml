@@ -476,8 +476,14 @@ jobs:
               ensure_rapidjson_fallback(rj)
           PY_DEPS
 
-          echo "--- ocjs_bindgen/config/paths.py ---"
-          cat /opencascade.js/src/ocjs_bindgen/config/paths.py 2>/dev/null || true
+          echo "--- ocjs_bindgen/config/paths.py (top 120 lines) ---"
+          head -n 120 /opencascade.js/src/ocjs_bindgen/config/paths.py 2>/dev/null || true
+
+          echo "--- configurations.json ---"
+          cat /opencascade.js/configurations.json 2>/dev/null || true
+
+          echo "--- build-wasm.sh subcommand case block ---"
+          grep -nE "^\s*(case |full\)|link\)|validate\)|bindings\)|generate\)|pch\)|sources\)|setup\))" /opencascade.js/build-wasm.sh -A 4 2>/dev/null | head -n 90 || true
 
           if [ ! -f /opencascade.js/build-wasm.sh ]; then
             echo "::error::Could not locate /opencascade.js/build-wasm.sh"
@@ -485,16 +491,15 @@ jobs:
             exit 1
           fi
 
-          echo "--- ocjs_bindgen YAML schema lookup ---"
-          SCHEMA_FILE=$(grep -rlE "additionalCpp|mainBuild" /opencascade.js/src/ocjs_bindgen 2>/dev/null | head -n 1 || true)
-          if [ -n "${SCHEMA_FILE}" ]; then
-            echo "SCHEMA_FILE=${SCHEMA_FILE}"
-            head -n 120 "${SCHEMA_FILE}"
-          else
-            grep -rl "Validator" /opencascade.js/src/ocjs_bindgen 2>/dev/null | head -n 3 || true
-          fi
+          echo "--- ocjs_bindgen Cerberus schema lookup ---"
+          SCHEMA_FILES=$(grep -rlE "cerberus|Validator\(" /opencascade.js/src/ocjs_bindgen 2>/dev/null | sort || true)
+          echo "SCHEMA_FILES=${SCHEMA_FILES}"
+          for SF in ${SCHEMA_FILES}; do
+            echo "=== ${SF} ==="
+            cat "${SF}"
+          done
 
-          # Auto-adapt additionalCppCode placement into /tmp YAML without touching repo files (keeps Docker cache)
+          # Auto-adapt additionalCppCode -> top-level additionalCppFiles into /tmp YAML (keeps Docker cache)
           EFFECTIVE_YML="/src/custom-occt-8.0.yml"
           python3 - <<'PY_ADAPT'
           import pathlib, re, yaml
@@ -505,34 +510,26 @@ jobs:
               print("ADAPT: no top-level additionalCppCode found")
               raise SystemExit(0)
 
-          # Discover schema keys from ocjs_bindgen files
+          # Discover schema keys from real Cerberus / Validator files only
           schema_text = ""
           for p in sorted(pathlib.Path("/opencascade.js/src/ocjs_bindgen").rglob("*.py")):
               t = p.read_text(encoding="utf-8", errors="ignore")
-              if "mainBuild" in t and ("additionalCpp" in t or "cerberus" in t or "Validator" in t):
+              if "cerberus" in t or "Validator(" in t:
                   schema_text += f"\n# {p}\n" + t
 
           cpp_keys = sorted(set(re.findall(r"['\"](additionalCpp\w*)['\"]", schema_text)))
           print("ADAPT_SCHEMA_CPP_KEYS=" + ",".join(cpp_keys))
 
-          code = cfg.pop("additionalCppCode")
-          mb = cfg.get("mainBuild") if isinstance(cfg.get("mainBuild"), dict) else {}
-
-          if "additionalCppCode" in cpp_keys:
-              mb["additionalCppCode"] = code
-              cfg["mainBuild"] = mb
-              print("ADAPT: moved additionalCppCode -> mainBuild.additionalCppCode")
-          elif "additionalCppFiles" in cpp_keys:
-              hpp = pathlib.Path("/src/FwcKernelFacade.hpp")
-              mb["additionalCppFiles"] = [str(hpp if hpp.is_file() else "/src/FwcKernelFacade.hpp")]
-              cfg["mainBuild"] = mb
-              print("ADAPT: mapped additionalCppCode -> mainBuild.additionalCppFiles")
+          cfg.pop("additionalCppCode")
+          hpp = pathlib.Path("/src/FwcKernelFacade.hpp")
+          if "additionalCppFiles" in cpp_keys or not cpp_keys:
+              # Confirmed: mainBuild.additionalCppFiles is rejected as unknown field -> place at top level
+              cfg["additionalCppFiles"] = [str(hpp if hpp.is_file() else "/src/FwcKernelFacade.hpp")]
+              print("ADAPT: mapped additionalCppCode -> top-level additionalCppFiles")
           else:
-              mb["additionalCppCode"] = code
-              cfg["mainBuild"] = mb
-              print("ADAPT: fallback moved additionalCppCode -> mainBuild.additionalCppCode")
+              print("ADAPT_WARN: additionalCppFiles not found in Cerberus schema; leaving omitted for validate probe")
 
-          # Also print exact top-level keys of custom-occt-8.0.yml after adaptation
+          mb = cfg.get("mainBuild") if isinstance(cfg.get("mainBuild"), dict) else {}
           print("ADAPT_TOP_KEYS=" + ",".join(cfg.keys()))
           print("ADAPT_MAINBUILD_KEYS=" + ",".join(mb.keys()))
 
@@ -543,8 +540,8 @@ jobs:
             EFFECTIVE_YML="/tmp/custom-occt-8.0.adapted.yml"
           fi
 
-          echo "Running: OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh validate ${EFFECTIVE_YML}"
-          OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh validate "${EFFECTIVE_YML}"
+          echo "Running: OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate ${EFFECTIVE_YML}"
+          OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate "${EFFECTIVE_YML}"
 
           echo "--- Prebuilt /opt/occt/lib check ---"
           ls -lh /opt/occt/lib/libTKernel.a 2>/dev/null || ls -la /opt/occt/lib 2>/dev/null | head -n 20 || true
