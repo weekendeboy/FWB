@@ -13,8 +13,11 @@
 #include <string>
 #include <vector>
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && __has_include(<emscripten.h>)
 #include <emscripten.h>
+#define FWC_HAS_EMSCRIPTEN_H 1
+#else
+#define FWC_HAS_EMSCRIPTEN_H 0
 #endif
 
 #include <Standard_Failure.hxx>
@@ -156,7 +159,7 @@
 namespace fwc_detail {
 
 inline double NowMs() {
-#ifdef __EMSCRIPTEN__
+#if FWC_HAS_EMSCRIPTEN_H
   return emscripten_get_now();
 #else
   using clock = std::chrono::steady_clock;
@@ -897,15 +900,18 @@ inline std::string BRepCheckStatusName(BRepCheck_Status st) {
 inline std::string FormatFailureMessage(const Standard_Failure& ex, const char* fallback) {
 #if defined(OCC_VERSION_HEX) && (OCC_VERSION_HEX >= 0x080000)
   const char* msg = ex.what();
+  if (msg && msg[0] != '\0') {
+    return std::string(msg);
+  }
 #else
   const char* msg = ex.GetMessageString();
-#endif
   if (msg && msg[0] != '\0') {
     return std::string(msg);
   }
   if (!ex.DynamicType().IsNull() && ex.DynamicType()->Name()) {
     return std::string(ex.DynamicType()->Name());
   }
+#endif
   return std::string(fallback ? fallback : "OCCT Standard_Failure");
 }
 

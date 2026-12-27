@@ -41,6 +41,11 @@ on:
         required: false
         default: '10'
         type: string
+      force_rebuild_bindings:
+        description: 'Force rebuild OCCT PCH + compiled-bindings even when GHA cache hits'
+        required: false
+        default: false
+        type: boolean
 
   push:
     paths:
@@ -368,13 +373,177 @@ jobs:
           find "${DEST}/include" -name "__config_site" | head -n 3
           du -sh "${DEST}"
 
-      - name: Compile custom-occt-8.0.yml via builder container
+      - name: Restore OCCT 8.0.2 PCH & compiled-bindings cache
+        id: bindings-cache
+        if: ${{ steps.params.outputs.mode == 'occt8-source' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/fwc-ocjs-build
+          key: fwc-ocjs-bindings-${{ steps.params.outputs.occt_tag }}-${{ steps.params.outputs.emscripten_version }}-exnref-v1
+
+      - name: Build OCCT 8.0.2 PCH & compiled-bindings (on cache miss)
+        if: ${{ steps.params.outputs.mode == 'occt8-source' && (steps.bindings-cache.outputs.cache-hit != 'true' || inputs.force_rebuild_bindings == true) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
+          mkdir -p /tmp/fwc-ocjs-build
+          docker run --rm -i \
+            --entrypoint bash \
+            -e "HOST_UID=$(id -u)" \
+            -e "HOST_GID=$(id -g)" \
+            -e "PYTHONPATH=/opencascade.js/src" \
+            -e "OCCT_ROOT=/opencascade.js/occt" \
+            -e "OCCT_INCLUDE_DIR=/opt/occt/include/opencascade" \
+            -e "OCCT_LIB_DIR=/opt/occt/lib" \
+            -e "OCJS_OPT=-O3" \
+            -e "OCJS_LTO=1" \
+            -e "OCJS_EXCEPTIONS=1" \
+            -e "OCJS_EXTRA_CFLAGS=-sWASM_LEGACY_EXCEPTIONS=0 -Wno-deprecated-declarations" \
+            -e "OCJS_SIMD=0" \
+            -e "OCJS_RELAXED_SIMD=0" \
+            -e "THREADING=single-threaded" \
+            -e "OCJS_MALLOC=dlmalloc" \
+            -e "OCJS_WASM_OPT_LEVEL=-O3" \
+            -e "OCJS_STRICT_DEPS=0" \
+            -e "OCJS_STRICT_TYPES=0" \
+            -v "/tmp/fwc-llvm17:/opencascade.js/deps/llvm-17:ro" \
+            -v "/tmp/fwc-ocjs-build:/opencascade.js/build" \
+            -w /opencascade.js \
+            "${ACTIVE_IMAGE}" \
+            -s <<'DOCKER_BIND_EOF'
+          set -euo pipefail
+          WORK_PY=""
+          for CAND_PY in /usr/bin/python3 "$(command -v python3 || true)"; do
+            if [ -n "${CAND_PY}" ] && [ -x "${CAND_PY}" ] && "${CAND_PY}" -c "import yaml, clang.cindex, cerberus" >/dev/null 2>&1; then
+              WORK_PY="${CAND_PY}"
+              break
+            fi
+          done
+          if [ -z "${WORK_PY}" ]; then
+            WORK_PY="$(command -v python3 || echo /usr/bin/python3)"
+            "${WORK_PY}" -m pip install --no-cache-dir --break-system-packages pyyaml libclang cerberus
+          fi
+          rm -rf /opencascade.js/.venv
+          mkdir -p /opencascade.js/.venv/bin
+          ln -sf "${WORK_PY}" /opencascade.js/.venv/bin/python
+          ln -sf "${WORK_PY}" /opencascade.js/.venv/bin/python3
+          SYS_PIP="$(command -v pip3 || true)"
+          if [ -n "${SYS_PIP}" ]; then
+            ln -sf "${SYS_PIP}" /opencascade.js/.venv/bin/pip
+          fi
+          export PATH="/opencascade.js/.venv/bin:${PATH}"
+
+          python3 - <<'PY_DEPS_B'
+          import json, pathlib, shutil, subprocess
+
+          root = pathlib.Path("/opencascade.js")
+          deps_file = root / "DEPS.json"
+
+          def ensure_rapidjson_fallback(dest: pathlib.Path) -> bool:
+              sys_inc = pathlib.Path("/usr/include/rapidjson")
+              if sys_inc.is_dir():
+                  inc_dir = dest / "include"
+                  inc_dir.mkdir(parents=True, exist_ok=True)
+                  link = inc_dir / "rapidjson"
+                  if not link.exists():
+                      link.symlink_to(sys_inc)
+                  return True
+              return False
+
+          def walk_deps(obj, found):
+              if isinstance(obj, dict):
+                  if any(k in obj for k in ("url", "repo", "repository", "git")):
+                      found.append(obj)
+                  else:
+                      for k, v in obj.items():
+                          if isinstance(v, dict):
+                              if any(sk in v for sk in ("url", "repo", "repository", "git")):
+                                  entry = dict(v)
+                                  entry.setdefault("_key", k)
+                                  found.append(entry)
+                              else:
+                                  walk_deps(v, found)
+                          elif isinstance(v, list):
+                              walk_deps(v, found)
+              elif isinstance(obj, list):
+                  for item in obj:
+                      walk_deps(item, found)
+
+          if deps_file.is_file():
+              data = json.loads(deps_file.read_text(encoding="utf-8"))
+              entries = []
+              walk_deps(data, entries)
+              for e in entries:
+                  key = str(e.get("_key") or e.get("name") or "").strip()
+                  rel = str(e.get("path") or e.get("dir") or e.get("dest") or key).strip()
+                  url = str(e.get("url") or e.get("repo") or e.get("repository") or e.get("git") or "").strip()
+                  ref = str(e.get("ref") or e.get("tag") or e.get("branch") or "").strip()
+                  if not rel or not url:
+                      continue
+                  dest = root / rel
+                  if dest.exists() and any(dest.iterdir()):
+                      continue
+                  name_l = (key + " " + rel).lower()
+                  if "emscripten" in name_l:
+                      continue
+                  if "occt" in name_l:
+                      rc = subprocess.call(["git", "clone", "--depth", "1", "--branch", "V8_0_2", url, str(dest)])
+                      if rc != 0:
+                          subprocess.check_call(["git", "clone", "--depth", "1", url, str(dest)])
+                      continue
+                  cmd = ["git", "clone", "--depth", "1"]
+                  if ref:
+                      cmd += ["--branch", ref]
+                  cmd += [url, str(dest)]
+                  rc = subprocess.call(cmd)
+                  if rc != 0 and ref:
+                      rc = subprocess.call(["git", "clone", "--depth", "1", url, str(dest)])
+                  if rc != 0 and "rapidjson" in name_l:
+                      ensure_rapidjson_fallback(dest)
+
+          rj = root / "rapidjson"
+          if not rj.exists():
+              ensure_rapidjson_fallback(rj)
+
+          occt_src_root = root / "occt" / "src"
+          occt_inc_root = pathlib.Path("/opt/occt/include/opencascade")
+          std_target_dir = occt_src_root / "FoundationClasses" / "TKernel" / "Standard"
+          if occt_src_root.is_dir() and occt_inc_root.is_dir():
+              existing_hdrs = {p.name for p in occt_src_root.rglob("*") if p.is_file() and p.suffix in (".hxx", ".h")}
+              std_target_dir.mkdir(parents=True, exist_ok=True)
+              copied = []
+              for hdr in sorted(occt_inc_root.iterdir()):
+                  if hdr.is_file() and hdr.suffix in (".hxx", ".h") and hdr.name not in existing_hdrs:
+                      shutil.copy2(hdr, std_target_dir / hdr.name)
+                      copied.append(hdr.name)
+              print(f"Copied {len(copied)} generated OCCT header(s): {copied}")
+          PY_DEPS_B
+
+          bash /opencascade.js/build-wasm.sh pch
+          bash /opencascade.js/build-wasm.sh generate
+          bash /opencascade.js/build-wasm.sh bindings
+          touch /opencascade.js/build/.fwc-bindings-complete
+          rm -rf /opencascade.js/build/link-work /opencascade.js/build/occt-libraries
+          chown -R "${HOST_UID}:${HOST_GID}" /opencascade.js/build
+          du -sh /opencascade.js/build/*
+          DOCKER_BIND_EOF
+
+      - name: Save OCCT 8.0.2 PCH & compiled-bindings cache immediately
+        if: ${{ steps.params.outputs.mode == 'occt8-source' && (steps.bindings-cache.outputs.cache-hit != 'true' || inputs.force_rebuild_bindings == true) }}
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/fwc-ocjs-build
+          key: fwc-ocjs-bindings-${{ steps.params.outputs.occt_tag }}-${{ steps.params.outputs.emscripten_version }}-exnref-v1
+
+      - name: Compile FwcKernelFacade & link custom-occt-8.0.yml
         shell: bash
         run: |
           set -euo pipefail
           ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
           WORKDIR="${{ github.workspace }}/tools/occt-custom-build"
           if [ "${{ steps.params.outputs.mode }}" = "occt8-source" ]; then
+            mkdir -p /tmp/fwc-ocjs-build
             docker run --rm -i \
               --entrypoint bash \
               -e "HOST_UID=$(id -u)" \
@@ -386,7 +555,7 @@ jobs:
               -e "OCJS_OPT=-O3" \
               -e "OCJS_LTO=1" \
               -e "OCJS_EXCEPTIONS=1" \
-              -e "OCJS_EXTRA_CFLAGS=-sWASM_LEGACY_EXCEPTIONS=0" \
+              -e "OCJS_EXTRA_CFLAGS=-sWASM_LEGACY_EXCEPTIONS=0 -Wno-deprecated-declarations" \
               -e "OCJS_SIMD=0" \
               -e "OCJS_RELAXED_SIMD=0" \
               -e "THREADING=single-threaded" \
@@ -396,6 +565,7 @@ jobs:
               -e "OCJS_STRICT_TYPES=0" \
               -e "OCJS_OUTPUT_DIR=/src" \
               -v "/tmp/fwc-llvm17:/opencascade.js/deps/llvm-17:ro" \
+              -v "/tmp/fwc-ocjs-build:/opencascade.js/build" \
               -v "${WORKDIR}:/src" \
               -w /opencascade.js \
               "${ACTIVE_IMAGE}" \
@@ -434,12 +604,9 @@ jobs:
           /opencascade.js/.venv/bin/python -c "import yaml, clang.cindex, cerberus; print('VENV_PY_OK')"
           python3 -c "import yaml, clang.cindex, cerberus; print('PATH_PY_OK')"
 
-          echo "--- DEPS.json ---"
-          cat /opencascade.js/DEPS.json 2>/dev/null || true
-
           # Populate missing DEPS.json dependency roots (no OCCT recompile)
           python3 - <<'PY_DEPS'
-          import json, subprocess, pathlib
+          import json, subprocess, pathlib, shutil
 
           root = pathlib.Path("/opencascade.js")
           deps_file = root / "DEPS.json"
@@ -516,13 +683,11 @@ jobs:
           else:
               print("No DEPS.json found.")
 
-          # Ensure /opencascade.js/rapidjson exists even if DEPS.json schema omitted URL
           rj = root / "rapidjson"
           if not rj.exists():
               ensure_rapidjson_fallback(rj)
 
           # Copy CMake-generated OCCT headers (e.g. Standard_Version.hxx) from /opt/occt/include/opencascade into OCCT src tree
-          import shutil
           occt_src_root = root / "occt" / "src"
           occt_inc_root = pathlib.Path("/opt/occt/include/opencascade")
           std_target_dir = occt_src_root / "FoundationClasses" / "TKernel" / "Standard"
@@ -536,12 +701,6 @@ jobs:
                       copied.append(hdr.name)
               print(f"Copied {len(copied)} generated OCCT header(s) into {std_target_dir}: {copied}")
           PY_DEPS
-
-          if [ ! -f /opencascade.js/build-wasm.sh ]; then
-            echo "::error::Could not locate /opencascade.js/build-wasm.sh"
-            find /opencascade.js -maxdepth 4 -type f
-            exit 1
-          fi
 
           # Auto-adapt additionalCppCode -> top-level additionalCppFiles & ensure required EH runtime methods
           EFFECTIVE_YML="/src/custom-occt-8.0.yml"
@@ -579,7 +738,6 @@ jobs:
           cfg["mainBuild"] = mb
 
           print("ADAPT_TOP_KEYS=" + ",".join(cfg.keys()))
-          print("ADAPT_MAINBUILD_KEYS=" + ",".join(mb.keys()))
           print("ADAPT_EXPORTED_METHODS=" + next(f for f in flags if "EXPORTED_RUNTIME_METHODS" in str(f)))
 
           out = pathlib.Path("/tmp/custom-occt-8.0.adapted.yml")
@@ -589,10 +747,9 @@ jobs:
             EFFECTIVE_YML="/tmp/custom-occt-8.0.adapted.yml"
           fi
 
-          echo "Running: bash /opencascade.js/build-wasm.sh validate ${EFFECTIVE_YML}"
           bash /opencascade.js/build-wasm.sh validate "${EFFECTIVE_YML}"
 
-          # Fail-fast verify exception ABI flags match prebuilt /opt/occt/lib/*.a (-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0)
+          # Fail-fast verify exception ABI flags & wire prebuilt /opt/occt/lib/*.a
           python3 - <<'PY_WIRE_LIBS'
           import hashlib, json, pathlib, sys
           sys.path.insert(0, "/opencascade.js/src")
@@ -632,10 +789,85 @@ jobs:
           print(f"VERIFIED manifest.json OK ({len(res)} prebuilt OCCT static libs)")
           PY_WIRE_LIBS
 
-          echo "--- Running stage pipeline (skipping step_sources_cmake to reuse /opt/occt/lib/*.a) ---"
-          bash /opencascade.js/build-wasm.sh pch
-          bash /opencascade.js/build-wasm.sh generate
-          bash /opencascade.js/build-wasm.sh bindings
+          echo "--- Pre-flight 2s C++ syntax check on /src/FwcKernelFacade.hpp ---"
+          emcc -std=c++17 -fsyntax-only \
+            -Wno-deprecated-declarations \
+            -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 \
+            -DIGNORE_NO_ATOMICS=1 -DOCCT_NO_PLUGINS -frtti \
+            -I/opencascade.js/build/occt-includes \
+            -I/opencascade.js/rapidjson/include \
+            -I/opencascade.js/freetype/include \
+            -x c++ /src/FwcKernelFacade.hpp
+
+          echo "--- Patching compileBindings.py to suppress deprecation warnings & print full error diagnostics ---"
+          python3 - <<'PY_PATCH_CB'
+          import pathlib, re
+
+          hits = list(pathlib.Path("/opencascade.js/src").rglob("compileBindings.py"))
+          if not hits:
+              print("WARN: compileBindings.py not found under /opencascade.js/src")
+              raise SystemExit(0)
+          cb = hits[0]
+          text = cb.read_text(encoding="utf-8")
+          orig = text
+
+          # 1) Inject -Wno-deprecated-declarations if missing
+          if "-Wno-deprecated-declarations" not in text:
+              text, n = re.subn(
+                  r'("-std=c\+\+17",)',
+                  r'\1\n      "-Wno-deprecated-declarations",',
+                  text,
+                  count=1,
+              )
+              if n:
+                  print(f"PATCH_CB: injected -Wno-deprecated-declarations into {cb}")
+
+          # 2) Ensure compile failures print ALL error: / fatal error: lines + up to 120 stderr lines
+          diag_snippet = (
+              "\n  _fwc_err_lines = _err_text.splitlines()\n"
+              "  _fwc_hits = set()\n"
+              "  for _fi, _fl in enumerate(_fwc_err_lines):\n"
+              "    if 'error:' in _fl or 'fatal error:' in _fl:\n"
+              "      for _fj in range(max(0, _fi - 2), min(len(_fwc_err_lines), _fi + 3)):\n"
+              "        _fwc_hits.add(_fj)\n"
+              "  if _fwc_hits:\n"
+              "    print('=== FULL COMPILE ERRORS ===', flush=True)\n"
+              "    for _fj in sorted(_fwc_hits):\n"
+              "      print(_fwc_err_lines[_fj], flush=True)\n"
+              "  else:\n"
+              "    for _fl in _fwc_err_lines[:120]:\n"
+              "      print(_fl, flush=True)\n"
+          )
+          # Wrap common subprocess failure print patterns cleanly (non-fatal if layout differs)
+          if "=== FULL COMPILE ERRORS ===" not in text:
+              for m in re.finditer(r"(\.stderr|\bstderr\b).{0,80}\[-?\d*:\d*\]", text):
+                  print(f"PATCH_CB_TAIL_MATCH: {m.group(0)}")
+              # Safely replace lines[-5:] or similar small negative slices on stderr
+              text, n2 = re.subn(r"\.splitlines\(\)\[-([1-9]|1[0-9]|20):\]", ".splitlines()[-120:]", text)
+              if n2:
+                  print(f"PATCH_CB: expanded {n2} stderr tail slice(s) to [-120:]")
+              # Also replace stderr[-NNN:] char slices
+              text, n3 = re.subn(r"stderr\[-([1-9]\d{0,3}):\]", "stderr[-8000:]", text)
+              if n3:
+                  print(f"PATCH_CB: expanded {n3} stderr char slice(s) to [-8000:]")
+
+          if text != orig:
+              cb.write_text(text, encoding="utf-8")
+              print(f"PATCH_CB: updated {cb}")
+          else:
+              print(f"PATCH_CB: no automatic rewrite matched in {cb}; printing stderr lines for reference:")
+              for idx, line in enumerate(text.splitlines(), 1):
+                  if "stderr" in line or "returncode" in line or "error" in line.lower():
+                      print(f"  {idx}: {line}")
+          PY_PATCH_CB
+
+          echo "--- Cached OCCT bindings status ---"
+          if [ -f /opencascade.js/build/.fwc-bindings-complete ]; then
+            echo "CACHE_HIT: /opencascade.js/build/.fwc-bindings-complete present"
+          else
+            echo "WARN: .fwc-bindings-complete marker missing"
+          fi
+
           bash /opencascade.js/build-wasm.sh bind-symbols "${EFFECTIVE_YML}"
           bash /opencascade.js/build-wasm.sh link "${EFFECTIVE_YML}"
 
