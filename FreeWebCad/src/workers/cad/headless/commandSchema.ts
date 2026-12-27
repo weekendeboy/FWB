@@ -3,8 +3,13 @@ import type {
   GeometryQueryTopoSelector,
   HeadlessChamferOperation,
   HeadlessCommandMode,
+  HeadlessDefaultPlaneId,
   HeadlessFilletOperation,
   HeadlessOperation,
+  HeadlessPadOperation,
+  HeadlessPocketOperation,
+  HeadlessSketchPlaneSpec,
+  HeadlessSketchProfile,
   HeadlessThickSolidOperation,
   HeadlessValidationIssue,
   LocalIndexTopoSelector,
@@ -18,6 +23,7 @@ import type {
   SemanticVector3Range,
 } from '../../../types/headless';
 import type { Vector3D } from '../../../types/math';
+import type { Point2D } from '../../../types/sketch';
 import type { CurveType, SurfaceType } from '../../../types/tnp';
 
 const SUB_SHAPE_TYPES: readonly SemanticSubShapeType[] = ['EDGE', 'FACE', 'VERTEX'];
@@ -88,6 +94,46 @@ const THICK_SOLID_ALLOWED_KEYS = new Set([
   'isOutward',
 ]);
 
+const DEFAULT_PLANE_IDS: readonly HeadlessDefaultPlaneId[] = [
+  'plane-front',
+  'plane-top',
+  'plane-right',
+];
+
+const PAD_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'sketchId',
+  'name',
+  'plane',
+  'profile',
+  'depth',
+  'depth2',
+  'isSymmetric',
+  'isReversed',
+  'mergeSolids',
+]);
+
+const POCKET_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'sketchId',
+  'name',
+  'plane',
+  'profile',
+  'depth',
+  'isThroughAll',
+  'isSymmetric',
+  'isReversed',
+]);
+
+const DEFAULT_PLANE_SPEC_KEYS = new Set(['kind', 'planeId', 'offset', 'reversed']);
+const FACE_PLANE_SPEC_KEYS = new Set(['kind', 'selector', 'offset', 'reversed']);
+const RECTANGLE_PROFILE_KEYS = new Set(['kind', 'center', 'width', 'height']);
+const CIRCLE_PROFILE_KEYS = new Set(['kind', 'center', 'radius']);
+const POLYGON_PROFILE_KEYS = new Set(['kind', 'points']);
+const POINT2D_KEYS = new Set(['x', 'y']);
+
 const PERSISTENT_SELECTOR_KEYS = new Set(['kind', 'subType', 'persistentId']);
 const LOCAL_INDEX_SELECTOR_KEYS = new Set(['kind', 'subType', 'localIndex', 'sourceFeatureId']);
 const GEOMETRY_QUERY_SELECTOR_KEYS = new Set([
@@ -115,6 +161,16 @@ const GEOMETRY_QUERY_KEYS = new Set([
 const RANGE_KEYS = new Set(['min', 'max']);
 const VECTOR3_KEYS = new Set(['x', 'y', 'z']);
 const NEAREST_POINT_KEYS = new Set(['point', 'maxDistance']);
+
+const POINT2D_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['x', 'y'],
+  properties: {
+    x: { type: 'number' },
+    y: { type: 'number' },
+  },
+} as const;
 
 const VECTOR3_SCHEMA = {
   type: 'object',
@@ -194,6 +250,7 @@ export const AI_COMMAND_JSON_SCHEMA = {
     },
   },
   definitions: {
+    Point2D: POINT2D_SCHEMA,
     Vector3D: VECTOR3_SCHEMA,
     PartialVector3D: PARTIAL_VECTOR3_SCHEMA,
     NumberRange: NUMBER_RANGE_SCHEMA,
@@ -362,11 +419,142 @@ export const AI_COMMAND_JSON_SCHEMA = {
         isOutward: { type: 'boolean' },
       },
     },
+    HeadlessDefaultPlaneSpec: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'planeId'],
+      properties: {
+        kind: { type: 'string', const: 'DEFAULT_PLANE' },
+        planeId: { type: 'string', enum: [...DEFAULT_PLANE_IDS] },
+        offset: { type: 'number' },
+        reversed: { type: 'boolean' },
+      },
+    },
+    HeadlessFacePlaneSpec: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'selector'],
+      properties: {
+        kind: { type: 'string', const: 'FACE' },
+        selector: {
+          allOf: [
+            { $ref: '#/definitions/SemanticTopoSelector' },
+            {
+              type: 'object',
+              properties: {
+                subType: { type: 'string', const: 'FACE' },
+              },
+            },
+          ],
+        },
+        offset: { type: 'number' },
+        reversed: { type: 'boolean' },
+      },
+    },
+    HeadlessSketchPlaneSpec: {
+      oneOf: [
+        { $ref: '#/definitions/HeadlessDefaultPlaneSpec' },
+        { $ref: '#/definitions/HeadlessFacePlaneSpec' },
+      ],
+    },
+    HeadlessRectangleProfile: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'center', 'width', 'height'],
+      properties: {
+        kind: { type: 'string', const: 'RECTANGLE' },
+        center: { $ref: '#/definitions/Point2D' },
+        width: { type: 'number', exclusiveMinimum: 0 },
+        height: { type: 'number', exclusiveMinimum: 0 },
+      },
+    },
+    HeadlessCircleProfile: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'center', 'radius'],
+      properties: {
+        kind: { type: 'string', const: 'CIRCLE' },
+        center: { $ref: '#/definitions/Point2D' },
+        radius: { type: 'number', exclusiveMinimum: 0 },
+      },
+    },
+    HeadlessPolygonProfile: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'points'],
+      properties: {
+        kind: { type: 'string', const: 'POLYGON' },
+        points: {
+          type: 'array',
+          minItems: 3,
+          items: { $ref: '#/definitions/Point2D' },
+        },
+      },
+    },
+    HeadlessSketchProfile: {
+      oneOf: [
+        { $ref: '#/definitions/HeadlessRectangleProfile' },
+        { $ref: '#/definitions/HeadlessCircleProfile' },
+        { $ref: '#/definitions/HeadlessPolygonProfile' },
+      ],
+    },
+    HeadlessPadOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'plane', 'profile', 'depth'],
+      properties: {
+        type: { type: 'string', const: 'PAD' },
+        featureId: { type: 'string', minLength: 1 },
+        sketchId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        plane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        profile: { $ref: '#/definitions/HeadlessSketchProfile' },
+        depth: { type: 'number', exclusiveMinimum: 0 },
+        depth2: { type: 'number', exclusiveMinimum: 0 },
+        isSymmetric: { type: 'boolean' },
+        isReversed: { type: 'boolean' },
+        mergeSolids: { type: 'boolean' },
+      },
+    },
+    HeadlessPocketOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'plane', 'profile'],
+      properties: {
+        type: { type: 'string', const: 'POCKET' },
+        featureId: { type: 'string', minLength: 1 },
+        sketchId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        plane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        profile: { $ref: '#/definitions/HeadlessSketchProfile' },
+        depth: { type: 'number', minimum: 0 },
+        isThroughAll: { type: 'boolean' },
+        isSymmetric: { type: 'boolean' },
+        isReversed: { type: 'boolean' },
+      },
+      if: {
+        properties: { isThroughAll: { const: true } },
+        required: ['isThroughAll'],
+      },
+      then: {
+        properties: {
+          depth: { type: 'number', minimum: 0 },
+        },
+      },
+      else: {
+        required: ['depth'],
+        properties: {
+          depth: { type: 'number', exclusiveMinimum: 0 },
+        },
+      },
+    },
     HeadlessOperation: {
       oneOf: [
         { $ref: '#/definitions/HeadlessFilletOperation' },
         { $ref: '#/definitions/HeadlessChamferOperation' },
         { $ref: '#/definitions/HeadlessThickSolidOperation' },
+        { $ref: '#/definitions/HeadlessPadOperation' },
+        { $ref: '#/definitions/HeadlessPocketOperation' },
       ],
     },
   },
@@ -1171,6 +1359,483 @@ function validateThickSolidOperation(
   return operation;
 }
 
+function validatePoint2D(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): Point2D | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: 'Expected a Point2D object { x, y }.' });
+    return undefined;
+  }
+  rejectUnknownKeys(value, POINT2D_KEYS, path, issues);
+
+  let ok = true;
+  if (!isFiniteNumber(value.x)) {
+    issues.push({ path: `${path}.x`, code: 'INVALID_NUMBER', message: 'Expected a finite number.' });
+    ok = false;
+  }
+  if (!isFiniteNumber(value.y)) {
+    issues.push({ path: `${path}.y`, code: 'INVALID_NUMBER', message: 'Expected a finite number.' });
+    ok = false;
+  }
+  if (!ok) {
+    return undefined;
+  }
+  return { x: value.x as number, y: value.y as number };
+}
+
+function validateSketchPlaneSpec(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSketchPlaneSpec | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: 'Expected a sketch plane spec object.' });
+    return undefined;
+  }
+
+  let ok = true;
+  if (value.offset !== undefined && !isFiniteNumber(value.offset)) {
+    issues.push({
+      path: `${path}.offset`,
+      code: 'INVALID_NUMBER',
+      message: 'offset must be a finite number when provided.',
+    });
+    ok = false;
+  }
+  if (value.reversed !== undefined && typeof value.reversed !== 'boolean') {
+    issues.push({
+      path: `${path}.reversed`,
+      code: 'INVALID_TYPE',
+      message: 'reversed must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.kind === 'DEFAULT_PLANE') {
+    rejectUnknownKeys(value, DEFAULT_PLANE_SPEC_KEYS, path, issues);
+    if (!isOneOf(value.planeId, DEFAULT_PLANE_IDS)) {
+      issues.push({
+        path: `${path}.planeId`,
+        code: 'INVALID_ENUM',
+        message: `planeId must be one of: ${DEFAULT_PLANE_IDS.join(', ')}.`,
+      });
+      ok = false;
+    }
+    if (!ok) {
+      return undefined;
+    }
+    const plane: HeadlessSketchPlaneSpec = {
+      kind: 'DEFAULT_PLANE',
+      planeId: value.planeId as HeadlessDefaultPlaneId,
+    };
+    if (value.offset !== undefined) {
+      plane.offset = value.offset as number;
+    }
+    if (value.reversed !== undefined) {
+      plane.reversed = value.reversed as boolean;
+    }
+    return plane;
+  }
+
+  if (value.kind === 'FACE') {
+    rejectUnknownKeys(value, FACE_PLANE_SPEC_KEYS, path, issues);
+    const selector = validateSelector(value.selector, `${path}.selector`, issues);
+    if (selector === undefined) {
+      ok = false;
+    } else if (selector.subType !== 'FACE') {
+      issues.push({
+        path: `${path}.selector.subType`,
+        code: 'INVALID_ENUM',
+        message: 'FACE plane selector subType must be "FACE".',
+      });
+      ok = false;
+    }
+    if (!ok || !selector) {
+      return undefined;
+    }
+    const plane: HeadlessSketchPlaneSpec = {
+      kind: 'FACE',
+      selector,
+    };
+    if (value.offset !== undefined) {
+      plane.offset = value.offset as number;
+    }
+    if (value.reversed !== undefined) {
+      plane.reversed = value.reversed as boolean;
+    }
+    return plane;
+  }
+
+  issues.push({
+    path: `${path}.kind`,
+    code: 'INVALID_ENUM',
+    message: 'plane.kind must be one of: DEFAULT_PLANE, FACE.',
+  });
+  return undefined;
+}
+
+function validateSketchProfile(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSketchProfile | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: 'Expected a sketch profile object.' });
+    return undefined;
+  }
+
+  if (value.kind === 'RECTANGLE') {
+    rejectUnknownKeys(value, RECTANGLE_PROFILE_KEYS, path, issues);
+    let ok = true;
+    const center = validatePoint2D(value.center, `${path}.center`, issues);
+    if (!center) {
+      ok = false;
+    }
+    if (!isFiniteNumber(value.width) || value.width <= 0) {
+      issues.push({
+        path: `${path}.width`,
+        code: 'INVALID_NUMBER',
+        message: 'width must be a finite number greater than 0.',
+      });
+      ok = false;
+    }
+    if (!isFiniteNumber(value.height) || value.height <= 0) {
+      issues.push({
+        path: `${path}.height`,
+        code: 'INVALID_NUMBER',
+        message: 'height must be a finite number greater than 0.',
+      });
+      ok = false;
+    }
+    if (!ok || !center) {
+      return undefined;
+    }
+    return {
+      kind: 'RECTANGLE',
+      center,
+      width: value.width as number,
+      height: value.height as number,
+    };
+  }
+
+  if (value.kind === 'CIRCLE') {
+    rejectUnknownKeys(value, CIRCLE_PROFILE_KEYS, path, issues);
+    let ok = true;
+    const center = validatePoint2D(value.center, `${path}.center`, issues);
+    if (!center) {
+      ok = false;
+    }
+    if (!isFiniteNumber(value.radius) || value.radius <= 0) {
+      issues.push({
+        path: `${path}.radius`,
+        code: 'INVALID_NUMBER',
+        message: 'radius must be a finite number greater than 0.',
+      });
+      ok = false;
+    }
+    if (!ok || !center) {
+      return undefined;
+    }
+    return {
+      kind: 'CIRCLE',
+      center,
+      radius: value.radius as number,
+    };
+  }
+
+  if (value.kind === 'POLYGON') {
+    rejectUnknownKeys(value, POLYGON_PROFILE_KEYS, path, issues);
+    if (!Array.isArray(value.points) || value.points.length < 3) {
+      issues.push({
+        path: `${path}.points`,
+        code: 'INVALID_ARRAY_LENGTH',
+        message: 'POLYGON profile points must contain at least 3 Point2D vertices.',
+      });
+      return undefined;
+    }
+    let ok = true;
+    const points: Point2D[] = [];
+    for (let i = 0; i < value.points.length; i += 1) {
+      const pt = validatePoint2D(value.points[i], `${path}.points[${i}]`, issues);
+      if (pt) {
+        points.push(pt);
+      } else {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      return undefined;
+    }
+    return {
+      kind: 'POLYGON',
+      points,
+    };
+  }
+
+  issues.push({
+    path: `${path}.kind`,
+    code: 'INVALID_ENUM',
+    message: 'profile.kind must be one of: RECTANGLE, CIRCLE, POLYGON.',
+  });
+  return undefined;
+}
+
+function validatePadOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessPadOperation | undefined {
+  rejectUnknownKeys(value, PAD_ALLOWED_KEYS, path, issues);
+
+  let ok = true;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({
+      path: `${path}.featureId`,
+      code: 'INVALID_STRING',
+      message: 'featureId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.sketchId !== undefined && !isNonEmptyString(value.sketchId)) {
+    issues.push({
+      path: `${path}.sketchId`,
+      code: 'INVALID_STRING',
+      message: 'sketchId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({
+      path: `${path}.name`,
+      code: 'INVALID_STRING',
+      message: 'name must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
+  if (!plane) {
+    ok = false;
+  }
+
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  if (!profile) {
+    ok = false;
+  }
+
+  if (!isFiniteNumber(value.depth) || value.depth <= 0) {
+    issues.push({
+      path: `${path}.depth`,
+      code: 'INVALID_NUMBER',
+      message: 'depth must be a finite number greater than 0.',
+    });
+    ok = false;
+  }
+
+  if (value.depth2 !== undefined && (!isFiniteNumber(value.depth2) || value.depth2 <= 0)) {
+    issues.push({
+      path: `${path}.depth2`,
+      code: 'INVALID_NUMBER',
+      message: 'depth2 must be a finite number greater than 0 when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.isSymmetric !== undefined && typeof value.isSymmetric !== 'boolean') {
+    issues.push({
+      path: `${path}.isSymmetric`,
+      code: 'INVALID_TYPE',
+      message: 'isSymmetric must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.isReversed !== undefined && typeof value.isReversed !== 'boolean') {
+    issues.push({
+      path: `${path}.isReversed`,
+      code: 'INVALID_TYPE',
+      message: 'isReversed must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.mergeSolids !== undefined && typeof value.mergeSolids !== 'boolean') {
+    issues.push({
+      path: `${path}.mergeSolids`,
+      code: 'INVALID_TYPE',
+      message: 'mergeSolids must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (!ok || !plane || !profile) {
+    return undefined;
+  }
+
+  const operation: HeadlessPadOperation = {
+    type: 'PAD',
+    plane,
+    profile,
+    depth: value.depth as number,
+  };
+  if (value.featureId !== undefined) {
+    operation.featureId = value.featureId as string;
+  }
+  if (value.sketchId !== undefined) {
+    operation.sketchId = value.sketchId as string;
+  }
+  if (value.name !== undefined) {
+    operation.name = value.name as string;
+  }
+  if (value.depth2 !== undefined) {
+    operation.depth2 = value.depth2 as number;
+  }
+  if (value.isSymmetric !== undefined) {
+    operation.isSymmetric = value.isSymmetric as boolean;
+  }
+  if (value.isReversed !== undefined) {
+    operation.isReversed = value.isReversed as boolean;
+  }
+  if (value.mergeSolids !== undefined) {
+    operation.mergeSolids = value.mergeSolids as boolean;
+  }
+  return operation;
+}
+
+function validatePocketOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessPocketOperation | undefined {
+  rejectUnknownKeys(value, POCKET_ALLOWED_KEYS, path, issues);
+
+  let ok = true;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({
+      path: `${path}.featureId`,
+      code: 'INVALID_STRING',
+      message: 'featureId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.sketchId !== undefined && !isNonEmptyString(value.sketchId)) {
+    issues.push({
+      path: `${path}.sketchId`,
+      code: 'INVALID_STRING',
+      message: 'sketchId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({
+      path: `${path}.name`,
+      code: 'INVALID_STRING',
+      message: 'name must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
+  if (!plane) {
+    ok = false;
+  }
+
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  if (!profile) {
+    ok = false;
+  }
+
+  let isThroughAll = false;
+  if (value.isThroughAll !== undefined) {
+    if (typeof value.isThroughAll !== 'boolean') {
+      issues.push({
+        path: `${path}.isThroughAll`,
+        code: 'INVALID_TYPE',
+        message: 'isThroughAll must be a boolean when provided.',
+      });
+      ok = false;
+    } else {
+      isThroughAll = value.isThroughAll;
+    }
+  }
+
+  if (isThroughAll) {
+    if (value.depth !== undefined && (!isFiniteNumber(value.depth) || value.depth < 0)) {
+      issues.push({
+        path: `${path}.depth`,
+        code: 'INVALID_NUMBER',
+        message: 'depth must be a finite non-negative number when isThroughAll is true.',
+      });
+      ok = false;
+    }
+  } else if (!isFiniteNumber(value.depth) || value.depth <= 0) {
+    issues.push({
+      path: `${path}.depth`,
+      code: 'INVALID_NUMBER',
+      message: 'depth must be a finite number greater than 0 when isThroughAll is not true.',
+    });
+    ok = false;
+  }
+
+  if (value.isSymmetric !== undefined && typeof value.isSymmetric !== 'boolean') {
+    issues.push({
+      path: `${path}.isSymmetric`,
+      code: 'INVALID_TYPE',
+      message: 'isSymmetric must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.isReversed !== undefined && typeof value.isReversed !== 'boolean') {
+    issues.push({
+      path: `${path}.isReversed`,
+      code: 'INVALID_TYPE',
+      message: 'isReversed must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (!ok || !plane || !profile) {
+    return undefined;
+  }
+
+  const operation: HeadlessPocketOperation = {
+    type: 'POCKET',
+    plane,
+    profile,
+  };
+  if (value.featureId !== undefined) {
+    operation.featureId = value.featureId as string;
+  }
+  if (value.sketchId !== undefined) {
+    operation.sketchId = value.sketchId as string;
+  }
+  if (value.name !== undefined) {
+    operation.name = value.name as string;
+  }
+  if (value.depth !== undefined) {
+    operation.depth = value.depth as number;
+  }
+  if (value.isThroughAll !== undefined) {
+    operation.isThroughAll = value.isThroughAll as boolean;
+  }
+  if (value.isSymmetric !== undefined) {
+    operation.isSymmetric = value.isSymmetric as boolean;
+  }
+  if (value.isReversed !== undefined) {
+    operation.isReversed = value.isReversed as boolean;
+  }
+  return operation;
+}
+
 /**
  * 純 TypeScript Runtime Validator（無外部依賴、嚴格模式零 any）。
  * 驗證 AI Command JSON 並於合法時回傳完整型別化副本。
@@ -1254,11 +1919,15 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     operation = validateChamferOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'THICK_SOLID') {
     operation = validateThickSolidOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'PAD') {
+    operation = validatePadOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'POCKET') {
+    operation = validatePocketOperation(input.operation, 'operation', issues);
   } else {
     issues.push({
       path: 'operation.type',
       code: 'UNSUPPORTED_OPERATION',
-      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID.`,
+      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET.`,
     });
   }
 

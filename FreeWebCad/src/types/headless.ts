@@ -1,4 +1,5 @@
 import type { BoundingBox3D, Vector3D } from './math';
+import type { Point2D } from './sketch';
 import type { CurveType, SurfaceType, TopoSubShapeRef } from './tnp';
 
 /**
@@ -113,11 +114,90 @@ export interface HeadlessThickSolidOperation {
   isOutward?: boolean;
 }
 
-/** 預留聯合擴充點（未來可加入 EXTRUDE / CUT 等） */
+export type HeadlessDefaultPlaneId = 'plane-front' | 'plane-top' | 'plane-right';
+
+export interface HeadlessDefaultPlaneSpec {
+  kind: 'DEFAULT_PLANE';
+  planeId: HeadlessDefaultPlaneId;
+  offset?: number;
+  reversed?: boolean;
+}
+
+export interface HeadlessFacePlaneSpec {
+  kind: 'FACE';
+  selector: SemanticTopoSelector;
+  offset?: number;
+  reversed?: boolean;
+}
+
+export type HeadlessSketchPlaneSpec = HeadlessDefaultPlaneSpec | HeadlessFacePlaneSpec;
+
+export interface HeadlessRectangleProfile {
+  kind: 'RECTANGLE';
+  center: Point2D;
+  width: number;
+  height: number;
+}
+
+export interface HeadlessCircleProfile {
+  kind: 'CIRCLE';
+  center: Point2D;
+  radius: number;
+}
+
+export interface HeadlessPolygonProfile {
+  kind: 'POLYGON';
+  points: Point2D[];
+}
+
+export type HeadlessSketchProfile =
+  | HeadlessRectangleProfile
+  | HeadlessCircleProfile
+  | HeadlessPolygonProfile;
+
+export interface HeadlessPadOperation {
+  type: 'PAD';
+  featureId?: string;
+  sketchId?: string;
+  name?: string;
+  plane: HeadlessSketchPlaneSpec;
+  profile: HeadlessSketchProfile;
+  /** 主伸長深度（必須 > 0 且為有限數值） */
+  depth: number;
+  /** 可選方向 2 伸長深度（必須 > 0 且為有限數值） */
+  depth2?: number;
+  /** 是否對稱伸長（預設 false） */
+  isSymmetric?: boolean;
+  /** 是否反轉伸長方向（預設 false） */
+  isReversed?: boolean;
+  /** 是否合併至基底實體（預設 true） */
+  mergeSolids?: boolean;
+}
+
+export interface HeadlessPocketOperation {
+  type: 'POCKET';
+  featureId?: string;
+  sketchId?: string;
+  name?: string;
+  plane: HeadlessSketchPlaneSpec;
+  profile: HeadlessSketchProfile;
+  /** 盲孔深度（isThroughAll !== true 時必填且為有限正數；isThroughAll === true 時可省略或為有限非負數） */
+  depth?: number;
+  /** 是否完全貫穿（預設 false） */
+  isThroughAll?: boolean;
+  /** 是否兩側對稱伸長（預設 false） */
+  isSymmetric?: boolean;
+  /** 是否反轉伸長方向（預設 false，與 DAGEngine PocketFeature 語意一致） */
+  isReversed?: boolean;
+}
+
+/** 預留聯合擴充點（未來可加入 REVOLVE / GROOVE 等） */
 export type HeadlessOperation =
   | HeadlessFilletOperation
   | HeadlessChamferOperation
-  | HeadlessThickSolidOperation;
+  | HeadlessThickSolidOperation
+  | HeadlessPadOperation
+  | HeadlessPocketOperation;
 
 export interface AICommandEnvelope {
   schemaVersion: '1.0';
@@ -334,4 +414,30 @@ export interface HeadlessModelInspection {
   edges: HeadlessTopoSubShapeSummary[];
   truncatedFaces: boolean;
   truncatedEdges: boolean;
+}
+
+export type HeadlessAuditAction = 'INIT' | 'PREVIEW' | 'COMMIT' | 'ROLLBACK';
+
+export interface HeadlessAuditEvidenceSummary {
+  valid: boolean;
+  solidCount: number;
+  faceCount: number;
+  volume: number;
+  volumeDelta: number;
+}
+
+export interface HeadlessAuditLogEntry {
+  /** 1-based 單調遞增序號 */
+  seq: number;
+  timestampIso: string;
+  action: HeadlessAuditAction;
+  commandId?: string;
+  operationType?: HeadlessOperation['type'];
+  baseRevision: HeadlessRevisionId;
+  newRevision: HeadlessRevisionId;
+  ok: boolean;
+  rolledBack: boolean;
+  errorCode?: HeadlessErrorCode;
+  durationMs: number;
+  evidenceSummary?: HeadlessAuditEvidenceSummary;
 }

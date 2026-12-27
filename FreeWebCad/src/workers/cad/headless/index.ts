@@ -16,6 +16,11 @@ export {
   type BaseRevisionCheckResult,
 } from './revisionManager';
 export {
+  HeadlessAuditLog,
+  summarizeEvidenceForAudit,
+  type HeadlessAuditLogAppendInput,
+} from './auditLog';
+export {
   evaluateEvidenceGate,
   extractBRepEvidence,
   type EvidenceGateResult,
@@ -53,9 +58,34 @@ export {
   thickSolidAdapter,
 } from './adapters/thickSolidAdapter';
 export {
+  PAD_EVIDENCE_GATE_RULES,
+  padAdapter,
+} from './adapters/padAdapter';
+export {
+  POCKET_EVIDENCE_GATE_RULES,
+  pocketAdapter,
+} from './adapters/pocketAdapter';
+export {
+  buildHeadlessSketchFeature,
+  buildSketchEntitiesFromProfile,
+  resolveHeadlessSketchPlane,
+  type BuildHeadlessSketchFeatureInput,
+  type BuildHeadlessSketchFeatureResult,
+  type BuildSketchEntitiesResult,
+  type ResolveSketchPlaneResult,
+} from './sketchProfileBuilder';
+export {
   inspectSolidTopology,
   type SolidTopologyInspection,
 } from './modelInspector';
+export {
+  DEFAULT_EXPORT_EVIDENCE_GATE_RULES,
+  exportVerifiedSTEP,
+  exportVerifiedSTL,
+  type HeadlessExportFailure,
+  type HeadlessStepExportResult,
+  type HeadlessStlExportResult,
+} from './exportVerified';
 export {
   HeadlessTransactionEngine,
   type HeadlessRollbackResult,
