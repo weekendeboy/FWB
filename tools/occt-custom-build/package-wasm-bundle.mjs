@@ -1,20 +1,28 @@
 #!/usr/bin/env node
 /**
  * Packages opencascade.js custom build outputs (.wasm, .js, .d.ts) into a chunked
- * FreeWebCAD public/occ/ bundle with manifest.json + SHA-256 verification + .d.ts audit.
+ * FreeWebCAD public/occ/ bundle with manifest.json + SHA-256 verification + .d.ts audit
+ * + baseline size delta and dual-chunk budget guards.
  *
  * Usage:
  *   node package-wasm-bundle.mjs \
  *     --input-dir tools/occt-custom-build \
  *     --output-dir tools/occt-custom-build/dist-bundle \
  *     --chunk-mb 10 \
- *     --occt-version 7.8.1 \
- *     --version-tag occt-7.8.1-custom-v1
+ *     --occt-version 8.0.2 \
+ *     --emscripten-version 6.0.1 \
+ *     --exception-mode exnref \
+ *     --baseline-bytes 17714081 \
+ *     --max-raw-mib 20 \
+ *     --max-chunks 2 \
+ *     --version-tag occt-8.0.2-custom-v1
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+
+const DEFAULT_BASELINE_BYTES = 17714081; // occt-7.6.2-2947da0 raw WASM baseline
 
 function parseArgs(argv) {
   const out = {
@@ -22,6 +30,11 @@ function parseArgs(argv) {
     outputDir: './dist-bundle',
     chunkMb: 10,
     occtVersion: 'unknown',
+    emscriptenVersion: 'unknown',
+    exceptionMode: 'exnref',
+    baselineBytes: DEFAULT_BASELINE_BYTES,
+    maxRawMib: 20,
+    maxChunks: 2,
     versionTag: '',
     baseName: 'opencascade.wasm',
   };
@@ -39,6 +52,21 @@ function parseArgs(argv) {
       i++;
     } else if (arg === '--occt-version' && next) {
       out.occtVersion = next;
+      i++;
+    } else if (arg === '--emscripten-version' && next) {
+      out.emscriptenVersion = next;
+      i++;
+    } else if (arg === '--exception-mode' && next) {
+      out.exceptionMode = next;
+      i++;
+    } else if (arg === '--baseline-bytes' && next) {
+      out.baselineBytes = Number(next);
+      i++;
+    } else if (arg === '--max-raw-mib' && next) {
+      out.maxRawMib = Number(next);
+      i++;
+    } else if (arg === '--max-chunks' && next) {
+      out.maxChunks = Number(next);
       i++;
     } else if (arg === '--version-tag' && next) {
       out.versionTag = next;
@@ -66,6 +94,15 @@ function resolveFile(dir, candidates) {
 const args = parseArgs(process.argv.slice(2));
 if (!Number.isFinite(args.chunkMb) || args.chunkMb <= 0) {
   throw new Error(`Invalid --chunk-mb: ${args.chunkMb}`);
+}
+if (!Number.isFinite(args.baselineBytes) || args.baselineBytes <= 0) {
+  throw new Error(`Invalid --baseline-bytes: ${args.baselineBytes}`);
+}
+if (!Number.isFinite(args.maxRawMib) || args.maxRawMib <= 0) {
+  throw new Error(`Invalid --max-raw-mib: ${args.maxRawMib}`);
+}
+if (!Number.isInteger(args.maxChunks) || args.maxChunks <= 0) {
+  throw new Error(`Invalid --max-chunks: ${args.maxChunks}`);
 }
 
 const inputDir = path.resolve(args.inputDir);
@@ -166,11 +203,21 @@ if (dtsFile) {
 const builtAt = new Date().toISOString();
 const version = args.versionTag || `occt-${args.occtVersion}-${builtAt.slice(0, 10)}`;
 
+const deltaBytes = totalSize - args.baselineBytes;
+const baselineMiB = Number((args.baselineBytes / (1024 * 1024)).toFixed(2));
+const rawMiB = Number((totalSize / (1024 * 1024)).toFixed(2));
+const deltaMiB = Number((deltaBytes / (1024 * 1024)).toFixed(2));
+const deltaPercent = Number(((deltaBytes / args.baselineBytes) * 100).toFixed(2));
+const maxRawBytes = Math.floor(args.maxRawMib * 1024 * 1024);
+const withinBudget = parts.length <= args.maxChunks && totalSize <= maxRawBytes;
+
 const manifest = {
   totalSize,
   parts,
   version,
   occtVersion: args.occtVersion,
+  emscriptenVersion: args.emscriptenVersion,
+  exceptionMode: args.exceptionMode,
   builtAt,
   sha256: origSha,
 };
@@ -183,11 +230,21 @@ fs.writeFileSync(
 const report = {
   version,
   occtVersion: args.occtVersion,
+  emscriptenVersion: args.emscriptenVersion,
+  exceptionMode: args.exceptionMode,
   builtAt,
   rawBytes: totalSize,
-  rawMiB: Number((totalSize / (1024 * 1024)).toFixed(2)),
+  rawMiB,
   gzipBytes: gzipBytes.byteLength,
   gzipMiB: Number((gzipBytes.byteLength / (1024 * 1024)).toFixed(2)),
+  baselineBytes: args.baselineBytes,
+  baselineMiB,
+  deltaBytes,
+  deltaMiB,
+  deltaPercent,
+  maxRawMiB: args.maxRawMib,
+  maxChunks: args.maxChunks,
+  withinBudget,
   chunkCount: parts.length,
   parts,
   sha256: origSha,
@@ -200,3 +257,9 @@ fs.writeFileSync(
 );
 
 console.log(JSON.stringify(report, null, 2));
+
+if (!withinBudget) {
+  throw new Error(
+    `WASM budget exceeded: rawMiB=${rawMiB} (max=${args.maxRawMib}), chunks=${parts.length} (max=${args.maxChunks}). See build-report.json for details.`
+  );
+}

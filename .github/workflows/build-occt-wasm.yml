@@ -4,22 +4,37 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: 'Builder mode: prebuilt-image (fast POC, usually OCCT 7.6.2) or rebuild-occt-base (compile target OCCT tag from source)'
+        description: 'Builder mode: occt8-source (compile OCCT V8_0_2 with Emscripten 6.0.1 + exnref) or prebuilt-image (legacy 7.6.2 fallback)'
         required: true
-        default: 'prebuilt-image'
+        default: 'occt8-source'
         type: choice
         options:
+          - occt8-source
           - prebuilt-image
-          - rebuild-occt-base
+      occt_tag:
+        description: 'Upstream OCCT git tag when build_mode=occt8-source'
+        required: false
+        default: 'V8_0_2'
+        type: string
+      emscripten_version:
+        description: 'Pinned emscripten/emsdk Docker tag when build_mode=occt8-source'
+        required: false
+        default: '6.0.1'
+        type: string
+      ocjs_repo:
+        description: 'opencascade.js binding generator repository URL'
+        required: false
+        default: 'https://github.com/donalffons/opencascade.js.git'
+        type: string
+      ocjs_ref:
+        description: 'opencascade.js ref (pull/N/head, branch, tag, or commit SHA)'
+        required: false
+        default: 'pull/301/head'
+        type: string
       builder_image:
-        description: 'Container image when build_mode=prebuilt-image'
+        description: 'Container image when build_mode=prebuilt-image (legacy fallback only)'
         required: false
         default: 'donalffons/opencascade.js:2.0.0-beta.b5ff984'
-        type: string
-      occt_tag:
-        description: 'Upstream OCCT git tag when build_mode=rebuild-occt-base (e.g. V7_8_1 or V7_7_2)'
-        required: false
-        default: 'V7_8_1'
         type: string
       chunk_size_mb:
         description: 'WASM split chunk size in MiB'
@@ -31,6 +46,14 @@ on:
     paths:
       - 'tools/occt-custom-build/**'
       - '.github/workflows/build-occt-wasm.yml'
+
+env:
+  PINNED_EMSCRIPTEN_VERSION: '6.0.1'
+  PINNED_OCCT_TAG: 'V8_0_2'
+  PINNED_EXCEPTION_MODE: 'exnref'
+  BASELINE_WASM_BYTES: '17714081'
+  MAX_WASM_RAW_MIB: '20'
+  MAX_WASM_CHUNKS: '2'
 
 jobs:
   build-occt-wasm:
@@ -49,78 +72,147 @@ jobs:
       - name: Validate YAML and FwcKernelFacade.hpp synchronization
         run: node tools/occt-custom-build/render-yaml.mjs --check
 
-      - name: Prepare OCCT WASM builder Docker image
+      - name: Resolve effective build parameters
+        id: params
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODE="${{ inputs.build_mode || 'occt8-source' }}"
+          OCCT_TAG="${{ inputs.occt_tag || env.PINNED_OCCT_TAG }}"
+          EMSCRIPTEN_VER="${{ inputs.emscripten_version || env.PINNED_EMSCRIPTEN_VERSION }}"
+          OCJS_REPO="${{ inputs.ocjs_repo || 'https://github.com/donalffons/opencascade.js.git' }}"
+          OCJS_REF="${{ inputs.ocjs_ref || 'pull/301/head' }}"
+          LEGACY_IMAGE="${{ inputs.builder_image || 'donalffons/opencascade.js:2.0.0-beta.b5ff984' }}"
+          CHUNK_MB="${{ inputs.chunk_size_mb || '10' }}"
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+          echo "occt_tag=${OCCT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "emscripten_version=${EMSCRIPTEN_VER}" >> "$GITHUB_OUTPUT"
+          echo "ocjs_repo=${OCJS_REPO}" >> "$GITHUB_OUTPUT"
+          echo "ocjs_ref=${OCJS_REF}" >> "$GITHUB_OUTPUT"
+          echo "legacy_image=${LEGACY_IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "chunk_mb=${CHUNK_MB}" >> "$GITHUB_OUTPUT"
+          echo "Build mode=${MODE}, OCCT_TAG=${OCCT_TAG}, EMSCRIPTEN=${EMSCRIPTEN_VER}, OCJS_REF=${OCJS_REF}"
+
+      - name: Set up Docker Buildx (occt8-source)
+        if: ${{ steps.params.outputs.mode == 'occt8-source' }}
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build OCCT 8.0.2 builder image with GitHub Actions cache
+        if: ${{ steps.params.outputs.mode == 'occt8-source' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: tools/occt-custom-build
+          file: tools/occt-custom-build/Dockerfile.occt8
+          load: true
+          push: false
+          tags: fwc-occt8-builder:local
+          build-args: |
+            EMSCRIPTEN_VERSION=${{ steps.params.outputs.emscripten_version }}
+            OCCT_TAG=${{ steps.params.outputs.occt_tag }}
+            OCJS_REPO=${{ steps.params.outputs.ocjs_repo }}
+            OCJS_REF=${{ steps.params.outputs.ocjs_ref }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Pull legacy prebuilt builder image (prebuilt-image)
+        if: ${{ steps.params.outputs.mode == 'prebuilt-image' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Pulling legacy prebuilt opencascade.js image: ${{ steps.params.outputs.legacy_image }}"
+          docker pull "${{ steps.params.outputs.legacy_image }}"
+
+      - name: Select active builder image
         id: prep
         shell: bash
         run: |
           set -euo pipefail
-          MODE="${{ inputs.build_mode || 'prebuilt-image' }}"
-          IMAGE="${{ inputs.builder_image || 'donalffons/opencascade.js:2.0.0-beta.b5ff984' }}"
-          OCCT_TAG="${{ inputs.occt_tag || 'V7_8_1' }}"
-
-          if [ "${MODE}" = "rebuild-occt-base" ]; then
-            echo "Building opencascade.js base image from upstream OCCT tag: ${OCCT_TAG}"
-            rm -rf /tmp/ocjs-upstream
-            git clone --depth 1 https://github.com/donalffons/opencascade.js.git /tmp/ocjs-upstream
-            cd /tmp/ocjs-upstream
-
-            # Rewrite OCCT source clone/tag references across Dockerfile & build scripts if pinned to 7.x
-            if [ -f Dockerfile ]; then
-              grep -rnE "V7_[0-9]+_[0-9]+|OCCT" Dockerfile builds || true
-              find . -maxdepth 3 -type f \( -name "Dockerfile*" -o -name "*.py" -o -name "*.sh" -o -name "*.yml" \) \
-                -exec sed -i -E "s/V7_[0-9]+_[0-9]+(_[0-9]+)?/${OCCT_TAG}/g" {} +
-              docker build -t "fwc-occt-builder:${OCCT_TAG}" .
-              echo "active_image=fwc-occt-builder:${OCCT_TAG}" >> "$GITHUB_OUTPUT"
-            else
-              echo "::error::Dockerfile not found in donalffons/opencascade.js"
-              exit 1
-            fi
+          if [ "${{ steps.params.outputs.mode }}" = "occt8-source" ]; then
+            echo "active_image=fwc-occt8-builder:local" >> "$GITHUB_OUTPUT"
           else
-            echo "Pulling prebuilt opencascade.js image: ${IMAGE}"
-            docker pull "${IMAGE}"
-            echo "active_image=${IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "active_image=${{ steps.params.outputs.legacy_image }}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Inspect real OCCT version and Sprint 1 headers inside container
+      - name: Inspect real OCCT version, Emscripten version, and required headers/signatures
         id: ver
         shell: bash
         run: |
           set -euo pipefail
           ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
-          VER_LINE=$(docker run --rm --entrypoint bash "${ACTIVE_IMAGE}" -lc '
-            HDR=$(find /occt /opencascade.js /usr /opt -maxdepth 8 -name "Standard_Version.hxx" 2>/dev/null | head -n 1 || true)
+          INSPECT_OUT=$(docker run --rm --entrypoint bash "${ACTIVE_IMAGE}" -lc '
+            echo "--- Toolchain Version Audit ---"
+            if command -v emcc >/dev/null 2>&1; then
+              EM_LINE=$(emcc --version | head -n 1)
+              echo "EMCC_VERSION_LINE=${EM_LINE}"
+            fi
+            if [ -f /opt/occt/fwc-toolchain-meta.env ]; then
+              cat /opt/occt/fwc-toolchain-meta.env
+            fi
+            INC_ROOT=""
+            if [ -d /opt/occt/include/opencascade ]; then
+              INC_ROOT="/opt/occt/include/opencascade"
+            fi
+            if [ -n "${INC_ROOT}" ] && [ -f "${INC_ROOT}/Standard_Version.hxx" ]; then
+              HDR="${INC_ROOT}/Standard_Version.hxx"
+            else
+              HDR=$(find /opt/occt /occt /opencascade.js /usr -maxdepth 8 -name "Standard_Version.hxx" 2>/dev/null | head -n 1 || true)
+            fi
             if [ -n "${HDR}" ]; then
               echo "FOUND_VERSION_HXX=${HDR}"
-              grep -E "OCC_VERSION_STRING_EXT|OCC_VERSION_COMPLETE" "${HDR}" | head -n 2
+              grep -E "OCC_VERSION_STRING_EXT|OCC_VERSION_COMPLETE|OCC_VERSION_HEX" "${HDR}" | head -n 4
             fi
+            find_hdr() {
+              local name="$1"
+              if [ -n "${INC_ROOT}" ] && [ -f "${INC_ROOT}/${name}" ]; then
+                echo "${INC_ROOT}/${name}"
+              else
+                find /opt/occt /occt /opencascade.js /usr -maxdepth 8 -name "${name}" 2>/dev/null | head -n 1 || true
+              fi
+            }
             echo "--- Sprint 1 OCCT Header Audit ---"
             for H in GeomConvert_SurfToAnaSurf.hxx ShapeCustom_Surface.hxx ShapeUpgrade_ClosedFaceDivide.hxx BRepOffset_Analyse.hxx BinTools.hxx Message_ProgressIndicator.hxx; do
-              FOUND=$(find /occt /opencascade.js /usr /opt -maxdepth 8 -name "${H}" 2>/dev/null | head -n 1 || true)
+              FOUND=$(find_hdr "${H}")
               if [ -n "${FOUND}" ]; then
                 echo "HEADER_OK: ${H} -> ${FOUND}"
               else
                 echo "HEADER_MISSING: ${H}"
               fi
             done
-            echo "--- Sprint 2 OCCT Header & Signature Audit ---"
+            echo "--- Sprint 2 OCCT Header Audit ---"
             for H in BOPAlgo_MakerVolume.hxx GeomLib.hxx BRepOffsetAPI_MakeOffsetShape.hxx ShapeFix_Solid.hxx ShapeFix_Shell.hxx ShapeAnalysis_FreeBounds.hxx TopTools_HSequenceOfShape.hxx BRepCheck_Analyzer.hxx BRepCheck_Result.hxx BRepCheck_ListOfStatus.hxx BRepGProp.hxx GProp_GProps.hxx BRepLib.hxx; do
-              FOUND=$(find /occt /opencascade.js /usr /opt -maxdepth 8 -name "${H}" 2>/dev/null | head -n 1 || true)
+              FOUND=$(find_hdr "${H}")
               if [ -n "${FOUND}" ]; then
                 echo "S2_HEADER_OK: ${H} -> ${FOUND}"
               else
                 echo "S2_HEADER_MISSING: ${H}"
               fi
             done
+            echo "--- OCCT 8.0.2 Compatibility Header Audit ---"
+            for H in Standard_Failure.hxx Message_ProgressIndicator.hxx BRepTools_Modification.hxx Poly_Triangulation.hxx TopTools_ShapeMapHasher.hxx BRepTools.hxx BinTools.hxx; do
+              FOUND=$(find_hdr "${H}")
+              if [ -n "${FOUND}" ]; then
+                echo "OCCT8_HEADER_OK: ${H} -> ${FOUND}"
+              else
+                echo "OCCT8_HEADER_MISSING: ${H}"
+              fi
+            done
             probe_sig() {
               local hdr="$1"
               local pat="$2"
               local fpath
-              fpath=$(find /occt /opencascade.js /usr /opt -maxdepth 8 -name "${hdr}" 2>/dev/null | head -n 1 || true)
+              fpath=$(find_hdr "${hdr}")
               if [ -n "${fpath}" ]; then
                 echo "SIG ${hdr} (${pat}):"
-                grep -nE "${pat}" "${fpath}" | head -n 12 || true
+                grep -nE "${pat}" "${fpath}" | head -n 16 || true
               fi
             }
+            probe_sig "Standard_Failure.hxx" "std::exception|what\(|GetMessageString"
+            probe_sig "Message_ProgressIndicator.hxx" "virtual void Show|virtual Standard_Boolean UserBreak"
+            probe_sig "BRepTools_Modification.hxx" "NewSurface|NewCurve|NewPoint|NewCurve2d|NewParameter|Continuity"
+            probe_sig "Poly_Triangulation.hxx" "NbNodes|HasNormals|Normal\(|HasUVNodes|UVNode\("
+            probe_sig "BRepTools.hxx" "Clean\("
+            probe_sig "BinTools.hxx" "static void Write|static void Read"
+            probe_sig "TopTools_ShapeMapHasher.hxx" "TopTools_ShapeMapHasher|using|typedef|struct|class"
             probe_sig "BOPAlgo_MakerVolume.hxx" "SetArguments|SetIntersect|SetAvoidInternalShapes|Perform"
             probe_sig "GeomLib.hxx" "ExtendSurfByLength"
             probe_sig "BRepOffsetAPI_MakeOffsetShape.hxx" "PerformByJoin|PerformBySimple"
@@ -129,20 +221,34 @@ jobs:
             probe_sig "ShapeAnalysis_FreeBounds.hxx" "GetClosedWires|GetOpenWires|ShapeAnalysis_FreeBounds"
             probe_sig "BRepCheck_Analyzer.hxx" "Result|IsValid"
             probe_sig "BRepLib.hxx" "ExtendFace"
-          ' || true)
-          echo "${VER_LINE}"
-          if echo "${VER_LINE}" | grep -q "S2_HEADER_MISSING:"; then
+          ')
+          echo "${INSPECT_OUT}"
+          if echo "${INSPECT_OUT}" | grep -q "S2_HEADER_MISSING:"; then
             echo "::error::One or more required Sprint 2 OCCT headers are missing inside builder container."
             exit 1
           fi
-          PARSED_VER=$(echo "${VER_LINE}" | grep -E "OCC_VERSION_" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9._-]+)?' | head -n 1 || true)
-          if [ -z "${PARSED_VER}" ]; then
-            PARSED_VER="7.6.2"
+          if echo "${INSPECT_OUT}" | grep -q "OCCT8_HEADER_MISSING:"; then
+            echo "::error::One or more required OCCT 8.0.2 compatibility headers are missing inside builder container."
+            exit 1
           fi
-          echo "Detected OCCT version inside image: ${PARSED_VER}"
+          PARSED_VER=$(echo "${INSPECT_OUT}" | grep -E "OCC_VERSION_(COMPLETE|STRING_EXT)" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9._-]+)?' | head -n 1 || true)
+          if [ -z "${PARSED_VER}" ]; then
+            if [ "${{ steps.params.outputs.mode }}" = "occt8-source" ]; then
+              PARSED_VER="8.0.2"
+            else
+              PARSED_VER="7.6.2"
+            fi
+          fi
+          PARSED_EM=$(echo "${INSPECT_OUT}" | grep -E "^EMCC_VERSION_LINE=" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+          if [ -z "${PARSED_EM}" ]; then
+            PARSED_EM="${{ steps.params.outputs.emscripten_version }}"
+          fi
+          echo "Detected OCCT=${PARSED_VER}, Emscripten=${PARSED_EM}"
           echo "occt_version=${PARSED_VER}" >> "$GITHUB_OUTPUT"
+          echo "emscripten_version=${PARSED_EM}" >> "$GITHUB_OUTPUT"
 
-      - name: Batch precheck all requested YAML bindings inside container
+      - name: Precheck bindings (prebuilt-image legacy mode)
+        if: ${{ steps.params.outputs.mode == 'prebuilt-image' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -150,7 +256,7 @@ jobs:
           WORKDIR="${{ github.workspace }}/tools/occt-custom-build"
           docker run --rm --entrypoint python3 -v "${WORKDIR}:/src" "${ACTIVE_IMAGE}" -c '
           import os, yaml
-          cfg = yaml.safe_load(open("/src/custom-occt-7.8.yml"))
+          cfg = yaml.safe_load(open("/src/custom-occt-8.0.yml"))
           custom_syms = {
               "FwcBooleanResult",
               "FwcBinaryBuffer",
@@ -178,47 +284,102 @@ jobs:
           print("All requested prebuilt bindings verified present.")
           '
 
-      - name: Compile custom-occt-7.8.yml via opencascade.js container
+      - name: Inspect opencascade.js generator layout and YAML symbol list (occt8-source)
+        if: ${{ steps.params.outputs.mode == 'occt8-source' }}
         shell: bash
         run: |
           set -euo pipefail
           ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
           WORKDIR="${{ github.workspace }}/tools/occt-custom-build"
-          docker run --rm \
-            -v "${WORKDIR}:/src" \
-            -u "$(id -u):$(id -g)" \
-            "${ACTIVE_IMAGE}" \
-            custom-occt-7.8.yml
+          docker run --rm --entrypoint bash -v "${WORKDIR}:/src" "${ACTIVE_IMAGE}" -lc '
+            echo "--- /opencascade.js layout ---"
+            ls -la /opencascade.js
+            ls -la /opencascade.js/src 2>/dev/null || true
+            echo "--- /opt/occt/include/opencascade count ---"
+            find /opt/occt/include/opencascade -maxdepth 1 -type f | wc -l
+            python3 -c "import yaml; cfg = yaml.safe_load(open(\"/src/custom-occt-8.0.yml\")); syms = [b[\"symbol\"] for b in cfg[\"mainBuild\"][\"bindings\"]]; fwc = [s for s in syms if s.startswith(\"Fwc\")]; print(f\"YAML symbols total={len(syms)} (OCCT={len(syms)-len(fwc)}, Fwc={len(fwc)})\")"
+          '
+
+      - name: Compile custom-occt-8.0.yml via builder container
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
+          WORKDIR="${{ github.workspace }}/tools/occt-custom-build"
+          if [ "${{ steps.params.outputs.mode }}" = "occt8-source" ]; then
+            docker run --rm \
+              --entrypoint bash \
+              -v "${WORKDIR}:/src" \
+              -w /src \
+              -u "$(id -u):$(id -g)" \
+              "${ACTIVE_IMAGE}" \
+              -lc '
+                set -euo pipefail
+                if [ -f /opencascade.js/src/buildFromYaml.py ]; then
+                  python3 /opencascade.js/src/buildFromYaml.py /src/custom-occt-8.0.yml
+                elif [ -f /opencascade.js/buildFromYaml.py ]; then
+                  python3 /opencascade.js/buildFromYaml.py /src/custom-occt-8.0.yml
+                else
+                  echo "::error::Could not locate buildFromYaml.py inside /opencascade.js"
+                  find /opencascade.js -maxdepth 3 -name "*Yaml*" -o -name "*build*"
+                  exit 1
+                fi
+              '
+          else
+            docker run --rm \
+              -v "${WORKDIR}:/src" \
+              -u "$(id -u):$(id -g)" \
+              "${ACTIVE_IMAGE}" \
+              custom-occt-8.0.yml
+          fi
           ls -lh "${WORKDIR}/opencascade.wasm."*
 
-      - name: Split WASM chunks, generate manifest.json, and audit .d.ts
+      - name: Split WASM chunks, generate manifest.json, audit .d.ts, and enforce size budget
         shell: bash
         run: |
           set -euo pipefail
           OCCT_VER="${{ steps.ver.outputs.occt_version }}"
-          CHUNK_MB="${{ inputs.chunk_size_mb || '10' }}"
+          EM_VER="${{ steps.ver.outputs.emscripten_version }}"
+          CHUNK_MB="${{ steps.params.outputs.chunk_mb }}"
           SHORT_SHA="${GITHUB_SHA::7}"
           node tools/occt-custom-build/package-wasm-bundle.mjs \
             --input-dir tools/occt-custom-build \
             --output-dir tools/occt-custom-build/dist-bundle \
             --chunk-mb "${CHUNK_MB}" \
             --occt-version "${OCCT_VER}" \
+            --emscripten-version "${EM_VER}" \
+            --exception-mode "${{ env.PINNED_EXCEPTION_MODE }}" \
+            --baseline-bytes "${{ env.BASELINE_WASM_BYTES }}" \
+            --max-raw-mib "${{ env.MAX_WASM_RAW_MIB }}" \
+            --max-chunks "${{ env.MAX_WASM_CHUNKS }}" \
             --version-tag "occt-${OCCT_VER}-${SHORT_SHA}"
 
       - name: Write build summary report
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
+          if [ ! -f tools/occt-custom-build/dist-bundle/build-report.json ]; then
+            echo "### Custom OCCT WASM Cloud Build Summary" >> "$GITHUB_STEP_SUMMARY"
+            echo "Build report not generated (earlier step failed)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           node -e '
             const fs = require("fs");
             const r = JSON.parse(fs.readFileSync("tools/occt-custom-build/dist-bundle/build-report.json", "utf8"));
+            const sign = r.deltaBytes >= 0 ? "+" : "";
             const lines = [
               "### Custom OCCT WASM Cloud Build Summary",
               "",
               `- **Build Mode**: \`${process.env.BUILD_MODE}\``,
               `- **Detected OCCT Version**: \`${r.occtVersion}\``,
+              `- **Emscripten Version**: \`${r.emscriptenVersion}\``,
+              `- **Exception Mode**: \`${r.exceptionMode}\``,
               `- **Bundle Version Tag**: \`${r.version}\``,
               `- **Raw WASM Size**: \`${r.rawMiB} MiB\` (${r.rawBytes} bytes)`,
+              `- **Baseline (occt-7.6.2-2947da0)**: \`${r.baselineMiB} MiB\` (${r.baselineBytes} bytes)`,
+              `- **Delta vs Baseline**: \`${sign}${r.deltaMiB} MiB\` (${sign}${r.deltaBytes} bytes, ${sign}${r.deltaPercent}%)`,
+              `- **Budget Guard**: \`${r.withinBudget ? "PASS" : "FAIL"}\` (max \`${r.maxRawMiB} MiB\`, max \`${r.maxChunks}\` chunks)`,
               `- **Gzip Level-9 Size**: \`${r.gzipMiB} MiB\` (${r.gzipBytes} bytes)`,
               `- **Chunk Count**: \`${r.chunkCount}\` (${r.parts.join(", ")})`,
               `- **SHA-256**: \`${r.sha256}\``,
@@ -231,7 +392,7 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
           '
         env:
-          BUILD_MODE: ${{ inputs.build_mode || 'prebuilt-image' }}
+          BUILD_MODE: ${{ steps.params.outputs.mode }}
 
       - name: Upload custom OCCT WASM bundle artifact
         uses: actions/upload-artifact@v4
