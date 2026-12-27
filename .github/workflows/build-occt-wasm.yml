@@ -485,11 +485,66 @@ jobs:
             exit 1
           fi
 
-          echo "Running: OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml"
-          OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml
+          echo "--- ocjs_bindgen YAML schema lookup ---"
+          SCHEMA_FILE=$(grep -rlE "additionalCpp|mainBuild" /opencascade.js/src/ocjs_bindgen 2>/dev/null | head -n 1 || true)
+          if [ -n "${SCHEMA_FILE}" ]; then
+            echo "SCHEMA_FILE=${SCHEMA_FILE}"
+            head -n 120 "${SCHEMA_FILE}"
+          else
+            grep -rl "Validator" /opencascade.js/src/ocjs_bindgen 2>/dev/null | head -n 3 || true
+          fi
 
-          echo "--- build-wasm.sh subcommand/OCCT lines ---"
-          grep -nE "occt|OCCT|cmake|bindings|link|generate|pch|full|case " /opencascade.js/build-wasm.sh | tail -n 60 || true
+          # Auto-adapt additionalCppCode placement into /tmp YAML without touching repo files (keeps Docker cache)
+          EFFECTIVE_YML="/src/custom-occt-8.0.yml"
+          python3 - <<'PY_ADAPT'
+          import pathlib, re, yaml
+
+          src = pathlib.Path("/src/custom-occt-8.0.yml")
+          cfg = yaml.safe_load(src.read_text(encoding="utf-8"))
+          if not isinstance(cfg, dict) or "additionalCppCode" not in cfg:
+              print("ADAPT: no top-level additionalCppCode found")
+              raise SystemExit(0)
+
+          # Discover schema keys from ocjs_bindgen files
+          schema_text = ""
+          for p in sorted(pathlib.Path("/opencascade.js/src/ocjs_bindgen").rglob("*.py")):
+              t = p.read_text(encoding="utf-8", errors="ignore")
+              if "mainBuild" in t and ("additionalCpp" in t or "cerberus" in t or "Validator" in t):
+                  schema_text += f"\n# {p}\n" + t
+
+          cpp_keys = sorted(set(re.findall(r"['\"](additionalCpp\w*)['\"]", schema_text)))
+          print("ADAPT_SCHEMA_CPP_KEYS=" + ",".join(cpp_keys))
+
+          code = cfg.pop("additionalCppCode")
+          mb = cfg.get("mainBuild") if isinstance(cfg.get("mainBuild"), dict) else {}
+
+          if "additionalCppCode" in cpp_keys:
+              mb["additionalCppCode"] = code
+              cfg["mainBuild"] = mb
+              print("ADAPT: moved additionalCppCode -> mainBuild.additionalCppCode")
+          elif "additionalCppFiles" in cpp_keys:
+              hpp = pathlib.Path("/src/FwcKernelFacade.hpp")
+              mb["additionalCppFiles"] = [str(hpp if hpp.is_file() else "/src/FwcKernelFacade.hpp")]
+              cfg["mainBuild"] = mb
+              print("ADAPT: mapped additionalCppCode -> mainBuild.additionalCppFiles")
+          else:
+              mb["additionalCppCode"] = code
+              cfg["mainBuild"] = mb
+              print("ADAPT: fallback moved additionalCppCode -> mainBuild.additionalCppCode")
+
+          # Also print exact top-level keys of custom-occt-8.0.yml after adaptation
+          print("ADAPT_TOP_KEYS=" + ",".join(cfg.keys()))
+          print("ADAPT_MAINBUILD_KEYS=" + ",".join(mb.keys()))
+
+          out = pathlib.Path("/tmp/custom-occt-8.0.adapted.yml")
+          out.write_text(yaml.safe_dump(cfg, sort_keys=False, width=4096), encoding="utf-8")
+          PY_ADAPT
+          if [ -f /tmp/custom-occt-8.0.adapted.yml ]; then
+            EFFECTIVE_YML="/tmp/custom-occt-8.0.adapted.yml"
+          fi
+
+          echo "Running: OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh validate ${EFFECTIVE_YML}"
+          OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh validate "${EFFECTIVE_YML}"
 
           echo "--- Prebuilt /opt/occt/lib check ---"
           ls -lh /opt/occt/lib/libTKernel.a 2>/dev/null || ls -la /opt/occt/lib 2>/dev/null | head -n 20 || true
@@ -506,7 +561,6 @@ jobs:
               print(f"PATHS_IMPORT_ERR={exc}")
           PY_PATHS
           )
-          echo "${OCCT_PATHS}"
 
           # Guard: do NOT invoke `build-wasm.sh full` unless prebuilt OCCT libs are wired in place
           # (avoid accidental 50-minute OCCT recompile inside the compile step).
@@ -519,9 +573,13 @@ jobs:
 
           if [ "${CAN_BUILD}" = "1" ]; then
             echo "Verified prebuilt OCCT static libs are visible; running build-wasm.sh --config single-threaded full..."
-            OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh --config single-threaded full /src/custom-occt-8.0.yml
+            OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh --config single-threaded full "${EFFECTIVE_YML}"
           else
-            echo "::error::GUARD: Refusing to trigger blind build-wasm.sh full before confirming prebuilt /opt/occt/lib wiring (prevents 50-min OCCT recompile). Inspect paths.py and build-wasm.sh lines printed above."
+            echo "--- build-wasm.sh subcommand/OCCT lines (last 30) ---"
+            grep -nE "occt|OCCT|cmake|bindings|link|generate|pch|full|case |OCJS_LTO" /opencascade.js/build-wasm.sh | tail -n 30 || true
+            echo "--- ocjs_bindgen.config.paths ---"
+            echo "${OCCT_PATHS}"
+            echo "::error::GUARD: Refusing to trigger blind build-wasm.sh full before confirming prebuilt /opt/occt/lib wiring (prevents 50-min OCCT recompile)."
             exit 1
           fi
 
