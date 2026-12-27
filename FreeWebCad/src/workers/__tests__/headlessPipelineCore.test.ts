@@ -14,6 +14,8 @@ import {
 import { filletAdapter } from '../cad/headless/adapters/filletAdapter';
 import { chamferAdapter } from '../cad/headless/adapters/chamferAdapter';
 import { thickSolidAdapter } from '../cad/headless/adapters/thickSolidAdapter';
+import { padAdapter } from '../cad/headless/adapters/padAdapter';
+import { pocketAdapter } from '../cad/headless/adapters/pocketAdapter';
 import type { HeadlessFilletOperation } from '../../types/headless';
 
 function createSampleDoc(name = 'TestPart', featureCount = 0): DocumentTree {
@@ -346,8 +348,403 @@ describe('Headless Command Schema & Runtime Validator', () => {
       'openingFaces',
     ]);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessThickSolidOperation.properties.thickness.exclusiveMinimum).toBe(0);
-    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(3);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessPadOperation.required).toEqual([
+      'type',
+      'plane',
+      'profile',
+      'depth',
+    ]);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessPadOperation.properties.depth.exclusiveMinimum).toBe(0);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessPadOperation.properties.depth2.exclusiveMinimum).toBe(0);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessPocketOperation.required).toEqual([
+      'type',
+      'plane',
+      'profile',
+    ]);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(5);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.SemanticTopoSelector.oneOf).toHaveLength(3);
+  });
+
+  it('accepts valid POCKET commands (blind depth > 0, isThroughAll omitting depth or depth >= 0)', () => {
+    const blindRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pocket-blind',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'POCKET',
+        featureId: 'pocket-1',
+        sketchId: 'sketch-pocket-1',
+        name: 'BlindHole',
+        plane: {
+          kind: 'FACE',
+          selector: {
+            kind: 'GEOMETRY_QUERY',
+            subType: 'FACE',
+            cardinality: 'SINGLE',
+            query: { normal: { x: 0, y: 0, z: 1 } },
+          },
+        },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 4 },
+        depth: 10,
+        isReversed: true,
+      },
+    });
+    expect(blindRes.valid).toBe(true);
+
+    const throughOmittedRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pocket-through-omit',
+      baseRevision: 'rev-0',
+      mode: 'COMMIT',
+      operation: {
+        type: 'POCKET',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 4 },
+        isThroughAll: true,
+      },
+    });
+    expect(throughOmittedRes.valid).toBe(true);
+
+    const throughZeroRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pocket-through-zero',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'POCKET',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'RECTANGLE', center: { x: 0, y: 0 }, width: 6, height: 6 },
+        depth: 0,
+        isThroughAll: true,
+      },
+    });
+    expect(throughZeroRes.valid).toBe(true);
+  });
+
+  it('rejects invalid POCKET commands (missing/non-positive depth when blind, negative depth when through-all, non-FACE selector, unknown keys)', () => {
+    const blindMissingDepth = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pocket-no-depth',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'POCKET',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 4 },
+      },
+    });
+    expect(blindMissingDepth.valid).toBe(false);
+    if (!blindMissingDepth.valid) {
+      expect(blindMissingDepth.issues.some((i) => i.path === 'operation.depth')).toBe(true);
+    }
+
+    const blindZeroDepth = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pocket-zero-depth',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'POCKET',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 4 },
+        depth: 0,
+        isThroughAll: false,
+      },
+    });
+    expect(blindZeroDepth.valid).toBe(false);
+    if (!blindZeroDepth.valid) {
+      expect(blindZeroDepth.issues.some((i) => i.path === 'operation.depth')).toBe(true);
+    }
+
+    const throughNegDepth = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pocket-neg-depth',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'POCKET',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 4 },
+        depth: -5,
+        isThroughAll: true,
+      },
+    });
+    expect(throughNegDepth.valid).toBe(false);
+    if (!throughNegDepth.valid) {
+      expect(throughNegDepth.issues.some((i) => i.path === 'operation.depth')).toBe(true);
+    }
+
+    const badFaceSubType = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pocket-bad-sub',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'POCKET',
+        plane: {
+          kind: 'FACE',
+          selector: { kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 0 },
+        },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 4 },
+        depth: 5,
+      },
+    });
+    expect(badFaceSubType.valid).toBe(false);
+    if (!badFaceSubType.valid) {
+      expect(badFaceSubType.issues.some((i) => i.path === 'operation.plane.selector.subType')).toBe(true);
+    }
+
+    const unknownKey = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pocket-extra',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'POCKET',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 4 },
+        depth: 5,
+        mergeSolids: false,
+      },
+    });
+    expect(unknownKey.valid).toBe(false);
+    if (!unknownKey.valid) {
+      expect(unknownKey.issues.some((i) => i.code === 'UNKNOWN_PROPERTY')).toBe(true);
+    }
+  });
+
+  it('accepts valid PAD commands for DEFAULT_PLANE RECTANGLE, FACE CIRCLE, and POLYGON profiles', () => {
+    const rectRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-rect',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        featureId: 'pad-1',
+        sketchId: 'sketch-1',
+        name: 'BaseBox',
+        plane: {
+          kind: 'DEFAULT_PLANE',
+          planeId: 'plane-front',
+          offset: 5,
+          reversed: false,
+        },
+        profile: {
+          kind: 'RECTANGLE',
+          center: { x: 0, y: 0 },
+          width: 20,
+          height: 30,
+        },
+        depth: 10,
+        depth2: 4,
+        isSymmetric: false,
+        isReversed: false,
+        mergeSolids: true,
+      },
+    });
+    expect(rectRes.valid).toBe(true);
+
+    const circleFaceRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-circle',
+      baseRevision: 'rev-1',
+      mode: 'COMMIT',
+      operation: {
+        type: 'PAD',
+        plane: {
+          kind: 'FACE',
+          selector: {
+            kind: 'GEOMETRY_QUERY',
+            subType: 'FACE',
+            cardinality: 'SINGLE',
+            query: { normal: { x: 0, y: 0, z: 1 } },
+          },
+        },
+        profile: {
+          kind: 'CIRCLE',
+          center: { x: 2, y: -3 },
+          radius: 5,
+        },
+        depth: 8,
+      },
+    });
+    expect(circleFaceRes.valid).toBe(true);
+
+    const polyRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-poly',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: {
+          kind: 'DEFAULT_PLANE',
+          planeId: 'plane-top',
+        },
+        profile: {
+          kind: 'POLYGON',
+          points: [
+            { x: 0, y: 0 },
+            { x: 10, y: 0 },
+            { x: 5, y: 8 },
+          ],
+        },
+        depth: 12,
+      },
+    });
+    expect(polyRes.valid).toBe(true);
+  });
+
+  it('rejects invalid PAD commands (non-positive dimensions, short polygon, non-FACE selector, unknown planeId, unknown keys)', () => {
+    const badWidth = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-bad-w',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'RECTANGLE', center: { x: 0, y: 0 }, width: 0, height: 10 },
+        depth: 10,
+      },
+    });
+    expect(badWidth.valid).toBe(false);
+    if (!badWidth.valid) {
+      expect(badWidth.issues.some((i) => i.path === 'operation.profile.width')).toBe(true);
+    }
+
+    const badHeight = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-bad-h',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'RECTANGLE', center: { x: 0, y: 0 }, width: 10, height: -5 },
+        depth: 10,
+      },
+    });
+    expect(badHeight.valid).toBe(false);
+    if (!badHeight.valid) {
+      expect(badHeight.issues.some((i) => i.path === 'operation.profile.height')).toBe(true);
+    }
+
+    const badRadius = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-bad-r',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: -1 },
+        depth: 10,
+      },
+    });
+    expect(badRadius.valid).toBe(false);
+    if (!badRadius.valid) {
+      expect(badRadius.issues.some((i) => i.path === 'operation.profile.radius')).toBe(true);
+    }
+
+    const shortPoly = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-short-poly',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: {
+          kind: 'POLYGON',
+          points: [
+            { x: 0, y: 0 },
+            { x: 10, y: 0 },
+          ],
+        },
+        depth: 10,
+      },
+    });
+    expect(shortPoly.valid).toBe(false);
+    if (!shortPoly.valid) {
+      expect(shortPoly.issues.some((i) => i.path === 'operation.profile.points')).toBe(true);
+    }
+
+    const badDepth = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-bad-d',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 5 },
+        depth: 0,
+        depth2: -2,
+      },
+    });
+    expect(badDepth.valid).toBe(false);
+    if (!badDepth.valid) {
+      expect(badDepth.issues.some((i) => i.path === 'operation.depth')).toBe(true);
+      expect(badDepth.issues.some((i) => i.path === 'operation.depth2')).toBe(true);
+    }
+
+    const edgePlaneSelector = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-edge-plane',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: {
+          kind: 'FACE',
+          selector: { kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 0 },
+        },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 5 },
+        depth: 10,
+      },
+    });
+    expect(edgePlaneSelector.valid).toBe(false);
+    if (!edgePlaneSelector.valid) {
+      expect(edgePlaneSelector.issues.some((i) => i.path === 'operation.plane.selector.subType')).toBe(true);
+    }
+
+    const badPlaneId = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-bad-plane',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-bottom' },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 5 },
+        depth: 10,
+      },
+    });
+    expect(badPlaneId.valid).toBe(false);
+    if (!badPlaneId.valid) {
+      expect(badPlaneId.issues.some((i) => i.path === 'operation.plane.planeId')).toBe(true);
+    }
+
+    const unknownKey = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-extra-key',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 5 },
+        depth: 10,
+        unexpected: true,
+      },
+    });
+    expect(unknownKey.valid).toBe(false);
+    if (!unknownKey.valid) {
+      expect(unknownKey.issues.some((i) => i.code === 'UNKNOWN_PROPERTY')).toBe(true);
+    }
   });
 
   it('accepts valid equidistant and dual-distance CHAMFER commands', () => {
@@ -747,19 +1144,22 @@ describe('RevisionManager', () => {
 });
 
 describe('HeadlessOperationRegistry', () => {
-  it('registers filletAdapter, chamferAdapter, and thickSolidAdapter by default and exposes lookup helpers', () => {
+  it('registers filletAdapter, chamferAdapter, thickSolidAdapter, padAdapter, and pocketAdapter by default and exposes lookup helpers', () => {
     const registry = createDefaultOperationRegistry();
 
-    expect(registry.listTypes()).toEqual(['FILLET', 'CHAMFER', 'THICK_SOLID']);
+    expect(registry.listTypes()).toEqual(['FILLET', 'CHAMFER', 'THICK_SOLID', 'PAD', 'POCKET']);
     expect(registry.has('FILLET')).toBe(true);
     expect(registry.has('CHAMFER')).toBe(true);
     expect(registry.has('THICK_SOLID')).toBe(true);
+    expect(registry.has('PAD')).toBe(true);
+    expect(registry.has('POCKET')).toBe(true);
     expect(registry.has('UNKNOWN')).toBe(false);
     expect(registry.get('UNKNOWN')).toBeUndefined();
 
     const fillet = registry.get('FILLET');
     expect(fillet).toBeDefined();
     expect(fillet?.type).toBe('FILLET');
+    expect(fillet?.requiresBaseSolid).toBe(true);
     expect(typeof fillet?.resolveTargets).toBe('function');
     expect(typeof fillet?.preview).toBe('function');
     expect(typeof fillet?.buildFeature).toBe('function');
@@ -767,6 +1167,7 @@ describe('HeadlessOperationRegistry', () => {
     const chamfer = registry.get('CHAMFER');
     expect(chamfer).toBeDefined();
     expect(chamfer?.type).toBe('CHAMFER');
+    expect(chamfer?.requiresBaseSolid).toBe(true);
     expect(typeof chamfer?.resolveTargets).toBe('function');
     expect(typeof chamfer?.preview).toBe('function');
     expect(typeof chamfer?.buildFeature).toBe('function');
@@ -774,9 +1175,26 @@ describe('HeadlessOperationRegistry', () => {
     const thickSolid = registry.get('THICK_SOLID');
     expect(thickSolid).toBeDefined();
     expect(thickSolid?.type).toBe('THICK_SOLID');
+    expect(thickSolid?.requiresBaseSolid).toBe(true);
     expect(typeof thickSolid?.resolveTargets).toBe('function');
     expect(typeof thickSolid?.preview).toBe('function');
     expect(typeof thickSolid?.buildFeature).toBe('function');
+
+    const pad = registry.get('PAD');
+    expect(pad).toBeDefined();
+    expect(pad?.type).toBe('PAD');
+    expect(pad?.requiresBaseSolid).toBe(false);
+    expect(typeof pad?.resolveTargets).toBe('function');
+    expect(typeof pad?.preview).toBe('function');
+    expect(typeof pad?.buildFeature).toBe('function');
+
+    const pocket = registry.get('POCKET');
+    expect(pocket).toBeDefined();
+    expect(pocket?.type).toBe('POCKET');
+    expect(pocket?.requiresBaseSolid).toBe(true);
+    expect(typeof pocket?.resolveTargets).toBe('function');
+    expect(typeof pocket?.preview).toBe('function');
+    expect(typeof pocket?.buildFeature).toBe('function');
   });
 
   it('prevents duplicate registration unless override is explicitly enabled', () => {
@@ -784,6 +1202,8 @@ describe('HeadlessOperationRegistry', () => {
     expect(() => registry.register(filletAdapter)).toThrow(/already registered/i);
     expect(() => registry.register(chamferAdapter)).toThrow(/already registered/i);
     expect(() => registry.register(thickSolidAdapter)).toThrow(/already registered/i);
+    expect(() => registry.register(padAdapter)).toThrow(/already registered/i);
+    expect(() => registry.register(pocketAdapter)).toThrow(/already registered/i);
 
     let customBuildCalled = false;
     const customFillet: HeadlessOperationAdapter<HeadlessFilletOperation> = {
@@ -797,7 +1217,7 @@ describe('HeadlessOperationRegistry', () => {
     };
 
     registry.register(customFillet, { override: true });
-    expect(registry.listTypes()).toEqual(['FILLET', 'CHAMFER', 'THICK_SOLID']);
+    expect(registry.listTypes()).toEqual(['FILLET', 'CHAMFER', 'THICK_SOLID', 'PAD', 'POCKET']);
 
     const overridden = registry.get('FILLET');
     expect(overridden).toBeDefined();

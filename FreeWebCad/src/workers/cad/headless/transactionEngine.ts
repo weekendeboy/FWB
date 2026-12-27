@@ -13,10 +13,12 @@ import { isSolidFeature } from '../../../types/features';
 import type {
   AICommandEnvelope,
   BRepEvidenceReport,
+  HeadlessAuditLogEntry,
   HeadlessCommandMode,
   HeadlessErrorCode,
   HeadlessModelInspection,
   HeadlessModelInspectionOptions,
+  HeadlessOperation,
   HeadlessRevisionId,
   HeadlessRollbackResult,
   HeadlessTransactionResult,
@@ -35,6 +37,13 @@ import {
   type HeadlessOperationAdapter,
   type HeadlessOperationRegistry,
 } from './operationRegistry';
+import { HeadlessAuditLog, summarizeEvidenceForAudit } from './auditLog';
+import {
+  exportVerifiedSTEP,
+  exportVerifiedSTL,
+  type HeadlessStepExportResult,
+  type HeadlessStlExportResult,
+} from './exportVerified';
 import { RevisionManager } from './revisionManager';
 import { inspectSolidTopology } from './modelInspector';
 
@@ -83,10 +92,26 @@ function formatErrorMessage(err: unknown): string {
   return String(err);
 }
 
+const KNOWN_OPERATION_TYPES = new Set<string>([
+  'FILLET',
+  'CHAMFER',
+  'THICK_SOLID',
+  'PAD',
+  'POCKET',
+]);
+
+function nowMs(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
+
 function extractRawMeta(rawCommand: unknown): {
   commandId: string;
   baseRevision: HeadlessRevisionId;
   mode: HeadlessCommandMode;
+  operationType?: HeadlessOperation['type'];
 } {
   if (!isPlainObject(rawCommand)) {
     return { commandId: '', baseRevision: '', mode: 'PREVIEW' };
@@ -94,7 +119,15 @@ function extractRawMeta(rawCommand: unknown): {
   const commandId = typeof rawCommand.commandId === 'string' ? rawCommand.commandId : '';
   const baseRevision = typeof rawCommand.baseRevision === 'string' ? rawCommand.baseRevision : '';
   const mode: HeadlessCommandMode = rawCommand.mode === 'COMMIT' ? 'COMMIT' : 'PREVIEW';
-  return { commandId, baseRevision, mode };
+  let operationType: HeadlessOperation['type'] | undefined;
+  if (
+    isPlainObject(rawCommand.operation) &&
+    typeof rawCommand.operation.type === 'string' &&
+    KNOWN_OPERATION_TYPES.has(rawCommand.operation.type)
+  ) {
+    operationType = rawCommand.operation.type as HeadlessOperation['type'];
+  }
+  return operationType ? { commandId, baseRevision, mode, operationType } : { commandId, baseRevision, mode };
 }
 
 function canonicalizeValue(value: unknown): string {
@@ -171,6 +204,7 @@ export class HeadlessTransactionEngine {
   private readonly dagEngine: DAGEngine;
   private readonly registry: HeadlessOperationRegistry;
   private readonly previewCache = new Map<string, PreviewCacheEntry>();
+  private readonly auditLog = new HeadlessAuditLog();
   private previewSeq = 0;
   private revisionManager: RevisionManager | null = null;
 
@@ -181,15 +215,31 @@ export class HeadlessTransactionEngine {
     this.registry = options.registry ?? createDefaultOperationRegistry();
 
     if (options.revisionManager) {
+      const startMs = nowMs();
       this.revisionManager = options.revisionManager;
       const doc = options.initialDoc ?? options.revisionManager.getCurrentDocument();
       this.dagEngine.recomputeDocument(doc, this.oc);
+      const rev = options.revisionManager.getCurrentRevision();
+      const targetBody = this.resolveTargetBody(doc);
+      const tipSolid = targetBody ? this.resolveBaseSolid(targetBody) : null;
+      const evidence = tipSolid ? extractBRepEvidence(this.oc, tipSolid.shape) : undefined;
+      const evidenceSummary = summarizeEvidenceForAudit(evidence);
+      this.auditLog.append({
+        action: 'INIT',
+        baseRevision: rev,
+        newRevision: rev,
+        ok: true,
+        rolledBack: false,
+        durationMs: Math.max(0, nowMs() - startMs),
+        ...(evidenceSummary ? { evidenceSummary } : {}),
+      });
     } else if (options.initialDoc) {
       this.initialize(options.initialDoc);
     }
   }
 
   public initialize(initialDoc: DocumentTree): void {
+    const startMs = nowMs();
     this.previewCache.clear();
     this.dagEngine.clearFingerprints();
     this.dagEngine.clearFeatureTools();
@@ -197,8 +247,28 @@ export class HeadlessTransactionEngine {
     this.shapeRegistry.clear();
 
     const manager = new RevisionManager(initialDoc);
-    this.dagEngine.recomputeDocument(manager.getCurrentDocument(), this.oc);
+    const currentDoc = manager.getCurrentDocument();
+    this.dagEngine.recomputeDocument(currentDoc, this.oc);
     this.revisionManager = manager;
+
+    const rev = manager.getCurrentRevision();
+    const targetBody = this.resolveTargetBody(currentDoc);
+    const tipSolid = targetBody ? this.resolveBaseSolid(targetBody) : null;
+    const evidence = tipSolid ? extractBRepEvidence(this.oc, tipSolid.shape) : undefined;
+    const evidenceSummary = summarizeEvidenceForAudit(evidence);
+    this.auditLog.append({
+      action: 'INIT',
+      baseRevision: rev,
+      newRevision: rev,
+      ok: true,
+      rolledBack: false,
+      durationMs: Math.max(0, nowMs() - startMs),
+      ...(evidenceSummary ? { evidenceSummary } : {}),
+    });
+  }
+
+  public getAuditLog(): readonly HeadlessAuditLogEntry[] {
+    return this.auditLog.getEntries();
   }
 
   private ensureInitialized(): RevisionManager {
@@ -254,6 +324,56 @@ export class HeadlessTransactionEngine {
       tipFeatureId: baseSolid.featureId,
       ...topology,
     };
+  }
+
+  public exportSTEP(bodyId?: string): HeadlessStepExportResult {
+    const revManager = this.ensureInitialized();
+    const doc = revManager.getCurrentDocument();
+    const targetBody = this.resolveTargetBody(doc, bodyId);
+    if (!targetBody) {
+      return {
+        ok: false,
+        errorCode: bodyId !== undefined ? 'BODY_NOT_FOUND' : 'BASE_SOLID_MISSING',
+        message:
+          bodyId !== undefined
+            ? `Target body "${bodyId}" was not found.`
+            : 'Cannot export STEP: document has no active body or solid.',
+      };
+    }
+    const baseSolid = this.resolveBaseSolid(targetBody);
+    if (!baseSolid) {
+      return {
+        ok: false,
+        errorCode: 'BASE_SOLID_MISSING',
+        message: `Cannot export STEP: no valid solid shape found in ShapeRegistry for body "${targetBody.id}".`,
+      };
+    }
+    return exportVerifiedSTEP(this.oc, baseSolid.shape);
+  }
+
+  public exportSTL(bodyId?: string, linearDeflection?: number): HeadlessStlExportResult {
+    const revManager = this.ensureInitialized();
+    const doc = revManager.getCurrentDocument();
+    const targetBody = this.resolveTargetBody(doc, bodyId);
+    if (!targetBody) {
+      return {
+        ok: false,
+        errorCode: bodyId !== undefined ? 'BODY_NOT_FOUND' : 'BASE_SOLID_MISSING',
+        message:
+          bodyId !== undefined
+            ? `Target body "${bodyId}" was not found.`
+            : 'Cannot export STL: document has no active body or solid.',
+      };
+    }
+    const baseSolid = this.resolveBaseSolid(targetBody);
+    if (!baseSolid) {
+      return {
+        ok: false,
+        errorCode: 'BASE_SOLID_MISSING',
+        message: `Cannot export STL: no valid solid shape found in ShapeRegistry for body "${targetBody.id}".`,
+      };
+    }
+    return exportVerifiedSTL(this.oc, baseSolid.shape, baseSolid.featureId, linearDeflection);
   }
 
   private createPreviewId(baseRevision: HeadlessRevisionId): string {
@@ -441,6 +561,29 @@ export class HeadlessTransactionEngine {
   }
 
   public execute(rawCommand: unknown): HeadlessTransactionResult {
+    const startMs = nowMs();
+    const rawMeta = extractRawMeta(rawCommand);
+    const result = this.executeInternal(rawCommand);
+    const durationMs = Math.max(0, nowMs() - startMs);
+    const evidenceSummary = summarizeEvidenceForAudit(result.evidence);
+
+    this.auditLog.append({
+      action: result.mode,
+      ...(result.commandId ? { commandId: result.commandId } : {}),
+      ...(rawMeta.operationType ? { operationType: rawMeta.operationType } : {}),
+      baseRevision: result.baseRevision,
+      newRevision: result.newRevision,
+      ok: result.ok,
+      rolledBack: result.rolledBack,
+      ...(result.error?.code ? { errorCode: result.error.code } : {}),
+      durationMs,
+      ...(evidenceSummary ? { evidenceSummary } : {}),
+    });
+
+    return result;
+  }
+
+  private executeInternal(rawCommand: unknown): HeadlessTransactionResult {
     const revManager = this.ensureInitialized();
     const currentRevision = revManager.getCurrentRevision();
 
@@ -529,8 +672,9 @@ export class HeadlessTransactionEngine {
       };
     }
 
+    const requiresBaseSolid = adapter.requiresBaseSolid ?? true;
     const baseSolid = this.resolveBaseSolid(targetBody);
-    if (!baseSolid) {
+    if (requiresBaseSolid && !baseSolid) {
       return {
         ok: false,
         mode: cmd.mode,
@@ -545,8 +689,11 @@ export class HeadlessTransactionEngine {
       };
     }
 
-    // 6. 擷取 beforeEvidence
-    const beforeEvidence = extractBRepEvidence(this.oc, baseSolid.shape, {
+    const baseShape: TopoDS_Shape | null = baseSolid?.shape ?? null;
+    const baseFeatureId = baseSolid?.featureId ?? '';
+
+    // 6. 擷取 beforeEvidence（無基底實體時建立空基準）
+    const beforeEvidence = extractBRepEvidence(this.oc, baseShape, {
       operationType: cmd.operation.type,
     });
 
@@ -563,8 +710,8 @@ export class HeadlessTransactionEngine {
     } else {
       const resolved = adapter.resolveTargets({
         oc: this.oc,
-        baseShape: baseSolid.shape,
-        baseFeatureId: baseSolid.featureId,
+        baseShape,
+        baseFeatureId,
         operation: cmd.operation,
       });
       if (!resolved.ok) {
@@ -592,7 +739,7 @@ export class HeadlessTransactionEngine {
 
     // 8. 依 mode 分流執行
     if (cmd.mode === 'PREVIEW') {
-      return this.executeAdapterPreview(adapter, cmd, baseSolid.shape, beforeEvidence, resolvedPayload);
+      return this.executeAdapterPreview(adapter, cmd, baseShape, beforeEvidence, resolvedPayload);
     }
 
     return this.executeAdapterCommit(
@@ -600,7 +747,8 @@ export class HeadlessTransactionEngine {
       revManager,
       prevDoc,
       targetBody.id,
-      baseSolid.featureId,
+      baseFeatureId,
+      baseShape,
       cmd,
       beforeEvidence,
       resolvedPayload
@@ -608,9 +756,9 @@ export class HeadlessTransactionEngine {
   }
 
   private executeAdapterPreview(
-    adapter: HeadlessOperationAdapter,
+    adapter: HeadlessOperationAdapter<HeadlessOperation, TopoDS_Shape | null>,
     cmd: AICommandEnvelope,
-    baseShape: TopoDS_Shape,
+    baseShape: TopoDS_Shape | null,
     beforeEvidence: BRepEvidenceReport,
     resolved: ResolvedTargetPayload
   ): HeadlessTransactionResult {
@@ -698,11 +846,12 @@ export class HeadlessTransactionEngine {
   }
 
   private executeAdapterCommit(
-    adapter: HeadlessOperationAdapter,
+    adapter: HeadlessOperationAdapter<HeadlessOperation, TopoDS_Shape | null>,
     revManager: RevisionManager,
     prevDoc: DocumentTree,
     targetBodyId: string,
     baseFeatureId: string,
+    baseShape: TopoDS_Shape | null,
     cmd: AICommandEnvelope,
     beforeEvidence: BRepEvidenceReport,
     resolved: ResolvedTargetPayload
@@ -731,6 +880,8 @@ export class HeadlessTransactionEngine {
       operation: cmd.operation,
       resolvedRefs: resolved.refs,
       ...(resolved.namedRefs ? { namedRefs: resolved.namedRefs } : {}),
+      oc: this.oc,
+      baseShape,
     });
     if (!buildResult.ok) {
       return {
@@ -750,8 +901,33 @@ export class HeadlessTransactionEngine {
       };
     }
 
-    const { featureId, feature } = buildResult;
-    nextBody.features.push(feature);
+    const featureId = buildResult.featureId;
+    const featuresToAppend =
+      buildResult.features && buildResult.features.length > 0
+        ? buildResult.features
+        : buildResult.feature
+          ? [buildResult.feature]
+          : [];
+
+    if (featuresToAppend.length === 0) {
+      return {
+        ok: false,
+        mode: 'COMMIT',
+        commandId: cmd.commandId,
+        baseRevision: cmd.baseRevision,
+        newRevision: cmd.baseRevision,
+        featureId,
+        resolvedTargets: resolved.outcomes,
+        evidence: beforeEvidence,
+        error: {
+          code: 'PRECHECK_FAILED',
+          message: `Adapter "${adapter.type}" returned no features to commit.`,
+        },
+        rolledBack: false,
+      };
+    }
+
+    nextBody.features.push(...featuresToAppend);
     nextBody.tipFeatureId = featureId;
 
     const failWithRollback = (
@@ -804,15 +980,20 @@ export class HeadlessTransactionEngine {
     }
 
     const meta = this.dagEngine.getLastRecomputeMetadata();
-    const featureStatus = meta?.featureStatuses?.[featureId];
-    const featureError = meta?.featureErrors?.[featureId];
-
-    if (featureError || featureStatus !== 'SUCCESS') {
-      return failWithRollback(
-        'KERNEL_EXECUTION_FAILED',
-        featureError ?? `Feature "${featureId}" did not succeed (status: ${String(featureStatus)}).`,
-        beforeEvidence
-      );
+    for (const appended of featuresToAppend) {
+      const appendedError = meta?.featureErrors?.[appended.id];
+      const appendedStatus = meta?.featureStatuses?.[appended.id];
+      if (
+        appendedError ||
+        (appended.id === featureId ? appendedStatus !== 'SUCCESS' : appendedStatus === 'FAILED')
+      ) {
+        return failWithRollback(
+          'KERNEL_EXECUTION_FAILED',
+          appendedError ??
+            `Feature "${appended.id}" did not succeed (status: ${String(appendedStatus)}).`,
+          beforeEvidence
+        );
+      }
     }
 
     const newTipShape = this.shapeRegistry.get(featureId);
@@ -857,9 +1038,32 @@ export class HeadlessTransactionEngine {
   }
 
   public rollbackTo(targetRevision: HeadlessRevisionId): HeadlessRollbackResult {
+    const startMs = nowMs();
     const revManager = this.ensureInitialized();
     const prevRevision = revManager.getCurrentRevision();
+    const result = this.rollbackToInternal(revManager, prevRevision, targetRevision);
+    const durationMs = Math.max(0, nowMs() - startMs);
+    const evidenceSummary = summarizeEvidenceForAudit(result.evidence);
 
+    this.auditLog.append({
+      action: 'ROLLBACK',
+      baseRevision: prevRevision,
+      newRevision: result.revision,
+      ok: result.ok,
+      rolledBack: result.ok,
+      ...(result.error?.code ? { errorCode: result.error.code } : {}),
+      durationMs,
+      ...(evidenceSummary ? { evidenceSummary } : {}),
+    });
+
+    return result;
+  }
+
+  private rollbackToInternal(
+    revManager: RevisionManager,
+    prevRevision: HeadlessRevisionId,
+    targetRevision: HeadlessRevisionId
+  ): HeadlessRollbackResult {
     if (!revManager.hasRevision(targetRevision)) {
       return {
         ok: false,

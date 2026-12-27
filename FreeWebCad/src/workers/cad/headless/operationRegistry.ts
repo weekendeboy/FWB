@@ -12,24 +12,32 @@ import type { EvidenceGateRules } from './brepEvidence';
 import type { ResolveSemanticSelectorsResult } from './semanticTopoResolver';
 import { chamferAdapter } from './adapters/chamferAdapter';
 import { filletAdapter } from './adapters/filletAdapter';
+import { padAdapter } from './adapters/padAdapter';
+import { pocketAdapter } from './adapters/pocketAdapter';
 import { thickSolidAdapter } from './adapters/thickSolidAdapter';
 
-export interface HeadlessResolveTargetsContext<TOp extends HeadlessOperation = HeadlessOperation> {
+export interface HeadlessResolveTargetsContext<
+  TOp extends HeadlessOperation = HeadlessOperation,
+  TBaseShape extends TopoDS_Shape | null = TopoDS_Shape,
+> {
   oc: OpenCascadeInstance;
-  baseShape: TopoDS_Shape;
+  baseShape: TBaseShape;
   baseFeatureId: string;
   operation: TOp;
 }
 
 export interface HeadlessResolveTargetsResult extends ResolveSemanticSelectorsResult {
-  /** 附屬具名拓撲參照（如 CHAMFER 雙距離模式之 refFace） */
+  /** 附屬具名拓撲參照（如 CHAMFER 雙距離模式之 refFace、PAD 之 supportFace） */
   namedRefs?: Record<string, TopoSubShapeRef>;
 }
 
-export interface HeadlessPreviewContext<TOp extends HeadlessOperation = HeadlessOperation> {
+export interface HeadlessPreviewContext<
+  TOp extends HeadlessOperation = HeadlessOperation,
+  TBaseShape extends TopoDS_Shape | null = TopoDS_Shape,
+> {
   oc: OpenCascadeInstance;
   commandId: string;
-  baseShape: TopoDS_Shape;
+  baseShape: TBaseShape;
   operation: TOp;
   resolvedRefs: TopoSubShapeRef[];
   namedRefs?: Record<string, TopoSubShapeRef>;
@@ -49,12 +57,17 @@ export type HeadlessPreviewResult =
       details?: Record<string, unknown>;
     };
 
-export interface HeadlessBuildFeatureContext<TOp extends HeadlessOperation = HeadlessOperation> {
+export interface HeadlessBuildFeatureContext<
+  TOp extends HeadlessOperation = HeadlessOperation,
+  TBaseShape extends TopoDS_Shape | null = TopoDS_Shape,
+> {
   commandId: string;
   baseFeatureId: string;
   operation: TOp;
   resolvedRefs: TopoSubShapeRef[];
   namedRefs?: Record<string, TopoSubShapeRef>;
+  oc?: OpenCascadeInstance;
+  baseShape?: TBaseShape;
 }
 
 export type HeadlessBuildFeatureResult =
@@ -62,6 +75,13 @@ export type HeadlessBuildFeatureResult =
       ok: true;
       featureId: string;
       feature: FeatureNode;
+      features?: never;
+    }
+  | {
+      ok: true;
+      featureId: string;
+      features: FeatureNode[];
+      feature?: never;
     }
   | {
       ok: false;
@@ -70,12 +90,19 @@ export type HeadlessBuildFeatureResult =
       details?: Record<string, unknown>;
     };
 
-export interface HeadlessOperationAdapter<TOp extends HeadlessOperation = HeadlessOperation> {
+export interface HeadlessOperationAdapter<
+  TOp extends HeadlessOperation = HeadlessOperation,
+  TBaseShape extends TopoDS_Shape | null = TopoDS_Shape,
+> {
   readonly type: TOp['type'];
+  /** 是否必須具備既有基底實體（預設 true；PAD 設為 false 以支援空白文件起手） */
+  readonly requiresBaseSolid?: boolean;
   readonly evidenceGateRules?: EvidenceGateRules;
-  resolveTargets(context: HeadlessResolveTargetsContext<TOp>): HeadlessResolveTargetsResult;
-  preview(context: HeadlessPreviewContext<TOp>): HeadlessPreviewResult;
-  buildFeature(context: HeadlessBuildFeatureContext<TOp>): HeadlessBuildFeatureResult;
+  resolveTargets(
+    context: HeadlessResolveTargetsContext<TOp, TBaseShape>
+  ): HeadlessResolveTargetsResult;
+  preview(context: HeadlessPreviewContext<TOp, TBaseShape>): HeadlessPreviewResult;
+  buildFeature(context: HeadlessBuildFeatureContext<TOp, TBaseShape>): HeadlessBuildFeatureResult;
 }
 
 export interface RegisterAdapterOptions {
@@ -90,12 +117,17 @@ function isMatchingOperation<TOp extends HeadlessOperation>(
   return operation.type === expectedType;
 }
 
-function wrapAdapter<TOp extends HeadlessOperation>(
-  adapter: HeadlessOperationAdapter<TOp>
-): HeadlessOperationAdapter<HeadlessOperation> {
+function wrapAdapter<
+  TOp extends HeadlessOperation,
+  TBaseShape extends TopoDS_Shape | null,
+>(
+  adapter: HeadlessOperationAdapter<TOp, TBaseShape>
+): HeadlessOperationAdapter<HeadlessOperation, TopoDS_Shape | null> {
   const expectedType = adapter.type;
+  const requiresBaseSolid = adapter.requiresBaseSolid ?? true;
   return {
     type: expectedType,
+    requiresBaseSolid,
     ...(adapter.evidenceGateRules ? { evidenceGateRules: adapter.evidenceGateRules } : {}),
     resolveTargets(context) {
       if (!isMatchingOperation<TOp>(context.operation, expectedType)) {
@@ -103,9 +135,18 @@ function wrapAdapter<TOp extends HeadlessOperation>(
           `Adapter type mismatch in resolveTargets: expected "${expectedType}", received "${context.operation.type}".`
         );
       }
+      if (requiresBaseSolid && (!context.baseShape || context.baseShape.IsNull())) {
+        return {
+          ok: false,
+          refs: [],
+          outcomes: [],
+          errorCode: 'TOPO_REF_MISSING',
+          errorMessage: `Operation "${expectedType}" requires a valid base solid shape.`,
+        };
+      }
       return adapter.resolveTargets({
         oc: context.oc,
-        baseShape: context.baseShape,
+        baseShape: context.baseShape as TBaseShape,
         baseFeatureId: context.baseFeatureId,
         operation: context.operation,
       });
@@ -118,10 +159,17 @@ function wrapAdapter<TOp extends HeadlessOperation>(
           message: `Adapter type mismatch in preview: expected "${expectedType}", received "${context.operation.type}".`,
         };
       }
+      if (requiresBaseSolid && (!context.baseShape || context.baseShape.IsNull())) {
+        return {
+          ok: false,
+          code: 'BASE_SOLID_MISSING',
+          message: `Operation "${expectedType}" requires a valid base solid shape.`,
+        };
+      }
       return adapter.preview({
         oc: context.oc,
         commandId: context.commandId,
-        baseShape: context.baseShape,
+        baseShape: context.baseShape as TBaseShape,
         operation: context.operation,
         resolvedRefs: context.resolvedRefs,
         ...(context.namedRefs ? { namedRefs: context.namedRefs } : {}),
@@ -142,16 +190,24 @@ function wrapAdapter<TOp extends HeadlessOperation>(
         operation: context.operation,
         resolvedRefs: context.resolvedRefs,
         ...(context.namedRefs ? { namedRefs: context.namedRefs } : {}),
+        ...(context.oc ? { oc: context.oc } : {}),
+        ...(context.baseShape !== undefined ? { baseShape: context.baseShape as TBaseShape } : {}),
       });
     },
   };
 }
 
 export class HeadlessOperationRegistry {
-  private readonly adapters = new Map<string, HeadlessOperationAdapter<HeadlessOperation>>();
+  private readonly adapters = new Map<
+    string,
+    HeadlessOperationAdapter<HeadlessOperation, TopoDS_Shape | null>
+  >();
 
-  public register<TOp extends HeadlessOperation>(
-    adapter: HeadlessOperationAdapter<TOp>,
+  public register<
+    TOp extends HeadlessOperation,
+    TBaseShape extends TopoDS_Shape | null = TopoDS_Shape,
+  >(
+    adapter: HeadlessOperationAdapter<TOp, TBaseShape>,
     options?: RegisterAdapterOptions
   ): void {
     const type = adapter.type;
@@ -161,7 +217,9 @@ export class HeadlessOperationRegistry {
     this.adapters.set(type, wrapAdapter(adapter));
   }
 
-  public get(type: string): HeadlessOperationAdapter<HeadlessOperation> | undefined {
+  public get(
+    type: string
+  ): HeadlessOperationAdapter<HeadlessOperation, TopoDS_Shape | null> | undefined {
     return this.adapters.get(type);
   }
 
@@ -179,5 +237,7 @@ export function createDefaultOperationRegistry(): HeadlessOperationRegistry {
   registry.register(filletAdapter);
   registry.register(chamferAdapter);
   registry.register(thickSolidAdapter);
+  registry.register(padAdapter);
+  registry.register(pocketAdapter);
   return registry;
 }

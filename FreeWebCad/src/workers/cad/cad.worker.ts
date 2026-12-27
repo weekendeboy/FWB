@@ -44,6 +44,7 @@ import {
 } from './DAGEngine';
 import {
   HeadlessTransactionEngine,
+  type HeadlessAuditLogEntry,
   type HeadlessModelInspection,
   type HeadlessModelInspectionOptions,
   type HeadlessRevisionId,
@@ -689,6 +690,52 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
       };
     }
     return headlessEngine.rollbackTo(targetRevision);
+  },
+
+  /**
+   * 讀取隔離 Headless Session 之不可變交易稽核日誌
+   */
+  async getHeadlessAuditLog(): Promise<readonly HeadlessAuditLogEntry[]> {
+    if (!headlessEngine) {
+      return [];
+    }
+    return headlessEngine.getAuditLog();
+  },
+
+  /**
+   * 自隔離 Headless Session 經 Evidence Gate 驗證後匯出 STEP AP214（Comlink 零拷貝傳輸）
+   */
+  async exportHeadlessSTEP(bodyId?: string): Promise<ArrayBuffer> {
+    if (!headlessEngine || !isOCCTLoaded()) {
+      throw new Error('Headless session is not initialized. Call initHeadlessSession() first.');
+    }
+    const result = headlessEngine.exportSTEP(bodyId);
+    if (!result.ok) {
+      throw new Error(`[${result.errorCode}] ${result.message}`);
+    }
+    const buf = result.data.buffer.slice(
+      result.data.byteOffset,
+      result.data.byteOffset + result.data.byteLength
+    ) as ArrayBuffer;
+    return Comlink.transfer(buf, [buf]);
+  },
+
+  /**
+   * 自隔離 Headless Session 經 Evidence Gate 驗證後匯出 Binary STL（Comlink 零拷貝傳輸）
+   */
+  async exportHeadlessSTL(
+    bodyId?: string,
+    linearDeflection?: number
+  ): Promise<ArrayBuffer> {
+    if (!headlessEngine || !isOCCTLoaded()) {
+      throw new Error('Headless session is not initialized. Call initHeadlessSession() first.');
+    }
+    ensureCompoundConstructors(getOC());
+    const result = headlessEngine.exportSTL(bodyId, linearDeflection);
+    if (!result.ok) {
+      throw new Error(`[${result.errorCode}] ${result.message}`);
+    }
+    return Comlink.transfer(result.data, [result.data]);
   },
 };
 
