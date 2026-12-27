@@ -26,6 +26,7 @@ AI Studio 的 Force push 會夾帶 `postinstall` 重寫後的 `FreeWebCad/packag
 1. 抓取遠端並檢視差異清單：
    - `git fetch fwb`（Windows 沙盒對 `.git/FETCH_HEAD` 與 `.git/index.lock` 均無寫入權，凡 `fetch / checkout / add / commit / merge / tag / push` 等 git 寫入指令一律採 `BypassSandbox: true`）
    - `git diff --stat verified..fwb/master`
+   - **必查異常刪檔**：除了排除 `package-lock.json` 與 `public/assets/aistudio/` 外，亦須檢查 `git diff --stat verified..fwb/master` 是否出現未授權的大幅刪檔（例如 AI Studio `4995139` 曾誤刪 `FreeWebCad/e2e/stlManufacturingExport.spec.ts` -701 行）；確認後僅逐檔簽出授權的 `.ts` 檔案。
 2. **只簽出幾何／測試／交接檔**至工作分支 `ai-studio/<examId>`（同樣需 `BypassSandbox: true`）：
    - `git checkout fwb/master -- FreeWebCad/src/... docs/handoff/exam-<examId>.json docs/handoff/exam-<examId>.md`
    - **既有共用雲端啟動橋接（已納入 `master`/`verified`，切勿刪除以免 AI Studio Pull 後 `bun install` 失敗）**：根目錄 `package.json`、`metadata.json`，以及 `FreeWebCad/vite.config.ts` 內的 `allowedHosts: true` 與 `hmr`。
@@ -45,6 +46,7 @@ AI Studio 的 Force push 會夾帶 `postinstall` 重寫後的 `FreeWebCad/packag
      1. 於工作分支提交後 `--no-ff` 併入本機 `master`（並 `git branch -f verified master`）；
      2. 建立本機／遠端版次標籤（如 `exam-<examId>-pass` 或 `baseline-<examId>-phase2`）；
      3. 推送雙遠端：`git push fwb master:verified`（fast-forward）、`git push --force-with-lease fwb master:master`（清掉遠端 `fwb/master` 先前夾帶鎖檔的 AI Studio Force Push 分叉歷史），以及 `git push fwb tag <tagName>`。
+     4. **同步回 AI Studio（拉取方向防呆）**：於 AI Studio 的 `Settings -> GitHub` 務必點擊 **`Pull changes to Google AI Studio`**，**嚴禁**在回同步時誤點 `Force push to weekendeboy/FWB`（否則會以雲端舊狀態覆寫剛推送的 `master`）。
 
 ## 4. 階段 1B（無頭全約束）交接給 AI Studio 的標準提示詞範本
 

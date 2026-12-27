@@ -28,6 +28,20 @@ rebuilds — do NOT attempt local WSL2/Docker installation on this workstation.
      committing YAML/facade edits.
    - Rely on the workflow's container symbol precheck before `buildFromYaml.py`
      so all missing symbols are listed in one run.
+4. **Binary shape transfer via `FwcBinaryBuffer` + `HEAPU8`**:
+   Never pass `BinTools` binary payloads through `std::string` (null bytes /
+   encoding can truncate or corrupt geometry).
+5. **CI symbol allowlist, header probes & `dtsAudit` sync**:
+   When adding new OCCT 7.6.2 helpers in `FwcKernelFacade.hpp`, verify exact
+   enum casing (e.g., `BRepCheck_IntersectingWires`) and keep
+   `.github/workflows/build-occt-wasm.yml` (`custom_syms` + fail-fast header
+   signature `probe_sig` step) and `tools/occt-custom-build/package-wasm-bundle.mjs`
+   (`dtsAudit.required`) in sync.
+6. **CI trigger hygiene**:
+   `build-occt-wasm.yml` runs on `workflow_dispatch` or pushes touching
+   `tools/occt-custom-build/**` / `.github/workflows/build-occt-wasm.yml`
+   (moving tags/branches such as `verified` does not trigger a rebuild). Put
+   `[skip ci]` on local non-build commits.
 
 ## Deployment Checklist (`FreeWebCad/public/occ/`)
 
