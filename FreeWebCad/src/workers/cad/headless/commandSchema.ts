@@ -4,14 +4,24 @@ import type {
   HeadlessChamferOperation,
   HeadlessCommandMode,
   HeadlessDefaultPlaneId,
+  HeadlessDraftOperation,
   HeadlessFilletOperation,
+  HeadlessGrooveOperation,
+  HeadlessHoleOperation,
+  HeadlessHoleType,
   HeadlessOperation,
   HeadlessPadOperation,
   HeadlessPocketOperation,
+  HeadlessRevolveAxisSpec,
+  HeadlessRevolveNamedAxis,
+  HeadlessRevolveOperation,
+  HeadlessSketchEntitySpec,
   HeadlessSketchPlaneSpec,
   HeadlessSketchProfile,
   HeadlessThickSolidOperation,
   HeadlessValidationIssue,
+  HeadlessVariableFilletControlPoint,
+  HeadlessVariableFilletEdgeSpec,
   LocalIndexTopoSelector,
   NumberRange,
   PersistentIdTopoSelector,
@@ -72,8 +82,20 @@ const FILLET_ALLOWED_KEYS = new Set([
   'mode',
   'radius',
   'targets',
+  'variableSpecs',
   'tangentPropagation',
 ]);
+
+const VARIABLE_FILLET_SPEC_KEYS = new Set([
+  'target',
+  'startRadius',
+  'endRadius',
+  'controlPoints',
+  'transitionMode',
+]);
+const VARIABLE_FILLET_CP_KEYS = new Set(['u', 'radius']);
+const FILLET_MODES: readonly ('CONSTANT' | 'VARIABLE')[] = ['CONSTANT', 'VARIABLE'];
+const FILLET_TRANSITION_MODES: readonly ('LINEAR' | 'SMOOTH')[] = ['LINEAR', 'SMOOTH'];
 
 const CHAMFER_ALLOWED_KEYS = new Set([
   'type',
@@ -127,11 +149,84 @@ const POCKET_ALLOWED_KEYS = new Set([
   'isReversed',
 ]);
 
+const REVOLVE_NAMED_AXES: readonly HeadlessRevolveNamedAxis[] = [
+  'axis-x',
+  'axis-y',
+  'axis-z',
+  'u-axis',
+  'v-axis',
+];
+
+const REVOLVE_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'sketchId',
+  'name',
+  'plane',
+  'profile',
+  'axis',
+  'angle',
+  'isReversed',
+  'mergeSolids',
+]);
+
+const GROOVE_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'sketchId',
+  'name',
+  'plane',
+  'profile',
+  'axis',
+  'angle',
+  'isReversed',
+]);
+
+const HOLE_TYPES: readonly HeadlessHoleType[] = ['SIMPLE', 'COUNTERBORE', 'COUNTERSUNK'];
+
+const HOLE_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'sketchId',
+  'name',
+  'plane',
+  'centers',
+  'holeType',
+  'diameter',
+  'depth',
+  'isThroughAll',
+  'cboreDiameter',
+  'cboreDepth',
+  'csinkDiameter',
+  'csinkAngle',
+  'tipAngle',
+  'isReversed',
+]);
+
+const DRAFT_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'targetFaces',
+  'neutralPlane',
+  'angle',
+  'isReversed',
+]);
+
+const LINE_2D_AXIS_KEYS = new Set(['kind', 'start', 'end']);
+const MIN_AXIS_LENGTH_EPS = 1e-6;
+
 const DEFAULT_PLANE_SPEC_KEYS = new Set(['kind', 'planeId', 'offset', 'reversed']);
 const FACE_PLANE_SPEC_KEYS = new Set(['kind', 'selector', 'offset', 'reversed']);
 const RECTANGLE_PROFILE_KEYS = new Set(['kind', 'center', 'width', 'height']);
 const CIRCLE_PROFILE_KEYS = new Set(['kind', 'center', 'radius']);
 const POLYGON_PROFILE_KEYS = new Set(['kind', 'points']);
+const SLOT_PROFILE_KEYS = new Set(['kind', 'center1', 'center2', 'radius']);
+const ENTITIES_PROFILE_KEYS = new Set(['kind', 'entities']);
+const LINE_ENTITY_SPEC_KEYS = new Set(['type', 'id', 'start', 'end']);
+const ARC_ENTITY_SPEC_KEYS = new Set(['type', 'id', 'center', 'radius', 'startAngle', 'endAngle']);
+const CIRCLE_ENTITY_SPEC_KEYS = new Set(['type', 'id', 'center', 'radius']);
+const MIN_SLOT_LENGTH_EPS = 1e-6;
 const POINT2D_KEYS = new Set(['x', 'y']);
 
 const PERSISTENT_SELECTOR_KEYS = new Set(['kind', 'subType', 'persistentId']);
@@ -346,20 +441,59 @@ export const AI_COMMAND_JSON_SCHEMA = {
         { $ref: '#/definitions/GeometryQueryTopoSelector' },
       ],
     },
+    HeadlessVariableFilletControlPoint: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['u', 'radius'],
+      properties: {
+        u: { type: 'number', exclusiveMinimum: 0, exclusiveMaximum: 1 },
+        radius: { type: 'number', exclusiveMinimum: 0 },
+      },
+    },
+    HeadlessVariableFilletEdgeSpec: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['target', 'startRadius', 'endRadius'],
+      properties: {
+        target: {
+          allOf: [
+            { $ref: '#/definitions/SemanticTopoSelector' },
+            {
+              type: 'object',
+              properties: {
+                subType: { type: 'string', const: 'EDGE' },
+              },
+            },
+          ],
+        },
+        startRadius: { type: 'number', exclusiveMinimum: 0 },
+        endRadius: { type: 'number', exclusiveMinimum: 0 },
+        controlPoints: {
+          type: 'array',
+          items: { $ref: '#/definitions/HeadlessVariableFilletControlPoint' },
+        },
+        transitionMode: { type: 'string', enum: ['LINEAR', 'SMOOTH'], default: 'SMOOTH' },
+      },
+    },
     HeadlessFilletOperation: {
       type: 'object',
       additionalProperties: false,
-      required: ['type', 'radius', 'targets'],
+      required: ['type'],
       properties: {
         type: { type: 'string', const: 'FILLET' },
         featureId: { type: 'string', minLength: 1 },
         name: { type: 'string', minLength: 1 },
-        mode: { type: 'string', enum: ['CONSTANT'] },
+        mode: { type: 'string', enum: ['CONSTANT', 'VARIABLE'], default: 'CONSTANT' },
         radius: { type: 'number', exclusiveMinimum: 0 },
         targets: {
           type: 'array',
           minItems: 1,
           items: { $ref: '#/definitions/SemanticTopoSelector' },
+        },
+        variableSpecs: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/HeadlessVariableFilletEdgeSpec' },
         },
         tangentPropagation: { type: 'boolean' },
       },
@@ -491,11 +625,79 @@ export const AI_COMMAND_JSON_SCHEMA = {
         },
       },
     },
+    HeadlessSlotProfile: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'center1', 'center2', 'radius'],
+      properties: {
+        kind: { type: 'string', const: 'SLOT' },
+        center1: { $ref: '#/definitions/Point2D' },
+        center2: { $ref: '#/definitions/Point2D' },
+        radius: { type: 'number', exclusiveMinimum: 0 },
+      },
+    },
+    HeadlessLineEntitySpec: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'start', 'end'],
+      properties: {
+        type: { type: 'string', const: 'LINE' },
+        id: { type: 'string', minLength: 1 },
+        start: { $ref: '#/definitions/Point2D' },
+        end: { $ref: '#/definitions/Point2D' },
+      },
+    },
+    HeadlessArcEntitySpec: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'center', 'radius', 'startAngle', 'endAngle'],
+      properties: {
+        type: { type: 'string', const: 'ARC' },
+        id: { type: 'string', minLength: 1 },
+        center: { $ref: '#/definitions/Point2D' },
+        radius: { type: 'number', exclusiveMinimum: 0 },
+        startAngle: { type: 'number' },
+        endAngle: { type: 'number' },
+      },
+    },
+    HeadlessCircleEntitySpec: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'center', 'radius'],
+      properties: {
+        type: { type: 'string', const: 'CIRCLE' },
+        id: { type: 'string', minLength: 1 },
+        center: { $ref: '#/definitions/Point2D' },
+        radius: { type: 'number', exclusiveMinimum: 0 },
+      },
+    },
+    HeadlessSketchEntitySpec: {
+      oneOf: [
+        { $ref: '#/definitions/HeadlessLineEntitySpec' },
+        { $ref: '#/definitions/HeadlessArcEntitySpec' },
+        { $ref: '#/definitions/HeadlessCircleEntitySpec' },
+      ],
+    },
+    HeadlessEntitiesProfile: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'entities'],
+      properties: {
+        kind: { type: 'string', const: 'ENTITIES' },
+        entities: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/HeadlessSketchEntitySpec' },
+        },
+      },
+    },
     HeadlessSketchProfile: {
       oneOf: [
         { $ref: '#/definitions/HeadlessRectangleProfile' },
         { $ref: '#/definitions/HeadlessCircleProfile' },
         { $ref: '#/definitions/HeadlessPolygonProfile' },
+        { $ref: '#/definitions/HeadlessSlotProfile' },
+        { $ref: '#/definitions/HeadlessEntitiesProfile' },
       ],
     },
     HeadlessPadOperation: {
@@ -548,6 +750,99 @@ export const AI_COMMAND_JSON_SCHEMA = {
         },
       },
     },
+    HeadlessRevolveAxisSpec: {
+      oneOf: [
+        { type: 'string', enum: [...REVOLVE_NAMED_AXES] },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'start', 'end'],
+          properties: {
+            kind: { type: 'string', const: 'LINE_2D' },
+            start: { $ref: '#/definitions/Point2D' },
+            end: { $ref: '#/definitions/Point2D' },
+          },
+        },
+      ],
+    },
+    HeadlessRevolveOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'plane', 'profile', 'axis'],
+      properties: {
+        type: { type: 'string', const: 'REVOLVE' },
+        featureId: { type: 'string', minLength: 1 },
+        sketchId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        plane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        profile: { $ref: '#/definitions/HeadlessSketchProfile' },
+        axis: { $ref: '#/definitions/HeadlessRevolveAxisSpec' },
+        angle: { type: 'number', exclusiveMinimum: 0, maximum: 360, default: 360 },
+        isReversed: { type: 'boolean' },
+        mergeSolids: { type: 'boolean' },
+      },
+    },
+    HeadlessGrooveOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'plane', 'profile', 'axis'],
+      properties: {
+        type: { type: 'string', const: 'GROOVE' },
+        featureId: { type: 'string', minLength: 1 },
+        sketchId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        plane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        profile: { $ref: '#/definitions/HeadlessSketchProfile' },
+        axis: { $ref: '#/definitions/HeadlessRevolveAxisSpec' },
+        angle: { type: 'number', exclusiveMinimum: 0, maximum: 360, default: 360 },
+        isReversed: { type: 'boolean' },
+      },
+    },
+    HeadlessHoleOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'plane', 'centers', 'holeType', 'diameter'],
+      properties: {
+        type: { type: 'string', const: 'HOLE' },
+        featureId: { type: 'string', minLength: 1 },
+        sketchId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        plane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        centers: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/Point2D' },
+        },
+        holeType: { type: 'string', enum: ['SIMPLE', 'COUNTERBORE', 'COUNTERSUNK'] },
+        diameter: { type: 'number', exclusiveMinimum: 0 },
+        depth: { type: 'number', minimum: 0 },
+        isThroughAll: { type: 'boolean' },
+        cboreDiameter: { type: 'number', exclusiveMinimum: 0 },
+        cboreDepth: { type: 'number', exclusiveMinimum: 0 },
+        csinkDiameter: { type: 'number', exclusiveMinimum: 0 },
+        csinkAngle: { type: 'number', exclusiveMinimum: 1, exclusiveMaximum: 179, default: 90 },
+        tipAngle: { type: 'number', exclusiveMinimum: 1, maximum: 180, default: 180 },
+        isReversed: { type: 'boolean' },
+      },
+    },
+    HeadlessDraftOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'targetFaces', 'neutralPlane', 'angle'],
+      properties: {
+        type: { type: 'string', const: 'DRAFT' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        targetFaces: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/SemanticTopoSelector' },
+        },
+        neutralPlane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        angle: { type: 'number', minimum: 0.1, maximum: 45 },
+        isReversed: { type: 'boolean' },
+      },
+    },
     HeadlessOperation: {
       oneOf: [
         { $ref: '#/definitions/HeadlessFilletOperation' },
@@ -555,6 +850,10 @@ export const AI_COMMAND_JSON_SCHEMA = {
         { $ref: '#/definitions/HeadlessThickSolidOperation' },
         { $ref: '#/definitions/HeadlessPadOperation' },
         { $ref: '#/definitions/HeadlessPocketOperation' },
+        { $ref: '#/definitions/HeadlessRevolveOperation' },
+        { $ref: '#/definitions/HeadlessGrooveOperation' },
+        { $ref: '#/definitions/HeadlessHoleOperation' },
+        { $ref: '#/definitions/HeadlessDraftOperation' },
       ],
     },
   },
@@ -1092,23 +1391,18 @@ function validateFilletOperation(
     ok = false;
   }
 
-  if (value.mode !== undefined && value.mode !== 'CONSTANT') {
+  const modeValid = value.mode === undefined || isOneOf(value.mode, FILLET_MODES);
+  if (!modeValid) {
     issues.push({
       path: `${path}.mode`,
       code: 'INVALID_ENUM',
-      message: 'Only "CONSTANT" fillet mode is currently supported.',
+      message: `mode must be one of: ${FILLET_MODES.join(', ')}.`,
     });
     ok = false;
   }
 
-  if (!isFiniteNumber(value.radius) || value.radius <= 0) {
-    issues.push({
-      path: `${path}.radius`,
-      code: 'INVALID_NUMBER',
-      message: 'radius must be a finite number greater than 0.',
-    });
-    ok = false;
-  }
+  const resolvedMode: 'CONSTANT' | 'VARIABLE' =
+    value.mode === 'VARIABLE' ? 'VARIABLE' : 'CONSTANT';
 
   if (value.tangentPropagation !== undefined && typeof value.tangentPropagation !== 'boolean') {
     issues.push({
@@ -1119,23 +1413,226 @@ function validateFilletOperation(
     ok = false;
   }
 
-  const targets: SemanticTopoSelector[] = [];
-  if (!Array.isArray(value.targets) || value.targets.length === 0) {
-    issues.push({
-      path: `${path}.targets`,
-      code: 'NON_EMPTY_ARRAY_REQUIRED',
-      message: 'targets must be a non-empty array of selectors.',
-    });
-    ok = false;
-  } else {
-    for (let i = 0; i < value.targets.length; i += 1) {
-      const selector = validateSelector(value.targets[i], `${path}.targets[${i}]`, issues);
-      if (selector !== undefined) {
-        targets.push(selector);
-      } else {
+  let targets: SemanticTopoSelector[] | undefined;
+  let variableSpecs: HeadlessVariableFilletEdgeSpec[] | undefined;
+
+  if (resolvedMode === 'VARIABLE') {
+    if (value.radius !== undefined && (!isFiniteNumber(value.radius) || value.radius <= 0)) {
+      issues.push({
+        path: `${path}.radius`,
+        code: 'INVALID_NUMBER',
+        message: 'radius must be a finite number greater than 0 when provided.',
+      });
+      ok = false;
+    }
+
+    if (value.targets !== undefined) {
+      if (!Array.isArray(value.targets)) {
+        issues.push({
+          path: `${path}.targets`,
+          code: 'INVALID_TYPE',
+          message: 'targets must be an array of selectors when provided.',
+        });
         ok = false;
+      } else {
+        const parsedTargets: SemanticTopoSelector[] = [];
+        for (let i = 0; i < value.targets.length; i += 1) {
+          const selector = validateSelector(value.targets[i], `${path}.targets[${i}]`, issues);
+          if (selector !== undefined) {
+            parsedTargets.push(selector);
+          } else {
+            ok = false;
+          }
+        }
+        if (parsedTargets.length > 0) {
+          targets = parsedTargets;
+        }
       }
     }
+
+    if (!Array.isArray(value.variableSpecs) || value.variableSpecs.length === 0) {
+      issues.push({
+        path: `${path}.variableSpecs`,
+        code: 'NON_EMPTY_ARRAY_REQUIRED',
+        message: 'variableSpecs must be a non-empty array when mode is "VARIABLE".',
+      });
+      ok = false;
+    } else {
+      const parsedSpecs: HeadlessVariableFilletEdgeSpec[] = [];
+      for (let i = 0; i < value.variableSpecs.length; i += 1) {
+        const rawSpec = value.variableSpecs[i];
+        const specPath = `${path}.variableSpecs[${i}]`;
+        if (!isPlainObject(rawSpec)) {
+          issues.push({
+            path: specPath,
+            code: 'INVALID_TYPE',
+            message: 'variableSpecs item must be an object.',
+          });
+          ok = false;
+          continue;
+        }
+
+        rejectUnknownKeys(rawSpec, VARIABLE_FILLET_SPEC_KEYS, specPath, issues);
+        let specOk = true;
+
+        const target = validateSelector(rawSpec.target, `${specPath}.target`, issues);
+        if (target === undefined) {
+          specOk = false;
+        } else if (target.subType !== 'EDGE') {
+          issues.push({
+            path: `${specPath}.target.subType`,
+            code: 'INVALID_ENUM',
+            message: 'variableSpecs target selector subType must be "EDGE".',
+          });
+          specOk = false;
+        }
+
+        if (!isFiniteNumber(rawSpec.startRadius) || rawSpec.startRadius <= 0) {
+          issues.push({
+            path: `${specPath}.startRadius`,
+            code: 'INVALID_NUMBER',
+            message: 'startRadius must be a finite number greater than 0.',
+          });
+          specOk = false;
+        }
+
+        if (!isFiniteNumber(rawSpec.endRadius) || rawSpec.endRadius <= 0) {
+          issues.push({
+            path: `${specPath}.endRadius`,
+            code: 'INVALID_NUMBER',
+            message: 'endRadius must be a finite number greater than 0.',
+          });
+          specOk = false;
+        }
+
+        if (
+          rawSpec.transitionMode !== undefined &&
+          !isOneOf(rawSpec.transitionMode, FILLET_TRANSITION_MODES)
+        ) {
+          issues.push({
+            path: `${specPath}.transitionMode`,
+            code: 'INVALID_ENUM',
+            message: `transitionMode must be one of: ${FILLET_TRANSITION_MODES.join(', ')}.`,
+          });
+          specOk = false;
+        }
+
+        let controlPoints: HeadlessVariableFilletControlPoint[] | undefined;
+        if (rawSpec.controlPoints !== undefined) {
+          if (!Array.isArray(rawSpec.controlPoints)) {
+            issues.push({
+              path: `${specPath}.controlPoints`,
+              code: 'INVALID_TYPE',
+              message: 'controlPoints must be an array when provided.',
+            });
+            specOk = false;
+          } else {
+            const parsedCps: HeadlessVariableFilletControlPoint[] = [];
+            let prevU = -Infinity;
+            for (let k = 0; k < rawSpec.controlPoints.length; k += 1) {
+              const rawCp = rawSpec.controlPoints[k];
+              const cpPath = `${specPath}.controlPoints[${k}]`;
+              if (!isPlainObject(rawCp)) {
+                issues.push({
+                  path: cpPath,
+                  code: 'INVALID_TYPE',
+                  message: 'controlPoint must be an object.',
+                });
+                specOk = false;
+                continue;
+              }
+              rejectUnknownKeys(rawCp, VARIABLE_FILLET_CP_KEYS, cpPath, issues);
+              let cpOk = true;
+              const uVal = rawCp.u;
+              if (!isFiniteNumber(uVal) || uVal <= 0 || uVal >= 1) {
+                issues.push({
+                  path: `${cpPath}.u`,
+                  code: 'INVALID_NUMBER',
+                  message: 'controlPoint u must be a finite number strictly in (0, 1).',
+                });
+                cpOk = false;
+              } else if (uVal <= prevU) {
+                issues.push({
+                  path: `${cpPath}.u`,
+                  code: 'INVALID_ORDER',
+                  message: 'controlPoints u values must be strictly increasing.',
+                });
+                cpOk = false;
+              } else {
+                prevU = uVal;
+              }
+
+              const rVal = rawCp.radius;
+              if (!isFiniteNumber(rVal) || rVal <= 0) {
+                issues.push({
+                  path: `${cpPath}.radius`,
+                  code: 'INVALID_NUMBER',
+                  message: 'controlPoint radius must be a finite number greater than 0.',
+                });
+                cpOk = false;
+              }
+
+              if (cpOk && isFiniteNumber(uVal) && isFiniteNumber(rVal)) {
+                parsedCps.push({
+                  u: uVal,
+                  radius: rVal,
+                });
+              } else {
+                specOk = false;
+              }
+            }
+            controlPoints = parsedCps;
+          }
+        }
+
+        if (specOk && target) {
+          const spec: HeadlessVariableFilletEdgeSpec = {
+            target,
+            startRadius: rawSpec.startRadius as number,
+            endRadius: rawSpec.endRadius as number,
+          };
+          if (controlPoints !== undefined) {
+            spec.controlPoints = controlPoints;
+          }
+          if (rawSpec.transitionMode !== undefined) {
+            spec.transitionMode = rawSpec.transitionMode as 'LINEAR' | 'SMOOTH';
+          }
+          parsedSpecs.push(spec);
+        } else {
+          ok = false;
+        }
+      }
+      variableSpecs = parsedSpecs;
+    }
+  } else {
+    if (!isFiniteNumber(value.radius) || value.radius <= 0) {
+      issues.push({
+        path: `${path}.radius`,
+        code: 'INVALID_NUMBER',
+        message: 'radius must be a finite number greater than 0.',
+      });
+      ok = false;
+    }
+
+    const parsedTargets: SemanticTopoSelector[] = [];
+    if (!Array.isArray(value.targets) || value.targets.length === 0) {
+      issues.push({
+        path: `${path}.targets`,
+        code: 'NON_EMPTY_ARRAY_REQUIRED',
+        message: 'targets must be a non-empty array of selectors.',
+      });
+      ok = false;
+    } else {
+      for (let i = 0; i < value.targets.length; i += 1) {
+        const selector = validateSelector(value.targets[i], `${path}.targets[${i}]`, issues);
+        if (selector !== undefined) {
+          parsedTargets.push(selector);
+        } else {
+          ok = false;
+        }
+      }
+    }
+    targets = parsedTargets;
   }
 
   if (!ok) {
@@ -1144,8 +1641,6 @@ function validateFilletOperation(
 
   const operation: HeadlessFilletOperation = {
     type: 'FILLET',
-    radius: value.radius as number,
-    targets,
   };
   if (value.featureId !== undefined) {
     operation.featureId = value.featureId as string;
@@ -1154,7 +1649,16 @@ function validateFilletOperation(
     operation.name = value.name as string;
   }
   if (value.mode !== undefined) {
-    operation.mode = 'CONSTANT';
+    operation.mode = resolvedMode;
+  }
+  if (value.radius !== undefined) {
+    operation.radius = value.radius as number;
+  }
+  if (targets !== undefined) {
+    operation.targets = targets;
+  }
+  if (variableSpecs !== undefined) {
+    operation.variableSpecs = variableSpecs;
   }
   if (value.tangentPropagation !== undefined) {
     operation.tangentPropagation = value.tangentPropagation as boolean;
@@ -1574,10 +2078,190 @@ function validateSketchProfile(
     };
   }
 
+  if (value.kind === 'SLOT') {
+    rejectUnknownKeys(value, SLOT_PROFILE_KEYS, path, issues);
+    let ok = true;
+    const center1 = validatePoint2D(value.center1, `${path}.center1`, issues);
+    if (!center1) {
+      ok = false;
+    }
+    const center2 = validatePoint2D(value.center2, `${path}.center2`, issues);
+    if (!center2) {
+      ok = false;
+    }
+    if (!isFiniteNumber(value.radius) || value.radius <= 0) {
+      issues.push({
+        path: `${path}.radius`,
+        code: 'INVALID_NUMBER',
+        message: 'radius must be a finite number greater than 0.',
+      });
+      ok = false;
+    }
+    if (center1 && center2) {
+      const dist = Math.hypot(center2.x - center1.x, center2.y - center1.y);
+      if (!Number.isFinite(dist) || dist <= MIN_SLOT_LENGTH_EPS) {
+        issues.push({
+          path: `${path}.center2`,
+          code: 'DEGENERATE_SLOT',
+          message: `SLOT center1 and center2 distance must be greater than ${MIN_SLOT_LENGTH_EPS}.`,
+        });
+        ok = false;
+      }
+    }
+    if (!ok || !center1 || !center2) {
+      return undefined;
+    }
+    return {
+      kind: 'SLOT',
+      center1,
+      center2,
+      radius: value.radius as number,
+    };
+  }
+
+  if (value.kind === 'ENTITIES') {
+    rejectUnknownKeys(value, ENTITIES_PROFILE_KEYS, path, issues);
+    if (!Array.isArray(value.entities) || value.entities.length === 0) {
+      issues.push({
+        path: `${path}.entities`,
+        code: 'NON_EMPTY_ARRAY_REQUIRED',
+        message: 'ENTITIES profile entities must be a non-empty array.',
+      });
+      return undefined;
+    }
+
+    let ok = true;
+    const entities: HeadlessSketchEntitySpec[] = [];
+    for (let i = 0; i < value.entities.length; i += 1) {
+      const rawEnt = value.entities[i];
+      const entPath = `${path}.entities[${i}]`;
+      if (!isPlainObject(rawEnt)) {
+        issues.push({
+          path: entPath,
+          code: 'INVALID_TYPE',
+          message: 'Entity spec must be an object.',
+        });
+        ok = false;
+        continue;
+      }
+
+      if (rawEnt.id !== undefined && !isNonEmptyString(rawEnt.id)) {
+        issues.push({
+          path: `${entPath}.id`,
+          code: 'INVALID_STRING',
+          message: 'Entity id must be a non-empty string when provided.',
+        });
+        ok = false;
+      }
+
+      if (rawEnt.type === 'LINE') {
+        rejectUnknownKeys(rawEnt, LINE_ENTITY_SPEC_KEYS, entPath, issues);
+        const start = validatePoint2D(rawEnt.start, `${entPath}.start`, issues);
+        const end = validatePoint2D(rawEnt.end, `${entPath}.end`, issues);
+        if (!start || !end) {
+          ok = false;
+        } else {
+          const ent: HeadlessSketchEntitySpec = {
+            type: 'LINE',
+            start,
+            end,
+            ...(rawEnt.id !== undefined && isNonEmptyString(rawEnt.id) ? { id: rawEnt.id } : {}),
+          };
+          entities.push(ent);
+        }
+      } else if (rawEnt.type === 'ARC') {
+        rejectUnknownKeys(rawEnt, ARC_ENTITY_SPEC_KEYS, entPath, issues);
+        let entOk = true;
+        const center = validatePoint2D(rawEnt.center, `${entPath}.center`, issues);
+        if (!center) {
+          entOk = false;
+        }
+        if (!isFiniteNumber(rawEnt.radius) || rawEnt.radius <= 0) {
+          issues.push({
+            path: `${entPath}.radius`,
+            code: 'INVALID_NUMBER',
+            message: 'ARC radius must be a finite number greater than 0.',
+          });
+          entOk = false;
+        }
+        if (!isFiniteNumber(rawEnt.startAngle)) {
+          issues.push({
+            path: `${entPath}.startAngle`,
+            code: 'INVALID_NUMBER',
+            message: 'ARC startAngle must be a finite number.',
+          });
+          entOk = false;
+        }
+        if (!isFiniteNumber(rawEnt.endAngle)) {
+          issues.push({
+            path: `${entPath}.endAngle`,
+            code: 'INVALID_NUMBER',
+            message: 'ARC endAngle must be a finite number.',
+          });
+          entOk = false;
+        }
+        if (!entOk || !center) {
+          ok = false;
+        } else {
+          const ent: HeadlessSketchEntitySpec = {
+            type: 'ARC',
+            center,
+            radius: rawEnt.radius as number,
+            startAngle: rawEnt.startAngle as number,
+            endAngle: rawEnt.endAngle as number,
+            ...(rawEnt.id !== undefined && isNonEmptyString(rawEnt.id) ? { id: rawEnt.id } : {}),
+          };
+          entities.push(ent);
+        }
+      } else if (rawEnt.type === 'CIRCLE') {
+        rejectUnknownKeys(rawEnt, CIRCLE_ENTITY_SPEC_KEYS, entPath, issues);
+        let entOk = true;
+        const center = validatePoint2D(rawEnt.center, `${entPath}.center`, issues);
+        if (!center) {
+          entOk = false;
+        }
+        if (!isFiniteNumber(rawEnt.radius) || rawEnt.radius <= 0) {
+          issues.push({
+            path: `${entPath}.radius`,
+            code: 'INVALID_NUMBER',
+            message: 'CIRCLE radius must be a finite number greater than 0.',
+          });
+          entOk = false;
+        }
+        if (!entOk || !center) {
+          ok = false;
+        } else {
+          const ent: HeadlessSketchEntitySpec = {
+            type: 'CIRCLE',
+            center,
+            radius: rawEnt.radius as number,
+            ...(rawEnt.id !== undefined && isNonEmptyString(rawEnt.id) ? { id: rawEnt.id } : {}),
+          };
+          entities.push(ent);
+        }
+      } else {
+        issues.push({
+          path: `${entPath}.type`,
+          code: 'INVALID_ENUM',
+          message: 'Entity type must be one of: LINE, ARC, CIRCLE.',
+        });
+        ok = false;
+      }
+    }
+
+    if (!ok) {
+      return undefined;
+    }
+    return {
+      kind: 'ENTITIES',
+      entities,
+    };
+  }
+
   issues.push({
     path: `${path}.kind`,
     code: 'INVALID_ENUM',
-    message: 'profile.kind must be one of: RECTANGLE, CIRCLE, POLYGON.',
+    message: 'profile.kind must be one of: RECTANGLE, CIRCLE, POLYGON, SLOT, ENTITIES.',
   });
   return undefined;
 }
@@ -1836,6 +2520,637 @@ function validatePocketOperation(
   return operation;
 }
 
+function validateRevolveAxisSpec(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessRevolveAxisSpec | undefined {
+  if (typeof value === 'string') {
+    if (isOneOf(value, REVOLVE_NAMED_AXES)) {
+      return value;
+    }
+    issues.push({
+      path,
+      code: 'INVALID_ENUM',
+      message: `axis must be one of: ${REVOLVE_NAMED_AXES.join(', ')}, or a { kind: "LINE_2D", start, end } object.`,
+    });
+    return undefined;
+  }
+
+  if (!isPlainObject(value)) {
+    issues.push({
+      path,
+      code: 'INVALID_TYPE',
+      message: `axis must be one of: ${REVOLVE_NAMED_AXES.join(', ')}, or a { kind: "LINE_2D", start, end } object.`,
+    });
+    return undefined;
+  }
+
+  rejectUnknownKeys(value, LINE_2D_AXIS_KEYS, path, issues);
+
+  let ok = true;
+  if (value.kind !== 'LINE_2D') {
+    issues.push({
+      path: `${path}.kind`,
+      code: 'INVALID_ENUM',
+      message: 'axis.kind must be "LINE_2D".',
+    });
+    ok = false;
+  }
+
+  const start = validatePoint2D(value.start, `${path}.start`, issues);
+  if (!start) {
+    ok = false;
+  }
+
+  const end = validatePoint2D(value.end, `${path}.end`, issues);
+  if (!end) {
+    ok = false;
+  }
+
+  if (!ok || !start || !end) {
+    return undefined;
+  }
+
+  const dist = Math.hypot(end.x - start.x, end.y - start.y);
+  if (!Number.isFinite(dist) || dist <= MIN_AXIS_LENGTH_EPS) {
+    issues.push({
+      path,
+      code: 'DEGENERATE_AXIS',
+      message: `LINE_2D axis start and end points must be separated by more than ${MIN_AXIS_LENGTH_EPS} (got ${dist}).`,
+    });
+    return undefined;
+  }
+
+  return {
+    kind: 'LINE_2D',
+    start,
+    end,
+  };
+}
+
+function validateRevolveOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessRevolveOperation | undefined {
+  rejectUnknownKeys(value, REVOLVE_ALLOWED_KEYS, path, issues);
+
+  let ok = true;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({
+      path: `${path}.featureId`,
+      code: 'INVALID_STRING',
+      message: 'featureId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.sketchId !== undefined && !isNonEmptyString(value.sketchId)) {
+    issues.push({
+      path: `${path}.sketchId`,
+      code: 'INVALID_STRING',
+      message: 'sketchId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({
+      path: `${path}.name`,
+      code: 'INVALID_STRING',
+      message: 'name must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
+  if (!plane) {
+    ok = false;
+  }
+
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  if (!profile) {
+    ok = false;
+  }
+
+  const axis = validateRevolveAxisSpec(value.axis, `${path}.axis`, issues);
+  if (!axis) {
+    ok = false;
+  }
+
+  if (
+    value.angle !== undefined &&
+    (!isFiniteNumber(value.angle) || value.angle <= 0 || value.angle > 360)
+  ) {
+    issues.push({
+      path: `${path}.angle`,
+      code: 'INVALID_NUMBER',
+      message: 'angle must be a finite number strictly in (0, 360] when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.isReversed !== undefined && typeof value.isReversed !== 'boolean') {
+    issues.push({
+      path: `${path}.isReversed`,
+      code: 'INVALID_TYPE',
+      message: 'isReversed must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.mergeSolids !== undefined && typeof value.mergeSolids !== 'boolean') {
+    issues.push({
+      path: `${path}.mergeSolids`,
+      code: 'INVALID_TYPE',
+      message: 'mergeSolids must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (!ok || !plane || !profile || !axis) {
+    return undefined;
+  }
+
+  const operation: HeadlessRevolveOperation = {
+    type: 'REVOLVE',
+    plane,
+    profile,
+    axis,
+  };
+  if (value.featureId !== undefined) {
+    operation.featureId = value.featureId as string;
+  }
+  if (value.sketchId !== undefined) {
+    operation.sketchId = value.sketchId as string;
+  }
+  if (value.name !== undefined) {
+    operation.name = value.name as string;
+  }
+  if (value.angle !== undefined) {
+    operation.angle = value.angle as number;
+  }
+  if (value.isReversed !== undefined) {
+    operation.isReversed = value.isReversed as boolean;
+  }
+  if (value.mergeSolids !== undefined) {
+    operation.mergeSolids = value.mergeSolids as boolean;
+  }
+  return operation;
+}
+
+function validateGrooveOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessGrooveOperation | undefined {
+  rejectUnknownKeys(value, GROOVE_ALLOWED_KEYS, path, issues);
+
+  let ok = true;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({
+      path: `${path}.featureId`,
+      code: 'INVALID_STRING',
+      message: 'featureId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.sketchId !== undefined && !isNonEmptyString(value.sketchId)) {
+    issues.push({
+      path: `${path}.sketchId`,
+      code: 'INVALID_STRING',
+      message: 'sketchId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({
+      path: `${path}.name`,
+      code: 'INVALID_STRING',
+      message: 'name must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
+  if (!plane) {
+    ok = false;
+  }
+
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  if (!profile) {
+    ok = false;
+  }
+
+  const axis = validateRevolveAxisSpec(value.axis, `${path}.axis`, issues);
+  if (!axis) {
+    ok = false;
+  }
+
+  if (
+    value.angle !== undefined &&
+    (!isFiniteNumber(value.angle) || value.angle <= 0 || value.angle > 360)
+  ) {
+    issues.push({
+      path: `${path}.angle`,
+      code: 'INVALID_NUMBER',
+      message: 'angle must be a finite number strictly in (0, 360] when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.isReversed !== undefined && typeof value.isReversed !== 'boolean') {
+    issues.push({
+      path: `${path}.isReversed`,
+      code: 'INVALID_TYPE',
+      message: 'isReversed must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (!ok || !plane || !profile || !axis) {
+    return undefined;
+  }
+
+  const operation: HeadlessGrooveOperation = {
+    type: 'GROOVE',
+    plane,
+    profile,
+    axis,
+  };
+  if (value.featureId !== undefined) {
+    operation.featureId = value.featureId as string;
+  }
+  if (value.sketchId !== undefined) {
+    operation.sketchId = value.sketchId as string;
+  }
+  if (value.name !== undefined) {
+    operation.name = value.name as string;
+  }
+  if (value.angle !== undefined) {
+    operation.angle = value.angle as number;
+  }
+  if (value.isReversed !== undefined) {
+    operation.isReversed = value.isReversed as boolean;
+  }
+  return operation;
+}
+
+function validateHoleOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessHoleOperation | undefined {
+  rejectUnknownKeys(value, HOLE_ALLOWED_KEYS, path, issues);
+
+  let ok = true;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({
+      path: `${path}.featureId`,
+      code: 'INVALID_STRING',
+      message: 'featureId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.sketchId !== undefined && !isNonEmptyString(value.sketchId)) {
+    issues.push({
+      path: `${path}.sketchId`,
+      code: 'INVALID_STRING',
+      message: 'sketchId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({
+      path: `${path}.name`,
+      code: 'INVALID_STRING',
+      message: 'name must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
+  if (!plane) {
+    ok = false;
+  }
+
+  const centers: Point2D[] = [];
+  if (!Array.isArray(value.centers) || value.centers.length === 0) {
+    issues.push({
+      path: `${path}.centers`,
+      code: 'NON_EMPTY_ARRAY_REQUIRED',
+      message: 'centers must be a non-empty array of Point2D objects.',
+    });
+    ok = false;
+  } else {
+    for (let i = 0; i < value.centers.length; i += 1) {
+      const pt = validatePoint2D(value.centers[i], `${path}.centers[${i}]`, issues);
+      if (!pt) {
+        ok = false;
+      } else {
+        centers.push(pt);
+      }
+    }
+  }
+
+  const holeTypeValid = isOneOf(value.holeType, HOLE_TYPES);
+  if (!holeTypeValid) {
+    issues.push({
+      path: `${path}.holeType`,
+      code: 'INVALID_ENUM',
+      message: `holeType must be one of: ${HOLE_TYPES.join(', ')}.`,
+    });
+    ok = false;
+  }
+
+  const diameterValid = isFiniteNumber(value.diameter) && value.diameter > 0;
+  if (!diameterValid) {
+    issues.push({
+      path: `${path}.diameter`,
+      code: 'INVALID_NUMBER',
+      message: 'diameter must be a finite number greater than 0.',
+    });
+    ok = false;
+  }
+
+  if (value.isThroughAll !== undefined && typeof value.isThroughAll !== 'boolean') {
+    issues.push({
+      path: `${path}.isThroughAll`,
+      code: 'INVALID_TYPE',
+      message: 'isThroughAll must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  const isThroughAll = value.isThroughAll === true;
+  if (isThroughAll) {
+    if (value.depth !== undefined && (!isFiniteNumber(value.depth) || value.depth < 0)) {
+      issues.push({
+        path: `${path}.depth`,
+        code: 'INVALID_NUMBER',
+        message: 'depth must be a finite non-negative number when isThroughAll is true.',
+      });
+      ok = false;
+    }
+  } else if (!isFiniteNumber(value.depth) || value.depth <= 0) {
+    issues.push({
+      path: `${path}.depth`,
+      code: 'INVALID_NUMBER',
+      message: 'depth must be a finite number greater than 0 when isThroughAll is not true.',
+    });
+    ok = false;
+  }
+
+  if (value.cboreDiameter !== undefined && (!isFiniteNumber(value.cboreDiameter) || value.cboreDiameter <= 0)) {
+    issues.push({
+      path: `${path}.cboreDiameter`,
+      code: 'INVALID_NUMBER',
+      message: 'cboreDiameter must be a finite number greater than 0 when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.cboreDepth !== undefined && (!isFiniteNumber(value.cboreDepth) || value.cboreDepth <= 0)) {
+    issues.push({
+      path: `${path}.cboreDepth`,
+      code: 'INVALID_NUMBER',
+      message: 'cboreDepth must be a finite number greater than 0 when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.csinkDiameter !== undefined && (!isFiniteNumber(value.csinkDiameter) || value.csinkDiameter <= 0)) {
+    issues.push({
+      path: `${path}.csinkDiameter`,
+      code: 'INVALID_NUMBER',
+      message: 'csinkDiameter must be a finite number greater than 0 when provided.',
+    });
+    ok = false;
+  }
+
+  if (
+    value.csinkAngle !== undefined &&
+    (!isFiniteNumber(value.csinkAngle) || value.csinkAngle <= 1 || value.csinkAngle >= 179)
+  ) {
+    issues.push({
+      path: `${path}.csinkAngle`,
+      code: 'INVALID_NUMBER',
+      message: 'csinkAngle must be a finite number strictly between 1 and 179 when provided.',
+    });
+    ok = false;
+  }
+
+  if (
+    value.tipAngle !== undefined &&
+    (!isFiniteNumber(value.tipAngle) || value.tipAngle <= 1 || value.tipAngle > 180)
+  ) {
+    issues.push({
+      path: `${path}.tipAngle`,
+      code: 'INVALID_NUMBER',
+      message: 'tipAngle must be a finite number in (1, 180] when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.isReversed !== undefined && typeof value.isReversed !== 'boolean') {
+    issues.push({
+      path: `${path}.isReversed`,
+      code: 'INVALID_TYPE',
+      message: 'isReversed must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (holeTypeValid && value.holeType === 'COUNTERBORE') {
+    if (!isFiniteNumber(value.cboreDiameter) || (diameterValid && value.cboreDiameter <= (value.diameter as number))) {
+      issues.push({
+        path: `${path}.cboreDiameter`,
+        code: 'INVALID_NUMBER',
+        message: 'cboreDiameter is required and must be greater than diameter for COUNTERBORE holes.',
+      });
+      ok = false;
+    }
+    if (!isFiniteNumber(value.cboreDepth) || value.cboreDepth <= 0) {
+      issues.push({
+        path: `${path}.cboreDepth`,
+        code: 'INVALID_NUMBER',
+        message: 'cboreDepth is required and must be greater than 0 for COUNTERBORE holes.',
+      });
+      ok = false;
+    } else if (!isThroughAll && isFiniteNumber(value.depth) && value.cboreDepth >= value.depth) {
+      issues.push({
+        path: `${path}.cboreDepth`,
+        code: 'INVALID_NUMBER',
+        message: 'cboreDepth must be less than depth for blind COUNTERBORE holes.',
+      });
+      ok = false;
+    }
+  }
+
+  if (holeTypeValid && value.holeType === 'COUNTERSUNK') {
+    if (!isFiniteNumber(value.csinkDiameter) || (diameterValid && value.csinkDiameter <= (value.diameter as number))) {
+      issues.push({
+        path: `${path}.csinkDiameter`,
+        code: 'INVALID_NUMBER',
+        message: 'csinkDiameter is required and must be greater than diameter for COUNTERSUNK holes.',
+      });
+      ok = false;
+    }
+  }
+
+  if (!ok || !plane || !holeTypeValid || !diameterValid) {
+    return undefined;
+  }
+
+  const operation: HeadlessHoleOperation = {
+    type: 'HOLE',
+    plane,
+    centers,
+    holeType: value.holeType as HeadlessHoleType,
+    diameter: value.diameter as number,
+  };
+  if (value.featureId !== undefined) {
+    operation.featureId = value.featureId as string;
+  }
+  if (value.sketchId !== undefined) {
+    operation.sketchId = value.sketchId as string;
+  }
+  if (value.name !== undefined) {
+    operation.name = value.name as string;
+  }
+  if (value.depth !== undefined) {
+    operation.depth = value.depth as number;
+  }
+  if (value.isThroughAll !== undefined) {
+    operation.isThroughAll = value.isThroughAll as boolean;
+  }
+  if (value.cboreDiameter !== undefined) {
+    operation.cboreDiameter = value.cboreDiameter as number;
+  }
+  if (value.cboreDepth !== undefined) {
+    operation.cboreDepth = value.cboreDepth as number;
+  }
+  if (value.csinkDiameter !== undefined) {
+    operation.csinkDiameter = value.csinkDiameter as number;
+  }
+  if (value.csinkAngle !== undefined) {
+    operation.csinkAngle = value.csinkAngle as number;
+  }
+  if (value.tipAngle !== undefined) {
+    operation.tipAngle = value.tipAngle as number;
+  }
+  if (value.isReversed !== undefined) {
+    operation.isReversed = value.isReversed as boolean;
+  }
+  return operation;
+}
+
+function validateDraftOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessDraftOperation | undefined {
+  rejectUnknownKeys(value, DRAFT_ALLOWED_KEYS, path, issues);
+
+  let ok = true;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({
+      path: `${path}.featureId`,
+      code: 'INVALID_STRING',
+      message: 'featureId must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({
+      path: `${path}.name`,
+      code: 'INVALID_STRING',
+      message: 'name must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  const targetFaces: SemanticTopoSelector[] = [];
+  if (!Array.isArray(value.targetFaces) || value.targetFaces.length === 0) {
+    issues.push({
+      path: `${path}.targetFaces`,
+      code: 'NON_EMPTY_ARRAY_REQUIRED',
+      message: 'targetFaces must be a non-empty array of FACE selectors.',
+    });
+    ok = false;
+  } else {
+    for (let i = 0; i < value.targetFaces.length; i += 1) {
+      const selector = validateSelector(value.targetFaces[i], `${path}.targetFaces[${i}]`, issues);
+      if (selector === undefined) {
+        ok = false;
+      } else if (selector.subType !== 'FACE') {
+        issues.push({
+          path: `${path}.targetFaces[${i}].subType`,
+          code: 'INVALID_ENUM',
+          message: 'targetFaces selector subType must be "FACE".',
+        });
+        ok = false;
+      } else {
+        targetFaces.push(selector);
+      }
+    }
+  }
+
+  const neutralPlane = validateSketchPlaneSpec(value.neutralPlane, `${path}.neutralPlane`, issues);
+  if (!neutralPlane) {
+    ok = false;
+  }
+
+  if (!isFiniteNumber(value.angle) || value.angle < 0.1 || value.angle > 45) {
+    issues.push({
+      path: `${path}.angle`,
+      code: 'INVALID_NUMBER',
+      message: 'angle must be a finite number in [0.1, 45].',
+    });
+    ok = false;
+  }
+
+  if (value.isReversed !== undefined && typeof value.isReversed !== 'boolean') {
+    issues.push({
+      path: `${path}.isReversed`,
+      code: 'INVALID_TYPE',
+      message: 'isReversed must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (!ok || !neutralPlane) {
+    return undefined;
+  }
+
+  const operation: HeadlessDraftOperation = {
+    type: 'DRAFT',
+    targetFaces,
+    neutralPlane,
+    angle: value.angle as number,
+  };
+  if (value.featureId !== undefined) {
+    operation.featureId = value.featureId as string;
+  }
+  if (value.name !== undefined) {
+    operation.name = value.name as string;
+  }
+  if (value.isReversed !== undefined) {
+    operation.isReversed = value.isReversed as boolean;
+  }
+  return operation;
+}
+
 /**
  * 純 TypeScript Runtime Validator（無外部依賴、嚴格模式零 any）。
  * 驗證 AI Command JSON 並於合法時回傳完整型別化副本。
@@ -1923,11 +3238,19 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     operation = validatePadOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'POCKET') {
     operation = validatePocketOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'REVOLVE') {
+    operation = validateRevolveOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'GROOVE') {
+    operation = validateGrooveOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'HOLE') {
+    operation = validateHoleOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'DRAFT') {
+    operation = validateDraftOperation(input.operation, 'operation', issues);
   } else {
     issues.push({
       path: 'operation.type',
       code: 'UNSUPPORTED_OPERATION',
-      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET.`,
+      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT.`,
     });
   }
 

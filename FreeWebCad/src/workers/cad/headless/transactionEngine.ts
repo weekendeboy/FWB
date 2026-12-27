@@ -14,7 +14,10 @@ import type {
   AICommandEnvelope,
   BRepEvidenceReport,
   HeadlessAuditLogEntry,
+  HeadlessBatchOptions,
+  HeadlessBatchResult,
   HeadlessCommandMode,
+  HeadlessError,
   HeadlessErrorCode,
   HeadlessModelInspection,
   HeadlessModelInspectionOptions,
@@ -41,8 +44,11 @@ import { HeadlessAuditLog, summarizeEvidenceForAudit } from './auditLog';
 import {
   exportVerifiedSTEP,
   exportVerifiedSTL,
+  exportVerifiedWCAD,
+  type ExportVerifiedWCADOptions,
   type HeadlessStepExportResult,
   type HeadlessStlExportResult,
+  type HeadlessWcadExportResult,
 } from './exportVerified';
 import { RevisionManager } from './revisionManager';
 import { inspectSolidTopology } from './modelInspector';
@@ -98,6 +104,10 @@ const KNOWN_OPERATION_TYPES = new Set<string>([
   'THICK_SOLID',
   'PAD',
   'POCKET',
+  'REVOLVE',
+  'GROOVE',
+  'HOLE',
+  'DRAFT',
 ]);
 
 function nowMs(): number {
@@ -376,6 +386,34 @@ export class HeadlessTransactionEngine {
     return exportVerifiedSTL(this.oc, baseSolid.shape, baseSolid.featureId, linearDeflection);
   }
 
+  public exportWCAD(
+    bodyId?: string,
+    options?: ExportVerifiedWCADOptions
+  ): HeadlessWcadExportResult {
+    const revManager = this.ensureInitialized();
+    const doc = revManager.getCurrentDocument();
+    const targetBody = this.resolveTargetBody(doc, bodyId);
+    if (!targetBody) {
+      return {
+        ok: false,
+        errorCode: bodyId !== undefined ? 'BODY_NOT_FOUND' : 'BASE_SOLID_MISSING',
+        message:
+          bodyId !== undefined
+            ? `Target body "${bodyId}" was not found.`
+            : 'Cannot export WCAD: document has no active body or solid.',
+      };
+    }
+    const baseSolid = this.resolveBaseSolid(targetBody);
+    if (!baseSolid) {
+      return {
+        ok: false,
+        errorCode: 'BASE_SOLID_MISSING',
+        message: `Cannot export WCAD: no valid solid shape found in ShapeRegistry for body "${targetBody.id}".`,
+      };
+    }
+    return exportVerifiedWCAD(this.oc, doc, baseSolid.shape, options);
+  }
+
   private createPreviewId(baseRevision: HeadlessRevisionId): string {
     this.previewSeq += 1;
     return `preview-${baseRevision}-${this.previewSeq}`;
@@ -581,6 +619,119 @@ export class HeadlessTransactionEngine {
     });
 
     return result;
+  }
+
+  /**
+   * 批次執行多筆 Headless 指令：
+   * - autoChainRevision（預設 true）：自動將後續指令之 baseRevision 串接為前一步成功 COMMIT 之 newRevision（首步仍嚴格核對目前版本）。
+   * - atomic（預設 true）：任一步驟失敗即自動 rollbackTo(startRevision) 並將 rolledBack 設為 true，完整寫入 audit log。
+   */
+  public executeBatch(
+    commands: readonly unknown[],
+    options?: HeadlessBatchOptions
+  ): HeadlessBatchResult {
+    const revManager = this.ensureInitialized();
+    const startRevision = revManager.getCurrentRevision();
+    const atomic = options?.atomic !== false;
+    const autoChainRevision = options?.autoChainRevision !== false;
+    const results: HeadlessTransactionResult[] = [];
+
+    if (commands.length === 0) {
+      return {
+        ok: true,
+        startRevision,
+        finalRevision: startRevision,
+        rolledBack: false,
+        results,
+      };
+    }
+
+    let expectedRevision = startRevision;
+    let firstFailedIndex: number | undefined;
+    let firstError: HeadlessError | undefined;
+
+    for (let i = 0; i < commands.length; i += 1) {
+      const rawStep = commands[i];
+      const stepCommand =
+        autoChainRevision && i > 0 && isPlainObject(rawStep)
+          ? { ...rawStep, baseRevision: expectedRevision }
+          : rawStep;
+
+      const stepResult = this.execute(stepCommand);
+      results.push(stepResult);
+
+      if (!stepResult.ok) {
+        if (firstFailedIndex === undefined) {
+          firstFailedIndex = i;
+          firstError = stepResult.error;
+        }
+
+        if (atomic) {
+          const currentRevision = revManager.getCurrentRevision();
+          if (currentRevision !== startRevision) {
+            const rb = this.rollbackTo(startRevision);
+            if (!rb.ok) {
+              return {
+                ok: false,
+                startRevision,
+                finalRevision: revManager.getCurrentRevision(),
+                rolledBack: false,
+                failedStepIndex: i,
+                results,
+                error: {
+                  code: 'ROLLBACK_FAILED',
+                  message: `${stepResult.error?.message ?? 'Batch step failed.'} | Batch rollback failed: ${rb.error?.message ?? 'unknown error'}`,
+                },
+              };
+            }
+            return {
+              ok: false,
+              startRevision,
+              finalRevision: rb.revision,
+              rolledBack: true,
+              failedStepIndex: i,
+              results,
+              ...(stepResult.error ? { error: stepResult.error } : {}),
+            };
+          }
+
+          return {
+            ok: false,
+            startRevision,
+            finalRevision: startRevision,
+            rolledBack: stepResult.rolledBack,
+            failedStepIndex: i,
+            results,
+            ...(stepResult.error ? { error: stepResult.error } : {}),
+          };
+        }
+        continue;
+      }
+
+      if (stepResult.mode === 'COMMIT') {
+        expectedRevision = stepResult.newRevision;
+      }
+    }
+
+    if (firstFailedIndex !== undefined) {
+      return {
+        ok: false,
+        startRevision,
+        finalRevision: revManager.getCurrentRevision(),
+        rolledBack: false,
+        failedStepIndex: firstFailedIndex,
+        results,
+        ...(firstError ? { error: firstError } : {}),
+      };
+    }
+
+    return {
+      ok: true,
+      startRevision,
+      finalRevision: revManager.getCurrentRevision(),
+      rolledBack: false,
+      results,
+    };
   }
 
   private executeInternal(rawCommand: unknown): HeadlessTransactionResult {

@@ -16,6 +16,10 @@ import { chamferAdapter } from '../cad/headless/adapters/chamferAdapter';
 import { thickSolidAdapter } from '../cad/headless/adapters/thickSolidAdapter';
 import { padAdapter } from '../cad/headless/adapters/padAdapter';
 import { pocketAdapter } from '../cad/headless/adapters/pocketAdapter';
+import { revolveAdapter } from '../cad/headless/adapters/revolveAdapter';
+import { grooveAdapter } from '../cad/headless/adapters/grooveAdapter';
+import { holeAdapter } from '../cad/headless/adapters/holeAdapter';
+import { draftAdapter } from '../cad/headless/adapters/draftAdapter';
 import type { HeadlessFilletOperation } from '../../types/headless';
 
 function createSampleDoc(name = 'TestPart', featureCount = 0): DocumentTree {
@@ -80,7 +84,7 @@ describe('Headless Command Schema & Runtime Validator', () => {
       expect(result.command.operation.type).toBe('FILLET');
       if (result.command.operation.type === 'FILLET') {
         expect(result.command.operation.radius).toBe(2.5);
-        expect(result.command.operation.targets[0].kind).toBe('PERSISTENT_ID');
+        expect(result.command.operation.targets?.[0].kind).toBe('PERSISTENT_ID');
       }
     }
   });
@@ -141,8 +145,8 @@ describe('Headless Command Schema & Runtime Validator', () => {
       expect(result.command.operation.type).toBe('FILLET');
       if (result.command.operation.type === 'FILLET') {
         expect(result.command.operation.targets).toHaveLength(2);
-        expect(result.command.operation.targets[0].kind).toBe('LOCAL_INDEX');
-        expect(result.command.operation.targets[1].kind).toBe('GEOMETRY_QUERY');
+        expect(result.command.operation.targets?.[0].kind).toBe('LOCAL_INDEX');
+        expect(result.command.operation.targets?.[1].kind).toBe('GEOMETRY_QUERY');
       }
     }
   });
@@ -331,8 +335,6 @@ describe('Headless Command Schema & Runtime Validator', () => {
     expect(AI_COMMAND_JSON_SCHEMA.properties.mode.enum).toEqual(['PREVIEW', 'COMMIT']);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessFilletOperation.required).toEqual([
       'type',
-      'radius',
-      'targets',
     ]);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessFilletOperation.properties.radius.exclusiveMinimum).toBe(0);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessChamferOperation.required).toEqual([
@@ -361,7 +363,23 @@ describe('Headless Command Schema & Runtime Validator', () => {
       'plane',
       'profile',
     ]);
-    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(5);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessRevolveOperation.required).toEqual([
+      'type',
+      'plane',
+      'profile',
+      'axis',
+    ]);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessRevolveOperation.properties.angle.exclusiveMinimum).toBe(0);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessRevolveOperation.properties.angle.maximum).toBe(360);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.required).toEqual([
+      'type',
+      'plane',
+      'profile',
+      'axis',
+    ]);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.exclusiveMinimum).toBe(0);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.maximum).toBe(360);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(9);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.SemanticTopoSelector.oneOf).toHaveLength(3);
   });
 
@@ -963,6 +981,721 @@ describe('Headless Command Schema & Runtime Validator', () => {
       expect(badOutward.issues.some((i) => i.path === 'operation.isOutward')).toBe(true);
     }
   });
+
+  it('accepts valid REVOLVE and GROOVE commands with named axes and LINE_2D construction axes', () => {
+    const revNamedRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-rev-named',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'REVOLVE',
+        featureId: 'rev-1',
+        sketchId: 'sketch-rev-1',
+        name: 'RingRevolve',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'RECTANGLE', center: { x: 10, y: 10 }, width: 10, height: 20 },
+        axis: 'v-axis',
+        angle: 360,
+        isReversed: false,
+        mergeSolids: true,
+      },
+    });
+    expect(revNamedRes.valid).toBe(true);
+
+    const revLine2DRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-rev-line2d',
+      baseRevision: 'rev-0',
+      mode: 'COMMIT',
+      operation: {
+        type: 'REVOLVE',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'RECTANGLE', center: { x: 12, y: 5 }, width: 4, height: 10 },
+        axis: { kind: 'LINE_2D', start: { x: 0, y: 0 }, end: { x: 0, y: 20 } },
+        angle: 180,
+      },
+    });
+    expect(revLine2DRes.valid).toBe(true);
+
+    const grvDefaultAngleRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-grv-default',
+      baseRevision: 'rev-1',
+      mode: 'COMMIT',
+      operation: {
+        type: 'GROOVE',
+        featureId: 'grv-1',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'RECTANGLE', center: { x: 14, y: 10 }, width: 4, height: 8 },
+        axis: 'v-axis',
+      },
+    });
+    expect(grvDefaultAngleRes.valid).toBe(true);
+
+    const grvLine2DRes = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-grv-line2d',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'GROOVE',
+        plane: {
+          kind: 'FACE',
+          selector: {
+            kind: 'GEOMETRY_QUERY',
+            subType: 'FACE',
+            cardinality: 'SINGLE',
+            query: { normal: { x: 0, y: 0, z: 1 } },
+          },
+        },
+        profile: { kind: 'CIRCLE', center: { x: 15, y: 10 }, radius: 2 },
+        axis: { kind: 'LINE_2D', start: { x: 0, y: 0 }, end: { x: 0, y: 10 } },
+        angle: 90,
+        isReversed: true,
+      },
+    });
+    expect(grvLine2DRes.valid).toBe(true);
+  });
+
+  it('rejects invalid REVOLVE and GROOVE commands (angle <= 0, angle > 360, degenerate LINE_2D axis, invalid axis name, mergeSolids on GROOVE)', () => {
+    for (const opType of ['REVOLVE', 'GROOVE'] as const) {
+      for (const badAngle of [0, -45, 360.01, 720, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const res = validateAICommand({
+          schemaVersion: '1.0',
+          commandId: `cmd-${opType.toLowerCase()}-bad-angle`,
+          baseRevision: 'rev-0',
+          mode: 'PREVIEW',
+          operation: {
+            type: opType,
+            plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+            profile: { kind: 'RECTANGLE', center: { x: 10, y: 10 }, width: 4, height: 8 },
+            axis: 'v-axis',
+            angle: badAngle,
+          },
+        });
+        expect(res.valid).toBe(false);
+        if (!res.valid) {
+          expect(res.issues.some((i) => i.path === 'operation.angle')).toBe(true);
+        }
+      }
+
+      const zeroLenAxis = validateAICommand({
+        schemaVersion: '1.0',
+        commandId: `cmd-${opType.toLowerCase()}-zero-axis`,
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: opType,
+          plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+          profile: { kind: 'RECTANGLE', center: { x: 10, y: 10 }, width: 4, height: 8 },
+          axis: { kind: 'LINE_2D', start: { x: 1, y: 2 }, end: { x: 1, y: 2 + 1e-7 } },
+        },
+      });
+      expect(zeroLenAxis.valid).toBe(false);
+      if (!zeroLenAxis.valid) {
+        expect(zeroLenAxis.issues.some((i) => i.path === 'operation.axis')).toBe(true);
+      }
+
+      const badNamedAxis = validateAICommand({
+        schemaVersion: '1.0',
+        commandId: `cmd-${opType.toLowerCase()}-bad-axis-name`,
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: opType,
+          plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+          profile: { kind: 'RECTANGLE', center: { x: 10, y: 10 }, width: 4, height: 8 },
+          axis: 'w-axis',
+        },
+      });
+      expect(badNamedAxis.valid).toBe(false);
+      if (!badNamedAxis.valid) {
+        expect(badNamedAxis.issues.some((i) => i.path === 'operation.axis')).toBe(true);
+      }
+    }
+
+    const grooveMergeSolids = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-groove-extra-merge',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'GROOVE',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'RECTANGLE', center: { x: 14, y: 10 }, width: 4, height: 8 },
+        axis: 'v-axis',
+        mergeSolids: false,
+      },
+    });
+    expect(grooveMergeSolids.valid).toBe(false);
+    if (!grooveMergeSolids.valid) {
+      expect(grooveMergeSolids.issues.some((i) => i.code === 'UNKNOWN_PROPERTY')).toBe(true);
+    }
+  });
+
+  it('accepts valid HOLE (SIMPLE, COUNTERBORE, COUNTERSUNK) and DRAFT commands', () => {
+    const simpleBlind = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-hole-simple',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'HOLE',
+        plane: {
+          kind: 'FACE',
+          selector: {
+            kind: 'GEOMETRY_QUERY',
+            subType: 'FACE',
+            cardinality: 'SINGLE',
+            query: { normal: { x: 0, y: 0, z: 1 } },
+          },
+        },
+        centers: [{ x: 0, y: 0 }, { x: 8, y: 0 }],
+        holeType: 'SIMPLE',
+        diameter: 5,
+        depth: 10,
+        tipAngle: 118,
+      },
+    });
+    expect(simpleBlind.valid).toBe(true);
+
+    const cboreThrough = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-hole-cbore',
+      baseRevision: 'rev-1',
+      mode: 'COMMIT',
+      operation: {
+        type: 'HOLE',
+        featureId: 'hole-1',
+        sketchId: 'sketch-hole-1',
+        name: 'TopCBore',
+        plane: {
+          kind: 'FACE',
+          selector: {
+            kind: 'GEOMETRY_QUERY',
+            subType: 'FACE',
+            cardinality: 'SINGLE',
+            query: { normal: { x: 0, y: 0, z: 1 } },
+          },
+        },
+        centers: [{ x: 0, y: 0 }],
+        holeType: 'COUNTERBORE',
+        diameter: 6,
+        isThroughAll: true,
+        cboreDiameter: 10,
+        cboreDepth: 4,
+      },
+    });
+    expect(cboreThrough.valid).toBe(true);
+
+    const csinkBlind = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-hole-csink',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'HOLE',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+        centers: [{ x: 0, y: 0 }],
+        holeType: 'COUNTERSUNK',
+        diameter: 6,
+        depth: 12,
+        csinkDiameter: 12,
+        csinkAngle: 90,
+      },
+    });
+    expect(csinkBlind.valid).toBe(true);
+
+    const draftValid = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-draft-valid',
+      baseRevision: 'rev-1',
+      mode: 'COMMIT',
+      operation: {
+        type: 'DRAFT',
+        featureId: 'draft-1',
+        name: 'SideDraft',
+        targetFaces: [
+          {
+            kind: 'GEOMETRY_QUERY',
+            subType: 'FACE',
+            cardinality: 'SINGLE',
+            query: { normal: { x: 1, y: 0, z: 0 } },
+          },
+        ],
+        neutralPlane: {
+          kind: 'FACE',
+          selector: {
+            kind: 'GEOMETRY_QUERY',
+            subType: 'FACE',
+            cardinality: 'SINGLE',
+            query: { normal: { x: 0, y: 0, z: -1 } },
+          },
+        },
+        angle: 5,
+        isReversed: false,
+      },
+    });
+    expect(draftValid.valid).toBe(true);
+  });
+
+  it('rejects invalid HOLE and DRAFT commands (empty centers/targetFaces, bad diameters/depths, out-of-range angle, non-FACE selector)', () => {
+    const emptyCenters = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-hole-empty',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'HOLE',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+        centers: [],
+        holeType: 'SIMPLE',
+        diameter: 6,
+        isThroughAll: true,
+      },
+    });
+    expect(emptyCenters.valid).toBe(false);
+    if (!emptyCenters.valid) {
+      expect(emptyCenters.issues.some((i) => i.path === 'operation.centers')).toBe(true);
+    }
+
+    const badDiameter = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-hole-bad-dia',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'HOLE',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+        centers: [{ x: 0, y: 0 }],
+        holeType: 'SIMPLE',
+        diameter: 0,
+        isThroughAll: true,
+      },
+    });
+    expect(badDiameter.valid).toBe(false);
+    if (!badDiameter.valid) {
+      expect(badDiameter.issues.some((i) => i.path === 'operation.diameter')).toBe(true);
+    }
+
+    const badCboreDia = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-hole-bad-cbore-dia',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'HOLE',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+        centers: [{ x: 0, y: 0 }],
+        holeType: 'COUNTERBORE',
+        diameter: 6,
+        isThroughAll: true,
+        cboreDiameter: 6,
+        cboreDepth: 4,
+      },
+    });
+    expect(badCboreDia.valid).toBe(false);
+    if (!badCboreDia.valid) {
+      expect(badCboreDia.issues.some((i) => i.path === 'operation.cboreDiameter')).toBe(true);
+    }
+
+    const badCboreDepth = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-hole-bad-cbore-depth',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'HOLE',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+        centers: [{ x: 0, y: 0 }],
+        holeType: 'COUNTERBORE',
+        diameter: 6,
+        isThroughAll: true,
+        cboreDiameter: 10,
+        cboreDepth: 0,
+      },
+    });
+    expect(badCboreDepth.valid).toBe(false);
+    if (!badCboreDepth.valid) {
+      expect(badCboreDepth.issues.some((i) => i.path === 'operation.cboreDepth')).toBe(true);
+    }
+
+    const badCsinkDia = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-hole-bad-csink-dia',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'HOLE',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+        centers: [{ x: 0, y: 0 }],
+        holeType: 'COUNTERSUNK',
+        diameter: 8,
+        depth: 12,
+        csinkDiameter: 7,
+      },
+    });
+    expect(badCsinkDia.valid).toBe(false);
+    if (!badCsinkDia.valid) {
+      expect(badCsinkDia.issues.some((i) => i.path === 'operation.csinkDiameter')).toBe(true);
+    }
+
+    const blindNoDepth = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-hole-no-depth',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'HOLE',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+        centers: [{ x: 0, y: 0 }],
+        holeType: 'SIMPLE',
+        diameter: 6,
+      },
+    });
+    expect(blindNoDepth.valid).toBe(false);
+    if (!blindNoDepth.valid) {
+      expect(blindNoDepth.issues.some((i) => i.path === 'operation.depth')).toBe(true);
+    }
+
+    const emptyTargetFaces = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-draft-empty-faces',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'DRAFT',
+        targetFaces: [],
+        neutralPlane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+        angle: 5,
+      },
+    });
+    expect(emptyTargetFaces.valid).toBe(false);
+    if (!emptyTargetFaces.valid) {
+      expect(emptyTargetFaces.issues.some((i) => i.path === 'operation.targetFaces')).toBe(true);
+    }
+
+    const edgeTargetFace = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-draft-edge-target',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'DRAFT',
+        targetFaces: [{ kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 0 }],
+        neutralPlane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+        angle: 5,
+      },
+    });
+    expect(edgeTargetFace.valid).toBe(false);
+    if (!edgeTargetFace.valid) {
+      expect(edgeTargetFace.issues.some((i) => i.path === 'operation.targetFaces[0].subType')).toBe(
+        true
+      );
+    }
+
+    for (const badAngle of [0, 0.05, -5, 45.1, 60, Number.NaN]) {
+      const badDraftAngle = validateAICommand({
+        schemaVersion: '1.0',
+        commandId: 'cmd-draft-bad-angle',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'DRAFT',
+          targetFaces: [{ kind: 'LOCAL_INDEX', subType: 'FACE', localIndex: 0 }],
+          neutralPlane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+          angle: badAngle,
+        },
+      });
+      expect(badDraftAngle.valid).toBe(false);
+      if (!badDraftAngle.valid) {
+        expect(badDraftAngle.issues.some((i) => i.path === 'operation.angle')).toBe(true);
+      }
+    }
+  });
+
+  it('accepts valid SLOT profile, ENTITIES profile, and VARIABLE FILLET commands', () => {
+    const slotPad = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-slot',
+      baseRevision: 'rev-0',
+      mode: 'COMMIT',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: {
+          kind: 'SLOT',
+          center1: { x: -10, y: 0 },
+          center2: { x: 10, y: 0 },
+          radius: 5,
+        },
+        depth: 10,
+      },
+    });
+    expect(slotPad.valid).toBe(true);
+
+    const entitiesPad = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-pad-entities',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: {
+          kind: 'ENTITIES',
+          entities: [
+            {
+              type: 'LINE',
+              id: 'edge-chord',
+              start: { x: 0, y: 10 },
+              end: { x: 0, y: -10 },
+            },
+            {
+              type: 'ARC',
+              center: { x: 0, y: 0 },
+              radius: 10,
+              startAngle: -Math.PI / 2,
+              endAngle: Math.PI / 2,
+            },
+            {
+              type: 'CIRCLE',
+              center: { x: 4, y: 0 },
+              radius: 2,
+            },
+          ],
+        },
+        depth: 10,
+      },
+    });
+    expect(entitiesPad.valid).toBe(true);
+
+    const varFillet = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-var-fillet',
+      baseRevision: 'rev-1',
+      mode: 'COMMIT',
+      operation: {
+        type: 'FILLET',
+        mode: 'VARIABLE',
+        variableSpecs: [
+          {
+            target: {
+              kind: 'GEOMETRY_QUERY',
+              subType: 'EDGE',
+              cardinality: 'SINGLE',
+              query: {
+                curveType: 'LINE',
+                nearestPoint: { point: { x: 0, y: -15, z: 20 } },
+              },
+            },
+            startRadius: 1,
+            endRadius: 4,
+            controlPoints: [
+              { u: 0.25, radius: 2 },
+              { u: 0.75, radius: 3.5 },
+            ],
+            transitionMode: 'SMOOTH',
+          },
+        ],
+      },
+    });
+    expect(varFillet.valid).toBe(true);
+  });
+
+  it('rejects invalid SLOT, ENTITIES, and VARIABLE FILLET commands (degenerate slot, bad entity radius, u <= 0, u >= 1, unsorted controlPoints, negative radius)', () => {
+    const zeroLenSlot = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-slot-zero-len',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: {
+          kind: 'SLOT',
+          center1: { x: 5, y: 5 },
+          center2: { x: 5, y: 5 },
+          radius: 3,
+        },
+        depth: 10,
+      },
+    });
+    expect(zeroLenSlot.valid).toBe(false);
+
+    const negSlotRadius = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-slot-neg-r',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: {
+          kind: 'SLOT',
+          center1: { x: -5, y: 0 },
+          center2: { x: 5, y: 0 },
+          radius: -2,
+        },
+        depth: 10,
+      },
+    });
+    expect(negSlotRadius.valid).toBe(false);
+
+    const emptyEntities = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-entities-empty',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: { kind: 'ENTITIES', entities: [] },
+        depth: 10,
+      },
+    });
+    expect(emptyEntities.valid).toBe(false);
+
+    const badArcRadius = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-entities-bad-arc',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'PAD',
+        plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+        profile: {
+          kind: 'ENTITIES',
+          entities: [
+            { type: 'ARC', center: { x: 0, y: 0 }, radius: 0, startAngle: 0, endAngle: Math.PI },
+          ],
+        },
+        depth: 10,
+      },
+    });
+    expect(badArcRadius.valid).toBe(false);
+
+    const baseEdgeTarget = {
+      kind: 'LOCAL_INDEX',
+      subType: 'EDGE',
+      localIndex: 0,
+    };
+
+    const badUZero = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-vf-u-zero',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'FILLET',
+        mode: 'VARIABLE',
+        variableSpecs: [
+          {
+            target: baseEdgeTarget,
+            startRadius: 1,
+            endRadius: 3,
+            controlPoints: [{ u: 0, radius: 2 }],
+          },
+        ],
+      },
+    });
+    expect(badUZero.valid).toBe(false);
+
+    const badUOne = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-vf-u-one',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'FILLET',
+        mode: 'VARIABLE',
+        variableSpecs: [
+          {
+            target: baseEdgeTarget,
+            startRadius: 1,
+            endRadius: 3,
+            controlPoints: [{ u: 1, radius: 2 }],
+          },
+        ],
+      },
+    });
+    expect(badUOne.valid).toBe(false);
+
+    const unsortedCps = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-vf-unsorted',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'FILLET',
+        mode: 'VARIABLE',
+        variableSpecs: [
+          {
+            target: baseEdgeTarget,
+            startRadius: 1,
+            endRadius: 4,
+            controlPoints: [
+              { u: 0.7, radius: 3 },
+              { u: 0.3, radius: 2 },
+            ],
+          },
+        ],
+      },
+    });
+    expect(unsortedCps.valid).toBe(false);
+
+    const negVarRadius = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-vf-neg-r',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'FILLET',
+        mode: 'VARIABLE',
+        variableSpecs: [
+          {
+            target: baseEdgeTarget,
+            startRadius: -1,
+            endRadius: 4,
+          },
+        ],
+      },
+    });
+    expect(negVarRadius.valid).toBe(false);
+
+    const faceTargetOnVar = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-vf-face-target',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'FILLET',
+        mode: 'VARIABLE',
+        variableSpecs: [
+          {
+            target: { kind: 'LOCAL_INDEX', subType: 'FACE', localIndex: 0 },
+            startRadius: 1,
+            endRadius: 4,
+          },
+        ],
+      },
+    });
+    expect(faceTargetOnVar.valid).toBe(false);
+
+    const emptyVarSpecs = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-vf-empty',
+      baseRevision: 'rev-1',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'FILLET',
+        mode: 'VARIABLE',
+        variableSpecs: [],
+      },
+    });
+    expect(emptyVarSpecs.valid).toBe(false);
+  });
 });
 
 describe('RevisionManager', () => {
@@ -1144,15 +1877,29 @@ describe('RevisionManager', () => {
 });
 
 describe('HeadlessOperationRegistry', () => {
-  it('registers filletAdapter, chamferAdapter, thickSolidAdapter, padAdapter, and pocketAdapter by default and exposes lookup helpers', () => {
+  it('registers all 9 default adapters including holeAdapter and draftAdapter and exposes lookup helpers', () => {
     const registry = createDefaultOperationRegistry();
 
-    expect(registry.listTypes()).toEqual(['FILLET', 'CHAMFER', 'THICK_SOLID', 'PAD', 'POCKET']);
+    expect(registry.listTypes()).toEqual([
+      'FILLET',
+      'CHAMFER',
+      'THICK_SOLID',
+      'PAD',
+      'POCKET',
+      'REVOLVE',
+      'GROOVE',
+      'HOLE',
+      'DRAFT',
+    ]);
     expect(registry.has('FILLET')).toBe(true);
     expect(registry.has('CHAMFER')).toBe(true);
     expect(registry.has('THICK_SOLID')).toBe(true);
     expect(registry.has('PAD')).toBe(true);
     expect(registry.has('POCKET')).toBe(true);
+    expect(registry.has('REVOLVE')).toBe(true);
+    expect(registry.has('GROOVE')).toBe(true);
+    expect(registry.has('HOLE')).toBe(true);
+    expect(registry.has('DRAFT')).toBe(true);
     expect(registry.has('UNKNOWN')).toBe(false);
     expect(registry.get('UNKNOWN')).toBeUndefined();
 
@@ -1195,6 +1942,38 @@ describe('HeadlessOperationRegistry', () => {
     expect(typeof pocket?.resolveTargets).toBe('function');
     expect(typeof pocket?.preview).toBe('function');
     expect(typeof pocket?.buildFeature).toBe('function');
+
+    const revolve = registry.get('REVOLVE');
+    expect(revolve).toBeDefined();
+    expect(revolve?.type).toBe('REVOLVE');
+    expect(revolve?.requiresBaseSolid).toBe(false);
+    expect(typeof revolve?.resolveTargets).toBe('function');
+    expect(typeof revolve?.preview).toBe('function');
+    expect(typeof revolve?.buildFeature).toBe('function');
+
+    const groove = registry.get('GROOVE');
+    expect(groove).toBeDefined();
+    expect(groove?.type).toBe('GROOVE');
+    expect(groove?.requiresBaseSolid).toBe(true);
+    expect(typeof groove?.resolveTargets).toBe('function');
+    expect(typeof groove?.preview).toBe('function');
+    expect(typeof groove?.buildFeature).toBe('function');
+
+    const hole = registry.get('HOLE');
+    expect(hole).toBeDefined();
+    expect(hole?.type).toBe('HOLE');
+    expect(hole?.requiresBaseSolid).toBe(true);
+    expect(typeof hole?.resolveTargets).toBe('function');
+    expect(typeof hole?.preview).toBe('function');
+    expect(typeof hole?.buildFeature).toBe('function');
+
+    const draft = registry.get('DRAFT');
+    expect(draft).toBeDefined();
+    expect(draft?.type).toBe('DRAFT');
+    expect(draft?.requiresBaseSolid).toBe(true);
+    expect(typeof draft?.resolveTargets).toBe('function');
+    expect(typeof draft?.preview).toBe('function');
+    expect(typeof draft?.buildFeature).toBe('function');
   });
 
   it('prevents duplicate registration unless override is explicitly enabled', () => {
@@ -1204,6 +1983,10 @@ describe('HeadlessOperationRegistry', () => {
     expect(() => registry.register(thickSolidAdapter)).toThrow(/already registered/i);
     expect(() => registry.register(padAdapter)).toThrow(/already registered/i);
     expect(() => registry.register(pocketAdapter)).toThrow(/already registered/i);
+    expect(() => registry.register(revolveAdapter)).toThrow(/already registered/i);
+    expect(() => registry.register(grooveAdapter)).toThrow(/already registered/i);
+    expect(() => registry.register(holeAdapter)).toThrow(/already registered/i);
+    expect(() => registry.register(draftAdapter)).toThrow(/already registered/i);
 
     let customBuildCalled = false;
     const customFillet: HeadlessOperationAdapter<HeadlessFilletOperation> = {
@@ -1217,7 +2000,17 @@ describe('HeadlessOperationRegistry', () => {
     };
 
     registry.register(customFillet, { override: true });
-    expect(registry.listTypes()).toEqual(['FILLET', 'CHAMFER', 'THICK_SOLID', 'PAD', 'POCKET']);
+    expect(registry.listTypes()).toEqual([
+      'FILLET',
+      'CHAMFER',
+      'THICK_SOLID',
+      'PAD',
+      'POCKET',
+      'REVOLVE',
+      'GROOVE',
+      'HOLE',
+      'DRAFT',
+    ]);
 
     const overridden = registry.get('FILLET');
     expect(overridden).toBeDefined();

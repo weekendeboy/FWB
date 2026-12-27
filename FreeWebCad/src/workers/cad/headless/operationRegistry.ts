@@ -11,9 +11,13 @@ import type { OCCTScope } from '../OCCTScope';
 import type { EvidenceGateRules } from './brepEvidence';
 import type { ResolveSemanticSelectorsResult } from './semanticTopoResolver';
 import { chamferAdapter } from './adapters/chamferAdapter';
+import { draftAdapter } from './adapters/draftAdapter';
 import { filletAdapter } from './adapters/filletAdapter';
+import { grooveAdapter } from './adapters/grooveAdapter';
+import { holeAdapter } from './adapters/holeAdapter';
 import { padAdapter } from './adapters/padAdapter';
 import { pocketAdapter } from './adapters/pocketAdapter';
+import { revolveAdapter } from './adapters/revolveAdapter';
 import { thickSolidAdapter } from './adapters/thickSolidAdapter';
 
 export interface HeadlessResolveTargetsContext<
@@ -239,5 +243,9 @@ export function createDefaultOperationRegistry(): HeadlessOperationRegistry {
   registry.register(thickSolidAdapter);
   registry.register(padAdapter);
   registry.register(pocketAdapter);
+  registry.register(revolveAdapter);
+  registry.register(grooveAdapter);
+  registry.register(holeAdapter);
+  registry.register(draftAdapter);
   return registry;
 }

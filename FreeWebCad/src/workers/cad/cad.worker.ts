@@ -45,6 +45,8 @@ import {
 import {
   HeadlessTransactionEngine,
   type HeadlessAuditLogEntry,
+  type HeadlessBatchOptions,
+  type HeadlessBatchResult,
   type HeadlessModelInspection,
   type HeadlessModelInspectionOptions,
   type HeadlessRevisionId,
@@ -674,6 +676,29 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
   },
 
   /**
+   * 批次執行多筆 Headless AI 指令（支援自動串接版本與失敗整批回滾）
+   */
+  async executeHeadlessBatch(
+    commands: readonly unknown[],
+    options?: HeadlessBatchOptions
+  ): Promise<HeadlessBatchResult> {
+    if (!headlessEngine || !isOCCTLoaded()) {
+      return {
+        ok: false,
+        startRevision: '',
+        finalRevision: '',
+        rolledBack: false,
+        results: [],
+        error: {
+          code: 'PRECHECK_FAILED',
+          message: 'Headless session is not initialized. Call initHeadlessSession() first.',
+        },
+      };
+    }
+    return headlessEngine.executeBatch(commands, options);
+  },
+
+  /**
    * 將隔離 Headless Session 回滾至指定版本
    */
   async rollbackHeadlessSession(
@@ -736,6 +761,27 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
       throw new Error(`[${result.errorCode}] ${result.message}`);
     }
     return Comlink.transfer(result.data, [result.data]);
+  },
+
+  /**
+   * 自隔離 Headless Session 經 Evidence Gate 驗證後匯出 .wcad 參數化專案檔（Comlink 零拷貝傳輸）
+   */
+  async exportHeadlessWCAD(
+    bodyId?: string,
+    options?: { includeMeshCache?: boolean }
+  ): Promise<ArrayBuffer> {
+    if (!headlessEngine || !isOCCTLoaded()) {
+      throw new Error('Headless session is not initialized. Call initHeadlessSession() first.');
+    }
+    const result = headlessEngine.exportWCAD(bodyId, options);
+    if (!result.ok) {
+      throw new Error(`[${result.errorCode}] ${result.message}`);
+    }
+    const buf = result.data.buffer.slice(
+      result.data.byteOffset,
+      result.data.byteOffset + result.data.byteLength
+    ) as ArrayBuffer;
+    return Comlink.transfer(buf, [buf]);
   },
 };
 
