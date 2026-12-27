@@ -1,9 +1,9 @@
 # FreeWebCad Playwright 端對端自動化測試計畫 (E2E Test Plan)
 # File: docs/PLAYWRIGHT_E2E_TEST_PLAN.md
 
-> **最高測試規範**：
-> 1. **100% 無頭背景執行（Headless by Default）**：所有 Playwright 測試預設以 `headless: true` 搭配 Chromium `--use-gl=angle --use-angle=swiftshader` 軟體光柵化執行，**絕不彈出視窗搶奪使用者實體滑鼠與鍵盤焦點**。
-> 2. **真實雙 WASM Worker 端對端驗證**：測試於真實瀏覽器環境載入 Vite 應用、WebGL 3D 視埠、2D 草圖疊加 Canvas 以及背景 `Sketch Worker (@salusoft89/planegcs)` 與 `CAD Worker (opencascade.js)`，驗證從 UI 點擊 → Canvas 繪圖 → Web Worker 約束求解 → DOM 狀態列與屬性面板更新的完整閉環。
+> **最高測試規範**（2026-12-27 更新，現況已擴充至 **63 支 `.spec.ts` / 35,476 LOC**）：
+> 1. **100% 無頭背景執行（Headless by Default）**：所有 Playwright 測試預設以 `headless: true` 執行（Task 3.68 起支援實體 GPU WebGL 硬體加速，於無 GPU 環境則退回 SwiftShader `--use-gl=angle --use-angle=swiftshader`），**絕不彈出視窗搶奪使用者實體滑鼠與鍵盤焦點**。
+> 2. **真實雙 WASM Worker 端對端驗證**：測試於真實瀏覽器環境載入 Vite 應用、WebGL 3D 視埠、2D 草圖疊加 Canvas 以及背景 `Sketch Worker (@salusoft89/planegcs)` 與 `CAD Worker (occt-7.6.2-2947da0)`，驗證從 UI 點擊 → Canvas 繪圖 → Web Worker 約束求解 → DOM 狀態列與屬性面板更新的完整閉環。
 
 ---
 
@@ -75,3 +75,21 @@ flowchart TD
   - 驗證面板可切換「平移 (Move)」、「旋轉 (Rotate)」、「縮放 (Scale)」三種模式，支援輸入算式（如 `10+15`）並勾選「複製圖元 (Copy)」執行變換。
 - **S4.3 等距（Offset）、鏡射（Mirror）與陣列（Pattern）面板切換驗證（`B7, B8, B9, B13`）**：
   - 驗證點擊「等距圖元」、「鏡射圖元」、「線性草圖陣列」時，對應之 `OffsetPropertyPanel`、`MirrorPropertyPanel`、`PatternPropertyPanel`（含方向 1 與方向 2 `Rows × Columns` 設定）正常開啟與運作。
+
+---
+
+## 三、Phase 3 ～ Post-Gate 3.K 既有 E2E 套件擴充總覽（`e2e/` 共 63 支 `.spec.ts`）
+
+| 類別 | 代表 Spec 檔案（位於 `FreeWebCad/e2e/`） | 核心驗收目標 |
+| :--- | :--- | :--- |
+| **Phase 2 審計與強化** | `audit-group-a..i*.spec.ts`、`ex02*.spec.ts`、`wave2-extrapolation-group1..6.spec.ts`、`wave3-gate2f-hardening.spec.ts`、`gate2GPhase3Readiness.spec.ts` | 草圖生命週期、繪圖、編輯、約束、尺寸、診斷、DXF/SVG 交換與 Phase 3 前置。 |
+| **Phase 3 閘門 (Gate 3.A～3.L)** | `phase3-audit-1..5*.spec.ts`、`manual-issues-regression-gate3c/d.spec.ts`、`audit-issues-regression-gate3e.spec.ts`、`conics-bspline-gate3f.spec.ts`、`advanced-partdesign-gate3g.spec.ts`、`advanced-surface-varfillet-helix-gate3h.spec.ts`、`advanced-split-draft-text-wrap-gate3i.spec.ts`、`occt-resilience-gate3j.spec.ts`、`p0-advanced-modeling-gate3k.spec.ts`、`contour-resolver-and-perf-gate3l.spec.ts` | DAG、Pad/Pocket、Revolve、Fillet/Chamfer/Shell、TNP、圓錐/B-Spline、曲面/螺旋/文字/包覆、STEP 修復、P0 多實體與縮進圓角、P1/P3 輪廓與效能引擎。 |
+| **丙級立體製圖考題全 UI** | `exam-301-1` / `301-2` / `301-3`、`exam-302-1` / `302-2`、`exam-303-1` / `303-2` / `303-3`、`exam-304-1` / `304-3-3`、`exam-308-1` / `308-2` / `308-3` | 13 支考題全 UI 端到端建模與 `.stp` 體積／面數真值雙重閘門。 |
+| **Sprint 2–6A & Headless** | `shellSandboxDocumentRecovery.spec.ts`、`tnpReselectAndReopen.spec.ts`、`stlManufacturingExport.spec.ts`、`headlessBridge.spec.ts`、`extrude-up-to-surface-offset.spec.ts` | Shell 隔離沙盒恢復、TNP 模糊重選、水密製造 Binary STL、Headless `window.fwcHeadless` 與 Debug Drawer。 |
+
+## 四、Phase 4（組合圖 / Assembly）規劃中之 E2E 測試目標
+
+- `Task 4.1`：插入多組件實例、`BufferGeometry` 單一份共享驗證、`(f)` 固定與 `(-)` 浮動切換。
+- `Task 4.2`：SmartMate 預判、MatePopupToolbar、6-DOF `COINCIDENT` / `CONCENTRIC` / `DISTANCE` 自由度鎖定與連動拖曳。
+- `Task 4.3`：AABB + `BRepAlgoAPI_Common` 干涉體積驗證（例：重疊 200 mm³ 紅網格高亮）與動態剖面檢視開關。
+- `Task 4.4`：`S` 快捷輪盤、`Space` 視向方塊、`D` 瞬移確認角落、OPFS 自動備份崩潰還原與全系統回歸。

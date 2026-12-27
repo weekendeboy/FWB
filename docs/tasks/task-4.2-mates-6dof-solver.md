@@ -5,9 +5,10 @@
 
 ## 【第一步：讀取邊界與點讀清單】
 
-- **C++ 讀取限制**：本任務涉及剛體齊次座標變換與多自由度機構數值求解，指定模型為 `Argon`。
-- **字典檔必讀要求**：必須先讀取 `docs/ARCHITECTURE_MAPPING.md` 第 2.4 節（`AssemblyMate` 與結合型別）與第 3.4 節（標準接頭約束 Joints 方程式）。
+- **開工必讀**：先讀 `docs/INDEX.md`，再依行號地圖點讀 `docs/ARCHITECTURE_MAPPING.md` 第 2.4 節（`AssemblyMate` 與結合型別）、第 2.6 節（`AssemblyWorkerAPI`）與第 3.4 節（標準接頭約束 Joints 方程式）。
+- **C++ / Python 讀取限制**：本任務涉及剛體齊次座標變換與多自由度機構數值求解，指定模型為 `Argon`。
 - **允許精準點讀**：僅允許精準點讀 FreeCAD 參考目錄之 `src/Mod/Assembly/App/JointObject.py` 與 `src/Mod/Assembly/App/UtilsAssembly.py`，嚴禁全局檢索。
+- **備註**：`worker-rpc.ts` 已定義 `AssemblyWorkerAPI` 介面，可直接複用。
 
 ---
 
@@ -87,12 +88,12 @@ export interface AssemblyWorkerAPI {
 
 1. 結合自由度約束驗證：建立兩立方體進行面重合與同軸心結合，驗證浮動零件僅能沿軸線移動與自轉，其餘 4 個自由度被鎖定。
 2. 機構連動拖曳流暢度驗證：拖曳三連桿機構之端點，確認其餘連桿即時跟隨運動，無矩陣翻轉或抖動，幀率大於 30 FPS。
-3. 進入前端工程目錄執行編譯驗證：
+3. 進入前端工程目錄執行編譯與測試驗證（Windows PowerShell 5.1，依 `GEMINI.md` 附錄使用內建 Node）：
    ```powershell
    cd FreeWebCad
-   pnpm exec tsc --noEmit
-   pnpm exec vitest run
-   pnpm exec vite build
+   .\node-v24.21.0-win-x64\node.exe node_modules\typescript\bin\tsc --noEmit
+   .\node-v24.21.0-win-x64\node.exe node_modules\vitest\vitest.mjs run
+   .\node-v24.21.0-win-x64\node.exe node_modules\vite\bin\vite.js build
    ```
 4. 確認 0 Errors、0 Warnings，且所有 TypeScript 宣告無殘留 `any`。
 5. 驗證通過後，將 `docs/MASTER_PLAN.md` 中的 `[ ] Task 4.2` 更新為 `[x] Task 4.2`。

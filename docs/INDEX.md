@@ -1,6 +1,8 @@
 # FreeWebCAD 輕量文件總索引與按需讀檔地圖（Token Optimization Index）
 
-> **目的**：取代每次開工整份讀入 `250 KB` 的 `ARCHITECTURE_MAPPING.md`（1,989 行）與 `freecad_vs_freewebcad_module_comparison_catalog.md`（320 行 / 超長表格行），改採 **「先讀本索引 ➔ 依任務類型只點讀目標行號區間」**，開局最高可節省 4～6 萬 Input Tokens。
+> **目的**：取代每次開工整份讀入 `250 KB` 的 `ARCHITECTURE_MAPPING.md`（2,074 行）與 `freecad_vs_freewebcad_module_comparison_catalog.md`（331 行 / 超長表格行），改採 **「先讀本索引 ➔ 依任務類型只點讀目標行號區間」**，開局最高可節省 4～6 萬 Input Tokens。
+>
+> **現行基線（2026-12-27）**：客製 **`occt-7.6.2-2947da0`**（2 分塊 / 17.7 MB + `occtCompat.ts`）、生產碼 **458 檔 / 233,857 LOC**、單元/OCCT 測試 **220 檔 / 121,915 LOC**（含 110 支 `.occt.test.*`）、E2E **63 支 `.spec.ts` / 35,476 LOC**、**Headless Phase 1–5** 與 **9/9 OCCT 歷史債清零**已完工，準備進入 **Phase 4（組合圖 / Assembly）**。
 
 ---
 
@@ -8,32 +10,35 @@
 
 | 任務類型 | 必讀（精準範圍） | 禁止／免讀 |
 | :--- | :--- | :--- |
-| **純前端 UI / React / Zustand / Ribbon** | `docs/INDEX.md` + `ARCHITECTURE_MAPPING.md` 第 1～2 節相關區段（`L53–L461` / `L718–L1038`） | 免讀第 3～5 節 OCCT 簽章表、免讀任何 `.h`/`.hxx`/`.cpp` |
+| **純前端 UI / React / Zustand / Ribbon** | `docs/INDEX.md` + `ARCHITECTURE_MAPPING.md` 第 1～2 節相關區段（`L53–L481` / `L738–L1079`） | 免讀第 3～5 節 OCCT 簽章表、免讀任何 `.h`/`.hxx`/`.cpp` |
+| **Phase 4 組合圖：Task 4.1 / 4.4 (前端 UI / Instancing / OPFS)** | `docs/INDEX.md` + `ARCHITECTURE_MAPPING.md` 第 1.1/1.3 節 + 第 2.4 節（`L951–L1001`）+ 對應 `docs/tasks/task-4.X-*.md` | 零 C++ 讀取；勿重複新建已存在之 `AssemblyRibbon.tsx` / `hotkeys.ts` |
+| **Phase 4 組合圖：Task 4.2 / 4.3 (6-DOF 求解 / 干涉檢查)** | `docs/INDEX.md` + `ARCHITECTURE_MAPPING.md` 第 2.4/2.6 節（`L951–L1209`）+ 第 3.4 節（`L1257–L1266`）+ 第 4.4 節（`L1437–L1476`） | 僅允許點讀任務指定之 FreeCAD `Assembly/` 或 `FCBRepAlgoAPI_Common.cpp` |
+| **Headless AI 幾何交易管線** | `docs/INDEX.md` + `types/headless.ts` / `types/headlessBridge.ts` + `workers/cad/headless/commandSchema.ts` | 免讀舊版 UI 面板與 `catalog.md` 全文 |
 | **新零件建模：階段一（無頭 OCCT）** | 先跑 `inspect-step.mjs` 取 `.stp` 基準 + `cad-full-ui-modeling-playbook.md`（`§1–§4`, `§6.1`, `§7.1`） | 免讀雙邊全庫對照表、免讀 `§5` UI 拾取細節 |
 | **新零件建模：階段二（全 UI E2E）** | 階段一定案之《特徵樹＋每步 `{ step, faces, vol }` 基準》+ `cad-full-ui-modeling-playbook.md`（`§2.2`, `§5`, `§6`, `§7.2–§7.3`） | 建議**開新對話或 `/compact` 後啟動**；免讀 70KB 舊 `spec.ts` 全文 |
-| **OCCT WASM / Worker / TNP / `.FCStd`** | `docs/INDEX.md` + `ARCHITECTURE_MAPPING.md` 第 2/4/5 節對應行段 + `catalog.md` 第 5/6 節（`L176–L226`） | 嚴禁對 `FreeCAD-main/` 或 OCCT 參考目錄執行全域搜尋 |
+| **OCCT WASM / Worker / TNP / `.FCStd`** | `docs/INDEX.md` + `ARCHITECTURE_MAPPING.md` 第 2/4/5 節對應行段 + `catalog.md` 第 5/6/8.5 節（`L176–L226`, `L318–L331`） | 嚴禁對 `FreeCAD-main/` 或 OCCT 參考目錄執行全域搜尋 |
 
 ---
 
-## 二、`docs/ARCHITECTURE_MAPPING.md` 精準行號地圖（共 1,989 行）
+## 二、`docs/ARCHITECTURE_MAPPING.md` 精準行號地圖（共 2,074 行）
 
 - **目錄導覽**：`L1–L50`
-- **第 1 節｜Web 前端目錄骨架、執行緒邊界與座標系**：`L53–L387`
-  - 目錄樹與職責：`L55–L320` ｜ 執行緒隔離：`L321–L351` ｜ UI 分區：`L352–L364` ｜ 座標系：`L365–L387`
-- **第 2 節｜TypeScript 資料契約與 Worker RPC**：`L388–L1130`
-  - 數學與 TNP：`L392–L461` ｜ 2D 草圖型別：`L462–L717` ｜ `DocumentTree` / 36 特徵：`L718–L928`
-  - 組裝型別：`L929–L979` ｜ 網格零拷貝與 RPC 介面：`L980–L1130`
-- **第 3 節｜FreeCAD C++ 精準點讀路徑表**：`L1131–L1187`
-  - `.FCStd`：`L1135–L1145` ｜ Sketcher：`L1146–L1164` ｜ PartDesign/TNP：`L1165–L1177` ｜ Assembly：`L1178–L1187`
-- **第 4 節｜`opencascade.js` 多載簽章速查表**：`L1188–L1689`
-  - `gp_*` / `TopLoc_*`：`L1192–L1231` ｜ `BRepBuilderAPI_*`：`L1232–L1297` ｜ `BRepPrimAPI_*`：`L1298–L1357`
-  - `BRepAlgoAPI_*` / `UnifySameDomain`：`L1358–L1397` ｜ `BRepFilletAPI_*` / `BRepOffsetAPI_*` / `BRepGProp`：`L1398–L1504`
-  - `BRepMesh_*` / `BRep_Tool`：`L1505–L1579` ｜ `TopExp` / `TopoDS` / `SubShapeIndex`：`L1580–L1657` ｜ `STEPControl_*`：`L1658–L1689`
-- **第 5 節｜`OCCTScope` 記憶體釋放、Three.js GPU 釋放與 Gate 矩陣**：`L1690–L1989`
+- **第 1 節｜Web 前端目錄骨架、執行緒邊界與座標系**：`L53–L407`
+  - 目錄樹與職責：`L55–L338` ｜ 執行緒隔離：`L339–L371` ｜ UI 分區：`L372–L384` ｜ 座標系：`L385–L407`
+- **第 2 節｜TypeScript 資料契約與 Worker RPC**：`L408–L1209`
+  - 數學與 TNP：`L412–L481` ｜ 2D 草圖型別：`L482–L737` ｜ `DocumentTree` / 42 特徵：`L738–L950`
+  - 組裝型別：`L951–L1001` ｜ 網格零拷貝與 RPC 介面：`L1002–L1209`
+- **第 3 節｜FreeCAD C++ 精準點讀路徑表**：`L1210–L1266`
+  - `.FCStd`：`L1214–L1224` ｜ Sketcher：`L1225–L1243` ｜ PartDesign/TNP：`L1244–L1256` ｜ Assembly：`L1257–L1266`
+- **第 4 節｜`opencascade.js` 多載簽章速查表**：`L1267–L1768`
+  - `gp_*` / `TopLoc_*`：`L1271–L1310` ｜ `BRepBuilderAPI_*`：`L1311–L1376` ｜ `BRepPrimAPI_*`：`L1377–L1436`
+  - `BRepAlgoAPI_*` / `UnifySameDomain`：`L1437–L1476` ｜ `BRepFilletAPI_*` / `BRepOffsetAPI_*` / `BRepGProp`：`L1477–L1583`
+  - `BRepMesh_*` / `BRep_Tool`：`L1584–L1658` ｜ `TopExp` / `TopoDS` / `SubShapeIndex`：`L1659–L1736` ｜ `STEPControl_*`：`L1737–L1768`
+- **第 5 節｜`OCCTScope` 記憶體釋放、Three.js GPU 釋放與 Gate 矩陣**：`L1769–L2074`
 
 ---
 
-## 三、`docs/freecad_vs_freewebcad_module_comparison_catalog.md` 精準行號地圖（共 320 行）
+## 三、`docs/freecad_vs_freewebcad_module_comparison_catalog.md` 精準行號地圖（共 331 行）
 
 > **注意**：此檔單行表格極長，請務必以 `StartLine–EndLine` 僅讀取所需章節（每次 15–40 行）。
 
@@ -43,8 +48,8 @@
 - **四、`viewport/`（Three.js / 2D 草圖互動工具）對照**：`L132–L175`
 - **五、`workers/cad`（OCCT）與 `workers/sketch`（PlaneGCS）對照**：`L176–L212`
 - **六、I/O 交換格式對照**：`L213–L226`
-- **七、未實作 Workbench 清單**：`L227–L260`
-- **八、Defect Audit Register & Stage 6–8 / P0 完工總表**：`L261–L320`
+- **七、未實作 Workbench 清單（含 `Assembly/` Phase 4 狀態）**：`L227–L260`
+- **八、Defect Audit Register、Stage 6–8 / P0 與 Post-Gate 3.K 新增子系統（8.5）**：`L261–L331`
 
 ---
 

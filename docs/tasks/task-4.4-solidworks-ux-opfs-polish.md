@@ -5,8 +5,13 @@
 
 ## 【第一步：讀取邊界與點讀清單】
 
+- **開工必讀**：先讀 `docs/INDEX.md`，再依行號地圖點讀 `docs/ARCHITECTURE_MAPPING.md` 第 1.3 節（SolidWorks 佈局規格）與第 1.1 節（`io/` 與 `utils/hotkeys.ts` 規格）。
 - **C++ 讀取限制**：本任務為 UI/UX 快捷鍵拋光、OPFS 本地儲存與全系統驗收，指定模型為 `3.8 Low`。**嚴格執行「零 C++ 讀取」鐵律**，嚴禁開啟或讀取任何 C++ 原始碼檔案。
-- **字典檔必讀要求**：必須先讀取 `docs/ARCHITECTURE_MAPPING.md` 第 1.3 節（SolidWorks 佈局規格）與第 1.1 節（`io/opfs/` 與 `utils/hotkeys.ts` 規格）。
+- **既有實作盤點（勿重複新建）**：
+  - `FreeWebCad/src/utils/hotkeys.ts` **已實作**（含 `S`、`Space`、`D`、`Enter`、`Esc`、`Delete`、`Ctrl+N/A/C/X/V/Z/Y` 與輸入焦點隔離）。
+  - `FreeWebCad/src/viewport/HeadsUpViewToolbar.tsx` **已內建** `isOrientationDialogOpen` 視角方位面板。
+  - `FreeWebCad/src/viewport/ConfirmationCorner.tsx` **已支援** `confirmationCornerPos`（`D` 鍵瞬移確認角落）。
+  - **真正缺口**：`ShortcutPalette.tsx`（`S` 鍵快顯 UI 尚未渲染）、`io/opfs/BackupManager.ts`、`io/opfs/StorageQuota.ts`、`io/fcstd/ParametricMapper.ts`。
 
 ---
 
@@ -29,16 +34,15 @@
 
 所有檔案必須置於 `FreeWebCad/` 子目錄內，嚴禁寫在根目錄。
 
-1. **SolidWorks 全域快捷鍵系統 (hotkeys.ts)**：
-   - `[NEW] FreeWebCad/src/utils/hotkeys.ts`：
-     - 全域鍵盤事件監聽與分發管理器，防止在文字輸入框內誤觸發。
+1. **SolidWorks 全域快捷鍵系統整合（盤點更新）**：
+   - `[EDIT] FreeWebCad/src/utils/hotkeys.ts`（已存在）：確認新增組裝模式快捷鍵情境，不破壞既有草圖/3D 階梯式 `Esc` 與 `D` 鍵二次確認。
    - `[NEW] FreeWebCad/src/ui/Dialogs/ShortcutPalette.tsx`（`S` 鍵快顯輪盤）：
-     - 按下 `S` 鍵時，以游標為中心彈出 2x4 網格之半透明膠囊工具列。
-     - **語意情境感知**：草圖模式下顯示草圖工具（尺寸、線、矩形、修剪、圓）；模型模式下顯示特徵工具（伸長、除料、圓角、倒角、基準面）。
-   - `[NEW] FreeWebCad/src/ui/Dialogs/OrientationDialog.tsx`（`Space` 視向方塊）：
-     - 按下 `Space` 鍵彈出視角方位選擇器，支援 6 個正交視圖（前/後/左/右/上/下）、等角視圖（Isometric）、不等角視圖與「正視於」按鈕。
-   - `[EDIT] FreeWebCad/src/viewport/ConfirmationCorner.tsx`（`D` 鍵瞬移）：
-     - 按下 `D` 鍵時，將確認綠勾 `✓` 與取消紅叉 `✗` 立即瞬移至滑鼠游標旁，滑鼠單擊即可送出，免去移至視窗右上角的滑鼠行程。
+     - 訂閱 `useUIStore.shortcutBarVisible` 與游標位置，以游標為中心彈出 2x4 網格之半透明膠囊工具列，並掛載至 `App.tsx`。
+     - **語意情境感知**：草圖模式下顯示草圖工具（尺寸、線、矩形、修剪、圓）；模型模式下顯示特徵工具（伸長、除料、圓角、倒角、基準面）；組裝模式下顯示插入組件、標準結合、干涉檢查。
+   - `[EDIT] FreeWebCad/src/viewport/HeadsUpViewToolbar.tsx`（可重構抽離為 `OrientationDialog.tsx`）：
+     - 已實作 `Space` 鍵切換 `isOrientationDialogOpen`；補齊 6 個正交視圖、等角／不等角與「正視於」快捷互動驗收。
+   - `[EDIT] FreeWebCad/src/viewport/ConfirmationCorner.tsx`（已支援 `confirmationCornerPos`）：
+     - 驗證 `D` 鍵瞬移確認角落與二次按 `D` 提交於組裝結合模式亦正常運作。
 
 2. **OPFS 地端防崩潰背景自動備份 (BackupManager)**：
    - `[NEW] FreeWebCad/src/io/opfs/BackupManager.ts`：
@@ -62,12 +66,12 @@
 
 1. 全域快捷鍵測試：在視埠中實際按下 `S`、`Space`、`Ctrl+8`、`D`、`F`、`Esc`，確認視窗無報錯且行為完全符合 SolidWorks 操作手感。
 2. OPFS 崩潰恢復模擬：隨機建立 3 道特徵後強制重新載入頁面，驗證自動彈出備份還原視窗且模型完整復原。
-3. 進入前端工程目錄執行編譯驗證：
+3. 進入前端工程目錄執行編譯與測試驗證（Windows PowerShell 5.1，依 `GEMINI.md` 附錄使用內建 Node）：
    ```powershell
    cd FreeWebCad
-   pnpm exec tsc --noEmit
-   pnpm exec vitest run
-   pnpm exec vite build
+   .\node-v24.21.0-win-x64\node.exe node_modules\typescript\bin\tsc --noEmit
+   .\node-v24.21.0-win-x64\node.exe node_modules\vitest\vitest.mjs run
+   .\node-v24.21.0-win-x64\node.exe node_modules\vite\bin\vite.js build
    ```
 4. 確認 0 Errors、0 Warnings，且所有 TypeScript 宣告無殘留 `any`。
 5. 驗證通過後，將 `docs/MASTER_PLAN.md` 中的 `[ ] Task 4.4` 更新為 `[x] Task 4.4`。

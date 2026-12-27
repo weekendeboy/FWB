@@ -263,12 +263,13 @@ flowchart TD
         T376 -.-> T377
     end
 
-    subgraph Phase4["Phase 4: 3D 機構組裝、干涉檢驗與 UX 驗收"]
+    subgraph Phase4["Phase 4: 3D 機構組裝、干涉檢驗與 UX 驗收 (即將啟動)"]
         T41["Task 4.1: Component Instancing 記憶體共享 + 裝配 UI (3.8 Low)"]
         T42["Task 4.2: 裝配結合 (Mates) + 6-DOF 機構拖曳求解 (Argon)"]
         T43["Task 4.3: 碰撞干涉檢查 (AABB + Common) + 動態剖面 (3.8 High)"]
         T44["Task 4.4: SolidWorks UX 快捷鍵 + OPFS 防崩潰自動備份 (3.8 Low)"]
         T361 --> T41
+        T376 -.-> T41
         T41 --> T42
         T42 --> T43
         T43 --> T44
@@ -298,16 +299,17 @@ flowchart TD
 │   ├── vite.config.ts
 │   ├── tsconfig.json
 │   ├── public/
-│   │   ├── occ/                         # 保留既有之 OpenCASCADE WASM 4 分塊
+│   │   ├── occ/                         # OpenCASCADE 7.6.2 客製 WASM 2 分塊 (part0~1.bin, 17.7 MB)
 │   │   └── icons/
-│   └── src/                             # 前端原始碼 (Strict TS, Zero-Any)
-│       ├── types/
-│       ├── store/
-│       ├── viewport/
-│       ├── ui/
-│       ├── workers/
-│       ├── io/
-│       └── utils/
+│   └── src/                             # 前端原始碼 (Strict TS, Zero-Any, 458 prod 檔 / 233,857 LOC)
+│       ├── components/icons/            # 24x24 雙色等角 SVG 圖示庫 (7 檔)
+│       ├── types/                       # 12 檔 (含 headless / headlessBridge / assembly)
+│       ├── store/                       # 15 檔 (含 slices/ 10 檔與 useAssemblyStore)
+│       ├── viewport/                    # 97 檔
+│       ├── ui/                          # 111 檔 (含 HeadlessDebugDrawer 與 AssemblyRibbon 骨架)
+│       ├── workers/                     # 173 檔 (cad/ 157 含 headless+profiler+shellSandbox, sketch/ 14, pool 2)
+│       ├── io/                          # 14 檔 (fcstd / wcad / dxf / svg)
+│       └── utils/                       # 26 檔 (含 headlessBrowserBridge 與 hotkeys)
 │
 └── FreeCAD-main/ (或 refs/FreeCAD/)     # 唯讀 C++ 演算法參考庫 (禁止編譯、禁止全局搜尋)
 ```
@@ -487,11 +489,38 @@ flowchart TD
 | [x] | **Task 3.94** | P3 Stage 2 — Three.js 視埠 BVH 拾取加速（`firstHitOnly` + $O(\log F)$ `ranges` 反查）、$O(1)$ 區間切片高亮與 VRAM 零洩漏治理 | `3.8 High` | Task 3.91 | `docs/tasks/task-3.94-p3-stage2-viewport-bvh-firsthit-and-vram-governance.md` |
 | [x] | **Task 3.95** | P3 Stage 3 — DAG 重算網格快取跳過、預覽畫質降載（`PREVIEW`/`QUALITY`）、非活躍歷史網格清理與四階段 TNP 演變映射 | `Argon` | Task 3.91, Task 3.92 | `docs/tasks/task-3.95-p3-stage3-dag-cache-preview-downgrade-and-tnp-evolution.md` |
 | [x] | **Task 3.96** | P3 Stage 4 — OCCT WASM 平行分塊啟動加速、Cache Storage 快取、高水位記憶體監測與搶佔式雙 Worker 熱回收重水合 | `Argon` | Task 3.95 | `docs/tasks/task-3.96-p3-stage4-parallel-wasm-loader-and-worker-hot-recycle.md` |
-| [ ] | **Task 3.97** | Gate 3.L — 共用草圖輪廓解析與 OCCT/視埠五大效能引擎終局品質驗收閘門（全 UI E2E 硬斷言、STEP 往返與五大自我檢查閘門簽核） | `3.8 High` | Task 3.93, Task 3.94, Task 3.96 | `docs/tasks/task-3.97-gate-3l-contour-resolver-and-perf-verification-gate.md` |
-| [ ] | **Task 4.1** | 組裝件 Component Instancing 實例記憶體共享架構與插入/固定/浮動 UI | `3.8 Low` | Task 3.61 (Gate 3.I) | `docs/tasks/task-4.1-assembly-instancing.md` |
+| [ ] | **Task 3.97** | Gate 3.L — 共用草圖輪廓解析與 OCCT/視埠五大效能引擎終局品質驗收閘門（測試檔 `e2e/contour-resolver-and-perf-gate3l.spec.ts` 已就緒，待正式簽核） | `3.8 High` | Task 3.93, Task 3.94, Task 3.96 | `docs/tasks/task-3.97-gate-3l-contour-resolver-and-perf-verification-gate.md` |
+| [ ] | **Task 4.1** | 組裝件 Component Instancing 實例記憶體共享架構與插入/固定/浮動 UI（前置已就緒；`types/assembly.ts`、`useAssemblyStore.ts`、`AssemblyRibbon.tsx` 骨架已存在） | `3.8 Low` | Gate 3.K / Headless Phase 5 | `docs/tasks/task-4.1-assembly-instancing.md` |
 | [ ] | **Task 4.2** | 標準結合 (Mates) 定義、SmartMate 預判與 6-DOF 剛體機構連動拖曳求解器 (`KinematicSolver.ts`) | `Argon` | Task 4.1 | `docs/tasks/task-4.2-mates-6dof-solver.md` |
 | [ ] | **Task 4.3** | 組裝干涉檢查 (AABB 快篩 + `BRepAlgoAPI_Common` 紅色干涉體積) 與動態剖面檢視 | `3.8 High` | Task 4.2 | `docs/tasks/task-4.3-interference-section.md` |
-| [ ] | **Task 4.4** | SolidWorks 全域快捷鍵拋光 (`S` / `Space` / `Ctrl+8` / `D`)、OPFS 防崩潰自動備份 (`BackupManager.ts`)、`.FCStd` 第二層參數映射與全系統驗收 | `3.8 Low` | Task 4.3 | `docs/tasks/task-4.4-solidworks-ux-opfs-polish.md` |
+| [ ] | **Task 4.4** | SolidWorks 全域快捷鍵拋光 (`S` 輪盤待補 / `hotkeys.ts` 與 `HeadsUpViewToolbar` 視角面板已就緒)、OPFS 防崩潰自動備份 (`BackupManager.ts`)、`.FCStd` 第二層參數映射與全系統驗收 | `3.8 Low` | Task 4.3 | `docs/tasks/task-4.4-solidworks-ux-opfs-polish.md` |
+
+---
+
+## 五、Post-Gate 3.K 專項里程碑與 Phase 4 啟動前盤點 (2026-12-04 ～ 2026-12-27)
+
+| 狀態 | 專項／階段 | Git Tag / Commit | 核心交付與驗證摘要 |
+| :---: | :--- | :--- | :--- |
+| [x] | **客製 OCCT 7.6.2 WASM 升級** | `5e43ce4` / `2653c59` / `occt-7.6.2-2947da0` | 部署 2 分塊客製 WASM（`17,714,081 bytes`）＋ `occtCompat.ts` 統一相容層（`Message_ProgressRange` / `Triangulation` / `Clean`）。 |
+| [x] | **雙色等角 SVG 圖示庫重構** | `c2c6a04` | 建立 `src/components/icons/` 7 檔 24x24 duotone isometric SVG 圖示庫。 |
+| [x] | **丙級立體製圖考題全 UI 驗收與交接** | `exam-301-1`～`304-1-pass` / `baseline-302-2-phase2` | 完成 `301-1`、`301-2`、`301-3`、`302-1`、`302-2`、`303-1`、`303-2`、`303-3`、`304-1`、`304-3-3`、`308-1`～`308-3` 全 UI E2E 與 STEP 驗證。 |
+| [x] | **4 層 CAD 核心效能剖析器 & PERF-1～3c** | `3603b6c` / `d8eb084` / `b67cc0e` / `e716818` / `1f6f6dc` / `b4fa53c` | 新增 `workers/cad/profiler/`（6 檔），消除重複 `VolumeProperties`/`BRepCheck`、加入懶惰批次 CUT、粗網格距離剔除與 `computeShapeVolume` 快取。 |
+| [x] | **Sprint 1 — 布林穩定性與止損 SL1–SL3** | `baseline-sprint1-pass` (`5ad8c72`) | 修復 FUSE 拓撲守衛、micro-solid sliver 濾波、WASM HEAPU8 洩漏、Sweep 三態失敗守衛與空 STL 防護。 |
+| [x] | **Sprint 2 — Shell 隔離沙盒與恢復 E2E** | `baseline-sprint2-pass` (`1d680ba`) | 建立 `shellSandbox.worker.ts`、`shellSandboxPool.ts`、`shellBinTransfer.ts`（硬 `terminate()` 防凍結）與 `shellSandboxDocumentRecovery.spec.ts`。 |
+| [x] | **Sprint 3 — TNP 持久性與演變護衛 (T01–T04)** | `baseline-sprint3-pass` (`d5080f1`) | 強化模糊/刪除診斷、演變守衛、Legacy v1 升級與 `tnpReselectAndReopen.spec.ts`。 |
+| [x] | **Sprint 4 — 變化半徑／縮進圓角 (F01–F04)** | `baseline-sprint4-pass` (`d3868ab`) | 強化變化半徑、局部間隙與多邊頂點縮進混合補丁。 |
+| [x] | **Sprint 5 — 拔模／掃掠／放樣驗證 (D01–L02)** | `baseline-sprint5-pass` (`abfe517`) | 完成三態診斷回饋（`FeatureValidationDiagnostic`）與前端診斷 UI。 |
+| [x] | **Sprint 6A — 水密網格與製造級 Binary STL (M01–M03)** | `sprint-6a-watertight-stl` (`9543824`) | 新增 `stlValidation.ts`、`MeshQualityDiagnostics` 與前後雙重水密驗證（`stlManufacturingExport.spec.ts`）。 |
+| [x] | **OCCT 歷史債 9/9 清零 (`96/96 GREEN`)** | `baseline-occt-debt-9of9-pass` (`fc7ce46`) | 完成 `exam-301-3` Loft Stage 1–3 與全部 9 支 Sprint 3–5 遺留 OCCT 測試全綠。 |
+| [x] | **Headless 幾何交易管線 Phase 1–5** | `baseline-headless-phase5` (`8676ec7` + `a11bd61`) | 建立 `workers/cad/headless/`（11 核心 + 9 adapters）、`window.fwcHeadless` AI 橋接、`HeadlessDebugDrawer.tsx`、`e2e/headlessBridge.spec.ts` 與 Y-up 指令 Schema。 |
+
+### Phase 4（組合圖）啟動前現況盤點
+- **已具備骨架（勿重複新建）**：`src/types/assembly.ts`、`src/store/useAssemblyStore.ts`、`src/ui/CommandManager/AssemblyRibbon.tsx`、`src/utils/hotkeys.ts`、`src/viewport/HeadsUpViewToolbar.tsx`（含 `isOrientationDialogOpen` 視角方位面板）。
+- **待補實作**：
+  - **Task 4.1**：`AssemblyRenderer.ts`、`InsertComponentDialog.tsx`、`AssemblyManagerTree.tsx`、`useAssemblyStore.toggleFixInstance`、`AssemblyRibbon.tsx` 事件接線。
+  - **Task 4.2**：`workers/assembly/KinematicSolver.ts`、`assembly.worker.ts`、`SmartMateManager.ts`、`MatePopupToolbar.tsx`、`MatePropertyManager.tsx`、`PropertyManager.tsx` 結合路由。
+  - **Task 4.3**：`workers/assembly/InterferenceChecker.ts`、`ui/Dialogs/InterferenceModal.tsx`、`viewport/SectionViewManager.ts`（需相容 OCCT 7.6.2 `occtCompat.ts` `buildMakeShape`）。
+  - **Task 4.4**：`ui/Dialogs/ShortcutPalette.tsx`（`S` 鍵 UI 尚未渲染）、`io/opfs/BackupManager.ts`、`io/opfs/StorageQuota.ts`、`io/fcstd/ParametricMapper.ts` 與全系統 E2E 驗收。
 
 ---
 *閘門備註：Task 1.6 的 V1 為 Task 3.1 前置、V3 為 Task 3.4 前置、V2 待補 placed-body.FCStd 測資（維持既有 G2 備註留待 Task 4.4 結案）。Task 2.6 聯合驗證閘門已通過 G1～G5 自我檢查閘門全數驗證，正式勾選 [x]。Gate 2.A、Gate 2.B、Gate 2.C、Task 2.13、Gate 2.D 以及 Task 2.20 雙波 E2E 審計均已 100% 完成。Task 2.21 ～ Task 2.25 經由 Gate 2.E 終局驗收閘門全數合格簽核通過。Task 2.26 ～ Task 2.29 經由 Gate 2.F 終局放行閘門（102/102 全量 Playwright E2E 測試 100% PASS、4 種槽口真實 OCCT WASM 成面誤差 < 0.1% 與 1,000 次長跑零洩漏、單元測試 410/410 PASS、正式打包零錯誤）全數合格簽核放行，Phase 2 正式圓滿完結，正式授權解鎖進入 Phase 3（Task 3.1）。Gate 3.A 終局放行驗收閘門（Phase 3 全部 7 項缺陷 P3-FAIL-01～P3-FAIL-07 全數 RESOLVED、20/20 全量 Playwright E2E 測試 100% PASS、511/511 Vitest PASS、75/75 OCCT PASS、正式打包零錯誤）全數合格簽核放行。Task 3.10 ～ Task 3.14 五維度深度審計已完成並於 `UNIFIED_FAILURE_REGISTER.md` 登錄 30 項缺陷，Task 3.15 跨模組根因分析 (RCA) 完工，排定 Task 3.16 ～ Task 3.19 修補藍圖。Gate 3.B 終局驗收放行閘門（階段一至階段三五維度審計 30 項缺陷 P13-GEOM-01~05、P13-SYNTAX-01~08、P13-NAV-01~08、P13-VIS-01~04、P13-BOUND-01~05 全數 100% RESOLVED、7 大深度審計測試全數轉正為嚴格硬斷言 100% PASS、五大自我檢查閘門 tsc --noEmit / vitest / test:occt / test:e2e / vite build 全數零錯誤通過）正式合格簽核放行！Gate 3.C 終局手動回歸品質驗收閘門（Task 3.21 游標表面支點旋轉/相機極點解鎖、Task 3.22 實體表面點選開草圖二次伸長閉環、Task 3.23 成型後草圖自動吸收與藍底殘影消除、Task 3.24 等距平移/夾角旋轉/兩面中性面進階基準面）經由專屬 E2E 測試套件 `manual-issues-regression-gate3c.spec.ts` (9/9 PASS) 與五大自我檢查閘門全數零錯誤通過。Gate 3.D 手動三大缺陷終局品質放行閘門（Task 3.26 BVH indirect:true 索引零原地重排與整面天藍持續亮顯、Task 3.27 特徵樹回溯棒真實滑鼠上下拖曳調度與基準面底緣清空保護、Task 3.28 前置草圖編輯確認/跨回溯/全域設計變數聯動下游 3D DAG 重算）經由專屬 E2E 測試套件 `manual-issues-regression-gate3d.spec.ts` (4/4 PASS) 與全量品質閘門（tsc 零型別錯誤、vitest 641/641 PASS、test:occt 109/109 PASS、test:e2e 199/199 全量 PASS、vite build 正式打包零錯誤）全數零錯誤通過！正式簽核通過 Gate 3.D。Gate 3.E 雙報告全數問題端到端終局品質放行閘門（Task 3.30 3D 拾取/圓弧指紋/背面遮擋防誤選、Task 3.31 3D 工具體分離/除料孔陣列/方向2/獨立實體、Task 3.32 STEP 匯入防歸零/失敗特徵顯式紅字報錯/相交圓成面攔截、Task 3.33 3D 無開口薄殼/動態貫穿/雙距離倒角、Task 3.34 2D 複合鎖點/首尺寸等比縮放/幽靈圓防護、Task 3.35 2D 線弧等距閉合/非相交雙弧圓角/槽口修剪與鏡射 DSU）經由專屬 E2E 測試套件 `audit-issues-regression-gate3e.spec.ts` (17/17 PASS) 與全量 5 大品質閘門全數零錯誤通過！為使草圖與 3D 造型具備工業級完備度，Phase 3 深化拓展 Task 3.37 ～ Task 3.42 全量解鎖圓錐曲線（橢圓、橢圓弧、雙曲線、拋物線）與 B-Spline 自由曲線。Gate 3.F 圓錐曲線與自由曲線全量終局品質放行閘門（Task 3.37 圓錐曲線與 B-Spline 資料契約/空間幾何投影/OCCT 成邊成面、Task 3.38 PlaneGCS 約束映射與拖曳運動學/DOF 自由度計算、Task 3.39 視埠繪製工具/橡皮筋/鎖點/屬性面板、Task 3.40 複合曲線修剪/等距/DXF與SVG進階交換、Task 3.41 3D 參數化 Pad/Pocket/Revolve/Shell 與 TNP 拓撲保護）經由專屬 E2E 測試套件 `conics-bspline-gate3f.spec.ts` (6/6 硬斷言 100% PASS) 與全量 5 大品質閘門（tsc 零型別錯誤、vitest 699/699 PASS、test:occt 142/142 PASS、test:e2e 36/36 核心閘門測試 100% PASS、vite build 正式打包零錯誤）全數零錯誤通過！正式合格簽核通過 Gate 3.F，Phase 3 圓滿完工！在此基礎上，Stage 6 規劃並追加 **Task 3.43 ～ Task 3.50**：包含修復實測陣列/鏡射未合併 (`UnifySameDomain`) 與 2D 圓錐曲線/B-Spline 選取全鏈路及舉一反三 10 項問題（Task 3.43），並補齊工業級參考基準軸/點/局部座標系（Task 3.44）、螺紋孔精靈 `Hole`（Task 3.45）、路徑掃掠 `Sweep`（Task 3.46）、多截面放樣 `Loft`（Task 3.47）、獨立拔模 `Draft`/加強肋 `Rib`/多實體布林 `Boolean`（Task 3.48）、3D 互動操控手柄 `TransformDraggerGizmo`（Task 3.49）與終局驗收閘門 Gate 3.G（Task 3.50）。*

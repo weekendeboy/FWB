@@ -63,28 +63,31 @@ FreeWebCad/
 ├── vite.config.ts                       # Vite 配置 (Worker 模組格式、SharedArrayBuffer 跨域標頭)
 ├── tsconfig.json                        # TypeScript Strict 配置 (嚴格模式，禁用 any)
 ├── public/
-│   ├── occ/                             # OpenCASCADE WASM 檔案發布目錄
-│   │   ├── manifest.json                # WASM 4 分塊分段資訊清單
+│   ├── occ/                             # OpenCASCADE 7.6.2 客製 WASM 檔案發布目錄 (occt-7.6.2-2947da0)
+│   │   ├── manifest.json                # WASM 2 分塊分段資訊清單 (totalSize: 17,714,081 bytes, sha256)
 │   │   ├── opencascade.wasm.js          # Emscripten 膠水程式碼 (self.initOpenCascade)
 │   │   ├── opencascade.wasm.part0.bin   # 分塊 0
-│   │   ├── opencascade.wasm.part1.bin   # 分塊 1
-│   │   ├── opencascade.wasm.part2.bin   # 分塊 2
-│   │   └── opencascade.wasm.part3.bin   # 分塊 3
+│   │   └── opencascade.wasm.part1.bin   # 分塊 1
 │   └── icons/                           # SolidWorks 風格 SVG 圖示
 └── src/
     ├── main.tsx                         # React 19 根實例掛載
-    ├── App.tsx                          # 頂層 CAD 視窗佈局、SolidWorks 快速鍵全域監聽器
+    ├── App.tsx                          # 頂層 CAD 視窗佈局、快捷鍵監聽與 window.fwcHeadless 橋接掛載
     │
-    ├── types/                           # 核心資料契約與型別定義 (Zero Any, Pure Strict TS)
+    ├── components/                      # 共用純視覺元件庫
+    │   └── icons/                       # 24x24 雙色等角 SVG 圖示庫 (7 檔：iconBase / CadIcons / FeatureIcons / FeatureIconMapper / SketchIcons / SurfaceIcons / AssemblyEvalViewIcons)
+    │
+    ├── types/                           # 核心資料契約與型別定義 (12 檔, Zero Any, Pure Strict TS)
     │   ├── math.ts                      # 向量、四元數、矩陣、幾何變換型別
     │   ├── occ.ts                       # OpenCASCADE.js WASM C++ 綁定嚴格介面型別 (Zero Any)
     │   ├── tnp.ts                       # 拓撲命名保護 (TNP) 幾何指紋與語意識別碼
     │   ├── document.ts                  # DocumentTree、Part、Body、特徵 DAG 節點定義
     │   ├── sketch.ts                    # 草圖圖元 (Point, Line, Arc, Circle...) 與幾何約束定義
-    │   ├── features.ts                  # Pad, Pocket, Revolve, Fillet, Chamfer, Shell, Pattern 參數定義
+    │   ├── features.ts                  # 42 種特徵參數契約 (含曲面、螺旋/蝸線、投影曲線、作用域、縮進圓角)
     │   ├── assembly.ts                  # 組裝件 Instance、6-DOF 自由度約束 Mate、干涉結果定義
+    │   ├── headless.ts                  # Headless 幾何交易管線、版本與 B-Rep 證據型別契約
+    │   ├── headlessBridge.ts            # window.fwcHeadless 瀏覽器 AI 橋接型別契約
     │   ├── io.ts                        # .FCStd, STEP, STL, DXF, .wcad 序列化結構
-    │   ├── worker-rpc.ts                # Comlink Transferable 介面與 Worker RPC API 定義
+    │   ├── worker-rpc.ts                # Comlink Transferable 介面、ShellSandbox/Headless RPC 與 STL 驗證錯誤契約
     │   └── viewport.ts                  # 選取模式 (Face/Edge/Vertex)、視角模式、Highlight 狀態
     │
     ├── store/                           # 狀態管理層 (Zustand 5 + Immer，門面與職責切片)
@@ -218,64 +221,78 @@ FreeWebCad/
     │   │   └── ... (Arc/BSpline/Ellipse/Fillet/Mirror/Offset/Pattern/Polygon/Rectangle/Slot/TransformPropertyPanel.tsx)
     │   ├── StatusBar/                   # 視窗底部狀態列
     │   │   └── StatusBar.tsx            # 滑鼠游標三維座標、草圖定義狀態、單位系統 (MMGS)
-    │   └── Dialogs/                     # 懸浮彈出視窗
+    │   └── Dialogs/                     # 懸浮彈出視窗 (4 檔)
     │       ├── OpenFileDialog.tsx       # 開啟本機檔案 (.FCStd / STEP / STL / DXF / .wcad)
     │       ├── ExportDialog.tsx         # 匯出幾何檔案對話框 (STEP / STL / DXF / SVG / .wcad)
-    │       └── DimensionInputPopover.tsx # 智慧型尺寸輸入快顯對話框
+    │       ├── DimensionInputPopover.tsx # 智慧型尺寸輸入快顯對話框
+    │       └── HeadlessDebugDrawer.tsx  # Headless AI 幾何交易管線偵錯與指令抽屜
     │
-    ├── workers/                         # Web Worker 幾何與數值運算核心 (隔離於主執行緒外)
-    │   ├── workerPool.ts                # WorkerPool 生命週期管理器 (CAD/Sketch/Assembly 雙向 RPC)
-    │   ├── cad/                         # OpenCASCADE.js 幾何建模工作執行緒 (主層 24 檔 + executors/ 11 檔)
-    │   │   ├── cad.worker.ts            # Worker 進入點 (468 LOC，預覽管線拆分至 preview*.ts 4 檔)
-    │   │   ├── DAGEngine.ts             # 參數化特徵樹增量重算與 Rollback 主引擎 (754 LOC，搭配 dagMeshAndHistoryHelpers.ts)
-    │   │   ├── dagFeatureExecutor.ts    # 特徵執行總控協調門面 (46 LOC，委派 executors/ 11 檔專用執行器)
-    │   │   ├── dagFingerprint.ts        # 指紋雜湊薄轉發門面 (8 LOC，邏輯拆分至 dagDependencyGraph.ts 與 dagFeatureHasher.ts)
+    ├── workers/                         # Web Worker 幾何與數值運算核心 (173 檔，隔離於主執行緒外)
+    │   ├── workerPool.ts                # WorkerPool 生命週期管理器 (CAD/Sketch/Assembly 雙向 RPC 與熱回收)
+    │   ├── shellSandboxPool.ts          # 抽殼隔離沙盒 WorkerPool (硬 terminate 逾時防禦與並發槽位)
+    │   ├── cad/                         # OpenCASCADE.js 7.6.2 幾何建模工作執行緒 (157 檔：主層 27 + executors 11 + headless 20 + io 6 + operations 87 + profiler 6)
+    │   │   ├── cad.worker.ts            # Worker 進入點 (整合 DAG/Headless/ShellSandbox/Profiler RPC)
+    │   │   ├── occtCompat.ts            # OCCT 7.6+ 相容層 (installOCCT76CompatLayer: ProgressRange / Triangulation / Clean)
+    │   │   ├── shellSandbox.worker.ts   # 獨立抽殼隔離沙盒 Worker (無文件狀態、支援 BinTools / ASCII BRep)
+    │   │   ├── shellSandboxGuard.ts     # 抽殼沙盒軟硬超時、預檢與失敗分類守衛
+    │   │   ├── DAGEngine.ts             # 參數化特徵樹增量重算與 Rollback 主引擎 (搭配 dagMeshAndHistoryHelpers.ts)
+    │   │   ├── dagFeatureExecutor.ts    # 特徵執行總控協調門面 (委派 executors/ 11 檔專用執行器)
+    │   │   ├── dagFingerprint.ts        # 指紋雜湊薄轉發門面 (邏輯拆分至 dagDependencyGraph.ts 與 dagFeatureHasher.ts)
     │   │   ├── dagReferenceResolver.ts  # 實體面/圓弧軸/基準幾何參照解析器
     │   │   ├── featureToolRegistry.ts   # 陣列除料專用工具體快取池
-    │   │   ├── solidScopeEngine.ts      # 多實體作用域薄轉發門面 (28 LOC，拆分至 solidIdentityRegistry / solidScopeResolver / solidScopeBooleanExecutor)
+    │   │   ├── solidScopeEngine.ts      # 多實體作用域薄轉發門面 (solidIdentityRegistry / solidScopeResolver / solidScopeBooleanExecutor)
     │   │   ├── OCCTScope.ts             # RAII 模式的 C++ WASM 記憶體回收管家 (Dispose Manager)
-    │   │   ├── OCCTLoader.ts            # 分塊 WASM 下載、重組並初始化 WASM Module
+    │   │   ├── OCCTLoader.ts            # 平行分塊 WASM 下載、Cache Storage 快取與初始化
     │   │   ├── ShapeRegistry.ts         # 拓撲實體快取池 (依據 FeatureID 儲存 TopoDS_Shape)
-    │   │   ├── TNPEngine.ts             # 拓撲命名薄轉發門面 (39 LOC，拆分至 tnpEvolutionHistory / tnpFingerprintExtractor / tnpFingerprintResolver)
+    │   │   ├── TNPEngine.ts             # 拓撲命名薄轉發門面 (tnpEvolutionHistory / tnpFingerprintExtractor / tnpFingerprintResolver)
     │   │   ├── previewContext.ts / previewCoordinator.ts / previewPrimaryGenerator.ts / previewModifySurfaceGenerator.ts
     │   │   ├── executors/               # 依特徵職責拆解之 11 個高內聚特徵執行器模組
     │   │   │   ├── executorTypes.ts / datumAndCurveExecutor.ts / extrudeHoleRevolveExecutor.ts
     │   │   │   ├── sweepLoftExecutor.ts / dressupModifyExecutor.ts / patternBooleanMoveExecutor.ts
     │   │   │   ├── scopedBooleanExecutor.ts / scopedPatternAndSplitExecutor.ts
     │   │   │   └── advancedLoftBoundaryAdapter.ts / surfaceCreateExecutor.ts / surfaceEditDispatchExecutor.ts
-    │   │   ├── operations/              # OCCT 幾何核心運算 (36 主模組/門面 + 11 個演算法子目錄)
-    │   │   │   ├── booleanOps.ts        # 布林聯/差/交轉發門面 (35 LOC，拆分至 booleanOps/ 5 檔)
-    │   │   │   ├── localizedBooleanFuse.ts # 複雜凸台局部相鄰面 Fuse 加速 (973 LOC，高內聚)
+    │   │   ├── headless/                # [Headless Pipeline Phase 1–5] 交易式 AI 幾何建模管線 (11 核心 + 9 adapters)
+    │   │   │   ├── index.ts / commandSchema.ts / transactionEngine.ts / revisionManager.ts / auditLog.ts
+    │   │   │   ├── brepEvidence.ts / semanticTopoResolver.ts / modelInspector.ts / operationRegistry.ts
+    │   │   │   ├── sketchProfileBuilder.ts / exportVerified.ts
+    │   │   │   └── adapters/ (chamfer / draft / fillet / groove / hole / pad / pocket / revolve / thickSolid)
+    │   │   ├── profiler/                # 4 層無頭 CAD 核心效能剖析器 (6 檔)
+    │   │   │   └── index.ts / kernelProfiler.ts / occtApiProfilerHooks.ts / profilerReport.ts / profilerTypes.ts / shapeIdentityTracker.ts
+    │   │   ├── operations/              # OCCT 幾何核心運算 (87 檔：40 主模組/門面 + 11 個演算法子目錄)
+    │   │   │   ├── booleanOps.ts        # 布林聯/差/交轉發門面 (拆分至 booleanOps/ 5 檔，含 batchBooleanShapes)
+    │   │   │   ├── contourResolver.ts   # OCCT 端共用草圖輪廓解析橋接
+    │   │   │   ├── featureInputGuard.ts / geometryValidation.ts / sweepGeometryValidation.ts # 特徵輸入與三態驗證守衛
+    │   │   │   ├── localizedBooleanFuse.ts # 複雜凸台局部相鄰面 Fuse 加速
     │   │   │   ├── filletHybridRecovery.ts # 混合圓角修復 (搭配 filletRecovery/ 2 檔)
-    │   │   │   ├── filletSeamRelocation.ts # 圓柱/錐面縫線局部重定位 (827 LOC，高內聚)
-    │   │   │   ├── makeDatum.ts         # 基準幾何求值 (854 LOC，高內聚)
-    │   │   │   ├── makeDraft.ts         # 拔模轉發門面 (7 LOC，拆分至 draft/ 3 檔)
+    │   │   │   ├── filletSeamRelocation.ts # 圓柱/錐面縫線局部重定位
+    │   │   │   ├── makeDatum.ts         # 基準幾何求值
+    │   │   │   ├── makeDraft.ts         # 拔模轉發門面 (拆分至 draft/ 4 檔)
     │   │   │   ├── makeEmbossWrap.ts    # 曲面包覆與浮雕 (搭配 embossWrapContextBuilder.ts)
-    │   │   │   ├── makeFilletChamfer.ts # 固定/變化半徑圓角與倒角 (搭配 filletChamfer/ 2 檔)
-    │   │   │   ├── makeSetbackFillet.ts # 頂點縮進混合補丁協調器 (882 LOC，階段邏輯拆入 setbackFillet/ 5 檔)
+    │   │   │   ├── makeFilletChamfer.ts # 固定/變化半徑圓角與倒角 (搭配 filletChamfer/ 3 檔)
+    │   │   │   ├── makeSetbackFillet.ts # 頂點縮進混合補丁協調器 (階段邏輯拆入 setbackFillet/ 5 檔)
     │   │   │   ├── makeHelix.ts         # 3D 螺旋曲線建構
     │   │   │   ├── makeSpiral.ts        # 平面蝸線 (搭配 spiralMathSolver.ts)
-    │   │   │   ├── makeProjectedCurve.ts # 投影曲線轉發門面 (34 LOC，拆分至 projectedCurve/ 6 檔)
+    │   │   │   ├── makeProjectedCurve.ts # 投影曲線轉發門面 (拆分至 projectedCurve/ 6 檔)
     │   │   │   ├── makeHole.ts          # ISO 沉頭/皿頭/螺紋孔幾何減料
-    │   │   │   ├── makeLoft.ts          # 實體多截面放樣運算 (941 LOC，高內聚)
-    │   │   │   ├── makeBoundaryAndGuidedLoft.ts # 多導引放樣與邊界曲面門面 (9 LOC，拆分至 loftBoundary/ 6 檔)
+    │   │   │   ├── makeLoft.ts          # 實體多截面放樣運算
+    │   │   │   ├── makeBoundaryAndGuidedLoft.ts # 多導引放樣與邊界曲面門面 (拆分至 loftBoundary/ 6 檔)
     │   │   │   ├── makeSplit.ts         # 實體分割與碎片化 (搭配 splitToolBuilder.ts)
     │   │   │   ├── makeSurface.ts       # 曲面建立
     │   │   │   ├── makeSurfaceSweep.ts  # 掃出曲面 (搭配 surfaceSweep/ 4 檔)
-    │   │   │   ├── makeSurfaceOps.ts    # 曲面編修與實曲混合 (865 LOC，高內聚)
-    │   │   │   ├── makePrism.ts         # 伸長填料/除料運算 (882 LOC，高內聚)
+    │   │   │   ├── makeSurfaceOps.ts    # 曲面編修與實曲混合
+    │   │   │   ├── makePrism.ts         # 伸長填料/除料運算
     │   │   │   ├── makeRevol.ts         # 旋轉填料/除料運算
     │   │   │   ├── makeRib.ts           # 加強肋幾何 (搭配 ribProfile2DBuilder.ts)
     │   │   │   ├── makeSweep.ts         # 實體路徑掃掠 (搭配 sweepPathSpineBuilder.ts)
-    │   │   │   ├── makeThickSolid.ts    # 掏空薄殼協調器 (搭配 thickSolid/ 3 檔)
+    │   │   │   ├── makeThickSolid.ts    # 掏空薄殼協調器 (搭配 thickSolid/ 7 檔 + shellAssembly.ts)
     │   │   │   ├── makeTransform.ts     # 陣列/鏡射/移動實體變換
     │   │   │   ├── makeWireFace.ts      # 2D 輪廓轉帶孔平面
     │   │   │   ├── sketchWireframeTesselate.ts # 2D 草圖 / 3D 曲線離散化
-    │   │   │   ├── wireEdgeBuilder.ts   # Wire/Edge 轉發門面 (8 LOC，拆分至 wireEdge/ 3 檔)
+    │   │   │   ├── wireEdgeBuilder.ts   # Wire/Edge 轉發門面 (拆分至 wireEdge/ 3 檔)
     │   │   │   ├── wireFaceNesting.ts   # 2D 奇偶嵌套分類器
-    │   │   │   └── tesselate.ts         # 網格細分與 Transferable 打包 (搭配 tessellation/ 2 檔)
-    │   │   └── io/                      # CAD Worker 端檔案解析與格式還原 (4 檔)
-    │   │       ├── brepReader.ts / stepReader.ts / stepWriter.ts / stlWriter.ts
+    │   │   │   └── tesselate.ts         # 水密自適應網格細分與 Transferable 打包 (搭配 tessellation/ 2 檔)
+    │   │   └── io/                      # CAD Worker 端檔案解析、驗證與格式還原 (6 檔)
+    │   │       └── brepReader.ts / memfsTempPath.ts / stepReader.ts / stepWriter.ts / stlValidation.ts / stlWriter.ts
     │   │
     │   └── sketch/                      # 2D 草圖幾何約束求解執行緒 (14 檔)
     │       ├── sketch.worker.ts         # Worker 進入點，暴露 SketchWorkerAPI
@@ -303,12 +320,13 @@ FreeWebCad/
     │       ├── svgParser.ts / svgPathParser.ts / svgExporter.ts
     │       └── SvgReader.ts / SvgWriter.ts # 向後相容轉發門面
     │
-    └── utils/                           # 基礎工具函式庫 (主層 16 檔 + 子目錄 3 群)
-        ├── contourResolver2D.ts         # 純 2D 共用草圖輪廓拓撲解析協調器 (565 LOC，階段拆分至 contour/ 3 檔)
+    └── utils/                           # 基礎工具函式庫 (26 檔：主層 17 檔 + 子目錄 3 群)
+        ├── contourResolver2D.ts         # 純 2D 共用草圖輪廓拓撲解析協調器 (階段拆分至 contour/ 3 檔)
         ├── datumPlanes.ts               # 基準面與空間座標契約單一來源
-        ├── fontTextGenerator.ts         # [Stage 8 Task 3.59] 向量文字排字門面 (381 LOC，字庫與 TTF 解析拆分至 font/ 4 檔)
+        ├── fontTextGenerator.ts         # [Stage 8 Task 3.59] 向量文字排字門面 (字庫與 TTF 解析拆分至 font/ 4 檔)
+        ├── headlessBrowserBridge.ts     # 瀏覽器主執行緒 window.fwcHeadless AI 幾何橋接層 (零 OCCT 依賴)
         ├── holeStandards.ts             # ISO 公制粗細牙螺紋 (M2~M24) 與沉頭/皿頭標準查表
-        ├── hotkeys.ts                   # 鍵盤監聽分派器
+        ├── hotkeys.ts                   # 全域鍵盤快捷鍵分派器 (已實作 S/Space/D/Enter/Esc/Delete/Ctrl+N/A/C/X/V/Z/Y)
         ├── mathExpressionParser.ts      # 尺寸算式與數學表達式解析器
         ├── sketchAutoHeal.ts / sketchDiagnostics.ts / sketchJoinCurves.ts # 草圖診斷與四階段癒合
         ├── sketchGeometry.ts / generators/ (2 檔) # 2D 草圖幾何純函式與複合圖形產生器
@@ -333,12 +351,14 @@ flowchart LR
     end
 
     subgraph Workers["背景 Web Workers (Comlink RPC)"]
-        CADWorker["CAD Worker (OpenCASCADE.js 7.8)"]
+        CADWorker["CAD Worker (OpenCASCADE.js 7.6.2 客製 WASM)"]
+        ShellSandbox["Shell Sandbox Worker (隔離抽殼沙盒 / 硬 terminate)"]
         SketchWorker["Sketch Worker (@salusoft89/planegcs)"]
-        AssemWorker["Assembly Worker (6-DOF 剛體機構求解)"]
+        AssemWorker["Assembly Worker (Phase 4 待建: 6-DOF 剛體機構求解)"]
     end
 
-    Store <-->|Comlink RPC / 參數傳送| CADWorker
+    Store <-->|Comlink RPC / DAG & Headless Session| CADWorker
+    Store <-->|Comlink RPC / 隔離抽殼二進位流| ShellSandbox
     Store <-->|Comlink RPC / 圖元與約束| SketchWorker
     Store <-->|Comlink RPC / 實例矩陣與結合| AssemWorker
     CADWorker -->|Comlink.transfer 零拷貝 ArrayBuffer| Three
@@ -886,12 +906,14 @@ export type FeatureNode =
   | SurfaceExtrudeFeature | SurfaceRevolveFeature | SurfaceSweepFeature | SurfaceLoftFeature
   | SurfaceBoundaryFeature | SurfaceFillFeature | SurfaceGeomFillFeature | SurfaceOffsetFeature
   | SurfaceExtendFeature | SurfaceTrimFeature | SurfaceSewFeature
-  | SurfaceThickenFeature | CutWithSurfaceFeature | ReplaceFaceFeature; // 共 42 種特徵 (詳見 features.ts L879-922)
+  | SurfaceThickenFeature | CutWithSurfaceFeature | ReplaceFaceFeature; // 共 42 種特徵 (詳見 features.ts L938-981)
 
-/** 判斷特徵節點是否為 3D 實體或自由曲面特徵 */
-export function isSolidFeature(feat: FeatureNode): boolean {
-  return feat.type !== 'SKETCH' && feat.type !== 'DATUM_PLANE';
-}
+/** 判斷特徵節點是否為獨立自由曲面特徵 (SURFACE_SEW / SURFACE_BOUNDARY tryFormSolid===true 除外) */
+export function isSurfaceFeature(feat: FeatureNode): feat is SurfaceBodyFeature;
+/** 判斷特徵節點是否為 3D 實體特徵 (排除 SKETCH、4 類基準幾何、HELIX/SPIRAL/PROJECTED_CURVE 與純曲面) */
+export function isSolidFeature(feat: FeatureNode): boolean;
+/** 判斷特徵節點是否為 3D 參考曲線特徵 (HELIX / SPIRAL / PROJECTED_CURVE) */
+export function isReferenceCurveFeature(feat: FeatureNode): boolean;
 // P0 新增關鍵契約 (types/features.ts)：FeatureScopeMode ('ALL_BODIES' | 'AUTO_SELECTED' | 'SELECTED_BODIES')、
 // SetbackVertexSpec (FilletFeature.setbackVertices)、LoftGuideCurveRef / LoftEndConstraint、
 // SurfaceSweepFeature (RMF/雙引導線) 與 SurfaceBoundaryFeature (C0/G1/G2 + tryFormSolid)。
@@ -999,18 +1021,27 @@ export interface DAGRepairedFeatureUpdate {
   mirrorPlaneRef?: string | TopoSubShapeRef;
 }
 
-export type DAGFeatureStatus = 'SUCCESS' | 'FAILED' | 'SUPPRESSED' | 'ROLLED_BACK';
+export type DAGFeatureStatus = 'SUCCESS' | 'FAILED' | 'SUPPRESSED' | 'ROLLED_BACK' | 'PAUSED';
 
 /**
- * DAG 增量重算完成後之元資料 (含最新實體 Tip ID、TNP 修復特徵清單與特徵級失敗狀態)
+ * DAG 增量重算完成後之元資料 (含最新實體 Tip ID、TNP 修復特徵清單、診斷與版本控制)
  */
 export interface DAGRecomputeMetadata {
   bodyId: string;
   tipFeatureId: string | null;
   repairedFeatures: DAGRepairedFeatureUpdate[];
   featureErrors?: Record<string, string>;
+  featureDiagnostics?: Record<string, FeatureValidationDiagnostic>;
   featureStatuses?: Record<string, DAGFeatureStatus>;
+  pausedFeatureIds?: Record<string, string>;
+  recomputeVersion?: number;
+  isGeometryStale?: boolean;
+  tnpDiagnostics?: Record<string, TnpFeatureDiagnostic[]>;
   bodyTips?: Record<string, string | null>;
+  solidCatalog?: Record<string, SolidCatalogEntry[]>;
+  evaluatedDatumLines?: Record<string, EvaluatedDatumLinePose>;
+  evaluatedDatumPoints?: Record<string, EvaluatedDatumPointPose>;
+  evaluatedCoordSystems?: Record<string, EvaluatedCoordSystemPose>;
 }
 
 /**
@@ -1019,7 +1050,15 @@ export interface DAGRecomputeMetadata {
  */
 export interface TransferableMeshPayload {
   featureId: string;
+  bodyKind?: 'SOLID' | 'SURFACE' | 'CURVE';
   boundingBox: BoundingBox3D;
+  importHealth?: StepImportHealthReport;
+  solidSubRanges?: MeshSolidSubRange[];
+  faceRanges?: SubShapePrimitiveRange[];      // 嚴格遞增之 0-based 面區間索引 (O(log F) 二分反查)
+  edgeRanges?: SubShapePrimitiveRange[];      // 嚴格遞增之 0-based 邊區間索引 (O(log E) 二分反查)
+  tessellationMeta?: TessellationMetrics;     // PREVIEW/QUALITY 偏差與解析法線統計
+  qualityDiagnostics?: MeshQualityDiagnostics;// 缺面/非有限值/退化/開邊/翻面診斷
+  previewDiagnostic?: FeatureValidationDiagnostic; // 三態驗證診斷 (PASSED | FAILED | INCOMPLETE)
 
   // 1. 表面 Mesh (Face 三角化)
   facePositions: Float32Array;  // [x0, y0, z0, x1, y1, z1, ...]
@@ -1034,6 +1073,8 @@ export interface TransferableMeshPayload {
   // 3. 關鍵頂點 (Vertex Points)
   vertexPositions: Float32Array;// [x, y, z, ...]
 }
+// 完整介面與 STL 製造驗證契約 (StlExportErrorPayload / StlExportOptions / ShellSandbox* / Headless*)
+// 請直接參閱 FreeWebCad/src/types/worker-rpc.ts。
 ```
 
 ### 2.6 Worker Comlink RPC 介面規範 (`worker-rpc.ts`)
@@ -1053,8 +1094,12 @@ export interface CADWorkerAPI {
   /** 依據 DocumentTree DAG 特徵序列執行重算，回傳最新網格清單 */
   recomputeDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]>;
 
-  /** 特徵建立/編輯即時預覽 (產生黃色半透明網格，不寫入快取) */
-  generateFeaturePreview(doc: DocumentTree, activeFeature: FeatureNode): Promise<TransferableMeshPayload | null>;
+  /** [P3 Stage 4] 熱回收替補 Worker 後無縫重水合與重算 + 記憶體遙測 */
+  rehydrateDocument(doc: DocumentTree): Promise<TransferableMeshPayload[]>;
+  getMemoryTelemetry(): Promise<WorkerMemoryTelemetry>;
+
+  /** 特徵建立/編輯即時預覽 (產生黃色半透明網格，不寫入快取；requestSeq 用於搶佔淘汰) */
+  generateFeaturePreview(doc: DocumentTree, activeFeature: FeatureNode, requestSeq?: number): Promise<TransferableMeshPayload | null>;
 
   /** 預覽計算參考基準幾何 (基準軸 / 基準點 / 局部座標系) 之空間姿態 */
   evaluateDatumPreview?(doc: DocumentTree, activeFeature: FeatureNode): Promise<DAGRepairedFeatureUpdate | null>;
@@ -1065,14 +1110,14 @@ export interface CADWorkerAPI {
   /** 從 STEP 檔案串流還原實體並網格化 (含 BRepCheck_Analyzer 與自動縫合修復) */
   loadStepStream?(featureId: string, stepBuffer: ArrayBuffer): Promise<TransferableMeshPayload>;
 
-  /** 匯出 STEP AP214 / Binary STL 實體檔案 */
+  /** 匯出 STEP AP214 / Binary STL 實體檔案 (STL 含前後雙重驗證與版本核實) */
   exportSTEP(doc: DocumentTree): Promise<ArrayBuffer>;
-  exportSTL(doc: DocumentTree, linearDeflection: number): Promise<ArrayBuffer>;
+  exportSTL(doc: DocumentTree, linearDeflection: number, options?: StlExportOptions): Promise<ArrayBuffer>;
 
   /** [P0 Stage 1 / Task 3.84] 查詢指定 Body 多實體目錄與零拷貝匯出單一 solidKey 為 STEP / STL */
   getSolidCatalog?(bodyId: string): Promise<SolidCatalogEntry[]>;
   exportSolidSTEP(bodyId: string, solidKey: string): Promise<ArrayBuffer>;
-  exportSolidSTL(bodyId: string, solidKey: string, linearDeflection: number): Promise<ArrayBuffer>;
+  exportSolidSTL(bodyId: string, solidKey: string, linearDeflection: number, options?: StlExportOptions): Promise<ArrayBuffer>;
 
   /** 將草圖圖元轉為 TopoDS_Wire / TopoDS_Face，存入 ShapeRegistry 並細分回傳網格 */
   tessellateSketchProfile(
@@ -1080,6 +1125,12 @@ export interface CADWorkerAPI {
     entities: Record<string, SketchEntity>,
     plane: SketchPlaneDefinition
   ): Promise<TransferableMeshPayload>;
+
+  /** [P1 Stage 2] 解析草圖所有閉合輪廓區域 (Regions + 懸掛診斷) */
+  resolveSketchContours(
+    sketchIdOrEntities: string | SketchEntity[] | Record<string, SketchEntity>,
+    entities?: SketchEntity[] | Record<string, SketchEntity>
+  ): Promise<{ regions: ContourRegion[]; diagnostics: ContourResolveDiagnostics }>;
 
   /** 清空指定特徵或全部 ShapeRegistry 記憶體快取 */
   disposeFeatureShape(featureId: string): Promise<void>;
@@ -1090,6 +1141,31 @@ export interface CADWorkerAPI {
 
   /** 查詢指定特徵（預設為當前實體 Tip）之精確 OCCT B-Rep 體積與表面積 */
   getBRepMassProperties?(featureId?: string): Promise<BRepMassProperties | null>;
+
+  /** [Shell Sandbox Sprint 1–2] 抽殼隔離沙盒二進位流擷取與結果注入 */
+  prepareShellSandboxInput?(doc: DocumentTree, targetFeature: FeatureNode): Promise<ShellSandboxInputPayload | null>;
+  injectPrecomputedShellResult?(
+    featureId: string, fingerprint: string, shapeBuffer: ArrayBuffer | null,
+    format: ShellTransferFormat, errorMessage?: string
+  ): Promise<void>;
+
+  /** [Headless Pipeline Phase 1–5] 獨立 Headless Session RPC (完全隔離於 UI 主狀態) */
+  initHeadlessSession?(doc: DocumentTree): Promise<{ revision: HeadlessRevisionId; inspection: HeadlessModelInspection | null }>;
+  inspectHeadlessModel?(bodyId?: string, options?: HeadlessModelInspectionOptions): Promise<HeadlessModelInspection | null>;
+  executeHeadlessCommand?(rawCommand: unknown): Promise<HeadlessTransactionResult>;
+  executeHeadlessBatch?(commands: readonly unknown[], options?: HeadlessBatchOptions): Promise<HeadlessBatchResult>;
+  rollbackHeadlessSession?(targetRevision: HeadlessRevisionId): Promise<HeadlessRollbackResult>;
+  getHeadlessAuditLog?(): Promise<readonly HeadlessAuditLogEntry[]>;
+  exportHeadlessSTEP?(bodyId?: string): Promise<ArrayBuffer>;
+  exportHeadlessSTL?(bodyId?: string, linearDeflection?: number): Promise<ArrayBuffer>;
+  exportHeadlessWCAD?(bodyId?: string, options?: { includeMeshCache?: boolean }): Promise<ArrayBuffer>;
+}
+
+/** [Shell Sandbox Sprint 1–2] 隔離抽殼沙盒 Worker API (可隨時硬 terminate()) */
+export interface ShellSandboxWorkerAPI {
+  initFromModule(wasmModule: WebAssembly.Module): Promise<boolean>;
+  initFromBinary(wasmBinary: ArrayBuffer): Promise<boolean>;
+  runShellSolidV2(request: ShellSandboxRunRequest): Promise<ShellSandboxRunResponse>;
 }
 
 /** 2D 草圖幾何約束求解 Worker API (@salusoft89/planegcs) */
@@ -1984,8 +2060,15 @@ export function disposeThreeMesh(mesh: THREE.Mesh | THREE.LineSegments | THREE.P
 - **Gate 3.J 測試狀態 (Task 3.72 ～ Task 3.76)**：
   - `tsc --noEmit` **0 錯誤**、`vitest run` **83/83 檔 751/751 100% 通過**、`vitest.occt.config.ts` **57/57 檔 266/266 100% 通過**、`vitest.occt.stress.config.ts` **3/3 檔 4/4 100% 通過**（`HEAPU8` 固定 `64.00 MB` 零洩漏）、Playwright **11 套件 / 37 測項 100% 通過**（`gate3j` 3/3、`gate3g` 16/16、`gate3h` 6/6、`gate3i` 5/5 與 `301-1`/`302-1`/`303-2`/`304-3-3`/`308-1`/`308-2`/`308-3` 全數通過）、`vite build` **0 錯誤通過**。
 - **Gate 3.K 測試狀態 (Task 3.78 ～ Task 3.89)**：
-  - `tsc --noEmit` **0 錯誤**、`vitest run --pool=forks --no-file-parallelism` **86/86 檔 766/766 100% 通過**、`vitest.occt.config.ts --pool=forks --no-file-parallelism` **67/67 檔 311/311 100% 通過**、`vitest.occt.stress.config.ts --pool=forks --no-file-parallelism` **3/3 檔 4/4 100% 通過**（`HEAPU8` 固定 `67,108,864 bytes / 64.00 MB`，`0 bytes` 增長）、Playwright **12 套件 / 43 測項 100% 通過**（Gate 3.G～3.K 批次 `36/36`，含 `p0-advanced-modeling-gate3k.spec.ts` 6/6、`gate3g` 16/16、`gate3h` 6/6、`gate3i` 5/5、`gate3j` 3/3；丙級考題批次 `exam-301-1` & `exam-302-1` `2/2` 與 `303-2`/`304-3-3`/`308-1`～`308-3` `5/5` 全數通過）、`vite build` **0 錯誤通過**（2330 模組）。
-- **後續演進**：P0 Stage 1～6 已於 Gate 3.K 全數簽核放行，可依排程無縫推進 **P1/P3 (`Task 3.90 ～ Task 3.97`)** 或 **Phase 4 (`Task 4.1 ～ Task 4.4`)**。
+  - `tsc --noEmit` **0 錯誤**、`vitest run --pool=forks --no-file-parallelism` **86/86 檔 766/766 通過**、`vitest.occt.config.ts --pool=forks --no-file-parallelism` **67/67 檔 311/311 通過**、`vitest.occt.stress.config.ts --pool=forks --no-file-parallelism` **3/3 檔 4/4 通過**（`HEAPU8` 固定 `67,108,864 bytes / 64.00 MB`，`0 bytes` 增長）、Playwright **12 套件 / 43 測項 100% 通過**（Gate 3.G～3.K 批次 `36/36`，含 `p0-advanced-modeling-gate3k.spec.ts` 6/6、`gate3g` 16/16、`gate3h` 6/6、`gate3i` 5/5、`gate3j` 3/3；丙級考題批次 `exam-301-1` & `exam-302-1` `2/2` 與 `303-2`/`304-3-3`/`308-1`～`308-3` `5/5` 全數通過）、`vite build` **0 錯誤通過**（2330 模組）。
+- **Post-Gate 3.K 重大演進 (2026-12-04 ～ 2026-12-27，邁向 Phase 4 組合圖前基線)**：
+  - **客製 OCCT 7.6.2 WASM 與相容層**：已部署 2 分塊客製 WASM `occt-7.6.2-2947da0`（`17,714,081 bytes`，`manifest.json` 含 `sha256`）並統一經由 `occtCompat.ts`（`installOCCT76CompatLayer(oc)`）橋接 `Message_ProgressRange` / `Triangulation` / `BRepTools.Clean`。
+  - **P1/P3 輪廓解析與效能引擎 (`Task 3.90 ～ 3.97`)**：已實作 `contourResolver2D.ts`、`SelectedContoursSection.tsx`、`ContourRegionOverlay.ts`、`batchBooleanShapes`、`faceRanges`/`edgeRanges` 二分反查、平行分塊 WASM 啟動＋熱回收 `rehydrateDocument` 與 `e2e/contour-resolver-and-perf-gate3l.spec.ts`。
+  - **Shell 隔離沙盒與 4 層效能剖析器**：已完成 `shellSandbox.worker.ts`、`shellSandboxPool.ts`、`shellBinTransfer.ts`（Sprint 1–2）以及 `workers/cad/profiler/`＋`PERF-1/2/3a/3b/3c`。
+  - **Sprint 1–6A 幾何強韌度與製造驗證**：完成布林穩定化／SL1–SL3、TNP 持久演變（T01–T04）、變化半徑／縮進圓角（F01–F04）、拔模／掃掠／放樣三態診斷（D01–D02 / S01–S02 / L01–L02）與水密 Binary STL 製造驗證（M01–M03）。
+  - **丙級考題與 OCCT 歷史債清零**：完成 `exam-301-1`～`308-3`、`301-3` Loft 與 **9/9 OCCT 歷史技術債清零（`96/96 GREEN`，tag: `baseline-occt-debt-9of9-pass`）**。
+  - **Headless 幾何交易管線 Phase 1–5 (`tag: baseline-headless-phase5`)**：完成 `workers/cad/headless/`（11 核心 + 9 adapters）、`window.fwcHeadless` 瀏覽器 AI 橋接、`HeadlessDebugDrawer.tsx`、`e2e/headlessBridge.spec.ts` 與 Y-up 指令 Schema 文件（`a11bd61`）。
+  - **Phase 4 組裝件現況盤點（準備啟動）**：已具備 `types/assembly.ts`、`store/useAssemblyStore.ts`、`ui/CommandManager/AssemblyRibbon.tsx`、`utils/hotkeys.ts`、`HeadsUpViewToolbar.tsx` 視角面板；待實作 `AssemblyRenderer.ts`、`InsertComponentDialog.tsx`、`AssemblyManagerTree.tsx`、`workers/assembly/*`、`SmartMateManager.ts`、`MatePopupToolbar.tsx`、`MatePropertyManager.tsx`、`InterferenceChecker.ts`、`InterferenceModal.tsx`、`SectionViewManager.ts`、`ShortcutPalette.tsx`、`io/opfs/*` 與 `io/fcstd/ParametricMapper.ts`。
 
 ---
-*文件修訂記錄：v2.0 (2026-12-03 完成 P0 Stage 1～6 `Task 3.78～3.89`、局部融合/縫線替換/單實體作用域旁路修復、Gate 3.K 終局簽核與目錄規模同步更新：生產碼 276 檔 134,202 LOC，全庫含測試與 E2E 490 檔 219,473 LOC)*
+*文件修訂記錄：v2.1 (2026-12-27 全面同步 OCCT 7.6.2-2947da0 2 分塊 WASM、Shell 隔離沙盒、4 層 Profiler、Sprint 1–6A、9/9 OCCT 債清零、P1/P3 輪廓與效能引擎、Headless Pipeline Phase 1–5、雙色 SVG 圖示庫與 42 種特徵契約；實測目錄規模：生產碼 458 檔 233,857 LOC、單元/OCCT 測試 220 檔 121,915 LOC（含 110 支 `.occt.test.*`）、E2E 63 支 `.spec.ts` 35,476 LOC，全庫合計 741 檔 391,248 LOC)*

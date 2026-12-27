@@ -5,9 +5,10 @@
 
 ## 【第一步：讀取邊界與點讀清單】
 
+- **開工必讀**：先讀 `docs/INDEX.md`，再依行號地圖點讀 `docs/ARCHITECTURE_MAPPING.md` 第 2.4 節（`InterferenceResult`）、第 3.4 節（實體碰撞干涉檢查演算法）與第 4.4 節（`BRepAlgoAPI_Common` 簽章）。
 - **C++ 讀取限制**：本任務涉及空間幾何求交、布林 Common 運算與 WebGL 剖切渲染，指定模型為 `3.8 High`。
-- **字典檔必讀要求**：必須先讀取 `docs/ARCHITECTURE_MAPPING.md` 第 2.4 節（`InterferenceResult`）、第 3.4 節（實體碰撞干涉檢查演算法）與第 4.4 節（`BRepAlgoAPI_Common` 簽章）。
 - **允許精準點讀**：僅允許精準點讀 FreeCAD 參考目錄之 `src/Mod/Part/App/FCBRepAlgoAPI_Common.cpp`，嚴禁全局檢索。
+- **OCCT 7.6.2 相容鐵律**：現行 WASM 為客製 `occt-7.6.2-2947da0`（2 分塊），載入後務必呼叫 `installOCCT76CompatLayer(oc)`，並透過 `buildMakeShape(oc, scope, mkCommon)`（或 `Message_ProgressRange_1`）與 `OCCTScope` 執行布林運算，禁止省略進度參數或洩漏 C++ 物件。
 
 ---
 
@@ -23,11 +24,17 @@ export interface InterferenceResult {
   interferenceMeshBuffer?: ArrayBuffer; // 紅色干涉重疊實體之網格
 }
 
-// OCCT Common 交集運算 (ARCHITECTURE_MAPPING 第 4.4 節)
-const mkCommon = new oc.BRepAlgoAPI_Common_3(solidA, solidB);
-mkCommon.Build();
-if (mkCommon.IsDone()) {
-  const commonShape = mkCommon.Shape();
+// OCCT 7.6.2 Common 交集運算 (ARCHITECTURE_MAPPING 第 4.4 節 + occtCompat.ts)
+const scope = new OCCTScope();
+try {
+  const mkCommon = scope.track(new oc.BRepAlgoAPI_Common_3(solidA, solidB));
+  buildMakeShape(oc, scope, mkCommon); // 自動橋接 Message_ProgressRange_1
+  if (mkCommon.IsDone()) {
+    const commonShape = scope.track(mkCommon.Shape());
+    // 呼叫 BRepGProp.VolumeProperties 計算體積並以 tesselateShape 打包網格
+  }
+} finally {
+  scope.dispose();
 }
 ```
 
@@ -70,12 +77,12 @@ if (mkCommon.IsDone()) {
 
 1. 干涉檢驗準確性驗證：單元測試兩個邊長為 10mm 且在空間重疊 2mm 的立方體，驗證回報干涉體積為 $10 \times 10 \times 2 = 200$ mm³ 且紅色網格頂點正確生成。
 2. 剖切平面顯存與深度測試驗證：啟用剖面檢視後，確認背面幾何不產生 Z-fighting，關閉剖面檢視後模型完整恢復。
-3. 進入前端工程目錄執行編譯驗證：
+3. 進入前端工程目錄執行編譯與測試驗證（Windows PowerShell 5.1，依 `GEMINI.md` 附錄使用內建 Node）：
    ```powershell
    cd FreeWebCad
-   pnpm exec tsc --noEmit
-   pnpm exec vitest run
-   pnpm exec vite build
+   .\node-v24.21.0-win-x64\node.exe node_modules\typescript\bin\tsc --noEmit
+   .\node-v24.21.0-win-x64\node.exe node_modules\vitest\vitest.mjs run
+   .\node-v24.21.0-win-x64\node.exe node_modules\vite\bin\vite.js build
    ```
 4. 確認 0 Errors、0 Warnings，且所有 TypeScript 宣告無殘留 `any`。
 5. 驗證通過後，將 `docs/MASTER_PLAN.md` 中的 `[ ] Task 4.3` 更新為 `[x] Task 4.3`。
