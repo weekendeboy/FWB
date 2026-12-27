@@ -102,6 +102,7 @@ export class WorkerPool {
   private cadWorkerInstance: Worker | null = null;
   private cadWorkerRemote: Comlink.Remote<CADWorkerAPI> | null = null;
   private cadReady = false;
+  private cadInitPromise: Promise<boolean> | null = null;
 
   private standbyCADWorkerInstance: Worker | null = null;
   private standbyCADWorkerRemote: Comlink.Remote<CADWorkerAPI> | null = null;
@@ -270,19 +271,57 @@ export class WorkerPool {
     wasmBinary?: ArrayBuffer,
     onProgress?: (progress: number) => void
   ): Promise<boolean> {
+    if (this.cadInitPromise && wasmBinary === undefined) {
+      return this.cadInitPromise;
+    }
     if (wasmBinary !== undefined) {
       this.lastWasmBinary = wasmBinary;
     }
-    const proxyCallback = onProgress ? Comlink.proxy(onProgress) : undefined;
-    const ok = await this.runCADTask((worker) =>
-      worker.initKernel(wasmBinary, proxyCallback)
-    );
-    this.cadReady = ok;
-    if (ok && this.shellSandboxEnabled) {
-      // 非阻塞背景預熱雙槽抽殼沙盒（優先使用 WebAssembly.Module 快取，零二次網路下載）
-      void this.prewarmShellSandbox(wasmBinary ? { wasmBinary } : undefined).catch(() => {});
+
+    let initPromise!: Promise<boolean>;
+    const runInit = async (): Promise<boolean> => {
+      const proxyCallback = onProgress ? Comlink.proxy(onProgress) : undefined;
+      try {
+        const ok = await this.runCADTask((worker) =>
+          worker.initKernel(wasmBinary, proxyCallback)
+        );
+        if (this.cadInitPromise === initPromise) {
+          this.cadReady = ok;
+          if (ok && this.shellSandboxEnabled) {
+            // 非阻塞背景預熱雙槽抽殼沙盒（優先使用 WebAssembly.Module 快取，零二次網路下載）
+            void this.prewarmShellSandbox(wasmBinary ? { wasmBinary } : undefined).catch(() => {});
+          }
+        }
+        return ok;
+      } catch (err) {
+        if (this.cadInitPromise === initPromise) {
+          this.cadReady = false;
+        }
+        throw err;
+      } finally {
+        if (this.cadInitPromise === initPromise) {
+          this.cadInitPromise = null;
+        }
+      }
+    };
+
+    initPromise = runInit();
+    this.cadInitPromise = initPromise;
+    return initPromise;
+  }
+
+  /**
+   * 等待 CAD Worker 核心就緒：
+   * 若已就緒直接回傳 true；若初始化進行中則合併等待同一個 Promise；否則自動觸發初始化。
+   */
+  public async waitUntilCADReady(): Promise<boolean> {
+    if (this.cadReady) {
+      return true;
     }
-    return ok;
+    if (this.cadInitPromise) {
+      return this.cadInitPromise;
+    }
+    return this.initCADKernel();
   }
 
   /**
@@ -1116,6 +1155,7 @@ export class WorkerPool {
     this.cadWorkerInstance = null;
     this.cadWorkerRemote = null;
     this.cadReady = false;
+    this.cadInitPromise = null;
     this.terminateStandbyCADWorker();
     if (this.shellSandboxPool) {
       this.shellSandboxPool.dispose();
