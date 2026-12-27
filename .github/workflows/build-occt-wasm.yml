@@ -358,15 +358,43 @@ jobs:
               "${ACTIVE_IMAGE}" \
               -s <<'DOCKER_EOF'
           set -euo pipefail
-          # Bootstrap /opencascade.js/.venv using preinstalled system site-packages (no Dockerfile rebuild)
-          if [ ! -x /opencascade.js/.venv/bin/python ]; then
-            echo "Bootstrapping /opencascade.js/.venv with --system-site-packages..."
-            python3 -m venv --system-site-packages /opencascade.js/.venv \
-              || (mkdir -p /opencascade.js/.venv/bin && ln -sf "$(command -v python3)" /opencascade.js/.venv/bin/python)
+          # Locate Python binary that already has pyyaml/libclang/cerberus (no Dockerfile rebuild)
+          WORK_PY=""
+          for CAND_PY in /usr/bin/python3 "$(command -v python3 || true)"; do
+            if [ -n "${CAND_PY}" ] && [ -x "${CAND_PY}" ] && "${CAND_PY}" -c "import yaml, clang.cindex, cerberus" >/dev/null 2>&1; then
+              WORK_PY="${CAND_PY}"
+              break
+            fi
+          done
+          if [ -z "${WORK_PY}" ]; then
+            WORK_PY="$(command -v python3 || echo /usr/bin/python3)"
+            echo "Installing pyyaml/libclang/cerberus into ${WORK_PY}..."
+            "${WORK_PY}" -m pip install --no-cache-dir --break-system-packages pyyaml libclang cerberus
+          fi
+          echo "Selected WORK_PY=${WORK_PY}"
+
+          # Unify /opencascade.js/.venv and PATH so both .venv/bin/python and bare python3 resolve identically
+          if [ ! -x /opencascade.js/.venv/bin/python ] || ! /opencascade.js/.venv/bin/python -c "import yaml, clang.cindex, cerberus" >/dev/null 2>&1; then
+            echo "Bootstrapping /opencascade.js/.venv from ${WORK_PY} with --system-site-packages..."
+            rm -rf /opencascade.js/.venv
+            "${WORK_PY}" -m venv --system-site-packages /opencascade.js/.venv \
+              || (mkdir -p /opencascade.js/.venv/bin && ln -sf "${WORK_PY}" /opencascade.js/.venv/bin/python && ln -sf "${WORK_PY}" /opencascade.js/.venv/bin/python3)
+          fi
+          if [ -x /opencascade.js/.venv/bin/python ] && [ ! -e /opencascade.js/.venv/bin/python3 ]; then
+            ln -sf /opencascade.js/.venv/bin/python /opencascade.js/.venv/bin/python3
           fi
           if [ -f /opencascade.js/requirements.txt ] && [ -x /opencascade.js/.venv/bin/pip ]; then
             /opencascade.js/.venv/bin/pip install --no-cache-dir -r /opencascade.js/requirements.txt || true
           fi
+          export PATH="/opencascade.js/.venv/bin:${PATH}"
+
+          # Fail-fast Python dependency check for both .venv/bin/python and bare python3
+          if ! /opencascade.js/.venv/bin/python -c "import yaml, clang.cindex, cerberus; print('VENV_PY_OK')"; then
+            echo "Fallback: installing pyyaml/libclang/cerberus into .venv/bin/python..."
+            /opencascade.js/.venv/bin/python -m pip install --no-cache-dir pyyaml libclang cerberus
+            /opencascade.js/.venv/bin/python -c "import yaml, clang.cindex, cerberus; print('VENV_PY_OK')"
+          fi
+          python3 -c "import yaml, clang.cindex, cerberus; print('PATH_PY_OK')"
 
           echo "--- DEPS.json ---"
           cat /opencascade.js/DEPS.json 2>/dev/null || true
@@ -462,8 +490,8 @@ jobs:
             exit 1
           fi
 
-          echo "Running: OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml"
-          OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml
+          echo "Running: OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml"
+          OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh validate /src/custom-occt-8.0.yml
 
           echo "--- build-wasm.sh subcommand/OCCT lines ---"
           grep -nE "occt|OCCT|cmake|bindings|link|generate|pch|full|case " /opencascade.js/build-wasm.sh | tail -n 60 || true
@@ -496,7 +524,7 @@ jobs:
 
           if [ "${CAN_BUILD}" = "1" ]; then
             echo "Verified prebuilt OCCT static libs are visible; running build-wasm.sh --config single-threaded full..."
-            OCJS_STRICT_DEPS=0 bash /opencascade.js/build-wasm.sh --config single-threaded full /src/custom-occt-8.0.yml
+            OCJS_STRICT_DEPS=0 OCJS_LTO=1 bash /opencascade.js/build-wasm.sh --config single-threaded full /src/custom-occt-8.0.yml
           else
             echo "::error::GUARD: Refusing to trigger blind build-wasm.sh full before confirming prebuilt /opt/occt/lib wiring (prevents 50-min OCCT recompile). Inspect paths.py and build-wasm.sh lines printed above."
             exit 1
