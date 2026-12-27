@@ -324,8 +324,15 @@ jobs:
           WORKDIR="${{ github.workspace }}/tools/occt-custom-build"
           docker run --rm --entrypoint bash -v "${WORKDIR}:/src" "${ACTIVE_IMAGE}" -lc '
             echo "--- /opencascade.js layout ---"
-            ls -la /opencascade.js
-            ls -la /opencascade.js/src 2>/dev/null || true
+            ls -la /opencascade.js /opencascade.js/src /opencascade.js/src/ocjs_bindgen /opencascade.js/src/ocjs_bindgen/build_drivers /opencascade.js/src/ocjs_bindgen/config /opencascade.js/build-configs 2>/dev/null || true
+            echo "--- build-wasm.sh ---"
+            cat /opencascade.js/build-wasm.sh 2>/dev/null || true
+            echo "--- ocjs_bindgen/config/paths.py ---"
+            cat /opencascade.js/src/ocjs_bindgen/config/paths.py 2>/dev/null || true
+            echo "--- build_drivers heads ---"
+            head -n 80 /opencascade.js/src/ocjs_bindgen/build_drivers/*.py 2>/dev/null || true
+            echo "--- build-configs sample ---"
+            head -n 80 /opencascade.js/build-configs/* 2>/dev/null | head -n 160 || true
             echo "--- /opt/occt/include/opencascade count ---"
             find /opt/occt/include/opencascade -maxdepth 1 -type f | wc -l
             python3 -c "import yaml; cfg = yaml.safe_load(open(\"/src/custom-occt-8.0.yml\")); syms = [b[\"symbol\"] for b in cfg[\"mainBuild\"][\"bindings\"]]; fwc = [s for s in syms if s.startswith(\"Fwc\")]; print(f\"YAML symbols total={len(syms)} (OCCT={len(syms)-len(fwc)}, Fwc={len(fwc)})\")"
@@ -340,21 +347,51 @@ jobs:
           if [ "${{ steps.params.outputs.mode }}" = "occt8-source" ]; then
             docker run --rm \
               --entrypoint bash \
+              -e "HOST_UID=$(id -u)" \
+              -e "HOST_GID=$(id -g)" \
+              -e "PYTHONPATH=/opencascade.js/src" \
+              -e "OCCT_ROOT=/opt/occt" \
+              -e "OCCT_INCLUDE_DIR=/opt/occt/include/opencascade" \
+              -e "OCCT_LIB_DIR=/opt/occt/lib" \
               -v "${WORKDIR}:/src" \
-              -w /src \
-              -u "$(id -u):$(id -g)" \
+              -w /opencascade.js \
               "${ACTIVE_IMAGE}" \
               -lc '
                 set -euo pipefail
-                if [ -f /opencascade.js/src/buildFromYaml.py ]; then
-                  python3 /opencascade.js/src/buildFromYaml.py /src/custom-occt-8.0.yml
-                elif [ -f /opencascade.js/buildFromYaml.py ]; then
-                  python3 /opencascade.js/buildFromYaml.py /src/custom-occt-8.0.yml
+                FOUND_DRIVER=""
+                for CAND in \
+                  /opencascade.js/src/ocjs_bindgen/build_drivers/buildFromYaml.py \
+                  /opencascade.js/src/ocjs_bindgen/build_drivers/build_from_yaml.py \
+                  /opencascade.js/src/ocjs_bindgen/build_drivers/custom_build.py \
+                  /opencascade.js/src/buildFromYaml.py \
+                  /opencascade.js/buildFromYaml.py; do
+                  if [ -f "${CAND}" ]; then
+                    FOUND_DRIVER="${CAND}"
+                    break
+                  fi
+                done
+
+                if [ -n "${FOUND_DRIVER}" ]; then
+                  echo "Running YAML driver: ${FOUND_DRIVER}"
+                  cd /src
+                  python3 "${FOUND_DRIVER}" /src/custom-occt-8.0.yml
+                elif [ -f /opencascade.js/build-wasm.sh ]; then
+                  echo "--- build-wasm.sh --help ---"
+                  bash /opencascade.js/build-wasm.sh --help || true
+                  if grep -qE "\bcustom\b" /opencascade.js/build-wasm.sh; then
+                    echo "Running: bash /opencascade.js/build-wasm.sh custom /src/custom-occt-8.0.yml"
+                    bash /opencascade.js/build-wasm.sh custom /src/custom-occt-8.0.yml
+                  else
+                    echo "Running: bash /opencascade.js/build-wasm.sh /src/custom-occt-8.0.yml"
+                    bash /opencascade.js/build-wasm.sh /src/custom-occt-8.0.yml
+                  fi
                 else
-                  echo "::error::Could not locate buildFromYaml.py inside /opencascade.js"
-                  find /opencascade.js -maxdepth 3 -name "*Yaml*" -o -name "*build*"
+                  echo "::error::Could not locate YAML build driver or build-wasm.sh inside /opencascade.js"
+                  find /opencascade.js -maxdepth 4 -type f
                   exit 1
                 fi
+
+                chown "${HOST_UID}:${HOST_GID}" /src/opencascade.wasm.* 2>/dev/null || true
               '
           else
             docker run --rm \
