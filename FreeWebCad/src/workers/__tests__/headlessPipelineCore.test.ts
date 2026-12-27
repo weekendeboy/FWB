@@ -2038,4 +2038,25 @@ describe('HeadlessOperationRegistry', () => {
     expect(empty.listTypes()).toEqual(['FILLET']);
     expect(empty.has('FILLET')).toBe(true);
   });
+
+  it('documents Y-up coordinate conventions, mm units, datum plane normals, and POCKET/HOLE directions in AI_COMMAND_JSON_SCHEMA', () => {
+    const schemaJson = JSON.stringify(AI_COMMAND_JSON_SCHEMA);
+
+    expect(schemaJson).toContain('Y-up');
+    expect(schemaJson).toContain('mm');
+    expect(schemaJson).toContain('plane-top');
+    expect(schemaJson).toContain('plane-front');
+    expect(schemaJson).toContain('plane-right');
+    expect(schemaJson).toContain('(0,1,0)');
+    expect(schemaJson).toContain('(0,0,1)');
+    expect(schemaJson).toContain('(1,0,0)');
+    expect(schemaJson).toContain('radians');
+
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessPocketOperation.description).toContain(
+      'isReversed: true'
+    );
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessHoleOperation.description).toContain(
+      'inward along -N'
+    );
+  });
 });

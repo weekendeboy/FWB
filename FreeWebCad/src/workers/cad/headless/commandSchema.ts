@@ -305,7 +305,8 @@ export const AI_COMMAND_JSON_SCHEMA = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   $id: 'https://freewebcad.local/schemas/ai-command-1.0.json',
   title: 'AICommandEnvelope',
-  description: 'Structured command envelope for the FreeWebCad Headless Geometry Transaction Pipeline.',
+  description:
+    'Structured command envelope for the FreeWebCad Headless Geometry Transaction Pipeline. Coordinate system: right-handed Y-up (+X right, +Y up, +Z front; SolidWorks convention). Units: all lengths, coordinates, radii, depths, distances, and offsets are in mm (volumes in mm³, areas in mm²). Operation angles (REVOLVE, GROOVE, DRAFT, HOLE, directionToleranceDeg, normalToleranceDeg) are in degrees, except ENTITIES ARC startAngle/endAngle which are in radians. Default datum planes: plane-front origin=(0,0,0) normal=+Z (0,0,1) U=+X (1,0,0) V=+Y (0,1,0); plane-top origin=(0,0,0) normal=+Y (0,1,0) U=+X (1,0,0) V=-Z (0,0,-1); plane-right origin=(0,0,0) normal=+X (1,0,0) U=-Z (0,0,-1) V=+Y (0,1,0). Sketch 2D points (x,y) map to 3D via P_3D = origin + x*U + y*V.',
   type: 'object',
   additionalProperties: false,
   required: ['schemaVersion', 'commandId', 'baseRevision', 'mode', 'operation'],
@@ -374,6 +375,8 @@ export const AI_COMMAND_JSON_SCHEMA = {
       enum: [...SURFACE_TYPES],
     },
     SemanticGeometryQuery: {
+      description:
+        'Geometric topology filter in world Y-up coordinates (mm). Vectors (normal, direction, adjacentFaceNormals) and centroidBounds use world +X right, +Y up, +Z front axes; tolerances are in degrees.',
       type: 'object',
       additionalProperties: false,
       properties: {
@@ -554,17 +557,29 @@ export const AI_COMMAND_JSON_SCHEMA = {
       },
     },
     HeadlessDefaultPlaneSpec: {
+      description:
+        'Reference one of the three world datum planes at origin (0,0,0): plane-front (normal=+Z (0,0,1), U=+X, V=+Y), plane-top (normal=+Y (0,1,0), U=+X, V=-Z), plane-right (normal=+X (1,0,0), U=-Z, V=+Y).',
       type: 'object',
       additionalProperties: false,
       required: ['kind', 'planeId'],
       properties: {
         kind: { type: 'string', const: 'DEFAULT_PLANE' },
-        planeId: { type: 'string', enum: [...DEFAULT_PLANE_IDS] },
-        offset: { type: 'number' },
+        planeId: {
+          type: 'string',
+          enum: [...DEFAULT_PLANE_IDS],
+          description:
+            'Default datum plane ID: plane-front normal=(0,0,1) U=(1,0,0) V=(0,1,0); plane-top normal=(0,1,0) U=(1,0,0) V=(0,0,-1); plane-right normal=(1,0,0) U=(0,0,-1) V=(0,1,0).',
+        },
+        offset: {
+          type: 'number',
+          description: 'Signed offset in mm along the plane normal +N.',
+        },
         reversed: { type: 'boolean' },
       },
     },
     HeadlessFacePlaneSpec: {
+      description:
+        'Attach sketch to a planar solid face. normal points outward from the solid; origin/U/V come from the face OCCT plane frame. For deterministic world-origin alignment, prefer DEFAULT_PLANE + offset.',
       type: 'object',
       additionalProperties: false,
       required: ['kind', 'selector'],
@@ -656,8 +671,14 @@ export const AI_COMMAND_JSON_SCHEMA = {
         id: { type: 'string', minLength: 1 },
         center: { $ref: '#/definitions/Point2D' },
         radius: { type: 'number', exclusiveMinimum: 0 },
-        startAngle: { type: 'number' },
-        endAngle: { type: 'number' },
+        startAngle: {
+          type: 'number',
+          description: 'Start angle in radians (counter-clockwise positive).',
+        },
+        endAngle: {
+          type: 'number',
+          description: 'End angle in radians (counter-clockwise positive).',
+        },
       },
     },
     HeadlessCircleEntitySpec: {
@@ -701,6 +722,8 @@ export const AI_COMMAND_JSON_SCHEMA = {
       ],
     },
     HeadlessPadOperation: {
+      description:
+        'Additive extrusion (in mm). Extrudes along the sketch plane normal +N by default; set isReversed: true to extrude along -N.',
       type: 'object',
       additionalProperties: false,
       required: ['type', 'plane', 'profile', 'depth'],
@@ -719,6 +742,8 @@ export const AI_COMMAND_JSON_SCHEMA = {
       },
     },
     HeadlessPocketOperation: {
+      description:
+        'Subtractive extrusion cut (in mm). Cuts along the sketch plane normal +N by default. When sketching on an outer solid face (e.g. top face normal=(0,1,0)), set isReversed: true to cut inward (-N), or sketch on a bottom plane with isReversed: false and isThroughAll: true.',
       type: 'object',
       additionalProperties: false,
       required: ['type', 'plane', 'profile'],
@@ -799,6 +824,8 @@ export const AI_COMMAND_JSON_SCHEMA = {
       },
     },
     HeadlessHoleOperation: {
+      description:
+        'Standard drilled/counterbore/countersunk hole (diameters and depths in mm, angles in degrees). Cuts inward along -N (opposite to the sketch plane normal) by default, so placing a hole on an outer FACE cuts directly into the solid with isReversed: false.',
       type: 'object',
       additionalProperties: false,
       required: ['type', 'plane', 'centers', 'holeType', 'diameter'],
