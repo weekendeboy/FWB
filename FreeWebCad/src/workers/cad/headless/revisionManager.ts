@@ -108,9 +108,17 @@ export class RevisionManager {
   }
 
   public getCurrentDocument(): DocumentTree {
-    const doc = this.snapshots.get(this.currentRevision);
+    return this.getDocumentAt(this.currentRevision);
+  }
+
+  public hasRevision(revision: HeadlessRevisionId): boolean {
+    return this.snapshots.has(revision);
+  }
+
+  public getDocumentAt(revision: HeadlessRevisionId): DocumentTree {
+    const doc = this.snapshots.get(revision);
     if (!doc) {
-      throw new Error(`Internal snapshot missing for current revision "${this.currentRevision}".`);
+      throw new Error(`Snapshot missing for revision "${revision}".`);
     }
     return cloneDocument(doc);
   }

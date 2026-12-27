@@ -16,6 +16,7 @@ import type {
   BRepEvidenceMetrics,
   BRepEvidenceReport,
   BRepVertexTopologySummary,
+  HeadlessOperation,
 } from '../../../types/headless';
 import type { BoundingBox3D } from '../../../types/math';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
@@ -34,6 +35,7 @@ const RATIO_EPS = 1e-12;
 export interface ExtractBRepEvidenceOptions {
   intent?: GeometryValidationIntent;
   beforeEvidence?: BRepEvidenceReport;
+  operationType?: HeadlessOperation['type'];
 }
 
 export interface EvidenceGateRules {
@@ -434,7 +436,7 @@ export function extractBRepEvidence(
 
     return {
       passed: isPassed,
-      operationType: 'FILLET',
+      operationType: options?.operationType ?? 'FILLET',
       before: beforeMetrics,
       after: afterMetrics,
       delta,
