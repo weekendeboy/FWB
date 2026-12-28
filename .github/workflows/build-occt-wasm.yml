@@ -737,6 +737,44 @@ jobs:
           mb["emccFlags"] = flags
           cfg["mainBuild"] = mb
 
+          # Pre-filter the 4 bare classes that replaced legacy Handle_* entries against compiled-bindings
+          import json
+          build_dir = pathlib.Path("/opencascade.js/build")
+          compiled_root = build_dir / "compiled-bindings"
+          if not compiled_root.is_dir():
+              compiled_root = build_dir / "bindings"
+          compiled_objs = {p.name[:-6] for p in compiled_root.rglob("*.cpp.o")} if compiled_root.is_dir() else set()
+          handle_objs = sorted(s for s in compiled_objs if s.startswith("Handle_"))
+          print(f"COMPILED_BINDINGS_COUNT={len(compiled_objs)} HANDLE_OBJS_SAMPLE={handle_objs[:8]}")
+          geom_dts = list((build_dir / "bindings").rglob("Geom_Curve.d.ts.json")) if (build_dir / "bindings").is_dir() else []
+          if geom_dts:
+              print("GEOM_CURVE_DTS_HEAD=" + geom_dts[0].read_text(encoding="utf-8", errors="ignore")[:300].replace("\n", " "))
+          extra_syms = set()
+          nc_mf = build_dir / "ncollection-manifest.json"
+          if nc_mf.is_file():
+              extra_syms.update(json.loads(nc_mf.read_text(encoding="utf-8")).get("symbols", []))
+          ab_mf = build_dir / "additional-bind-symbols.json"
+          if ab_mf.is_file():
+              ab_data = json.loads(ab_mf.read_text(encoding="utf-8"))
+              if isinstance(ab_data, list):
+                  extra_syms.update(ab_data)
+              elif isinstance(ab_data, dict):
+                  extra_syms.update(ab_data.get("symbols", []))
+          avail = compiled_objs | extra_syms
+          optional_bare = {"Law_Function", "BRepTools_History", "ShapeAnalysis_Surface", "ShapeExtend_WireData"}
+          if avail:
+              orig_bindings = list(mb.get("bindings") or [])
+              kept_bindings = []
+              for b in orig_bindings:
+                  sym = b.get("symbol") if isinstance(b, dict) else str(b)
+                  if sym in optional_bare and sym not in avail:
+                      print(f"WARN: dropping unavailable bare symbol '{sym}' (not in compiled-bindings)")
+                      continue
+                  kept_bindings.append(b)
+              mb["bindings"] = kept_bindings
+              cfg["mainBuild"] = mb
+              print(f"ADAPT_BINDINGS_COUNT={len(kept_bindings)}")
+
           print("ADAPT_TOP_KEYS=" + ",".join(cfg.keys()))
           print("ADAPT_EXPORTED_METHODS=" + next(f for f in flags if "EXPORTED_RUNTIME_METHODS" in str(f)))
 

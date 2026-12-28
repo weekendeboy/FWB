@@ -8,7 +8,7 @@ mainBuild:
     - -O3
     - -sEXPORT_ES6=1
     - -sUSE_ES6_IMPORT_META=0
-    - -sEXPORTED_RUNTIME_METHODS=['FS','HEAPU8','UTF8ToString','getExceptionMessage']
+    - -sEXPORTED_RUNTIME_METHODS=['FS','HEAPU8','UTF8ToString','getExceptionMessage','incrementExceptionRefcount','decrementExceptionRefcount']
     - -sINITIAL_MEMORY=100MB
     - -sMAXIMUM_MEMORY=4GB
     - -sALLOW_MEMORY_GROWTH=1
@@ -68,29 +68,20 @@ mainBuild:
     - symbol: GeomAdaptor_Surface
     - symbol: Geom_Geometry
     - symbol: Geom2d_Geometry
-    - symbol: Handle_Geom_Geometry
-    - symbol: Handle_Geom2d_Geometry
     - symbol: Geom_Curve
     - symbol: Geom_BoundedCurve
     - symbol: Geom_TrimmedCurve
-    - symbol: Handle_Geom_Curve
-    - symbol: Handle_Geom_TrimmedCurve
     - symbol: Geom_Surface
     - symbol: Geom_BoundedSurface
     - symbol: Geom_ElementarySurface
     - symbol: Geom_Plane
-    - symbol: Handle_Geom_Surface
-    - symbol: Handle_Geom_Plane
     - symbol: Geom_BSplineCurve
-    - symbol: Handle_Geom_BSplineCurve
     - symbol: Geom_BSplineSurface
-    - symbol: Handle_Geom_BSplineSurface
     - symbol: Geom_ConicalSurface
     - symbol: Geom_CylindricalSurface
     - symbol: Geom_OffsetSurface
     - symbol: Geom2d_Curve
     - symbol: Geom2d_BoundedCurve
-    - symbol: Handle_Geom2d_Curve
     - symbol: Geom2d_BSplineCurve
     - symbol: Geom2d_Line
     - symbol: GC_Root
@@ -102,7 +93,7 @@ mainBuild:
     - symbol: GeomFill_BSplineCurves
     - symbol: GeomFill_FillingStyle
     - symbol: GeomFill_Trihedron
-    - symbol: Handle_Law_Function
+    - symbol: Law_Function
 
     # --- Topology & Containers ---
     - symbol: TopAbs_ShapeEnum
@@ -129,7 +120,7 @@ mainBuild:
     - symbol: BRep_Tool
     - symbol: BRepTools
     - symbol: BRepTools_ReShape
-    - symbol: Handle_BRepTools_History
+    - symbol: BRepTools_History
     - symbol: BRepAdaptor_Curve
     - symbol: BRepAdaptor_Surface
 
@@ -208,9 +199,8 @@ mainBuild:
 
     # --- Healing & Triangulation (TKV3d explicitly excluded) ---
     - symbol: ShapeAnalysis_Wire
-    - symbol: Handle_ShapeAnalysis_Surface
-    - symbol: Handle_ShapeAnalysis_Wire
-    - symbol: Handle_ShapeExtend_WireData
+    - symbol: ShapeAnalysis_Surface
+    - symbol: ShapeExtend_WireData
     - symbol: ShapeFix_Root
     - symbol: ShapeFix_Shape
     - symbol: ShapeFix_Face
@@ -221,7 +211,6 @@ mainBuild:
     - symbol: BRepMesh_DiscretRoot
     - symbol: BRepMesh_IncrementalMesh
     - symbol: Poly_Triangulation
-    - symbol: Handle_Poly_Triangulation
     - symbol: Poly_Triangle
     - symbol: Poly_Connect
 
