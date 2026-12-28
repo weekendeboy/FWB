@@ -947,6 +947,8 @@ jobs:
                   f'{ind}  else:\n'
                   f'{ind}    _dedup_cmd.append(_a)\n'
                   f'{ind}linkCmd = _dedup_cmd\n'
+                  f'{ind}if not any(_a == "-sWASM_LEGACY_EXCEPTIONS=0" for _a in linkCmd):\n'
+                  f'{ind}  linkCmd.append("-sWASM_LEGACY_EXCEPTIONS=0")\n'
                   f'{ind}subprocess.check_call(linkCmd'
               )
 
@@ -989,9 +991,12 @@ jobs:
                   "def _fwc_patch_wasm_opt_cmd(_cmd):\n"
                   "    if isinstance(_cmd, (list, tuple)) and len(_cmd) > 0 and \"wasm-opt\" in _fwc_os.path.basename(str(_cmd[0])):\n"
                   '        _out = [("-Oz" if _a == "-O4" else _a) for _a in _cmd if _a != "--traps-never-happen"]\n'
-                  "        _missing = [_fl for _fl in _FWC_WASM_OPT_FLAGS if _fl not in _out]\n"
+                  '        _missing = [_fl for _fl in _FWC_WASM_OPT_FLAGS if _fl not in _out]\n'
+                  '        if "--translate-to-exnref" not in _out:\n'
+                  '            _missing.append("--translate-to-exnref")\n'
                   "        if _missing:\n"
-                  "            _out[1:1] = _missing\n"
+                  "            _oz_idx = _out.index(\"-Oz\") if \"-Oz\" in _out else len(_out)\n"
+                  "            _out[_oz_idx:_oz_idx] = _missing\n"
                   '        print("FWC_WASM_OPT_CMD=" + repr(_out), flush=True)\n'
                   "        return _out\n"
                   "    return _cmd\n"
@@ -1042,6 +1047,43 @@ jobs:
               fi
             fi
           done
+
+          # Fail-fast pure-exnref EH opcode audit (Chromium forbids mixing legacy try/catch with try_table)
+          WASM_DIS_BIN="/emsdk/upstream/bin/wasm-dis"
+          if [ ! -x "${WASM_DIS_BIN}" ]; then
+            WASM_DIS_BIN="$(command -v wasm-dis || true)"
+          fi
+          if [ -z "${WASM_DIS_BIN}" ]; then
+            echo "ERROR: wasm-dis not found for pure-exnref EH audit" >&2
+            exit 1
+          fi
+          echo "--- Running fail-fast pure-exnref EH opcode audit on /src/opencascade.wasm.wasm ---"
+          cat <<'PY_EH_AUDIT' > /tmp/fwc_eh_audit.py
+          import re, sys
+          legacy_re = re.compile(r'^\s*\(?(?:try|catch|catch_all|rethrow|delegate)(?:\s|$|\))')
+          new_re = re.compile(r'^\s*\(?(?:try_table|throw_ref)(?:\s|$|\))')
+          legacy_ops = 0
+          new_ops = 0
+          legacy_samples = []
+          for line in sys.stdin:
+              if new_re.match(line):
+                  new_ops += 1
+              elif legacy_re.match(line):
+                  legacy_ops += 1
+                  if len(legacy_samples) < 10:
+                      legacy_samples.append(line.rstrip('\n'))
+          print(f"EH_AUDIT: legacy_ops={legacy_ops} new_ops={new_ops}", flush=True)
+          if legacy_samples:
+              print("EH_AUDIT_LEGACY_SAMPLES:", flush=True)
+              for s in legacy_samples:
+                  print("  " + s, flush=True)
+          if legacy_ops > 0 or new_ops == 0:
+              raise SystemExit(
+                  f"ERROR: WASM EH audit failed (legacy_ops={legacy_ops}, new_ops={new_ops}); "
+                  "expected pure exnref (legacy_ops == 0 and new_ops > 0)."
+              )
+          PY_EH_AUDIT
+          "${WASM_DIS_BIN}" --enable-exception-handling --enable-reference-types --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int --enable-multivalue /src/opencascade.wasm.wasm | python3 /tmp/fwc_eh_audit.py
 
           chown "${HOST_UID}:${HOST_GID}" /src/opencascade.wasm.* 2>/dev/null || true
           DOCKER_EOF
