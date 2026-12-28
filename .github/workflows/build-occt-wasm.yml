@@ -39,7 +39,7 @@ on:
       chunk_size_mb:
         description: 'WASM split chunk size in MiB'
         required: false
-        default: '10'
+        default: '13'
         type: string
       force_rebuild_bindings:
         description: 'Force rebuild OCCT PCH + compiled-bindings even when GHA cache hits'
@@ -56,8 +56,10 @@ env:
   PINNED_EMSCRIPTEN_VERSION: '6.0.1'
   PINNED_OCCT_TAG: 'V8_0_2'
   PINNED_EXCEPTION_MODE: 'exnref'
+  # 7.6.2 reference baseline for delta reporting (16.89 MiB raw).
+  # OCCT 8.0.2 (-O3 LTO + wasm-opt -Oz + exnref) baseline: 25,128,560 B (23.96 MiB raw / 7.30 MiB gzip).
   BASELINE_WASM_BYTES: '17714081'
-  MAX_WASM_RAW_MIB: '20'
+  MAX_WASM_RAW_MIB: '25'
   MAX_WASM_CHUNKS: '2'
 
 jobs:
@@ -110,7 +112,7 @@ jobs:
           OCJS_REPO="${{ inputs.ocjs_repo || 'https://github.com/donalffons/opencascade.js.git' }}"
           OCJS_REF="${{ inputs.ocjs_ref || 'pull/301/head' }}"
           LEGACY_IMAGE="${{ inputs.builder_image || 'donalffons/opencascade.js:2.0.0-beta.b5ff984' }}"
-          CHUNK_MB="${{ inputs.chunk_size_mb || '10' }}"
+          CHUNK_MB="${{ inputs.chunk_size_mb || '13' }}"
           echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
           echo "occt_tag=${OCCT_TAG}" >> "$GITHUB_OUTPUT"
           echo "emscripten_version=${EMSCRIPTEN_VER}" >> "$GITHUB_OUTPUT"
