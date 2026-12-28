@@ -962,6 +962,61 @@ jobs:
                       print(f"PATCH_MALLOC_AFTER {idx}: {line}")
           else:
               print(f"WARN: PATCH_MALLOC made no changes in {yb}")
+
+          # Also ensure wasm-opt receives --enable-reference-types & standard feature flags for exnref/try_table
+          text = yb.read_text(encoding="utf-8")
+          for idx, line in enumerate(text.splitlines(), 1):
+              if any(k in line for k in ("wasm-opt", "wasm_opt", "enable-reference-types", "enable-exception-handling")):
+                  print(f"PATCH_WASM_OPT_LINE {idx}: {line}")
+
+          if "_fwc_patch_wasm_opt_cmd" not in text:
+              wrapper = (
+                  "\nimport os as _fwc_os\n"
+                  "_FWC_WASM_OPT_FLAGS = [\n"
+                  '    "--enable-exception-handling",\n'
+                  '    "--enable-reference-types",\n'
+                  '    "--enable-bulk-memory",\n'
+                  '    "--enable-sign-ext",\n'
+                  '    "--enable-mutable-globals",\n'
+                  '    "--enable-nontrapping-float-to-int",\n'
+                  '    "--enable-multivalue",\n'
+                  "]\n"
+                  "def _fwc_patch_wasm_opt_cmd(_cmd):\n"
+                  "    if isinstance(_cmd, (list, tuple)) and len(_cmd) > 0 and \"wasm-opt\" in _fwc_os.path.basename(str(_cmd[0])):\n"
+                  "        _out = list(_cmd)\n"
+                  "        _missing = [_fl for _fl in _FWC_WASM_OPT_FLAGS if _fl not in _out]\n"
+                  "        if _missing:\n"
+                  "            _out[1:1] = _missing\n"
+                  '        print("FWC_WASM_OPT_CMD=" + repr(_out), flush=True)\n'
+                  "        return _out\n"
+                  "    return _cmd\n"
+                  "def _fwc_wrap_subproc(_fn):\n"
+                  "    def _wrapped(*_args, **_kwargs):\n"
+                  "        if _args:\n"
+                  "            _args = (_fwc_patch_wasm_opt_cmd(_args[0]),) + _args[1:]\n"
+                  '        elif "args" in _kwargs:\n'
+                  '            _kwargs["args"] = _fwc_patch_wasm_opt_cmd(_kwargs["args"])\n'
+                  "        return _fn(*_args, **_kwargs)\n"
+                  "    return _wrapped\n"
+                  "if not getattr(subprocess, '_fwc_wasm_opt_wrapped', False):\n"
+                  "    subprocess.run = _fwc_wrap_subproc(subprocess.run)\n"
+                  "    subprocess.check_call = _fwc_wrap_subproc(subprocess.check_call)\n"
+                  "    subprocess.check_output = _fwc_wrap_subproc(subprocess.check_output)\n"
+                  "    subprocess._fwc_wasm_opt_wrapped = True\n"
+              )
+              text_next, n_sub = re.subn(
+                  r"^(import subprocess\s*)$",
+                  lambda m: m.group(1) + "\n" + wrapper,
+                  text,
+                  count=1,
+                  flags=re.MULTILINE,
+              )
+              if n_sub:
+                  compile(text_next, str(yb), "exec")
+                  yb.write_text(text_next, encoding="utf-8")
+                  print(f"PATCH_WASM_OPT: injected _fwc_patch_wasm_opt_cmd wrapper into {yb}")
+              else:
+                  print(f"WARN: PATCH_WASM_OPT could not find top-level 'import subprocess' in {yb}")
           PY_PATCH_MALLOC
 
           bash /opencascade.js/build-wasm.sh bind-symbols "${EFFECTIVE_YML}"
