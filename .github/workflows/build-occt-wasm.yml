@@ -383,10 +383,11 @@ jobs:
 
       - name: Build OCCT 8.0.2 PCH & compiled-bindings (on cache miss)
         if: ${{ steps.params.outputs.mode == 'occt8-source' && (steps.bindings-cache.outputs.cache-hit != 'true' || inputs.force_rebuild_bindings == true) }}
+        env:
+          ACTIVE_IMAGE: ${{ steps.prep.outputs.active_image }}
         shell: bash
         run: |
           set -euo pipefail
-          ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
           mkdir -p /tmp/fwc-ocjs-build
           docker run --rm -i \
             --entrypoint bash \
@@ -537,12 +538,14 @@ jobs:
           key: fwc-ocjs-bindings-${{ steps.params.outputs.occt_tag }}-${{ steps.params.outputs.emscripten_version }}-exnref-v1
 
       - name: Compile FwcKernelFacade & link custom-occt-8.0.yml
+        env:
+          ACTIVE_IMAGE: ${{ steps.prep.outputs.active_image }}
+          WORKDIR: ${{ github.workspace }}/tools/occt-custom-build
+          BUILD_MODE: ${{ steps.params.outputs.mode }}
         shell: bash
         run: |
           set -euo pipefail
-          ACTIVE_IMAGE="${{ steps.prep.outputs.active_image }}"
-          WORKDIR="${{ github.workspace }}/tools/occt-custom-build"
-          if [ "${{ steps.params.outputs.mode }}" = "occt8-source" ]; then
+          if [ "${BUILD_MODE}" = "occt8-source" ]; then
             mkdir -p /tmp/fwc-ocjs-build
             docker run --rm -i \
               --entrypoint bash \
