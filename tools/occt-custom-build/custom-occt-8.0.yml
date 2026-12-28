@@ -7,7 +7,6 @@ mainBuild:
     - -sWASM_LEGACY_EXCEPTIONS=0
     - -O3
     - -sEXPORT_ES6=1
-    - -sUSE_ES6_IMPORT_META=0
     - -sEXPORTED_RUNTIME_METHODS=['FS','HEAPU8','UTF8ToString','getExceptionMessage','incrementExceptionRefcount','decrementExceptionRefcount']
     - -sINITIAL_MEMORY=100MB
     - -sMAXIMUM_MEMORY=4GB

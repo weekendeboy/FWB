@@ -64,6 +64,7 @@ if (currentBlock !== expectedIndented) {
 const forbiddenTokens = [
   '-sDISABLE_EXCEPTION_CATCHING=1',
   '-sWASM_LEGACY_EXCEPTIONS=1',
+  '-sUSE_ES6_IMPORT_META=0',
   '-fexceptions',
   'StdPrs_ToolTriangulatedShape',
   '- symbol: Standard_Version',
