@@ -69,6 +69,7 @@
 #include <BRepOffsetAPI_MakeFilling.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_Modification.hxx>
 #include <BRepTools_Modifier.hxx>
@@ -2913,6 +2914,33 @@ private:
       );
     }
   }
+};
+
+class FwcPrismBuilder {
+public:
+  FwcPrismBuilder(const TopoDS_Shape& S, const gp_Vec& V, bool copy, bool canonize)
+    : myOp(
+        S,
+        V,
+        copy ? Standard_True : Standard_False,
+        canonize ? Standard_True : Standard_False
+      ) {}
+  FwcPrismBuilder(const FwcPrismBuilder&) = delete;
+  FwcPrismBuilder& operator=(const FwcPrismBuilder&) = delete;
+
+  bool IsDone() const { return myOp.IsDone() == Standard_True; }
+  void Build() { myOp.Build(); }
+  TopoDS_Shape Shape() { return myOp.Shape(); }
+  TopoDS_Shape FirstShape() { return myOp.FirstShape(); }
+  TopoDS_Shape FirstShapeOf(const TopoDS_Shape& S) { return myOp.FirstShape(S); }
+  TopoDS_Shape LastShape() { return myOp.LastShape(); }
+  TopoDS_Shape LastShapeOf(const TopoDS_Shape& S) { return myOp.LastShape(S); }
+  TopTools_ListOfShape Generated(const TopoDS_Shape& S) { return myOp.Generated(S); }
+  TopTools_ListOfShape Modified(const TopoDS_Shape& S) { return myOp.Modified(S); }
+  bool IsDeleted(const TopoDS_Shape& S) { return myOp.IsDeleted(S) == Standard_True; }
+
+private:
+  BRepPrimAPI_MakePrism myOp;
 };
 
 #endif

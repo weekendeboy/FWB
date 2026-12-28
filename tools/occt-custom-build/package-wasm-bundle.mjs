@@ -188,6 +188,11 @@ if (dtsFile) {
     'SetUseOBB',
     'Message_ProgressRange',
     'TopTools_IndexedMapOfShape',
+    'FwcPrismBuilder',
+    'GeomAdaptor_TransformedCurve',
+    'GeomAdaptor_TransformedSurface',
+    'NCollection_BaseSequence',
+    'BRepPrim_Revolution',
   ];
   const forbidden = ['StdPrs_ToolTriangulatedShape'];
 
