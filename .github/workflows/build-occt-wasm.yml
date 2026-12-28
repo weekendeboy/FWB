@@ -906,6 +906,64 @@ jobs:
             echo "WARN: .fwc-bindings-complete marker missing"
           fi
 
+          echo "--- Patching yaml_build.py to force -sMALLOC=dlmalloc (provides mallinfo for OCCT libTKernel.a) ---"
+          python3 - <<'PY_PATCH_MALLOC'
+          import pathlib, re
+
+          yb = pathlib.Path("/opencascade.js/src/ocjs_bindgen/link/yaml_build.py")
+          if not yb.is_file():
+              print("WARN: yaml_build.py not found at", yb)
+              raise SystemExit(0)
+          text = yb.read_text(encoding="utf-8")
+          orig = text
+
+          for idx, line in enumerate(text.splitlines(), 1):
+              if "MALLOC" in line or "mimalloc" in line or "check_call(linkCmd" in line:
+                  print(f"PATCH_MALLOC_BEFORE {idx}: {line}")
+
+          text, n1 = re.subn(
+              r'os\.environ\.get\(\s*["\']OCJS_MALLOC["\'][^)]*\)',
+              '"dlmalloc"',
+              text,
+          )
+          text, n2 = re.subn(r'(["\'])-sMALLOC=mimalloc\1', r'\1-sMALLOC=dlmalloc\1', text)
+
+          def _rewrite_link_call(m):
+              ind = m.group("ind")
+              return (
+                  f'{ind}linkCmd = [("-sMALLOC=dlmalloc" if _a == "-sMALLOC=mimalloc" else _a) for _a in linkCmd]\n'
+                  f'{ind}_seen_malloc = False\n'
+                  f'{ind}_dedup_cmd = []\n'
+                  f'{ind}for _a in linkCmd:\n'
+                  f'{ind}  if isinstance(_a, str) and _a.startswith("-sMALLOC="):\n'
+                  f'{ind}    if _seen_malloc: continue\n'
+                  f'{ind}    _seen_malloc = True\n'
+                  f'{ind}    _dedup_cmd.append("-sMALLOC=dlmalloc")\n'
+                  f'{ind}  else:\n'
+                  f'{ind}    _dedup_cmd.append(_a)\n'
+                  f'{ind}linkCmd = _dedup_cmd\n'
+                  f'{ind}subprocess.check_call(linkCmd'
+              )
+
+          text, n3 = re.subn(
+              r'^(?P<ind>[ \t]*)subprocess\.check_call\(linkCmd',
+              _rewrite_link_call,
+              text,
+              count=1,
+              flags=re.MULTILINE,
+          )
+
+          if text != orig:
+              compile(text, str(yb), "exec")
+              yb.write_text(text, encoding="utf-8")
+              print(f"PATCH_MALLOC: updated {yb} (env={n1}, literal={n2}, linkCmd_guard={n3})")
+              for idx, line in enumerate(text.splitlines(), 1):
+                  if "MALLOC" in line or "mimalloc" in line or "check_call(linkCmd" in line:
+                      print(f"PATCH_MALLOC_AFTER {idx}: {line}")
+          else:
+              print(f"WARN: PATCH_MALLOC made no changes in {yb}")
+          PY_PATCH_MALLOC
+
           bash /opencascade.js/build-wasm.sh bind-symbols "${EFFECTIVE_YML}"
           bash /opencascade.js/build-wasm.sh link "${EFFECTIVE_YML}"
 

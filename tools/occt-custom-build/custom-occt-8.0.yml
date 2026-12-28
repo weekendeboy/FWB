@@ -11,6 +11,7 @@ mainBuild:
     - -sINITIAL_MEMORY=100MB
     - -sMAXIMUM_MEMORY=4GB
     - -sALLOW_MEMORY_GROWTH=1
+    - -sMALLOC=dlmalloc
     - -sLLD_REPORT_UNDEFINED
     - --no-entry
 
