@@ -9,12 +9,14 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { inspectStepFileContent, StepInspectionReport } from './fullUiCadHelper';
 import { OCCTScope } from '../../src/workers/cad/OCCTScope';
 import { readStepStream } from '../../src/workers/cad/io/stepReader';
 import { installOCCT76CompatLayer } from '../../src/workers/cad/occtCompat';
+import { computeExactOptimalBBox } from '../../src/workers/cad/operations/optimalBBox';
 import type { OpenCascadeInstance } from '../../src/types/occ';
 
 export interface NodeStepGroundTruth {
@@ -27,6 +29,64 @@ export interface NodeStepGroundTruth {
     spanY: number;
     spanZ: number;
   };
+}
+
+export interface StepTruthNodeRuntimeStats {
+  calls: number;
+  cacheHits: number;
+  cacheMisses: number;
+  totalBBoxMs: number;
+  lastBBoxMs: number;
+  lastTotalFaces: number;
+  lastEvaluatedFaces: number;
+  lastUsedWholeShapeFastExit: boolean;
+}
+
+const MAX_CACHE_ENTRIES = 64;
+const stepTruthCache = new Map<string, NodeStepGroundTruth>();
+
+const runtimeStats: StepTruthNodeRuntimeStats = {
+  calls: 0,
+  cacheHits: 0,
+  cacheMisses: 0,
+  totalBBoxMs: 0,
+  lastBBoxMs: 0,
+  lastTotalFaces: 0,
+  lastEvaluatedFaces: 0,
+  lastUsedWholeShapeFastExit: false,
+};
+
+function cloneGroundTruth(v: NodeStepGroundTruth): NodeStepGroundTruth {
+  return {
+    volume: v.volume,
+    report: structuredClone(v.report),
+    boundingBox: {
+      min: { ...v.boundingBox.min },
+      max: { ...v.boundingBox.max },
+      spanX: v.boundingBox.spanX,
+      spanY: v.boundingBox.spanY,
+      spanZ: v.boundingBox.spanZ,
+    },
+  };
+}
+
+export function getStepTruthNodeStats(): StepTruthNodeRuntimeStats {
+  return { ...runtimeStats };
+}
+
+export function resetStepTruthNodeStats(): void {
+  runtimeStats.calls = 0;
+  runtimeStats.cacheHits = 0;
+  runtimeStats.cacheMisses = 0;
+  runtimeStats.totalBBoxMs = 0;
+  runtimeStats.lastBBoxMs = 0;
+  runtimeStats.lastTotalFaces = 0;
+  runtimeStats.lastEvaluatedFaces = 0;
+  runtimeStats.lastUsedWholeShapeFastExit = false;
+}
+
+export function clearStepTruthNodeCache(): void {
+  stepTruthCache.clear();
 }
 
 let cachedOCPromise: Promise<OpenCascadeInstance> | null = null;
@@ -93,16 +153,30 @@ async function getNodeOCCT(): Promise<OpenCascadeInstance> {
         : await (ocResult as Promise<OpenCascadeInstance>);
     installOCCT76CompatLayer(oc);
     return oc;
-  })();
+  })().catch((err) => {
+    cachedOCPromise = null;
+    throw err;
+  });
 
   return cachedOCPromise;
 }
 
 /**
  * 唯讀量測標準 .step/.stp 檔案之 B-Rep 體積、包圍盒與拓撲統計（不觸發瀏覽器渲染）
+ * 採用 SHA-256 內容快取與修剪型精準 Optimal BBox（免三角網格化，對齊 BRepBndLib.AddOptimal）。
  */
 export async function measureGroundTruthStepNode(stepPath: string): Promise<NodeStepGroundTruth> {
   const stepContent = fs.readFileSync(stepPath, 'utf8');
+  const contentKey = createHash('sha256').update(stepContent).digest('hex');
+
+  runtimeStats.calls++;
+  const cached = stepTruthCache.get(contentKey);
+  if (cached) {
+    runtimeStats.cacheHits++;
+    return cloneGroundTruth(cached);
+  }
+  runtimeStats.cacheMisses++;
+
   const report = inspectStepFileContent(stepContent);
   const oc = await getNodeOCCT();
   const scope = new OCCTScope();
@@ -117,25 +191,37 @@ export async function measureGroundTruthStepNode(stepPath: string): Promise<Node
     }
     const volume = Math.abs(props.Mass());
 
-    scope.track(new oc.BRepMesh_IncrementalMesh_2(shape, 0.05, false, 0.5, false));
-    const box = scope.track(new oc.Bnd_Box_1());
-    oc.BRepBndLib.Add(shape, box, true);
-    const minPnt = scope.track(box.CornerMin());
-    const maxPnt = scope.track(box.CornerMax());
-    const min = { x: minPnt.X(), y: minPnt.Y(), z: minPnt.Z() };
-    const max = { x: maxPnt.X(), y: maxPnt.Y(), z: maxPnt.Z() };
+    const bboxStart = performance.now();
+    const bboxResult = computeExactOptimalBBox(oc, shape, scope);
+    const bboxElapsed = performance.now() - bboxStart;
 
-    return {
+    runtimeStats.totalBBoxMs += bboxElapsed;
+    runtimeStats.lastBBoxMs = bboxElapsed;
+    runtimeStats.lastTotalFaces = bboxResult.stats.totalFaces;
+    runtimeStats.lastEvaluatedFaces = bboxResult.stats.evaluatedFaces;
+    runtimeStats.lastUsedWholeShapeFastExit = bboxResult.stats.usedWholeShapeFastExit;
+
+    const result: NodeStepGroundTruth = {
       volume,
       report,
       boundingBox: {
-        min,
-        max,
-        spanX: max.x - min.x,
-        spanY: max.y - min.y,
-        spanZ: max.z - min.z,
+        min: bboxResult.min,
+        max: bboxResult.max,
+        spanX: bboxResult.spanX,
+        spanY: bboxResult.spanY,
+        spanZ: bboxResult.spanZ,
       },
     };
+
+    if (stepTruthCache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = stepTruthCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        stepTruthCache.delete(oldestKey);
+      }
+    }
+    stepTruthCache.set(contentKey, cloneGroundTruth(result));
+
+    return result;
   } finally {
     scope.dispose();
   }

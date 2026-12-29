@@ -947,6 +947,13 @@ export interface BRepAlgoAPI_Splitter extends BRepAlgoAPI_BuilderAlgo {
 }
 
 export interface Bnd_Box extends Deletable {
+  SetVoid?(): void;
+  GetXMin?(): number;
+  GetXMax?(): number;
+  GetYMin?(): number;
+  GetYMax?(): number;
+  GetZMin?(): number;
+  GetZMax?(): number;
   IsVoid(): boolean;
   CornerMin(): gp_Pnt;
   CornerMax(): gp_Pnt;
@@ -955,6 +962,12 @@ export interface Bnd_Box extends Deletable {
 
 export interface BRepBndLib_Static {
   Add(shape: TopoDS_Shape, box: Bnd_Box, useTriangulation?: boolean): void;
+  AddOptimal?(
+    shape: TopoDS_Shape,
+    box: Bnd_Box,
+    useTriangulation?: boolean,
+    useShapeTolerance?: boolean
+  ): void;
 }
 
 export interface GProp_GProps extends Deletable {
