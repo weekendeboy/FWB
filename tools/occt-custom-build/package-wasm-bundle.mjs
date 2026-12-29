@@ -8,13 +8,13 @@
  *   node package-wasm-bundle.mjs \
  *     --input-dir tools/occt-custom-build \
  *     --output-dir tools/occt-custom-build/dist-bundle \
- *     --chunk-mb 10 \
+ *     --chunk-mb 9 \
  *     --occt-version 8.0.2 \
  *     --emscripten-version 6.0.1 \
  *     --exception-mode exnref \
  *     --baseline-bytes 17714081 \
  *     --max-raw-mib 20 \
- *     --max-chunks 2 \
+ *     --max-chunks 3 \
  *     --version-tag occt-8.0.2-custom-v1
  */
 import crypto from 'node:crypto';
@@ -28,13 +28,13 @@ function parseArgs(argv) {
   const out = {
     inputDir: '.',
     outputDir: './dist-bundle',
-    chunkMb: 10,
+    chunkMb: 9,
     occtVersion: 'unknown',
     emscriptenVersion: 'unknown',
     exceptionMode: 'exnref',
     baselineBytes: DEFAULT_BASELINE_BYTES,
     maxRawMib: 20,
-    maxChunks: 2,
+    maxChunks: 3,
     versionTag: '',
     baseName: 'opencascade.wasm',
   };

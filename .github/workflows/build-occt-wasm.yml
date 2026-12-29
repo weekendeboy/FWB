@@ -39,7 +39,7 @@ on:
       chunk_size_mb:
         description: 'WASM split chunk size in MiB'
         required: false
-        default: '13'
+        default: '9'
         type: string
       force_rebuild_bindings:
         description: 'Force rebuild OCCT PCH + compiled-bindings even when GHA cache hits'
@@ -65,7 +65,7 @@ env:
   # OCCT 8.0.2 (-O3 LTO + wasm-opt -Oz + exnref) baseline: 25,128,560 B (23.96 MiB raw / 7.30 MiB gzip).
   BASELINE_WASM_BYTES: '17714081'
   MAX_WASM_RAW_MIB: '25'
-  MAX_WASM_CHUNKS: '2'
+  MAX_WASM_CHUNKS: '3'
 
 jobs:
   build-occt-wasm:
@@ -117,7 +117,7 @@ jobs:
           OCJS_REPO="${{ inputs.ocjs_repo || 'https://github.com/donalffons/opencascade.js.git' }}"
           OCJS_REF="${{ inputs.ocjs_ref || 'pull/301/head' }}"
           LEGACY_IMAGE="${{ inputs.builder_image || 'donalffons/opencascade.js:2.0.0-beta.b5ff984' }}"
-          CHUNK_MB="${{ inputs.chunk_size_mb || '13' }}"
+          CHUNK_MB="${{ inputs.chunk_size_mb || '9' }}"
           BUILD_AF="OFF"
           if [ "${{ inputs.build_af }}" = "true" ]; then BUILD_AF="ON"; fi
           echo "mode=${MODE}" >> "$GITHUB_OUTPUT"

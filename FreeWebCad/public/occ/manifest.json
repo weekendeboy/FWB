@@ -2,7 +2,8 @@
   "totalSize": 25213080,
   "parts": [
     "opencascade.wasm.part0.bin",
-    "opencascade.wasm.part1.bin"
+    "opencascade.wasm.part1.bin",
+    "opencascade.wasm.part2.bin"
   ],
   "version": "occt-8.0.2-bce8225",
   "occtVersion": "8.0.2",
