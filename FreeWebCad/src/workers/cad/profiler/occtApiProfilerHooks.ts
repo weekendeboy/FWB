@@ -107,6 +107,18 @@ function getProto(ocRecord: DynamicRecord, className: string): DynamicRecord | u
   return ctor?.prototype;
 }
 
+const FUNCTION_OWN_KEYS_SKIP = new Set(['length', 'name', 'prototype', 'arguments', 'caller']);
+
+function copyFunctionOwnProperties(orig: DynamicFunction, wrapped: DynamicFunction): void {
+  for (const key of Object.getOwnPropertyNames(orig)) {
+    if (FUNCTION_OWN_KEYS_SKIP.has(key)) continue;
+    const desc = Object.getOwnPropertyDescriptor(orig, key);
+    if (desc) {
+      Object.defineProperty(wrapped, key, desc);
+    }
+  }
+}
+
 function wrapProtoMethodOnce(
   proto: DynamicRecord | undefined,
   methodName: string,
@@ -128,7 +140,9 @@ function wrapProtoMethodOnce(
   if (wrappedSet.has(methodName)) return;
   wrappedSet.add(methodName);
 
-  proto[methodName] = wrapperFactory(orig);
+  const wrapped = wrapperFactory(orig);
+  copyFunctionOwnProperties(orig, wrapped);
+  proto[methodName] = wrapped;
 }
 
 function wrapCtorAsTagger(
@@ -325,7 +339,7 @@ function wrapStaticMethod(
   const ns = ocRecord[namespaceName] as DynamicRecord | undefined;
   if (!ns || typeof ns[methodName] !== 'function') return;
   const orig = ns[methodName] as DynamicFunction;
-  ns[methodName] = function (...args: unknown[]): unknown {
+  const wrapped: DynamicFunction = function (...args: unknown[]): unknown {
     if (!isKernelProfilerEnabled()) {
       return orig.apply(ns, args);
     }
@@ -345,6 +359,8 @@ function wrapStaticMethod(
       () => orig.apply(ns, args)
     );
   };
+  copyFunctionOwnProperties(orig, wrapped);
+  ns[methodName] = wrapped;
 }
 
 /**

@@ -577,7 +577,7 @@ describe('Exam 15200-1060308 2/3 (調理機旋轉切刀) — 階段一無頭 OCC
     const engine = new DAGEngine(registry);
     const doc = makeDoc('doc-308-2-1', buildStage1Features());
 
-    engine.recomputeDocument(doc, oc);
+    engine.recomputeDocument(doc, oc, { skipTessellation: true });
     const errors = engine.getLastRecomputeMetadata()?.featureErrors ?? {};
     expect(errors).toEqual({});
 
@@ -613,7 +613,7 @@ describe('Exam 15200-1060308 2/3 (調理機旋轉切刀) — 階段一無頭 OCC
     const engine = new DAGEngine(registry);
     const doc = makeDoc('doc-308-2-2', buildStage2Features());
 
-    engine.recomputeDocument(doc, oc);
+    engine.recomputeDocument(doc, oc, { skipTessellation: true });
     const errors = engine.getLastRecomputeMetadata()?.featureErrors ?? {};
     expect(errors).toEqual({});
 

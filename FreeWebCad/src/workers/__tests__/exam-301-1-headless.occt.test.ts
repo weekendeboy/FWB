@@ -567,7 +567,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
     const dag = new DAGEngine(registry);
     const features = buildStage1Features();
     const doc = makeDoc('doc-301-1-1', features);
-    dag.recomputeDocument(doc, oc);
+    dag.recomputeDocument(doc, oc, { skipTessellation: true });
     const meta = dag.getLastRecomputeMetadata();
     expect(meta?.featureErrors ?? {}).toEqual({});
 
@@ -603,7 +603,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
     const DOC_S2_S3 = 'doc-301-1-s2-s3';
 
     // Run Stage 1 first so we can bind TNP references cleanly
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     const s1Shape = registry.get('feat-common')!;
     const s1Faces = inspectFaces(oc, s1Shape);
@@ -640,7 +640,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       autoExtendSurface: true,
     };
     features.push(skHub, padHub);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     logStep('5-hub', 'feat-pad-hub');
     const sHubShape = registry.get('feat-pad-hub')!;
@@ -662,7 +662,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
     };
     const t0 = performance.now();
     features.push(shellFeat);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     console.log('[Timing] shell ms:', Math.round(performance.now() - t0));
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     logStep('6-shell', 'feat-shell');
@@ -695,7 +695,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       autoExtendSurface: true,
     };
     features.push(skPocket47, pocket47);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     logStep('7-p47', 'feat-pocket-47');
     const sP47Shape = registry.get('feat-pocket-47')!;
@@ -725,7 +725,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       autoExtendSurface: true,
     };
     features.push(skBoss20, padBoss20);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     logStep('8a-boss20', 'feat-boss-20');
     const sBossCylShape = registry.get('feat-boss-20')!;
@@ -756,7 +756,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       tangentPropagation: false,
     };
     features.push(filletR2Boss);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     logStep('8b-r2boss', 'feat-fillet-r2-boss');
     const sR2BossDone = registry.get('feat-fillet-r2-boss')!;
@@ -789,7 +789,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       autoExtendSurface: true,
     };
     features.push(skSquare12, pocketSquare12);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     logStep('8c-sq12', 'feat-square-12');
     const sBossShape = registry.get('feat-square-12')!;
@@ -825,7 +825,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       tangentPropagation: true,
     };
     features.push(filletR15);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     const sR15Shape = registry.get('feat-fillet-r15')!;
 
@@ -850,7 +850,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       tangentPropagation: false,
     };
     features.push(filletR10);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     const sR10Shape = registry.get('feat-fillet-r10')!;
 
@@ -883,7 +883,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       tangentPropagation: false,
     };
     features.push(filletR2Stage2);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     const s2Shape = registry.get('feat-fillet-r2-s2')!;
 
@@ -978,7 +978,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       tangentPropagation: false,
     };
     features.push(varFilletTop);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     logStep('10-vf1', 'feat-var-fillet-top');
     const sVf1Shape = registry.get('feat-var-fillet-top')!;
@@ -1067,7 +1067,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       tangentPropagation: false,
     };
     features.push(varFilletInner);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     logStep('11-vf2', 'feat-var-fillet-inner');
     const sVf2Shape = registry.get('feat-var-fillet-inner')!;
@@ -1153,7 +1153,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
     };
 
     features.push(skDeboss, padDebossTool, surfOffsetDeboss, cutToolWithSurf, boolCutDeboss);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     logStep('12-deboss', 'feat-deboss-cut');
 
@@ -1180,7 +1180,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
       isReversed: false,
     };
     features.push(skGroove, grooveFeat);
-    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc);
+    dag.recomputeDocument(makeDoc(DOC_S2_S3, [...features]), oc, { skipTessellation: true });
     expect(dag.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const s3Shape = registry.get('feat-groove')!;

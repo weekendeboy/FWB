@@ -832,7 +832,7 @@ function buildStage2Features(
   // 僅須求值至 Stage 1 + 鏡射曲面 (約 2s) 以檢查法向，不重跑完整 preShell
   const s1Only = buildStage1Features();
   const l1Mir = buildL1MirSurfaceAndOuterFeatures();
-  engine.recomputeDocument(makeDoc('tmp-s1-norm', [...s1Only, ...l1Mir.surfaceFeatures]), oc);
+  engine.recomputeDocument(makeDoc('tmp-s1-norm', [...s1Only, ...l1Mir.surfaceFeatures]), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   const preShell = buildStage2BaseFeatures();
 
@@ -1238,7 +1238,7 @@ async function buildStage3TailFeatures(
   const tmpEng = new DAGEngine(tmpReg);
   const tipEdgeRefs: ReturnType<typeof createTopoSubShapeRef>[] = [];
   try {
-    tmpEng.recomputeDocument(makeDoc('tmp-pad-wing', [skWingPad, padWing]), oc);
+    tmpEng.recomputeDocument(makeDoc('tmp-pad-wing', [skWingPad, padWing]), oc, { skipTessellation: true });
     expect(tmpEng.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     const padWingShape = tmpReg.get('pad-wing')!;
     const scope = new OCCTScope();
@@ -1453,7 +1453,7 @@ describe('階段一：15200-1060304 2/3 (榨汁機轉座) 無頭 OCCT 幾何對�
       sharedRegistry = new ShapeRegistry();
       sharedEngine = new DAGEngine(sharedRegistry);
       sharedS2Features = buildStage2Features(oc, sharedRegistry, sharedEngine, false);
-      sharedEngine.recomputeDocument(makeDoc('doc-s2-s3', sharedS2Features), oc);
+      sharedEngine.recomputeDocument(makeDoc('doc-s2-s3', sharedS2Features), oc, { skipTessellation: true });
     }
     return { registry: sharedRegistry, engine: sharedEngine, s2Features: sharedS2Features };
   }
@@ -1485,7 +1485,7 @@ describe('階段一：15200-1060304 2/3 (榨汁機轉座) 無頭 OCCT 幾何對�
     const registry = new ShapeRegistry();
     const engine = new DAGEngine(registry);
     const features = buildStage1Features();
-    engine.recomputeDocument(makeDoc('doc-s1', features), oc);
+    engine.recomputeDocument(makeDoc('doc-s1', features), oc, { skipTessellation: true });
 
     const meta = engine.getLastRecomputeMetadata();
     console.log('[STAGE1 ERRORS]', JSON.stringify(meta?.featureErrors ?? {}));
@@ -1552,7 +1552,7 @@ describe('階段一：15200-1060304 2/3 (榨汁機轉座) 無頭 OCCT 幾何對�
     const { registry, engine, s2Features } = ensureStage2();
     const s3Tail = await buildStage3TailFeatures(oc);
     const features = [...s2Features, ...s3Tail];
-    engine.recomputeDocument(makeDoc('doc-s2-s3', features), oc);
+    engine.recomputeDocument(makeDoc('doc-s2-s3', features), oc, { skipTessellation: true });
 
     const stats = engine.getExecutionStats();
     const meta = engine.getLastRecomputeMetadata();

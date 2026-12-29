@@ -28,7 +28,7 @@ function createEmptyDocument(): DocumentTree {
 
 describe('HeadlessTransactionEngine — PAD End-to-End (Real OCCT)', () => {
   let oc: OpenCascadeInstance;
-  let engine: HeadlessTransactionEngine;
+  let engine!: HeadlessTransactionEngine;
 
   beforeAll(async () => {
     oc = await loadRealOCCT();
@@ -39,7 +39,7 @@ describe('HeadlessTransactionEngine — PAD End-to-End (Real OCCT)', () => {
   }, 60_000);
 
   afterAll(() => {
-    engine.dispose();
+    engine?.dispose();
   });
 
   it('Case 1: starts from blank DocumentTree, PREVIEW leaves zero side effects, COMMIT creates rev-1 8000 mm³ 6-face Box', () => {

@@ -31,9 +31,14 @@ import type {
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import type { TopoSubShapeRef } from '../../../types/tnp';
 import { DAGEngine } from '../DAGEngine';
-import { OCCTScope } from '../OCCTScope';
+import { OCCTScope, isDeletableDeleted } from '../OCCTScope';
 import { ShapeRegistry } from '../ShapeRegistry';
-import { evaluateEvidenceGate, extractBRepEvidence, type EvidenceGateRules } from './brepEvidence';
+import {
+  createBaselineEvidenceFromReport,
+  evaluateEvidenceGate,
+  extractBRepEvidence,
+  type EvidenceGateRules,
+} from './brepEvidence';
 import { validateAICommand } from './commandSchema';
 import {
   createDefaultOperationRegistry,
@@ -214,9 +219,40 @@ export class HeadlessTransactionEngine {
   private readonly dagEngine: DAGEngine;
   private readonly registry: HeadlessOperationRegistry;
   private readonly previewCache = new Map<string, PreviewCacheEntry>();
+  private readonly revisionEvidenceCache = new Map<
+    HeadlessRevisionId,
+    { bodyId: string; tipShapeRef: TopoDS_Shape | null; evidence: BRepEvidenceReport }
+  >();
   private readonly auditLog = new HeadlessAuditLog();
   private previewSeq = 0;
   private revisionManager: RevisionManager | null = null;
+
+  private getOrExtractBaseEvidence(
+    revisionId: HeadlessRevisionId,
+    bodyId: string,
+    baseShape: TopoDS_Shape | null,
+    operationType?: HeadlessOperation['type']
+  ): BRepEvidenceReport {
+    const cached = this.revisionEvidenceCache.get(revisionId);
+    const shapeLive =
+      baseShape === null || (!isDeletableDeleted(baseShape) && !baseShape.IsNull());
+    if (cached && cached.bodyId === bodyId && cached.tipShapeRef === baseShape && shapeLive) {
+      return createBaselineEvidenceFromReport(cached.evidence, operationType);
+    }
+    const fresh = extractBRepEvidence(
+      this.oc,
+      baseShape,
+      operationType !== undefined ? { operationType } : undefined
+    );
+    if (shapeLive) {
+      this.revisionEvidenceCache.set(revisionId, {
+        bodyId,
+        tipShapeRef: baseShape,
+        evidence: createBaselineEvidenceFromReport(fresh),
+      });
+    }
+    return fresh;
+  }
 
   constructor(options: HeadlessTransactionEngineOptions) {
     this.oc = options.oc;
@@ -228,11 +264,13 @@ export class HeadlessTransactionEngine {
       const startMs = nowMs();
       this.revisionManager = options.revisionManager;
       const doc = options.initialDoc ?? options.revisionManager.getCurrentDocument();
-      this.dagEngine.recomputeDocument(doc, this.oc);
+      this.dagEngine.recomputeDocument(doc, this.oc, { skipTessellation: true });
       const rev = options.revisionManager.getCurrentRevision();
       const targetBody = this.resolveTargetBody(doc);
       const tipSolid = targetBody ? this.resolveBaseSolid(targetBody) : null;
-      const evidence = tipSolid ? extractBRepEvidence(this.oc, tipSolid.shape) : undefined;
+      const evidence = tipSolid
+        ? this.getOrExtractBaseEvidence(rev, targetBody!.id, tipSolid.shape)
+        : undefined;
       const evidenceSummary = summarizeEvidenceForAudit(evidence);
       this.auditLog.append({
         action: 'INIT',
@@ -251,6 +289,7 @@ export class HeadlessTransactionEngine {
   public initialize(initialDoc: DocumentTree): void {
     const startMs = nowMs();
     this.previewCache.clear();
+    this.revisionEvidenceCache.clear();
     this.dagEngine.clearFingerprints();
     this.dagEngine.clearFeatureTools();
     this.dagEngine.clearDocumentContext();
@@ -258,13 +297,15 @@ export class HeadlessTransactionEngine {
 
     const manager = new RevisionManager(initialDoc);
     const currentDoc = manager.getCurrentDocument();
-    this.dagEngine.recomputeDocument(currentDoc, this.oc);
+    this.dagEngine.recomputeDocument(currentDoc, this.oc, { skipTessellation: true });
     this.revisionManager = manager;
 
     const rev = manager.getCurrentRevision();
     const targetBody = this.resolveTargetBody(currentDoc);
     const tipSolid = targetBody ? this.resolveBaseSolid(targetBody) : null;
-    const evidence = tipSolid ? extractBRepEvidence(this.oc, tipSolid.shape) : undefined;
+    const evidence = tipSolid
+      ? this.getOrExtractBaseEvidence(rev, targetBody!.id, tipSolid.shape)
+      : undefined;
     const evidenceSummary = summarizeEvidenceForAudit(evidence);
     this.auditLog.append({
       action: 'INIT',
@@ -547,7 +588,7 @@ export class HeadlessTransactionEngine {
 
   private rollbackDagToDocument(prevDoc: DocumentTree): { ok: true } | { ok: false; message: string } {
     try {
-      this.dagEngine.recomputeDocument(prevDoc, this.oc);
+      this.dagEngine.recomputeDocument(prevDoc, this.oc, { skipTessellation: true });
       return { ok: true };
     } catch (err) {
       return { ok: false, message: formatErrorMessage(err) };
@@ -843,10 +884,13 @@ export class HeadlessTransactionEngine {
     const baseShape: TopoDS_Shape | null = baseSolid?.shape ?? null;
     const baseFeatureId = baseSolid?.featureId ?? '';
 
-    // 6. 擷取 beforeEvidence（無基底實體時建立空基準）
-    const beforeEvidence = extractBRepEvidence(this.oc, baseShape, {
-      operationType: cmd.operation.type,
-    });
+    // 6. 擷取 beforeEvidence（優先命中 revision 基準快取，無基底實體時建立空基準）
+    const beforeEvidence = this.getOrExtractBaseEvidence(
+      currentRevision,
+      targetBody.id,
+      baseShape,
+      cmd.operation.type
+    );
 
     // 7. 語意拓撲解析（若 COMMIT 命中有效 previewId，則重用快取之 resolvedRefs）
     let resolvedPayload: ResolvedTargetPayload;
@@ -1125,7 +1169,7 @@ export class HeadlessTransactionEngine {
     };
 
     try {
-      this.dagEngine.recomputeDocument(nextDoc, this.oc);
+      this.dagEngine.recomputeDocument(nextDoc, this.oc, { skipTessellation: true });
     } catch (err) {
       return failWithRollback('KERNEL_EXECUTION_FAILED', formatErrorMessage(err), beforeEvidence);
     }
@@ -1172,6 +1216,11 @@ export class HeadlessTransactionEngine {
     }
 
     const committedMeta = revManager.commitNext(cmd.baseRevision, nextDoc, cmd.commandId);
+    this.revisionEvidenceCache.set(committedMeta.revision, {
+      bodyId: targetBodyId,
+      tipShapeRef: newTipShape,
+      evidence: createBaselineEvidenceFromReport(afterEvidence),
+    });
     this.previewCache.clear();
 
     return {
@@ -1228,7 +1277,7 @@ export class HeadlessTransactionEngine {
 
     const targetDoc = revManager.getDocumentAt(targetRevision);
     try {
-      this.dagEngine.recomputeDocument(targetDoc, this.oc);
+      this.dagEngine.recomputeDocument(targetDoc, this.oc, { skipTessellation: true });
     } catch (err) {
       return {
         ok: false,
@@ -1258,7 +1307,9 @@ export class HeadlessTransactionEngine {
 
     const targetBody = this.resolveTargetBody(restored.document);
     const tipSolid = targetBody ? this.resolveBaseSolid(targetBody) : null;
-    const evidence = tipSolid ? extractBRepEvidence(this.oc, tipSolid.shape) : undefined;
+    const evidence = tipSolid
+      ? this.getOrExtractBaseEvidence(restored.revision, targetBody!.id, tipSolid.shape)
+      : undefined;
 
     return {
       ok: true,
@@ -1269,6 +1320,7 @@ export class HeadlessTransactionEngine {
 
   public dispose(): void {
     this.previewCache.clear();
+    this.revisionEvidenceCache.clear();
     this.dagEngine.clearFingerprints();
     this.dagEngine.clearFeatureTools();
     this.dagEngine.clearDocumentContext();

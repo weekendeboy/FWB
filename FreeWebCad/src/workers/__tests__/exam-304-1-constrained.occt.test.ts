@@ -623,7 +623,7 @@ function evalAndAssertOk(
   label: string
 ): { shape: TopoDS_Shape; tipId: string; doc: DocumentTree } {
   const doc = makeDoc(features);
-  engine.recomputeDocument(doc, oc);
+  engine.recomputeDocument(doc, oc, { skipTessellation: true });
   const meta = engine.getLastRecomputeMetadata();
   const errs = meta?.featureErrors ?? {};
   if (Object.keys(errs).length > 0) {

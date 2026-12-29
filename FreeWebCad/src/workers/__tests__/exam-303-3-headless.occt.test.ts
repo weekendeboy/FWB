@@ -619,7 +619,7 @@ function buildStage1(
     skCsink,
     pocketCsink,
   ];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-303-3-s1', features, 'pocket-csink-d7'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-303-3-s1', features, 'pocket-csink-d7'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
   if (logMilestones) {
@@ -780,7 +780,7 @@ function buildStage2(
     pocketTickLong,
     patternTick10,
   ];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-303-3-s2', features, 'pattern-tick-10'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-303-3-s2', features, 'pattern-tick-10'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
   if (logMilestones) {
@@ -945,7 +945,8 @@ function buildStage3(
   ];
   engine.recomputeDocument(
     makeSingleBodyDoc('doc-303-3-s3-pre-dress', preDressFeatures, 'pocket-text-digits'),
-    oc
+    oc,
+    { skipTessellation: true }
   );
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
@@ -973,7 +974,8 @@ function buildStage3(
   const postFilletFeatures: FeatureNode[] = [...preDressFeatures, filletR05];
   engine.recomputeDocument(
     makeSingleBodyDoc('doc-303-3-s3-post-fillet', postFilletFeatures, 'fillet-r05'),
-    oc
+    oc,
+    { skipTessellation: true }
   );
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
@@ -1007,7 +1009,7 @@ function buildStage3(
   };
 
   const features: FeatureNode[] = [...postFilletFeatures, chamfer05];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-303-3-s3-final', features, 'chamfer-05'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-303-3-s3-final', features, 'chamfer-05'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
   if (logMilestones) {
@@ -1257,7 +1259,7 @@ describe('Exam 303-3 刻度旋轉軸 — 階段一無頭 OCCT 幾何對齊驗證
     const registry = new ShapeRegistry();
     const engine = new DAGEngine(registry);
     try {
-      engine.recomputeDocument(docClone, oc);
+      engine.recomputeDocument(docClone, oc, { skipTessellation: true });
       expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
       const revShape = registry.get(revFeature.id);
       expect(revShape).toBeDefined();

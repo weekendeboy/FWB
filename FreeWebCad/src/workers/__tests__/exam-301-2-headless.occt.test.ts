@@ -11,7 +11,7 @@
  *   4. 總面數與各類曲面分類一致，無 0 厚度殘留薄膜
  */
 
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { loadFreshOCCT } from './helpers/loadRealOCCT';
@@ -373,7 +373,11 @@ function collectFaceRefsMatching(
 /**
  * 解析幾何常數與Stage 1 曲面建模特徵樹（對齊 301-2-1.stp）
  */
-function buildStage1Features(oc: OpenCascadeInstance): {
+function buildStage1Features(
+  oc: OpenCascadeInstance,
+  sharedEngine?: DAGEngine,
+  sharedRegistry?: ShapeRegistry
+): {
   features: FeatureNode[];
   dpSpout20: SketchPlaneDefinition;
   deg: number;
@@ -747,13 +751,14 @@ function buildStage1Features(oc: OpenCascadeInstance): {
     skBaseR122Neg,
   ];
 
-  // Probe trimmed surfaces via temporary DAG recompute to extract exact edge refs
-  const tmpReg = new ShapeRegistry();
-  const tmpEng = new DAGEngine(tmpReg);
-  tmpEng.recomputeDocument(buildDoc(preClosureFeatures), oc);
+  // Probe trimmed surfaces via DAG recompute to extract exact edge refs
+  const ownsReg1 = !sharedRegistry;
+  const tmpReg = sharedRegistry ?? new ShapeRegistry();
+  const tmpEng = sharedEngine ?? new DAGEngine(tmpReg);
+  tmpEng.recomputeDocument(buildDoc(preClosureFeatures), oc, { skipTessellation: true });
   const preErrs = tmpEng.getLastRecomputeMetadata()?.featureErrors ?? {};
   if (Object.keys(preErrs).length > 0) {
-    tmpReg.clear();
+    if (ownsReg1) tmpReg.clear();
     throw new Error(`Stage1 pre-closure failed: ${JSON.stringify(preErrs)}`);
   }
 
@@ -824,7 +829,7 @@ function buildStage1Features(oc: OpenCascadeInstance): {
       pm.z < -20 && !(Math.abs(p0.y) < 0.05 && Math.abs(p1.y) < 0.05) && (Math.abs(p0.z - p1.z) < 1 || pm.x < 120)
   );
 
-  tmpReg.clear();
+  if (ownsReg1) tmpReg.clear();
 
   if (
     topBottomEdge.length !== 1 ||
@@ -866,9 +871,9 @@ function buildStage1Features(oc: OpenCascadeInstance): {
   };
 
   // Probe surfNose corner edges + compute Coons interior passingPoints from boundary curves (no ground truth peeking)
-  const tmpReg2 = new ShapeRegistry();
-  const tmpEng2 = new DAGEngine(tmpReg2);
-  tmpEng2.recomputeDocument(buildDoc([...preClosureFeatures, surfBottom, surfNose]), oc);
+  const tmpReg2 = sharedRegistry ?? new ShapeRegistry();
+  const tmpEng2 = sharedEngine ?? new DAGEngine(tmpReg2);
+  tmpEng2.recomputeDocument(buildDoc([...preClosureFeatures, surfBottom, surfNose]), oc, { skipTessellation: true });
   const sNose = tmpReg2.get(surfNose.id)!;
   const nosePosEdge = collectEdgeRefsMatching(
     oc,
@@ -1028,7 +1033,7 @@ function buildStage1Features(oc: OpenCascadeInstance): {
 
   const posPassing = buildCoonsPassingPoints(1);
   const negPassing = buildCoonsPassingPoints(-1);
-  tmpReg2.clear();
+  if (ownsReg1) tmpReg2.clear();
 
   const surfSidePos: SurfaceFillFeature = {
     id: 'surf-side-pos',
@@ -1099,11 +1104,14 @@ function buildStage1Features(oc: OpenCascadeInstance): {
 
 async function buildStage2Features(
   oc: OpenCascadeInstance,
-  s1: ReturnType<typeof buildStage1Features>
+  s1: ReturnType<typeof buildStage1Features>,
+  sharedEngine?: DAGEngine,
+  sharedRegistry?: ShapeRegistry
 ): Promise<FeatureNode[]> {
-  const tmpReg = new ShapeRegistry();
-  const tmpEng = new DAGEngine(tmpReg);
-  tmpEng.recomputeDocument(buildDoc(s1.features), oc);
+  const ownsReg2 = !sharedRegistry;
+  const tmpReg = sharedRegistry ?? new ShapeRegistry();
+  const tmpEng = sharedEngine ?? new DAGEngine(tmpReg);
+  tmpEng.recomputeDocument(buildDoc(s1.features), oc, { skipTessellation: true });
   await new Promise((r) => setTimeout(r, 0));
   const s1Solid = tmpReg.get('sew-solid')!;
   const noseEdges = collectEdgeRefsMatching(
@@ -1114,7 +1122,7 @@ async function buildStage2Features(
     ({ p0, pm, p1 }) =>
       pm.x > 118 && Math.abs(Math.abs(pm.z) - 25) < 0.5 && Math.hypot(p1.x - p0.x, p1.y - p0.y) > 5
   );
-  tmpReg.clear();
+  if (ownsReg2) tmpReg.clear();
   if (noseEdges.length !== 2) {
     throw new Error(`Expected 2 nose corner edges for R15 fillet, got ${noseEdges.length}`);
   }
@@ -1131,13 +1139,13 @@ async function buildStage2Features(
     tangentPropagation: false,
   };
 
-  const tmpReg2 = new ShapeRegistry();
-  const tmpEng2 = new DAGEngine(tmpReg2);
-  tmpEng2.recomputeDocument(buildDoc([...s1.features, filletNoseR15]), oc);
+  const tmpReg2 = sharedRegistry ?? new ShapeRegistry();
+  const tmpEng2 = sharedEngine ?? new DAGEngine(tmpReg2);
+  tmpEng2.recomputeDocument(buildDoc([...s1.features, filletNoseR15]), oc, { skipTessellation: true });
   await new Promise((r) => setTimeout(r, 0));
   const preShellErrs = tmpEng2.getLastRecomputeMetadata()?.featureErrors ?? {};
   if (Object.keys(preShellErrs).length > 0) {
-    tmpReg2.clear();
+    if (ownsReg2) tmpReg2.clear();
     throw new Error(`fillet-nose-r15 failed: ${JSON.stringify(preShellErrs)}`);
   }
   const sFillet = tmpReg2.get('fillet-nose-r15')!;
@@ -1166,7 +1174,7 @@ async function buildStage2Features(
       return isBottomY0 || isFrontX25 || isR25Cyl || is20DegSlope;
     }
   );
-  tmpReg2.clear();
+  if (ownsReg2) tmpReg2.clear();
 
   if (specialFaces.length !== 4) {
     throw new Error(`Expected 4 special 5mm shell faces, got ${specialFaces.length}`);
@@ -1329,7 +1337,9 @@ function buildStage3Features(
 async function buildStage4Features(
   oc: OpenCascadeInstance,
   s1: ReturnType<typeof buildStage1Features>,
-  s3: ReturnType<typeof buildStage3Features>
+  s3: ReturnType<typeof buildStage3Features>,
+  sharedEngine?: DAGEngine,
+  sharedRegistry?: ShapeRegistry
 ): Promise<FeatureNode[]> {
   const a10 = 10 * s1.deg;
   const xAtY5 = -17 - 5 * Math.tan(a10); // -17.8816349
@@ -1388,9 +1398,10 @@ async function buildStage4Features(
   };
 
   // Probe Stage 3 -> preR3 -> fillet-outer-r3 incrementally using a single DAGEngine instance
-  const tmpRegR3 = new ShapeRegistry();
-  const tmpEngR3 = new DAGEngine(tmpRegR3);
-  tmpEngR3.recomputeDocument(buildDoc(s3.features), oc);
+  const ownsReg4 = !sharedRegistry;
+  const tmpRegR3 = sharedRegistry ?? new ShapeRegistry();
+  const tmpEngR3 = sharedEngine ?? new DAGEngine(tmpRegR3);
+  tmpEngR3.recomputeDocument(buildDoc(s3.features), oc, { skipTessellation: true });
   await new Promise((r) => setTimeout(r, 0));
   const s3Solid = tmpRegR3.get('pocket-valve-keyway')!;
   const cylVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) ?? -1;
@@ -1418,7 +1429,7 @@ async function buildStage4Features(
     }
   );
   if (outerBackFaces.length !== 2) {
-    tmpRegR3.clear();
+    if (ownsReg4) tmpRegR3.clear();
     throw new Error(`Expected 2 outer back faces (R33 + R600), got ${outerBackFaces.length}`);
   }
 
@@ -1572,11 +1583,11 @@ async function buildStage4Features(
   ];
 
   // Probe pre-R3 incrementally on the same tmpEngR3 instance (skips re-running s3.features)
-  tmpEngR3.recomputeDocument(buildDoc(preR3Features), oc);
+  tmpEngR3.recomputeDocument(buildDoc(preR3Features), oc, { skipTessellation: true });
   await new Promise((r) => setTimeout(r, 0));
   const preR3Errs = tmpEngR3.getLastRecomputeMetadata()?.featureErrors ?? {};
   if (Object.keys(preR3Errs).length > 0) {
-    tmpRegR3.clear();
+    if (ownsReg4) tmpRegR3.clear();
     throw new Error(`Stage4 pre-R3 failed: ${JSON.stringify(preR3Errs)}`);
   }
   const sPreR3 = tmpRegR3.get('pocket-hole-spout')!;
@@ -1743,11 +1754,11 @@ async function buildStage4Features(
   };
 
   // Collect Ø51 valve root edges incrementally after fillet-outer-r3
-  tmpEngR3.recomputeDocument(buildDoc([...preR3Features, filletOuterR3]), oc);
+  tmpEngR3.recomputeDocument(buildDoc([...preR3Features, filletOuterR3]), oc, { skipTessellation: true });
   await new Promise((r) => setTimeout(r, 0));
   const perimErrs = tmpEngR3.getLastRecomputeMetadata()?.featureErrors ?? {};
   if (Object.keys(perimErrs).length > 0) {
-    tmpRegR3.clear();
+    if (ownsReg4) tmpRegR3.clear();
     throw new Error(`Stage4 fillet-outer-r3 failed: ${JSON.stringify(perimErrs)}`);
   }
   const sAfterPerim = tmpRegR3.get(filletOuterR3.id)!;
@@ -1758,7 +1769,7 @@ async function buildStage4Features(
     'valve-root-r3',
     ({ pm }) => isValveRootPm(pm)
   );
-  tmpRegR3.clear();
+  if (ownsReg4) tmpRegR3.clear();
 
   const filletValveR3: FilletFeature = {
     id: 'fillet-valve-r3',
@@ -1777,10 +1788,56 @@ async function buildStage4Features(
 
 describe('Exam 301-2 Headless OCCT Alignment (Stage 1-4)', () => {
   let oc: OpenCascadeInstance;
+  let sharedReg: ShapeRegistry;
+  let sharedEng: DAGEngine;
+  let cachedS1: ReturnType<typeof buildStage1Features> | null = null;
+  let cachedS2Features: FeatureNode[] | null = null;
+  let cachedS3: ReturnType<typeof buildStage3Features> | null = null;
+  let cachedS4Features: FeatureNode[] | null = null;
 
   beforeAll(async () => {
     oc = await loadFreshOCCT();
+    sharedReg = new ShapeRegistry();
+    sharedEng = new DAGEngine(sharedReg);
   }, 60000);
+
+  afterAll(() => {
+    sharedReg?.clear();
+  });
+
+  function ensureS1(): ReturnType<typeof buildStage1Features> {
+    if (!cachedS1) {
+      cachedS1 = buildStage1Features(oc, sharedEng, sharedReg);
+    }
+    return cachedS1;
+  }
+
+  async function ensureS2(): Promise<FeatureNode[]> {
+    if (!cachedS2Features) {
+      cachedS2Features = await buildStage2Features(oc, ensureS1(), sharedEng, sharedReg);
+    }
+    return cachedS2Features;
+  }
+
+  async function ensureS3(): Promise<ReturnType<typeof buildStage3Features>> {
+    if (!cachedS3) {
+      cachedS3 = buildStage3Features(ensureS1(), await ensureS2());
+    }
+    return cachedS3;
+  }
+
+  async function ensureS4(): Promise<FeatureNode[]> {
+    if (!cachedS4Features) {
+      cachedS4Features = await buildStage4Features(
+        oc,
+        ensureS1(),
+        await ensureS3(),
+        sharedEng,
+        sharedReg
+      );
+    }
+    return cachedS4Features;
+  }
 
   it('0. Multi-thickness THICK_SOLID unit check (closed box 2mm default + 5mm bottom)', () => {
     const skBox = makeSketch('sk-u-box', 'BoxSketch', PLANE_TOP, [
@@ -1802,7 +1859,7 @@ describe('Exam 301-2 Headless OCCT Alignment (Stage 1-4)', () => {
     };
     const tmpReg = new ShapeRegistry();
     const tmpEng = new DAGEngine(tmpReg);
-    tmpEng.recomputeDocument(buildDoc([...DEFAULT_DATUM_PLANES, skBox, padBox]), oc);
+    tmpEng.recomputeDocument(buildDoc([...DEFAULT_DATUM_PLANES, skBox, padBox]), oc, { skipTessellation: true });
     const boxSolid = tmpReg.get(padBox.id)!;
     const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
     const bottomFace = collectFaceRefsMatching(
@@ -1830,7 +1887,7 @@ describe('Exam 301-2 Headless OCCT Alignment (Stage 1-4)', () => {
     const reg = new ShapeRegistry();
     const eng = new DAGEngine(reg);
     try {
-      eng.recomputeDocument(buildDoc([...DEFAULT_DATUM_PLANES, skBox, padBox, shellFeat]), oc);
+      eng.recomputeDocument(buildDoc([...DEFAULT_DATUM_PLANES, skBox, padBox, shellFeat]), oc, { skipTessellation: true });
       const errs = eng.getLastRecomputeMetadata()?.featureErrors ?? {};
       expect(errs).toEqual({});
       const res = reg.get(shellFeat.id)!;
@@ -1845,182 +1902,164 @@ describe('Exam 301-2 Headless OCCT Alignment (Stage 1-4)', () => {
 
   it('Stage 1: Surface sweeps + trims + closure sew matches 301-2-1.stp', () => {
     const truth = measureGroundTruthStep(oc, '301-2-1.stp');
-    const s1 = buildStage1Features(oc);
+    const s1 = ensureS1();
     const doc = buildDoc(s1.features);
-    const reg = new ShapeRegistry();
-    const eng = new DAGEngine(reg);
-    try {
-      eng.recomputeDocument(doc, oc);
-      const errs = eng.getLastRecomputeMetadata()?.featureErrors ?? {};
-      expect(errs).toEqual({});
-      const solid = reg.get('sew-solid')!;
-      expect(solid).toBeDefined();
-      const stepBytes = exportStepFromShapes(oc, [solid]);
-      const counts = parseStepTextCounts(stepBytes);
-      const { volume, sortedSpans } = measureSolidMetrics(oc, solid);
-      const volErrPct = (Math.abs(volume - truth.volume) / truth.volume) * 100;
+    const reg = sharedReg;
+    const eng = sharedEng;
+    eng.recomputeDocument(doc, oc, { skipTessellation: true });
+    const errs = eng.getLastRecomputeMetadata()?.featureErrors ?? {};
+    expect(errs).toEqual({});
+    const solid = reg.get('sew-solid')!;
+    expect(solid).toBeDefined();
+    const stepBytes = exportStepFromShapes(oc, [solid]);
+    const counts = parseStepTextCounts(stepBytes);
+    const { volume, sortedSpans } = measureSolidMetrics(oc, solid);
+    const volErrPct = (Math.abs(volume - truth.volume) / truth.volume) * 100;
 
-      console.log(JSON.stringify({
-        stage: 1,
-        solids: counts.solids,
-        faces: counts.faces,
-        truthFaces: truth.faces,
-        volume: +volume.toFixed(1),
-        truthVolume: +truth.volume.toFixed(1),
-        volErrPct: +volErrPct.toFixed(3),
-        sortedSpans: sortedSpans.map((v) => +v.toFixed(3)),
-        truthSpans: truth.sortedSpans.map((v) => +v.toFixed(3)),
-        surfaces: counts,
-      }));
+    console.log(JSON.stringify({
+      stage: 1,
+      solids: counts.solids,
+      faces: counts.faces,
+      truthFaces: truth.faces,
+      volume: +volume.toFixed(1),
+      truthVolume: +truth.volume.toFixed(1),
+      volErrPct: +volErrPct.toFixed(3),
+      sortedSpans: sortedSpans.map((v) => +v.toFixed(3)),
+      truthSpans: truth.sortedSpans.map((v) => +v.toFixed(3)),
+      surfaces: counts,
+    }));
 
-      expect(counts.solids).toBe(truth.solids);
-      expect(counts.faces).toBe(truth.faces);
-      expect(counts.planes).toBe(truth.planes);
-      expect(counts.cylinders).toBe(truth.cylinders);
-      expect(counts.bsplines + counts.revolutions).toBe(truth.bsplines + truth.revolutions);
-      expect(volErrPct).toBeLessThanOrEqual(1.5);
-      for (let i = 0; i < 3; i++) {
-        expect(Math.abs(sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
-      }
-    } finally {
-      reg.clear();
+    expect(counts.solids).toBe(truth.solids);
+    expect(counts.faces).toBe(truth.faces);
+    expect(counts.planes).toBe(truth.planes);
+    expect(counts.cylinders).toBe(truth.cylinders);
+    expect(counts.bsplines + counts.revolutions).toBe(truth.bsplines + truth.revolutions);
+    expect(volErrPct).toBeLessThanOrEqual(1.5);
+    for (let i = 0; i < 3; i++) {
+      expect(Math.abs(sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
     }
   });
 
   it('Stage 2: Nose R15 fillet + Multi-thickness Shell (3mm / 5mm) matches 301-2-2.stp', async () => {
     const truth = measureGroundTruthStep(oc, '301-2-2.stp');
-    const s1 = buildStage1Features(oc);
-    const s2Features = await buildStage2Features(oc, s1);
-    const reg = new ShapeRegistry();
-    const eng = new DAGEngine(reg);
+    const s2Features = await ensureS2();
+    const reg = sharedReg;
+    const eng = sharedEng;
+    eng.recomputeDocument(buildDoc(s2Features), oc, { skipTessellation: true });
+    const errs = eng.getLastRecomputeMetadata()?.featureErrors ?? {};
+    expect(errs).toEqual({});
+    const solid = reg.get('shell-3-5')!;
+    expect(solid).toBeDefined();
+    const { volume: volBeforeStep, sortedSpans: spansBeforeStep } = measureSolidMetrics(oc, solid);
+    const stepBytes = exportStepFromShapes(oc, [solid]);
+    const counts = parseStepTextCounts(stepBytes);
+    const rtScope = new OCCTScope();
+    let volume = volBeforeStep;
+    let sortedSpans = spansBeforeStep;
     try {
-      eng.recomputeDocument(buildDoc(s2Features), oc);
-      const errs = eng.getLastRecomputeMetadata()?.featureErrors ?? {};
-      expect(errs).toEqual({});
-      const solid = reg.get('shell-3-5')!;
-      expect(solid).toBeDefined();
-      const { volume: volBeforeStep, sortedSpans: spansBeforeStep } = measureSolidMetrics(oc, solid);
-      const stepBytes = exportStepFromShapes(oc, [solid]);
-      const counts = parseStepTextCounts(stepBytes);
-      const rtScope = new OCCTScope();
-      let volume = volBeforeStep;
-      let sortedSpans = spansBeforeStep;
-      try {
-        const rtShape = rtScope.track(readStepStream(oc, stepBytes));
-        const rtm = measureSolidMetrics(oc, rtShape);
-        volume = rtm.volume;
-        sortedSpans = rtm.sortedSpans;
-      } finally {
-        rtScope.dispose();
-      }
-      const volErrPct = (Math.abs(volume - truth.volume) / truth.volume) * 100;
-
-      console.log(JSON.stringify({
-        stage: 2,
-        solids: counts.solids,
-        faces: counts.faces,
-        truthFaces: truth.faces,
-        volume: +volume.toFixed(1),
-        truthVolume: +truth.volume.toFixed(1),
-        volErrPct: +volErrPct.toFixed(3),
-        sortedSpans: sortedSpans.map((v) => +v.toFixed(3)),
-        truthSpans: truth.sortedSpans.map((v) => +v.toFixed(3)),
-        surfaces: counts,
-      }));
-
-      expect(counts.solids).toBe(truth.solids);
-      expect(counts.faces).toBe(truth.faces);
-      expect(counts.planes).toBe(truth.planes);
-      expect(counts.cylinders).toBe(truth.cylinders);
-      // Stage 2K verified: R400/R600 swept arc upgrades to analytic Geom_ToroidalSurface (idx=0 vs truth idx=8 BSpline, area diff 0.002%, cmDist 0.000 mm)
-      expect(counts.tori).toBeLessThanOrEqual(truth.tori + 1);
-      expect(counts.tori + counts.bsplines + counts.revolutions).toBe(
-        truth.tori + truth.bsplines + truth.revolutions
-      );
-      expect(volErrPct).toBeLessThanOrEqual(1.5);
-      for (let i = 0; i < 3; i++) {
-        expect(Math.abs(sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
-      }
+      const rtShape = rtScope.track(readStepStream(oc, stepBytes));
+      const rtm = measureSolidMetrics(oc, rtShape);
+      volume = rtm.volume;
+      sortedSpans = rtm.sortedSpans;
     } finally {
-      reg.clear();
+      rtScope.dispose();
+    }
+    const volErrPct = (Math.abs(volume - truth.volume) / truth.volume) * 100;
+
+    console.log(JSON.stringify({
+      stage: 2,
+      solids: counts.solids,
+      faces: counts.faces,
+      truthFaces: truth.faces,
+      volume: +volume.toFixed(1),
+      truthVolume: +truth.volume.toFixed(1),
+      volErrPct: +volErrPct.toFixed(3),
+      sortedSpans: sortedSpans.map((v) => +v.toFixed(3)),
+      truthSpans: truth.sortedSpans.map((v) => +v.toFixed(3)),
+      surfaces: counts,
+    }));
+
+    expect(counts.solids).toBe(truth.solids);
+    expect(counts.faces).toBe(truth.faces);
+    expect(counts.planes).toBe(truth.planes);
+    expect(counts.cylinders).toBe(truth.cylinders);
+    // Stage 2K verified: R400/R600 swept arc upgrades to analytic Geom_ToroidalSurface (idx=0 vs truth idx=8 BSpline, area diff 0.002%, cmDist 0.000 mm)
+    expect(counts.tori).toBeLessThanOrEqual(truth.tori + 1);
+    expect(counts.tori + counts.bsplines + counts.revolutions).toBe(
+      truth.tori + truth.bsplines + truth.revolutions
+    );
+    expect(volErrPct).toBeLessThanOrEqual(1.5);
+    for (let i = 0; i < 3; i++) {
+      expect(Math.abs(sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
     }
   });
 
   it('Stage 3: 70° Valve Seat Ø51 + Ø47x24 + Ø38 Keyways matches 301-2-3.stp', async () => {
     const truth = measureGroundTruthStep(oc, '301-2-3.stp');
-    const s1 = buildStage1Features(oc);
-    const s2Features = await buildStage2Features(oc, s1);
-    const s3 = buildStage3Features(s1, s2Features);
-    const reg = new ShapeRegistry();
-    const eng = new DAGEngine(reg);
+    const s3 = await ensureS3();
+    const reg = sharedReg;
+    const eng = sharedEng;
+    eng.recomputeDocument(buildDoc(s3.features), oc, { skipTessellation: true });
+    const errs = eng.getLastRecomputeMetadata()?.featureErrors ?? {};
+    expect(errs).toEqual({});
+    const solid = reg.get('pocket-valve-keyway')!;
+    expect(solid).toBeDefined();
+    const { volume: volBeforeStep } = measureSolidMetrics(oc, solid);
+    const stepBytes = exportStepFromShapes(oc, [solid]);
+    const counts = parseStepTextCounts(stepBytes);
+    const { volume: volumeAfterStep, sortedSpans } = measureSolidMetrics(oc, solid);
+    const rtScope = new OCCTScope();
+    let rtVol = 0;
+    let rtSpans: [number, number, number] = [0, 0, 0];
     try {
-      eng.recomputeDocument(buildDoc(s3.features), oc);
-      const errs = eng.getLastRecomputeMetadata()?.featureErrors ?? {};
-      expect(errs).toEqual({});
-      const solid = reg.get('pocket-valve-keyway')!;
-      expect(solid).toBeDefined();
-      const { volume: volBeforeStep } = measureSolidMetrics(oc, solid);
-      const stepBytes = exportStepFromShapes(oc, [solid]);
-      const counts = parseStepTextCounts(stepBytes);
-      const { volume: volumeAfterStep, sortedSpans } = measureSolidMetrics(oc, solid);
-      const rtScope = new OCCTScope();
-      let rtVol = 0;
-      let rtSpans: [number, number, number] = [0, 0, 0];
-      try {
-        const rtShape = rtScope.track(readStepStream(oc, stepBytes));
-        const rtm = measureSolidMetrics(oc, rtShape);
-        rtVol = rtm.volume;
-        rtSpans = rtm.sortedSpans;
-      } finally {
-        rtScope.dispose();
-      }
-      const volErrPct = (Math.abs(rtVol - truth.volume) / truth.volume) * 100;
-
-      console.log(JSON.stringify({
-        stage: 3,
-        solids: counts.solids,
-        faces: counts.faces,
-        truthFaces: truth.faces,
-        volBeforeStep: +volBeforeStep.toFixed(1),
-        volAfterStep: +volumeAfterStep.toFixed(1),
-        rtVol: +rtVol.toFixed(1),
-        truthVolume: +truth.volume.toFixed(1),
-        volErrPct: +volErrPct.toFixed(3),
-        sortedSpans: rtSpans.map((v) => +v.toFixed(3)),
-        afterSpans: sortedSpans.map((v) => +v.toFixed(3)),
-        truthSpans: truth.sortedSpans.map((v) => +v.toFixed(3)),
-        surfaces: counts,
-      }));
-
-      expect(counts.solids).toBe(truth.solids);
-      expect(counts.faces).toBe(truth.faces);
-      expect(counts.planes).toBe(truth.planes);
-      expect(counts.cylinders).toBe(truth.cylinders);
-      // Stage 2K verified: R400/R600 swept arc upgrades to analytic Geom_ToroidalSurface (idx=0 vs truth idx=8 BSpline, area diff 0.002%, cmDist 0.000 mm)
-      expect(counts.tori).toBeLessThanOrEqual(truth.tori + 1);
-      expect(counts.tori + counts.bsplines + counts.revolutions).toBe(
-        truth.tori + truth.bsplines + truth.revolutions
-      );
-      expect(volErrPct).toBeLessThanOrEqual(1.5);
-      for (let i = 0; i < 3; i++) {
-        expect(Math.abs(sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
-      }
+      const rtShape = rtScope.track(readStepStream(oc, stepBytes));
+      const rtm = measureSolidMetrics(oc, rtShape);
+      rtVol = rtm.volume;
+      rtSpans = rtm.sortedSpans;
     } finally {
-      reg.clear();
+      rtScope.dispose();
+    }
+    const volErrPct = (Math.abs(rtVol - truth.volume) / truth.volume) * 100;
+
+    console.log(JSON.stringify({
+      stage: 3,
+      solids: counts.solids,
+      faces: counts.faces,
+      truthFaces: truth.faces,
+      volBeforeStep: +volBeforeStep.toFixed(1),
+      volAfterStep: +volumeAfterStep.toFixed(1),
+      rtVol: +rtVol.toFixed(1),
+      truthVolume: +truth.volume.toFixed(1),
+      volErrPct: +volErrPct.toFixed(3),
+      sortedSpans: rtSpans.map((v) => +v.toFixed(3)),
+      afterSpans: sortedSpans.map((v) => +v.toFixed(3)),
+      truthSpans: truth.sortedSpans.map((v) => +v.toFixed(3)),
+      surfaces: counts,
+    }));
+
+    expect(counts.solids).toBe(truth.solids);
+    expect(counts.faces).toBe(truth.faces);
+    expect(counts.planes).toBe(truth.planes);
+    expect(counts.cylinders).toBe(truth.cylinders);
+    // Stage 2K verified: R400/R600 swept arc upgrades to analytic Geom_ToroidalSurface (idx=0 vs truth idx=8 BSpline, area diff 0.002%, cmDist 0.000 mm)
+    expect(counts.tori).toBeLessThanOrEqual(truth.tori + 1);
+    expect(counts.tori + counts.bsplines + counts.revolutions).toBe(
+      truth.tori + truth.bsplines + truth.revolutions
+    );
+    expect(volErrPct).toBeLessThanOrEqual(1.5);
+    for (let i = 0; i < 3; i++) {
+      expect(Math.abs(sortedSpans[i] - truth.sortedSpans[i])).toBeLessThanOrEqual(0.5);
     }
   });
 
   it('Stage 4: 10° R7 Boss + Ø6 + 2xØ25.4 + Ø19.05 + Outer R3 matches 301-2-4.stp', async () => {
     const truth = measureGroundTruthStep(oc, '301-2-4.stp');
-    const s1 = buildStage1Features(oc);
-    const s2Features = await buildStage2Features(oc, s1);
-    const s3 = buildStage3Features(s1, s2Features);
-    const s4Features = await buildStage4Features(oc, s1, s3);
+    const s4Features = await ensureS4();
     await new Promise((r) => setTimeout(r, 0));
-    const reg = new ShapeRegistry();
-    const eng = new DAGEngine(reg);
+    const reg = sharedReg;
+    const eng = sharedEng;
     try {
-      eng.recomputeDocument(buildDoc(s4Features), oc);
+      eng.recomputeDocument(buildDoc(s4Features), oc, { skipTessellation: true });
       await new Promise((r) => setTimeout(r, 0));
       const errs = eng.getLastRecomputeMetadata()?.featureErrors ?? {};
 
@@ -2128,7 +2167,7 @@ describe('Exam 301-2 Headless OCCT Alignment (Stage 1-4)', () => {
       expect(rtMesh.faceRanges?.length).toBe(counts.faces);
       expect(rtMeshVolErrPct).toBeLessThanOrEqual(2.0);
     } finally {
-      reg.clear();
+      // sharedReg cleaned up in afterAll
     }
   }, 600_000);
 });

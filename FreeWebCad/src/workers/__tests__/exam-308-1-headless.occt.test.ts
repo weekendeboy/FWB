@@ -760,7 +760,7 @@ function buildMidCutDraftFeature(
 ): DraftFeature {
   const preFeatures = buildStage1PreDraftFeatures();
   const docPre = makeDoc('doc-pre-draft', preFeatures);
-  engine.recomputeDocument(docPre, oc);
+  engine.recomputeDocument(docPre, oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   const preSolid = registry.get('pat-mid-cut')!;
 
@@ -820,7 +820,7 @@ describe('試題 15200-1060308 (308-1) 階段一無頭 OCCT 幾何對齊驗證',
     const features = buildStage1PostDraftFeatures(draftFeat);
     const doc = makeDoc('doc-308-1-1', features);
 
-    engine.recomputeDocument(doc, oc);
+    engine.recomputeDocument(doc, oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const solid = registry.get(features[features.length - 1].id);
@@ -855,7 +855,7 @@ describe('試題 15200-1060308 (308-1) 階段一無頭 OCCT 幾何對齊驗證',
     const features = buildStage2Features(draftFeat);
     const doc = makeDoc('doc-308-1-2', features);
 
-    engine.recomputeDocument(doc, oc);
+    engine.recomputeDocument(doc, oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const solid = registry.get(features[features.length - 1].id);
@@ -891,7 +891,7 @@ describe('試題 15200-1060308 (308-1) 階段一無頭 OCCT 幾何對齊驗證',
     // 先算到圓角前實體以選取 X=-40 邊線
     const preFeatures = buildStage3PreFilletFeatures(draftFeat);
     const docPre = makeDoc('doc-308-1-3-pre', preFeatures);
-    engine.recomputeDocument(docPre, oc);
+    engine.recomputeDocument(docPre, oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const preLastId = preFeatures[preFeatures.length - 1].id;
@@ -939,7 +939,7 @@ describe('試題 15200-1060308 (308-1) 階段一無頭 OCCT 幾何對齊驗證',
 
     const postFilletFeatures = [...preFeatures, filletFeat];
     const docMid = makeDoc('doc-308-1-3-mid', postFilletFeatures);
-    engine.recomputeDocument(docMid, oc);
+    engine.recomputeDocument(docMid, oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const midSolid = registry.get('fillet-r2')!;
@@ -997,7 +997,7 @@ describe('試題 15200-1060308 (308-1) 階段一無頭 OCCT 幾何對齊驗證',
     };
 
     const docFinal = makeDoc('doc-308-1-3', [...postFilletFeatures, chamferFeat]);
-    engine.recomputeDocument(docFinal, oc);
+    engine.recomputeDocument(docFinal, oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const solid = registry.get('chamfer-015')!;

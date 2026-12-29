@@ -356,7 +356,7 @@ function buildStage1Cap(
     mergeSolids: true,
   };
 
-  engine.recomputeDocument(makeSingleBodyDoc('doc-s1-p1', [skBase, revBase], 'rev-base'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-s1-p1', [skBase, revBase], 'rev-base'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   const baseShape = registry.get('rev-base')!;
 
@@ -409,7 +409,7 @@ function buildStage1Cap(
   };
 
   const preRecessFeatures: FeatureNode[] = [skBase, revBase, surfOffsetDome, skBand, padBand];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-s1-p2', preRecessFeatures, 'pad-band'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-s1-p2', preRecessFeatures, 'pad-band'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   const bandShape = registry.get('pad-band')!;
 
@@ -458,7 +458,7 @@ function buildStage1Cap(
   };
 
   const s1Features: FeatureNode[] = [...preRecessFeatures, skRecess, pocketRecess];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-s1-final', s1Features, 'pocket-recess'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-s1-final', s1Features, 'pocket-recess'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
   return { features: s1Features, tipId: 'pocket-recess' };
@@ -521,7 +521,7 @@ function buildStage2Cap(
   };
 
   const prePosZFillet: FeatureNode[] = [...s1Features, filletRecessNegZ, mirrorRecess];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-s2-p1', prePosZFillet, 'mirror-recess'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-s2-p1', prePosZFillet, 'mirror-recess'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   const mirroredShape = registry.get('mirror-recess')!;
 
@@ -701,7 +701,7 @@ function buildStage2Cap(
     skNozzleBore,
     grooveNozzleBore,
   ];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-s2-final', s2Features, 'groove-nozzle-bore'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-s2-final', s2Features, 'groove-nozzle-bore'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
   return { features: s2Features, tipId: 'groove-nozzle-bore' };
@@ -925,7 +925,7 @@ function buildStage3Cap(
     pocketLugNotch,
     mirrorLug,
   ];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-s3-final', s3Features, 'mirror-lug'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-s3-final', s3Features, 'mirror-lug'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
   return { features: s3Features, tipId: 'mirror-lug' };
@@ -1092,7 +1092,7 @@ function buildStage4Cap(
     patternThread,
     fuseThread,
   ];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-s4-final', s4Features, 'fuse-thread'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-s4-final', s4Features, 'fuse-thread'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
   return { features: s4Features, tipId: 'fuse-thread' };

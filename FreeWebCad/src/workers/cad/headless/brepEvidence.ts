@@ -302,6 +302,26 @@ function computeDelta(
 }
 
 /**
+ * 將既有 BRepEvidenceReport 深拷貝為零增量之基準報告（供 HeadlessTransactionEngine 重用 revision 基準證據，避免重複呼叫 BRepCheck/VolumeProperties/SurfaceProperties）。
+ */
+export function createBaselineEvidenceFromReport(
+  report: BRepEvidenceReport,
+  operationType?: HeadlessOperation['type']
+): BRepEvidenceReport {
+  const cloned = structuredClone(report);
+  const afterCopy = structuredClone(cloned.after);
+  const curvedCount =
+    cloned.curvedFaceCount ??
+    countCurvedFaces(cloned.surfaceTypeCounts ?? afterCopy.surfaceTypeCounts);
+  cloned.before = afterCopy;
+  cloned.delta = computeDelta(afterCopy, cloned.after, curvedCount, curvedCount);
+  if (operationType !== undefined) {
+    cloned.operationType = operationType;
+  }
+  return cloned;
+}
+
+/**
  * 擷取單一形體之權威 B-Rep Evidence JSON 報告。
  * 絕不釋放呼叫端傳入之 `shape`；所有內部暫存 OCCT 物件皆於函式返回前釋放。
  */

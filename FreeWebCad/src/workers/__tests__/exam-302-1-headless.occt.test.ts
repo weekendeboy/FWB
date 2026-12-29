@@ -10,7 +10,7 @@
  *   3. 實體體積相對誤差 <= 1.5%
  */
 
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { loadFreshOCCT } from './helpers/loadRealOCCT';
@@ -313,7 +313,7 @@ function buildStage2Bottle(
   registry: ShapeRegistry
 ): { features: FeatureNode[]; tipId: string } {
   const preFeatures = buildPreDebossFeatures();
-  engine.recomputeDocument(makeSingleBodyDoc('doc-pre', preFeatures, 'groove-bot'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-pre', preFeatures, 'groove-bot'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   const loftFaceRef = findLoftBSplineFaceRef(oc, registry.get('groove-bot')!, 'groove-bot');
   expect(loftFaceRef).toBeDefined();
@@ -383,7 +383,7 @@ function buildStage2Bottle(
     mirrorTool,
     boolCutBoth,
   ];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-cut', cutFeatures, 'deboss-both'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-cut', cutFeatures, 'deboss-both'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   const cutSolid = registry.get('deboss-both')!;
 
@@ -415,7 +415,7 @@ function buildStage2Bottle(
     targetEdges: bodyR5Edges,
     tangentPropagation: false,
   };
-  engine.recomputeDocument(makeSingleBodyDoc('doc-r5', [...cutFeatures, filletBodyR5], 'fillet-body-r5'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-r5', [...cutFeatures, filletBodyR5], 'fillet-body-r5'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   const r5Solid = registry.get('fillet-body-r5')!;
 
@@ -451,7 +451,7 @@ function buildStage2Bottle(
     thickness: -2,
     openingFaces: [topFaceRef!],
   };
-  engine.recomputeDocument(makeSingleBodyDoc('doc-sh', [...cutFeatures, filletBodyR5, shell2], 'shell-body'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-sh', [...cutFeatures, filletBodyR5, shell2], 'shell-body'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   const shSolid = registry.get('shell-body')!;
 
@@ -490,7 +490,7 @@ function buildStage2Bottle(
   };
 
   const features = [...cutFeatures, filletBodyR5, shell2, filletShCorners];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-s2-final', features, 'fillet-sh-corners'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-s2-final', features, 'fillet-sh-corners'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
   // 薄殼後從外瓶身面 (面積 > 15000) 精準擷取雙側凹雕外緣閉合環做 R0.9 圓角，進一步貼近 302-1-2.stp 體積
@@ -551,7 +551,7 @@ function buildStage2Bottle(
       tangentPropagation: false,
     };
     const featuresWithOuter = [...features, filletShOuter];
-    engine.recomputeDocument(makeSingleBodyDoc('doc-s2-final-outer', featuresWithOuter, 'fillet-sh-outer'), oc);
+    engine.recomputeDocument(makeSingleBodyDoc('doc-s2-final-outer', featuresWithOuter, 'fillet-sh-outer'), oc, { skipTessellation: true });
     if (Object.keys(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).length === 0) {
       return { features: featuresWithOuter, tipId: 'fillet-sh-outer' };
     }
@@ -561,18 +561,34 @@ function buildStage2Bottle(
 
 describe('Exam 15200-1060302 1/2 (塑膠瓶瓶身) Headless OCCT Verification', () => {
   let oc: OpenCascadeInstance;
+  let sharedRegistry: ShapeRegistry;
+  let sharedEngine: DAGEngine;
+  let cachedStage2: ReturnType<typeof buildStage2Bottle> | null = null;
 
   beforeAll(async () => {
     oc = await loadFreshOCCT();
+    sharedRegistry = new ShapeRegistry();
+    sharedEngine = new DAGEngine(sharedRegistry);
   }, 60000);
+
+  afterAll(() => {
+    sharedRegistry?.clear();
+  });
+
+  function ensureStage2(): ReturnType<typeof buildStage2Bottle> {
+    if (!cachedStage2) {
+      cachedStage2 = buildStage2Bottle(oc, sharedEngine, sharedRegistry);
+    }
+    return cachedStage2;
+  }
 
   it('Stage 1 (302-1-1.stp): Loft + Neck Revolve + Bottom Groove + Side Deboss', () => {
     const truth1 = measureGroundTruthStep(oc, '302-1-1.stp');
     const preFeatures = buildPreDebossFeatures();
 
-    const registry = new ShapeRegistry();
-    const engine = new DAGEngine(registry);
-    engine.recomputeDocument(makeSingleBodyDoc('doc-s1-pre', preFeatures, 'groove-bot'), oc);
+    const registry = sharedRegistry;
+    const engine = sharedEngine;
+    engine.recomputeDocument(makeSingleBodyDoc('doc-s1-pre', preFeatures, 'groove-bot'), oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const loftFaceRef = findLoftBSplineFaceRef(oc, registry.get('groove-bot')!, 'groove-bot');
@@ -645,14 +661,12 @@ describe('Exam 15200-1060302 1/2 (塑膠瓶瓶身) Headless OCCT Verification', 
     }
     expect(volErr1).toBeLessThanOrEqual(0.015);
     expect(stepCounts1.faces).toBe(truth1.faces);
-    registry.clear();
   }, 120000);
 
   it('Stage 2 (302-1-2.stp): Mirror Deboss + Fillets (R5/R3) + Shell 2mm', () => {
     const truth2 = measureGroundTruthStep(oc, '302-1-2.stp');
-    const registry = new ShapeRegistry();
-    const engine = new DAGEngine(registry);
-    const { tipId } = buildStage2Bottle(oc, engine, registry);
+    const registry = sharedRegistry;
+    const { tipId } = ensureStage2();
 
     const finalShape = registry.get(tipId)!;
     const modeled2 = measureSolidMetrics(oc, finalShape);
@@ -666,16 +680,15 @@ describe('Exam 15200-1060302 1/2 (塑膠瓶瓶身) Headless OCCT Verification', 
       expect(Math.abs(modeled2.sortedSpans[i] - truth2.sortedSpans[i])).toBeLessThanOrEqual(0.5);
     }
     expect(volErr2).toBeLessThanOrEqual(0.015);
-    registry.clear();
   }, 120000);
 
   it('Stage 3 (302-1-3.stp): Double-Start Buttress Thread + Bottom Arc Embossed Text', async () => {
     // Yield once so Vitest's prior onTaskUpdate RPC settles before synchronous WASM (~85-120s) runs.
     await new Promise((resolve) => setTimeout(resolve, 50));
     const truth3 = measureGroundTruthStep(oc, '302-1-3.stp');
-    const registry = new ShapeRegistry();
-    const engine = new DAGEngine(registry);
-    const { features: s2Features, tipId: s2TipId } = buildStage2Bottle(oc, engine, registry);
+    const registry = sharedRegistry;
+    const engine = sharedEngine;
+    const { features: s2Features, tipId: s2TipId } = ensureStage2();
 
     const axisY: DatumLineFeature = {
       id: 'axis-y',
@@ -820,7 +833,7 @@ describe('Exam 15200-1060302 1/2 (塑膠瓶瓶身) Headless OCCT Verification', 
       skText,
       embossText,
     ];
-    engine.recomputeDocument(makeSingleBodyDoc('doc-s3-final', s3Features, 'emboss-text'), oc);
+    engine.recomputeDocument(makeSingleBodyDoc('doc-s3-final', s3Features, 'emboss-text'), oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const finalShape3 = registry.get('emboss-text')!;
@@ -835,6 +848,5 @@ describe('Exam 15200-1060302 1/2 (塑膠瓶瓶身) Headless OCCT Verification', 
       expect(Math.abs(modeled3.sortedSpans[i] - truth3.sortedSpans[i])).toBeLessThanOrEqual(0.5);
     }
     expect(volErr3).toBeLessThanOrEqual(0.015);
-    registry.clear();
   }, 240000);
 });

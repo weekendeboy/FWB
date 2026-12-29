@@ -2026,7 +2026,7 @@ function buildConstrainedStage1(
     pocketCsink,
   ];
   const doc = makeSingleBodyDoc('doc-303-3-constrained-s1', features, 'pocket-csink-d7');
-  engine.recomputeDocument(doc, oc);
+  engine.recomputeDocument(doc, oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   return { features, tipId: 'pocket-csink-d7', doc };
 }
@@ -2172,7 +2172,7 @@ function buildConstrainedStage2(
     patternTick10,
   ];
   const doc = makeSingleBodyDoc('doc-303-3-constrained-s2', features, 'pattern-tick-10');
-  engine.recomputeDocument(doc, oc);
+  engine.recomputeDocument(doc, oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   return { features, tipId: 'pattern-tick-10', doc };
 }
@@ -2269,7 +2269,8 @@ function buildConstrainedStage3(
   ];
   engine.recomputeDocument(
     makeSingleBodyDoc('doc-303-3-constrained-s3-pre-dress', preDressFeatures, 'pocket-text-digits'),
-    oc
+    oc,
+    { skipTessellation: true }
   );
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
@@ -2296,7 +2297,8 @@ function buildConstrainedStage3(
   const postFilletFeatures: FeatureNode[] = [...preDressFeatures, filletR05];
   engine.recomputeDocument(
     makeSingleBodyDoc('doc-303-3-constrained-s3-post-fillet', postFilletFeatures, 'fillet-r05'),
-    oc
+    oc,
+    { skipTessellation: true }
   );
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
@@ -2329,7 +2331,7 @@ function buildConstrainedStage3(
 
   const features: FeatureNode[] = [...postFilletFeatures, chamfer05];
   const doc = makeSingleBodyDoc('doc-303-3-constrained-s3-final', features, 'chamfer-05');
-  engine.recomputeDocument(doc, oc);
+  engine.recomputeDocument(doc, oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   return { features, tipId: 'chamfer-05', doc };
 }

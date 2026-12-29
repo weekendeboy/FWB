@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { initOCCT, installOCCTExceptionBridge } from '../../cad/OCCTLoader';
+import { initOCCT, initOCCTFromModule, installOCCTExceptionBridge } from '../../cad/OCCTLoader';
 import { installOCCT76CompatLayer } from '../../cad/occtCompat';
 import { OpenCascadeInstance } from '../../../types/occ';
 
@@ -10,6 +10,27 @@ const require = createRequire(import.meta.url);
 
 let realOCCTPromise: Promise<OpenCascadeInstance> | null = null;
 let stitchedBinaryBuffer: ArrayBuffer | null = null;
+let compiledWasmModulePromise: Promise<WebAssembly.Module> | null = null;
+
+async function getCompiledWasmModule(): Promise<WebAssembly.Module | null> {
+  if (typeof WebAssembly?.compile !== 'function') {
+    return null;
+  }
+  if (!compiledWasmModulePromise) {
+    compiledWasmModulePromise = (async () => {
+      const binary = await getStitchedWasmBinary();
+      return WebAssembly.compile(binary);
+    })().catch((err) => {
+      compiledWasmModulePromise = null;
+      throw err;
+    });
+  }
+  try {
+    return await compiledWasmModulePromise;
+  } catch {
+    return null;
+  }
+}
 
 async function getStitchedWasmBinary(): Promise<ArrayBuffer> {
   if (stitchedBinaryBuffer) {
@@ -88,6 +109,16 @@ export async function loadRealOCCT(): Promise<OpenCascadeInstance> {
 
   realOCCTPromise = (async () => {
     await ensureTestGlueLoaded();
+    const compiledModule = await getCompiledWasmModule();
+    if (compiledModule) {
+      try {
+        return await initOCCTFromModule(compiledModule, {
+          glueLoader: async () => {},
+        });
+      } catch {
+        // Fallback to raw binary init below
+      }
+    }
     const binary = await getStitchedWasmBinary();
     const oc = await initOCCT(binary, {
       glueLoader: async () => {},
@@ -99,23 +130,67 @@ export async function loadRealOCCT(): Promise<OpenCascadeInstance> {
 }
 
 /**
- * 每次回傳全新 OCCT 實例，不經單例快取，確保 WASM 線性堆積為初始狀態
+ * 每次回傳全新 OCCT 實例，不經單例快取，確保 WASM 線性堆積為初始狀態。
+ * 優先重用已預編譯之無狀態 WebAssembly.Module 消除 56+ 檔重複編譯 24 MiB WASM 的冷啟動耗時。
  */
 export async function loadFreshOCCT(): Promise<OpenCascadeInstance> {
   await ensureTestGlueLoaded();
-  const binary = await getStitchedWasmBinary();
   const globalObj = globalThis as unknown as {
-    initOpenCascade: (options: { wasmBinary: ArrayBuffer }) => { ready?: Promise<OpenCascadeInstance> } | Promise<OpenCascadeInstance>;
+    initOpenCascade: (options: {
+      wasmBinary?: ArrayBuffer;
+      instantiateWasm?: (
+        imports: WebAssembly.Imports,
+        receiveInstance: (instance: WebAssembly.Instance, mod?: WebAssembly.Module) => void
+      ) => Record<string, unknown>;
+    }) => { ready?: Promise<OpenCascadeInstance> } | Promise<OpenCascadeInstance>;
   };
 
-  const ocResult = globalObj.initOpenCascade({
-    wasmBinary: binary.slice(0),
-  });
+  const compiledModule = await getCompiledWasmModule();
+  let oc: OpenCascadeInstance | null = null;
 
-  const oc =
-    ocResult && 'ready' in ocResult && ocResult.ready instanceof Promise
-      ? await ocResult.ready
-      : await (ocResult as Promise<OpenCascadeInstance>);
+  if (compiledModule && typeof WebAssembly?.instantiate === 'function') {
+    try {
+      let instantiateError: unknown = null;
+      let rejectInstantiate: ((reason?: unknown) => void) | null = null;
+      const instantiateFailPromise = new Promise<never>((_resolve, reject) => {
+        rejectInstantiate = reject;
+      });
+      const ocResult = globalObj.initOpenCascade({
+        instantiateWasm(imports, receiveInstance) {
+          WebAssembly.instantiate(compiledModule, imports)
+            .then((instance) => {
+              receiveInstance(instance, compiledModule);
+            })
+            .catch((err) => {
+              instantiateError = err;
+              rejectInstantiate?.(err);
+            });
+          return {};
+        },
+      });
+      const readyPromise =
+        ocResult && 'ready' in ocResult && ocResult.ready instanceof Promise
+          ? ocResult.ready
+          : (ocResult as Promise<OpenCascadeInstance>);
+      oc = await Promise.race([readyPromise, instantiateFailPromise]);
+      if (instantiateError) {
+        throw instantiateError;
+      }
+    } catch {
+      oc = null;
+    }
+  }
+
+  if (!oc) {
+    const binary = await getStitchedWasmBinary();
+    const ocResult = globalObj.initOpenCascade({
+      wasmBinary: binary.slice(0),
+    });
+    oc =
+      ocResult && 'ready' in ocResult && ocResult.ready instanceof Promise
+        ? await ocResult.ready
+        : await (ocResult as Promise<OpenCascadeInstance>);
+  }
 
   installOCCTExceptionBridge(oc);
   installOCCT76CompatLayer(oc);

@@ -482,7 +482,7 @@ function buildStage1(
     skSideFlats,
     pocketSideFlats,
   ];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-303-1-s1', features, 'pocket-side-flats'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-303-1-s1', features, 'pocket-side-flats'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   return { features, tipId: 'pocket-side-flats' };
 }
@@ -525,7 +525,8 @@ function buildStage2(
   const preChamferFeatures: FeatureNode[] = [...s1Features, skTopBore, grooveTopBore];
   engine.recomputeDocument(
     makeSingleBodyDoc('doc-303-1-s2-pre-chamfer', preChamferFeatures, 'groove-top-bore'),
-    oc
+    oc,
+    { skipTessellation: true }
   );
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
@@ -692,7 +693,7 @@ function buildStage2(
     skHolesM8,
     holesM8,
   ];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-303-1-s2', features, 'holes-m8'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-303-1-s2', features, 'holes-m8'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   return { features, tipId: 'holes-m8' };
 }
@@ -844,7 +845,7 @@ function buildStage3(
     axisY,
     patternKnurl,
   ];
-  engine.recomputeDocument(makeSingleBodyDoc('doc-303-1-s3', features, 'pattern-knurl-100'), oc);
+  engine.recomputeDocument(makeSingleBodyDoc('doc-303-1-s3', features, 'pattern-knurl-100'), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   return { features, tipId: 'pattern-knurl-100' };
 }

@@ -48,7 +48,7 @@ import {
 import { getCoordSystemAxesFromPlacement } from './operations/makeDatum';
 import { ShapeRegistry } from './ShapeRegistry';
 import { FeatureToolRegistry } from './featureToolRegistry';
-import { OCCTScope, safeDeleteWasmObject } from './OCCTScope';
+import { OCCTScope, isDeletableDeleted, safeDeleteWasmObject } from './OCCTScope';
 import {
   SolidIdentityRegistry,
   exportSingleSolidSTEP,
@@ -59,7 +59,10 @@ import {
   ensureCompoundConstructors,
   FeatureToolItem,
 } from './operations/makeTransform';
-import { runWithImmutableSolidMetricsCache } from './operations/booleanOps/booleanTypesAndConfig';
+import {
+  getPersistentImmutableSolidMetrics,
+  runWithImmutableSolidMetricsCache,
+} from './operations/booleanOps/booleanTypesAndConfig';
 import {
   extractPlaneFromSolidFace,
   extractEdgeAxisFromSolid,
@@ -415,6 +418,11 @@ function resolveTargetSolidAnchorForShell(
     return undefined;
   }
   return extractShellSolidAnchor(oc, baseSolid, matchedSolidIdx, scope);
+}
+
+export interface RecomputeDocumentOptions {
+  /** 無頭模式／不需網格輸出時跳過 B-Rep 三角網格化（同時正確清除已失效之 tipMeshCache）。 */
+  skipTessellation?: boolean;
 }
 
 export class DAGEngine {
@@ -977,24 +985,29 @@ export class DAGEngine {
     return computeFingerprint(feat, upstreamFingerprint);
   }
 
-  public recomputeDocument(doc: DocumentTree, oc: OpenCascadeInstance): TransferableMeshPayload[] {
+  public recomputeDocument(
+    doc: DocumentTree,
+    oc: OpenCascadeInstance,
+    options?: RecomputeDocumentOptions
+  ): TransferableMeshPayload[] {
     if (isKernelProfilerEnabled()) {
       installOCCTProfilerHooks(oc);
       return profileProcedure(
         'DAGEngine.recomputeDocument',
         'DAG_RECOMPUTE',
         'DAGEngine',
-        () => this.recomputeDocumentImpl(doc, oc),
+        () => this.recomputeDocumentImpl(doc, oc, undefined, options),
         { params: { docId: doc.id ?? null, bodyCount: doc.bodies?.length ?? 0 } }
       );
     }
-    return this.recomputeDocumentImpl(doc, oc);
+    return this.recomputeDocumentImpl(doc, oc, undefined, options);
   }
 
   private recomputeDocumentImpl(
     doc: DocumentTree,
     oc: OpenCascadeInstance,
-    targetBodyOnlyId?: string
+    targetBodyOnlyId?: string,
+    options?: RecomputeDocumentOptions
   ): TransferableMeshPayload[] {
     const prevGlobalEnforced = isGlobalShellSandboxEnforced();
     setGlobalShellSandboxEnforced(this.shellSandboxEnforced);
@@ -1130,7 +1143,28 @@ export class DAGEngine {
       }
       let bodyHasFailedFeature = false;
       const blockedFeatureSources = new Map<string, string>();
-      runWithImmutableSolidMetricsCache(() => {
+      runWithImmutableSolidMetricsCache((metricsCache) => {
+      for (const rec of this.solidRegistry.getBodySolids(body.id)) {
+        if (rec.solid && !isDeletableDeleted(rec.solid) && !rec.solid.IsNull()) {
+          metricsCache.set(oc, rec.solid, {
+            signedVolume: rec.volume,
+            volume: rec.volume,
+            centroid: rec.centroid,
+            boundingBox: rec.boundingBox,
+            brepValid: true,
+          });
+        }
+      }
+      for (const key of this.shapeRegistry.keys()) {
+        const liveShape = this.shapeRegistry.get(key);
+        if (!liveShape || isDeletableDeleted(liveShape) || liveShape.IsNull()) {
+          continue;
+        }
+        const persisted = getPersistentImmutableSolidMetrics(liveShape);
+        if (persisted) {
+          metricsCache.set(oc, liveShape, persisted);
+        }
+      }
       let blockedByFailedSolidId: string | null = null;
       const featureById = new Map(effectiveFeatures.map((f) => [f.id, f]));
 
@@ -1667,22 +1701,41 @@ export class DAGEngine {
         activeBodyTipId = lastSolidId;
       }
 
-      tesselateBodyOutputs({
-        oc,
-        bodyId: body.id,
-        lastSolidId,
-        bodyHasFailedFeature,
-        effectiveFeatures,
-        featureStatuses,
-        shapeRegistry: this.shapeRegistry,
-        solidRegistry: this.solidRegistry,
-        featureFingerprints: this.featureFingerprints,
-        tipMeshCache: this.tipMeshCache,
-        payloads,
-        onMeshCacheHit: () => {
-          this.stats.meshCacheHitCount = (this.stats.meshCacheHitCount ?? 0) + 1;
-        },
-      });
+      if (options?.skipTessellation) {
+        if (!lastSolidId || bodyHasFailedFeature) {
+          this.tipMeshCache.delete(body.id);
+        } else {
+          const cachedTip = this.tipMeshCache.get(body.id);
+          if (cachedTip) {
+            const tipShape = this.shapeRegistry.get(lastSolidId);
+            const tipFp = this.featureFingerprints.get(lastSolidId) ?? '';
+            if (
+              cachedTip.tipFeatureId !== lastSolidId ||
+              cachedTip.tipShapeRef !== tipShape ||
+              cachedTip.tipFingerprint !== tipFp
+            ) {
+              this.tipMeshCache.delete(body.id);
+            }
+          }
+        }
+      } else {
+        tesselateBodyOutputs({
+          oc,
+          bodyId: body.id,
+          lastSolidId,
+          bodyHasFailedFeature,
+          effectiveFeatures,
+          featureStatuses,
+          shapeRegistry: this.shapeRegistry,
+          solidRegistry: this.solidRegistry,
+          featureFingerprints: this.featureFingerprints,
+          tipMeshCache: this.tipMeshCache,
+          payloads,
+          onMeshCacheHit: () => {
+            this.stats.meshCacheHitCount = (this.stats.meshCacheHitCount ?? 0) + 1;
+          },
+        });
+      }
       for (const [k, v] of evaluatedDatumLines.entries()) {
         allEvaluatedDatumLines[k] = v;
       }

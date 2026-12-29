@@ -11,7 +11,7 @@
  *   4. 總面數與各類曲面分類一致，無 0 厚度殘留薄膜
  */
 
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { loadFreshOCCT } from './helpers/loadRealOCCT';
@@ -283,9 +283,14 @@ function getFaceDetails(
 /**
  * 建構 Stage 1 (308-3-1) 特徵：底座 + 25° 左端拔模 + 1.5° 外牆拔模 + 底部 R70 除料 + 25° 除料拔模
  */
-function buildStage1Features(oc: OpenCascadeInstance): FeatureNode[] {
-  const registry = new ShapeRegistry();
-  const engine = new DAGEngine(registry);
+function buildStage1Features(
+  oc: OpenCascadeInstance,
+  sharedEngine?: DAGEngine,
+  sharedRegistry?: ShapeRegistry
+): FeatureNode[] {
+  const ownsReg = !sharedRegistry;
+  const registry = sharedRegistry ?? new ShapeRegistry();
+  const engine = sharedEngine ?? new DAGEngine(registry);
 
   // 1. 底座輪廓 (plane-top, Y=0, u=X, v=-Z):
   // Ø112 (R=56) @ (0,0), Z=-19 (v=+19), Z=+56 (v=-56), R106 @ (-22, -18.5)
@@ -315,7 +320,7 @@ function buildStage1Features(oc: OpenCascadeInstance): FeatureNode[] {
   };
 
   // 先計算 pad-base 以擷取 TNP 參照面
-  engine.recomputeDocument(makeDoc('tmp-s1-1', [skBase, padBase]), oc);
+  engine.recomputeDocument(makeDoc('tmp-s1-1', [skBase, padBase]), oc, { skipTessellation: true });
   const sBase = registry.get('pad-base')!;
   const leftFaceRefs: ReturnType<typeof createTopoSubShapeRef>[] = [];
   const outer15FaceRefs: ReturnType<typeof createTopoSubShapeRef>[] = [];
@@ -366,7 +371,7 @@ function buildStage1Features(oc: OpenCascadeInstance): FeatureNode[] {
     isReversed: false,
   };
 
-  engine.recomputeDocument(makeDoc('tmp-s1-2', [skBase, padBase, draftLeft25]), oc);
+  engine.recomputeDocument(makeDoc('tmp-s1-2', [skBase, padBase, draftLeft25]), oc, { skipTessellation: true });
   const sDraft25 = registry.get('draft-left-25')!;
   const outer15After25Refs: ReturnType<typeof createTopoSubShapeRef>[] = [];
   {
@@ -466,19 +471,25 @@ function buildStage1Features(oc: OpenCascadeInstance): FeatureNode[] {
     isReversed: true,
   };
 
-  registry.clear();
+  if (ownsReg) registry.clear();
   return [skBase, padBase, draftLeft25, draftOuter15, skBottomCut, pocketBottomCut, draftBottom25];
 }
 
 /**
  * 建構 Stage 2 (308-3-2) 特徵：接續 Stage 1，加入 R10 圓角 + 進料筒 100mm (含2°拔模) + 3mm 薄殼 + R57 弧形凸肋 + 3mm 貫穿弧槽
  */
-function buildStage2Features(oc: OpenCascadeInstance): FeatureNode[] {
-  const s1Features = buildStage1Features(oc);
-  const registry = new ShapeRegistry();
-  const engine = new DAGEngine(registry);
+function buildStage2Features(
+  oc: OpenCascadeInstance,
+  sharedEngine?: DAGEngine,
+  sharedRegistry?: ShapeRegistry,
+  precomputedStage1?: FeatureNode[]
+): FeatureNode[] {
+  const s1Features = precomputedStage1 ?? buildStage1Features(oc, sharedEngine, sharedRegistry);
+  const ownsReg = !sharedRegistry;
+  const registry = sharedRegistry ?? new ShapeRegistry();
+  const engine = sharedEngine ?? new DAGEngine(registry);
 
-  engine.recomputeDocument(makeDoc('tmp-s2-1', s1Features), oc);
+  engine.recomputeDocument(makeDoc('tmp-s2-1', s1Features), oc, { skipTessellation: true });
   const s1TipId = s1Features[s1Features.length - 1].id;
   const s1Solid = registry.get(s1TipId)!;
 
@@ -521,7 +532,7 @@ function buildStage2Features(oc: OpenCascadeInstance): FeatureNode[] {
   // 6. 方案 C2 混合抽殼（整體 shell-3mm 在 25° 拔模底座 + 2° 進料筒交界失敗，留作 Sprint 2 追蹤）：
   //    先對含 R10 的 Stage 1 底座以 3 個開口面（Y=0 底面、Y=15 階梯底面、R70 25° 錐面）執行 3mm 薄殼，
   //    再接續伸長外進料筒與兩段式等壁厚內腔除料（R2.0018 凹角於 Y≈107.32 自然收斂消失）。
-  engine.recomputeDocument(makeDoc('tmp-s2-base', [...s1Features, filletR10]), oc);
+  engine.recomputeDocument(makeDoc('tmp-s2-base', [...s1Features, filletR10]), oc, { skipTessellation: true });
   expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
   const sBaseR10 = registry.get('fillet-r10')!;
 
@@ -744,7 +755,7 @@ function buildStage2Features(oc: OpenCascadeInstance): FeatureNode[] {
     draftAngle: 1.5,
   };
 
-  registry.clear();
+  if (ownsReg) registry.clear();
   return [
     ...s1Features,
     filletR10,
@@ -761,19 +772,43 @@ function buildStage2Features(oc: OpenCascadeInstance): FeatureNode[] {
 
 describe('試題 15200-1060308 (308-3) 階段一無頭 OCCT 幾何對齊驗證', () => {
   let oc: OpenCascadeInstance;
+  let sharedRegistry: ShapeRegistry;
+  let sharedEngine: DAGEngine;
+  let cachedS1: FeatureNode[] | null = null;
+  let cachedS2: FeatureNode[] | null = null;
 
   beforeAll(async () => {
     oc = await loadFreshOCCT();
+    sharedRegistry = new ShapeRegistry();
+    sharedEngine = new DAGEngine(sharedRegistry);
   }, 60000);
+
+  afterAll(() => {
+    sharedRegistry?.clear();
+  });
+
+  function ensureS1(): FeatureNode[] {
+    if (!cachedS1) {
+      cachedS1 = buildStage1Features(oc, sharedEngine, sharedRegistry);
+    }
+    return cachedS1;
+  }
+
+  function ensureS2(): FeatureNode[] {
+    if (!cachedS2) {
+      cachedS2 = buildStage2Features(oc, sharedEngine, sharedRegistry, ensureS1());
+    }
+    return cachedS2;
+  }
 
   it('Stage 1 (308-3-1): 底座 + 25°/1.5° 外拔模 + 底部 R70 除料與 25° 拔模 對齊 308-3-1.stp', () => {
     const truth = measureGroundTruthStep(oc, '308-3-1.stp');
-    const registry = new ShapeRegistry();
-    const engine = new DAGEngine(registry);
-    const features = buildStage1Features(oc);
+    const registry = sharedRegistry;
+    const engine = sharedEngine;
+    const features = ensureS1();
     const doc = makeDoc('doc-308-3-1', features);
 
-    engine.recomputeDocument(doc, oc);
+    engine.recomputeDocument(doc, oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const solid = registry.get(features[features.length - 1].id)!;
@@ -797,18 +832,16 @@ describe('試題 15200-1060308 (308-3) 階段一無頭 OCCT 幾何對齊驗證',
     expect(counts.faces).toBe(truth.faces);
     expect(counts.planes).toBe(truth.planes);
     expect(counts.cones).toBe(truth.cones);
-
-    registry.clear();
   }, 60000);
 
   it('Stage 2 (308-3-2): R10圓角 + 進料筒(100mm, 2°) + 3mm薄殼 + R57凸肋 + 3mm弧槽 對齊 308-3-2.stp', () => {
     const truth = measureGroundTruthStep(oc, '308-3-2.stp');
-    const registry = new ShapeRegistry();
-    const engine = new DAGEngine(registry);
-    const features = buildStage2Features(oc);
+    const registry = sharedRegistry;
+    const engine = sharedEngine;
+    const features = ensureS2();
     const doc = makeDoc('doc-308-3-2', features);
 
-    engine.recomputeDocument(doc, oc);
+    engine.recomputeDocument(doc, oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const solid = registry.get(features[features.length - 1].id)!;
@@ -830,15 +863,13 @@ describe('試題 15200-1060308 (308-3) 階段一無頭 OCCT 幾何對齊驗證',
     expect(volErr).toBeLessThanOrEqual(0.015);
     expect(counts.planes).toBeGreaterThanOrEqual(truth.planes);
     expect(counts.tori).toBeGreaterThanOrEqual(truth.tori);
-
-    registry.clear();
   }, 120000);
 
   it('Stage 3 (308-3-3): 內腔交界唇緣 + R5外觀圓角 + 兩側60°卡扣陣列 + 中央長圓孔 對齊 308-3-3.stp', () => {
     const truth = measureGroundTruthStep(oc, '308-3-3.stp');
-    const s2Features = buildStage2Features(oc);
-    const registry = new ShapeRegistry();
-    const engine = new DAGEngine(registry);
+    const s2Features = ensureS2();
+    const registry = sharedRegistry;
+    const engine = sharedEngine;
 
     // 10. 內腔交界唇緣 (Y=47 向下 8mm 至 Y=39, 1.5° 拔模)
     const tan15 = Math.tan((1.5 * Math.PI) / 180);
@@ -871,7 +902,7 @@ describe('試題 15200-1060308 (308-3) 階段一無頭 OCCT 幾何對齊驗證',
     };
 
     const preFilletFeatures = [...s2Features, skCrescent, padCrescent];
-    engine.recomputeDocument(makeDoc('tmp-s3-1', preFilletFeatures), oc);
+    engine.recomputeDocument(makeDoc('tmp-s3-1', preFilletFeatures), oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     const sPreFillet = registry.get('pad-crescent')!;
 
@@ -928,7 +959,7 @@ describe('試題 15200-1060308 (308-3) 階段一無頭 OCCT 幾何對齊驗證',
     };
 
     const preBackFilletFeatures = [...preFilletFeatures, filletR5Top];
-    engine.recomputeDocument(makeDoc('tmp-s3-2', preBackFilletFeatures), oc);
+    engine.recomputeDocument(makeDoc('tmp-s3-2', preBackFilletFeatures), oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
     const sPostTopFillet = registry.get('fillet-r5-top')!;
 
@@ -1088,7 +1119,7 @@ describe('試題 15200-1060308 (308-3) 階段一無頭 OCCT 幾何對齊驗證',
       pocketCenterHole,
     ];
 
-    engine.recomputeDocument(makeDoc('doc-308-3-3', s3Features), oc);
+    engine.recomputeDocument(makeDoc('doc-308-3-3', s3Features), oc, { skipTessellation: true });
     expect(engine.getLastRecomputeMetadata()?.featureErrors ?? {}).toEqual({});
 
     const solid = registry.get('pocket-center-hole')!;
@@ -1111,7 +1142,5 @@ describe('試題 15200-1060308 (308-3) 階段一無頭 OCCT 幾何對齊驗證',
     expect(counts.cones).toBeGreaterThanOrEqual(20);
     expect(counts.cylinders).toBeGreaterThanOrEqual(8);
     expect(counts.tori).toBeGreaterThanOrEqual(3);
-
-    registry.clear();
   }, 120000);
 });

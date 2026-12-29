@@ -417,7 +417,7 @@ function evalAndAssertOk(
 ): { tipId: string; shape: TopoDS_Shape; faces: number; volume: number } {
   const tipId = features[features.length - 1].id;
   const doc = makeDoc(features, tipId);
-  engine.recomputeDocument(doc, oc);
+  engine.recomputeDocument(doc, oc, { skipTessellation: true });
   const featureErrors = engine.getLastRecomputeMetadata()?.featureErrors ?? {};
   if (Object.keys(featureErrors).length > 0) {
     console.error(`[${stepLabel}] featureErrors:`, featureErrors);
