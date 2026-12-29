@@ -331,6 +331,10 @@ function shellSingleSolidOpen(
     const budgetMs = budget ? budget.totalBudgetMs : 0;
     const optionsBitmask = options?.optionsBitmask ?? 0;
     let lastFallbackRejectReason: string | null = null;
+    let v2TriedArcNonInterOnOriginal = false;
+    let v2TriedArcNonInterOnNormalized = false;
+    const isStageCSolveFailure = (code: number): boolean =>
+      code === -4 || code === -5 || code === -6;
 
     // 0. 若新版自編 WASM 已載入 FwcKernelFacade.ShellSolidV2Shape，優先走單一 C++ 預檢＋軟逾時管線
     if (
@@ -372,6 +376,13 @@ function shellSingleSolidOpen(
             `ThickSolid (Shell) aborted by ShellSolidV2 guard (status=${v2Res.StatusCode()})`
         );
       }
+      if (isStageCSolveFailure(v2Res.StatusCode())) {
+        if ((optionsBitmask & SHELL_V2_OPTIONS.NORMALIZE_ANALYTIC) !== 0) {
+          v2TriedArcNonInterOnNormalized = true;
+        } else {
+          v2TriedArcNonInterOnOriginal = true;
+        }
+      }
       if (isBudgetExhausted(budget, 150)) {
         throw new Error(
           `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded after ShellSolidV2Shape.`
@@ -410,6 +421,9 @@ function shellSingleSolidOpen(
             unnormRes.ErrorMessage() ||
               `ThickSolid (Shell) aborted by un-normalized ShellSolidV2 guard (status=${unnormRes.StatusCode()})`
           );
+        }
+        if (isStageCSolveFailure(unnormRes.StatusCode())) {
+          v2TriedArcNonInterOnOriginal = true;
         }
       }
       console.warn('[makeThickSolid] ShellSolidV2Shape fallback to JS pipeline', {
@@ -460,6 +474,14 @@ function shellSingleSolidOpen(
         `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded before fast Arc attempt.`
       );
     }
+    const fastArcModes: ReadonlyArray<boolean> =
+      workSolid === solid
+        ? v2TriedArcNonInterOnOriginal
+          ? [true]
+          : [false, true]
+        : v2TriedArcNonInterOnNormalized
+          ? [true]
+          : [false, true];
     const fastArc = tryMakeThickSolidWithSanityCheck(
       oc,
       workSolid,
@@ -468,7 +490,8 @@ function shellSingleSolidOpen(
       closingTolerance,
       internalScope,
       [oc.GeomAbs_JoinType.GeomAbs_Arc],
-      budget
+      budget,
+      fastArcModes
     );
     if (fastArc) {
       return fastArc;
@@ -483,7 +506,8 @@ function shellSingleSolidOpen(
         closingTolerance,
         internalScope,
         [oc.GeomAbs_JoinType.GeomAbs_Arc],
-        budget
+        budget,
+        v2TriedArcNonInterOnOriginal ? [true] : [false, true]
       );
       if (fastArcUnnorm) {
         return fastArcUnnorm;

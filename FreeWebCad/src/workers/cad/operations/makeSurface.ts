@@ -1265,7 +1265,11 @@ export function tryRefitFaceToUniformCubicBSpline(
           oc.Extrema_ExtAlgo
         ) {
           let withinTol = true;
+          const seenEdgePts = new Set<string>();
           for (const [ex, ey, ez] of edgeSamplePts) {
+            const ptKey = `${ex.toFixed(6)},${ey.toFixed(6)},${ez.toFixed(6)}`;
+            if (seenEdgePts.has(ptKey)) continue;
+            seenEdgePts.add(ptKey);
             const dScope = new OCCTScope();
             try {
               const pt = dScope.track(new oc.gp_Pnt_3(ex, ey, ez));
@@ -1546,7 +1550,11 @@ function tryRefitClosedUFaceToC2BSpline(
       ) {
         return true;
       }
+      const seenPts = new Set<string>();
       for (const [px, py, pz] of pts) {
+        const ptKey = `${px.toFixed(6)},${py.toFixed(6)},${pz.toFixed(6)}`;
+        if (seenPts.has(ptKey)) continue;
+        seenPts.add(ptKey);
         const dScope = new OCCTScope();
         try {
           const pt = dScope.track(new oc.gp_Pnt_3(px, py, pz));

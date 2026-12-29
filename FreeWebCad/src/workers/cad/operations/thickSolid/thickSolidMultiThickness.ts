@@ -1795,6 +1795,66 @@ function tryBuildCavityVolumeFallback(
 }
 
 /**
+ * 判斷封閉多厚度薄殼是否含非解析曲面（BSpline / SurfaceOfRevolution / Offset / Bezier），
+ * 此類混編實體在 OCCT MakeOffsetShape 常拋出 FirstImageFrom 並耗時 2.5~2.7s，
+ * 應優先直走 BuildOffsetCavityVolume 內腔建構管線。
+ */
+export function shouldPreferCavityVolumeOverOffsetShape(
+  oc: OpenCascadeInstance,
+  solid: TopoDS_Shape,
+  scope: OCCTScope
+): boolean {
+  void scope;
+  const facade = oc.FwcKernelFacade;
+  if (
+    !facade ||
+    typeof facade.BuildOffsetCavityVolume !== 'function' ||
+    typeof facade.WriteBinShape !== 'function' ||
+    typeof facade.ReadBinShape !== 'function' ||
+    !solid ||
+    solid.IsNull()
+  ) {
+    return false;
+  }
+  const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown> | undefined;
+  const bsplineVal = getOcctEnumToken(surfEnum?.GeomAbs_BSplineSurface);
+  const revolVal = getOcctEnumToken(surfEnum?.GeomAbs_SurfaceOfRevolution);
+  const offsetVal = getOcctEnumToken(surfEnum?.GeomAbs_OffsetSurface);
+  const bezierVal = getOcctEnumToken(surfEnum?.GeomAbs_BezierSurface);
+
+  const localScope = new OCCTScope();
+  try {
+    const exp = localScope.track(
+      new oc.TopExp_Explorer_2(
+        solid,
+        oc.TopAbs_ShapeEnum.TopAbs_FACE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      )
+    );
+    while (exp.More()) {
+      const fRaw = localScope.track(exp.Current());
+      if (fRaw && !fRaw.IsNull()) {
+        const face = localScope.track(oc.TopoDS.Face_1(fRaw));
+        const adapt = localScope.track(new oc.BRepAdaptor_Surface_2(face, false));
+        const st = getOcctEnumToken(adapt.GetType?.());
+        if (
+          st !== undefined &&
+          (st === bsplineVal || st === revolVal || st === offsetVal || st === bezierVal)
+        ) {
+          return true;
+        }
+      }
+      exp.Next();
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    localScope.dispose();
+  }
+}
+
+/**
  * 對單一 Solid 執行多厚度薄殼運算（支援封閉與開口、向內與向外）
  */
 export function shellSingleSolidMultiThickness(
@@ -1885,6 +1945,25 @@ export function shellSingleSolidMultiThickness(
     }
 
     if (openingFaces.length === 0) {
+      // 封閉多厚度薄殼：含非解析混編曲面時優先直走 BuildOffsetCavityVolume，避免 tryOffsetShape 必敗耗時
+      let triedCavityVolumeFirst = false;
+      if (shouldPreferCavityVolumeOverOffsetShape(oc, solid, scope)) {
+        triedCavityVolumeFirst = true;
+        const cavityDirect = tryBuildCavityVolumeFallback(
+          oc,
+          solid,
+          absDefault,
+          groups,
+          origVol,
+          scope,
+          deadlineMs
+        );
+        if (cavityDirect) {
+          scope.untrack(cavityDirect);
+          return cavityDirect;
+        }
+      }
+
       // 封閉多厚度薄殼：先建 tMin 基礎內腔，再逐組用更厚面的內縮曲面分割保留深側內腔
       const innerCavityAttempt = tryOffsetShape(
         oc,
@@ -1901,18 +1980,20 @@ export function shellSingleSolidMultiThickness(
         if (!innerCavity) {
           logOffsetAttemptFailure('closed.innerCavity', -tMin, innerCavityAttempt);
         }
-        const cavityFallback = tryBuildCavityVolumeFallback(
-          oc,
-          solid,
-          absDefault,
-          groups,
-          origVol,
-          scope,
-          deadlineMs
-        );
-        if (cavityFallback) {
-          scope.untrack(cavityFallback);
-          return cavityFallback;
+        if (!triedCavityVolumeFirst) {
+          const cavityFallback = tryBuildCavityVolumeFallback(
+            oc,
+            solid,
+            absDefault,
+            groups,
+            origVol,
+            scope,
+            deadlineMs
+          );
+          if (cavityFallback) {
+            scope.untrack(cavityFallback);
+            return cavityFallback;
+          }
         }
         const detail = innerCavityAttempt.error
           ? ` (${innerCavityAttempt.error}, ${innerCavityAttempt.elapsedMs.toFixed(1)} ms)`

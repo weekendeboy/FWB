@@ -107,6 +107,8 @@ export interface BooleanOpOptions {
   keepShapes?: TopoDS_Shape[];
   /** OCCT BOPAlgo 模糊容差 (SetFuzzyValue)；未指定時採預設精確 0，僅於微米級近共面退化時由內部重試階梯啟用 */
   fuzzyValue?: number;
+  /** 是否啟用 OBB 包圍盒加速（預設 true，對應 SetUseOBB(true)） */
+  useOBB?: boolean;
   /** 若呼叫端已知不可變基底形體體積（mm³），透傳以消除重複 VolumeProperties_1 呼叫 */
   knownBaseVolume?: number;
   /** 若呼叫端已知不可變工具形體體積（mm³），透傳以消除重複 VolumeProperties_1 呼叫 */
@@ -289,16 +291,25 @@ export function configureBooleanOp(
   options?: BooleanOpOptions
 ): boolean {
   const nonDestructive = options?.nonDestructive ?? true;
+  const useOBB = options?.useOBB ?? true;
   if (mkOp && typeof mkOp === 'object') {
     const op = mkOp as {
       SetNonDestructive?: (theFlag: boolean) => void;
       SetFuzzyValue?: (theFuzz: number) => void;
+      SetUseOBB?: (theFlag: boolean) => void;
     };
     if (typeof op.SetNonDestructive === 'function') {
       try {
         op.SetNonDestructive(nonDestructive);
       } catch {
         // 忽略不支援非破壞標記之建構子
+      }
+    }
+    if (typeof op.SetUseOBB === 'function') {
+      try {
+        op.SetUseOBB(useOBB);
+      } catch {
+        // 忽略不支援 SetUseOBB 之建構子
       }
     }
     if (
@@ -339,11 +350,23 @@ export function createConfiguredBooleanOp(
         ? oc.BRepAlgoAPI_Cut_1
         : oc.BRepAlgoAPI_Common_1;
 
-  if (
+  const hasPositiveFuzzy =
     options?.fuzzyValue !== undefined &&
     Number.isFinite(options.fuzzyValue) &&
-    options.fuzzyValue > 0 &&
-    typeof EmptyCtor?.prototype?.SetFuzzyValue !== 'function' &&
+    options.fuzzyValue > 0;
+  const useOBB = options?.useOBB ?? true;
+  const wantsFacadeForFuzzy =
+    hasPositiveFuzzy &&
+    typeof EmptyCtor?.prototype?.SetFuzzyValue !== 'function';
+  const wantsFacadeForOBB =
+    useOBB &&
+    !isGlueEnabled(glueMode) &&
+    shouldFillBooleanHistory(options?.fillHistory) === false &&
+    !options?.onHistory &&
+    typeof EmptyCtor?.prototype?.SetUseOBB !== 'function';
+
+  if (
+    (wantsFacadeForFuzzy || wantsFacadeForOBB) &&
     typeof oc.FwcKernelFacade?.FuzzyBoolean === 'function'
   ) {
     const opKind = operation === 'FUSE' ? 0 : operation === 'CUT' ? 1 : 2;
@@ -352,9 +375,9 @@ export function createConfiguredBooleanOp(
         opKind,
         left,
         right,
-        options.fuzzyValue,
-        true,
-        options.nonDestructive ?? true,
+        hasPositiveFuzzy ? options!.fuzzyValue! : 0,
+        useOBB,
+        options?.nonDestructive ?? true,
         false
       )
     );

@@ -306,6 +306,50 @@ export function copyShapeClean(
   return cloneShape(oc, shape, scope);
 }
 
+const MAX_POINT_DIST_CACHE_ENTRIES_PER_SHAPE = 4096;
+const shapePairDistCache = new WeakMap<TopoDS_Shape, WeakMap<TopoDS_Shape, number>>();
+const pointToShapeDistCache = new WeakMap<TopoDS_Shape, Map<string, number>>();
+
+function isShapeCacheable(shape: TopoDS_Shape | null | undefined): shape is TopoDS_Shape {
+  if (!shape) return false;
+  if (typeof shape.IsNull === 'function' && shape.IsNull()) return false;
+  return true;
+}
+
+function getCachedShapePairDist(s1: TopoDS_Shape, s2: TopoDS_Shape): number | undefined {
+  const innerA = shapePairDistCache.get(s1);
+  if (innerA) {
+    const val = innerA.get(s2);
+    if (val !== undefined) return val;
+  }
+  const innerB = shapePairDistCache.get(s2);
+  if (innerB) {
+    const val = innerB.get(s1);
+    if (val !== undefined) return val;
+  }
+  return undefined;
+}
+
+function setCachedShapePairDist(s1: TopoDS_Shape, s2: TopoDS_Shape, val: number): void {
+  if (!Number.isFinite(val)) return;
+  let innerA = shapePairDistCache.get(s1);
+  if (!innerA) {
+    innerA = new WeakMap<TopoDS_Shape, number>();
+    shapePairDistCache.set(s1, innerA);
+  }
+  innerA.set(s2, val);
+  let innerB = shapePairDistCache.get(s2);
+  if (!innerB) {
+    innerB = new WeakMap<TopoDS_Shape, number>();
+    shapePairDistCache.set(s2, innerB);
+  }
+  innerB.set(s1, val);
+}
+
+function formatPointDistKey(point: Vector3D): string {
+  return `${point.x.toFixed(6)},${point.y.toFixed(6)},${point.z.toFixed(6)}`;
+}
+
 export function measureShapePairDistance(
   oc: OpenCascadeInstance,
   s1: TopoDS_Shape,
@@ -319,6 +363,12 @@ export function measureShapePairDistance(
   ) {
     return null;
   }
+  if (isShapeCacheable(s1) && isShapeCacheable(s2)) {
+    const cached = getCachedShapePairDist(s1, s2);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
   const ext = scope.track(
     new oc.BRepExtrema_DistShapeShape_2(
       s1,
@@ -327,8 +377,17 @@ export function measureShapePairDistance(
       oc.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad
     )
   );
-  ext.Perform?.();
-  return ext.IsDone() ? ext.Value() : null;
+  if (!ext.IsDone()) {
+    ext.Perform?.();
+  }
+  if (!ext.IsDone()) {
+    return null;
+  }
+  const val = ext.Value();
+  if (Number.isFinite(val) && isShapeCacheable(s1) && isShapeCacheable(s2)) {
+    setCachedShapePairDist(s1, s2, val);
+  }
+  return val;
 }
 
 export function measurePointToShapeDistance(
@@ -346,6 +405,13 @@ export function measurePointToShapeDistance(
   ) {
     throw new Error('measurePointToShapeDistance: 當前 OCCT WASM 缺少 BRepExtrema_DistShapeShape_2 或 BRepBuilderAPI_MakeVertex。');
   }
+  const cacheKey = isShapeCacheable(targetShape) ? formatPointDistKey(point) : null;
+  if (cacheKey !== null) {
+    const cached = pointToShapeDistCache.get(targetShape)?.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
   const inner = new OCCTScope();
   try {
     const gpPnt = inner.track(new oc.gp_Pnt_3(point.x, point.y, point.z));
@@ -362,13 +428,25 @@ export function measurePointToShapeDistance(
         oc.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad
       )
     );
-    ext.Perform?.();
+    if (!ext.IsDone()) {
+      ext.Perform?.();
+    }
     if (!ext.IsDone()) {
       throw new Error('measurePointToShapeDistance: BRepExtrema_DistShapeShape 未能收斂完成。');
     }
     const val = ext.Value();
     if (!Number.isFinite(val) || val < 0) {
       throw new Error(`measurePointToShapeDistance: 距離量測結果無效 (${String(val)})。`);
+    }
+    if (cacheKey !== null) {
+      let ptMap = pointToShapeDistCache.get(targetShape);
+      if (!ptMap) {
+        ptMap = new Map<string, number>();
+        pointToShapeDistCache.set(targetShape, ptMap);
+      }
+      if (ptMap.size < MAX_POINT_DIST_CACHE_ENTRIES_PER_SHAPE) {
+        ptMap.set(cacheKey, val);
+      }
     }
     return val;
   } finally {

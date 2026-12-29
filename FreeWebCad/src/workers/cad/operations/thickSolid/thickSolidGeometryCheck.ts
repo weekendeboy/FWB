@@ -714,7 +714,8 @@ export function tryMakeThickSolidWithSanityCheck(
   closingTolerance: number,
   scope: OCCTScope,
   joinTypesOverride?: ReadonlyArray<OpenCascadeInstance['GeomAbs_JoinType']['GeomAbs_Arc']>,
-  budget?: ShellExecutionBudget
+  budget?: ShellExecutionBudget,
+  useIntersectionOverrides?: ReadonlyArray<boolean>
 ): TopoDS_Shape | null {
   if (isBudgetExhausted(budget)) {
     return null;
@@ -747,8 +748,9 @@ export function tryMakeThickSolidWithSanityCheck(
     closingFaces.Append_1(face);
   }
 
+  const intersectionModes = useIntersectionOverrides ?? [false, true];
   for (const joinType of joinTypes) {
-    for (const useIntersection of [false, true]) {
+    for (const useIntersection of intersectionModes) {
       if (isBudgetExhausted(budget)) {
         return null;
       }

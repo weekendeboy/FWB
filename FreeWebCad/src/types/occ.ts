@@ -460,6 +460,8 @@ export interface BRepAlgoAPI_BatchOptions {
   NonDestructive?(): boolean;
   SetFuzzyValue?(theValue: number): void;
   FuzzyValue?(): number;
+  SetUseOBB?(theFlag: boolean): void;
+  UseOBB?(): boolean;
   SetGlue?(theGlue: unknown): void;
   Glue?(): unknown;
   SetToFillHistory?(theHist: boolean): void;

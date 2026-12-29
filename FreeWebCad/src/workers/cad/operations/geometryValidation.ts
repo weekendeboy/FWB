@@ -27,6 +27,37 @@ import {
 
 const SHAPE_HASH_BOUND = 1_000_003;
 export const DEFAULT_MIN_POSITIVE_VOLUME_MM3 = 1e-9;
+/** 依 OCCT 8.0.2 WASM 實測交叉點：冷形體 >= 32 面時 WriteBinShape + InspectShapeDiagnostics 快於 JS 走訪 */
+export const CPP_DIAG_MIN_FACES = 32;
+
+interface CppShapeDiagnosticsSolid {
+  idx: number;
+  orientation: string;
+  volume: number;
+}
+
+interface CppShapeDiagnosticsPayload {
+  solidCount: number;
+  shellCount: number;
+  faceCount: number;
+  edgeCount: number;
+  vertexCount: number;
+  isValid: boolean;
+  solids: CppShapeDiagnosticsSolid[];
+  totalIssueCount: number;
+  edgeIncidence: {
+    inc0: number;
+    inc1Free: number;
+    inc2Manifold: number;
+    incGe3NonManifold: number;
+  };
+  islandCount: number;
+  freeBounds?: {
+    closedLoopCount?: number;
+    openLoopCount?: number;
+    error?: string;
+  };
+}
 
 export type GeometryExpectedKind = 'SOLID' | 'MULTI_SOLID' | 'SURFACE' | 'ANY';
 
@@ -72,6 +103,8 @@ export interface GeometryValidationIntent {
   knownBrepValid?: boolean;
   /** 若呼叫端已於同單一實體形體完成 VolumeProperties_1，可透傳有號體積以省去單體分支重複量測 */
   knownSingleSolidSignedVolume?: number;
+  /** 內部覆寫 C++ InspectShapeDiagnostics 最小面數門檻（未指定時預設 CPP_DIAG_MIN_FACES） */
+  minFacesForCppDiagnostics?: number;
 }
 
 export interface ResolvedGeometryValidationIntent {
@@ -1301,7 +1334,232 @@ export function validateGeometry(
   return validateGeometryImpl(oc, shape, scope, intent);
 }
 
+function tryValidateGeometryWithCppDiagnostics(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  localScope: OCCTScope,
+  resolved: ResolvedGeometryValidationIntent,
+  intent?: GeometryValidationIntent
+): GeometryValidationReport | null {
+  if (resolved.expectedKind === 'SURFACE') {
+    return null;
+  }
+  const facade = oc.FwcKernelFacade;
+  if (
+    !facade ||
+    typeof facade.InspectShapeDiagnostics !== 'function' ||
+    typeof facade.WriteBinShape !== 'function'
+  ) {
+    return null;
+  }
+  if (
+    resolved.expectedSolidCount !== undefined &&
+    !matchesSolidCountExpectation(1, resolved.expectedSolidCount)
+  ) {
+    return null;
+  }
+
+  const minFacesThreshold = intent?.minFacesForCppDiagnostics ?? CPP_DIAG_MIN_FACES;
+  const cachedMetrics =
+    getActiveImmutableSolidMetricsCache()?.get(shape) ??
+    getPersistentImmutableSolidMetrics(shape);
+  const knownBrepValid = intent?.knownBrepValid === true || cachedMetrics?.brepValid === true;
+  const knownSignedVol =
+    intent?.knownSingleSolidSignedVolume !== undefined &&
+    Number.isFinite(intent.knownSingleSolidSignedVolume)
+      ? intent.knownSingleSolidSignedVolume
+      : cachedMetrics?.signedVolume !== undefined && Number.isFinite(cachedMetrics.signedVolume)
+        ? cachedMetrics.signedVolume
+        : undefined;
+
+  // 若呼叫端未顯式覆寫測試門檻，且 BRepCheck 與體積皆已快取，JS 單純拓撲走訪遠快於 C++ 重算 BRepCheck + FreeBounds
+  if (
+    intent?.minFacesForCppDiagnostics === undefined &&
+    knownBrepValid &&
+    knownSignedVol !== undefined
+  ) {
+    return null;
+  }
+
+  let payload: CppShapeDiagnosticsPayload;
+  try {
+    const binBuf = localScope.track(facade.WriteBinShape(shape));
+    if (
+      !binBuf ||
+      (typeof binBuf.ByteLength === 'function' && binBuf.ByteLength() === 0)
+    ) {
+      return null;
+    }
+    const diagRes = localScope.track(facade.InspectShapeDiagnostics(binBuf, 1e-3));
+    if (!diagRes || !diagRes.IsOk() || !diagRes.IsValid()) {
+      return null;
+    }
+    const rawJson = diagRes.DiagnosticsJson();
+    if (!rawJson) {
+      return null;
+    }
+    payload = JSON.parse(rawJson) as CppShapeDiagnosticsPayload;
+  } catch {
+    return null;
+  }
+
+  if (
+    !payload ||
+    payload.isValid !== true ||
+    payload.solidCount !== 1 ||
+    payload.shellCount !== 1 ||
+    payload.islandCount !== 1 ||
+    !Number.isFinite(payload.faceCount) ||
+    payload.faceCount < minFacesThreshold ||
+    payload.totalIssueCount !== 0 ||
+    !payload.edgeIncidence ||
+    payload.edgeIncidence.inc0 !== 0 ||
+    payload.edgeIncidence.inc1Free !== 0 ||
+    payload.edgeIncidence.incGe3NonManifold !== 0 ||
+    !payload.freeBounds ||
+    Boolean(payload.freeBounds.error) ||
+    payload.freeBounds.closedLoopCount !== 0 ||
+    payload.freeBounds.openLoopCount !== 0 ||
+    !Array.isArray(payload.solids) ||
+    payload.solids.length !== 1 ||
+    payload.solids[0].orientation !== 'FORWARD'
+  ) {
+    return null;
+  }
+
+  const cppVol = payload.solids[0].volume;
+  const signedVolume =
+    knownSignedVol !== undefined
+      ? knownSignedVol
+      : !Number.isFinite(cppVol) || cppVol < 10
+        ? computeSignedVolume(oc, shape, localScope)
+        : cppVol;
+
+  if (!Number.isFinite(signedVolume) || signedVolume <= resolved.minPositiveVolumeMm3) {
+    return null;
+  }
+
+  const edgeSummary: EdgeTopologySummary = {
+    totalUniqueEdges: payload.edgeCount,
+    degeneratedEdgesSkipped: 0,
+    seamEdgesDetected: 0,
+    manifoldEdges: payload.edgeIncidence.inc2Manifold,
+    openEdges: 0,
+    sameOrientationEdges: 0,
+    nonManifoldEdges: 0,
+  };
+  const vertexSummary: VertexTopologySummary = {
+    totalUniqueVertices: payload.vertexCount,
+    pinchVertices: 0,
+  };
+  const crossSolidContact: CrossSolidContactReport = {
+    checked: false,
+    sharedEdgesAcrossSolids: 0,
+    sharedVerticesAcrossSolids: 0,
+    hasZeroThicknessContact: false,
+  };
+
+  const patch: ImmutableSolidMetricsPatch = {
+    signedVolume,
+    volume: Math.abs(signedVolume),
+    brepValid: true,
+  };
+  getActiveImmutableSolidMetricsCache()?.set(oc, shape, patch);
+  setPersistentImmutableSolidMetrics(shape, patch);
+
+  return {
+    valid: true,
+    reasons: [],
+    intent: resolved,
+    isEmpty: false,
+    brepValid: true,
+    solidCount: 1,
+    faceCount: payload.faceCount,
+    totalVolume: signedVolume,
+    solids: [
+      {
+        solidIndex: 0,
+        valid: true,
+        reasons: [],
+        brepValid: true,
+        shellCount: 1,
+        faceCount: payload.faceCount,
+        signedVolume,
+        edgeSummary,
+        vertexSummary,
+      },
+    ],
+    edgeSummary,
+    vertexSummary,
+    crossSolidContact,
+  };
+}
+
 function validateGeometryImpl(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape | null | undefined,
+  scope: OCCTScope,
+  intent?: GeometryValidationIntent
+): GeometryValidationReport {
+  void scope;
+  const resolved = resolveIntent(intent);
+  const localScope = new OCCTScope();
+
+  try {
+    const reasons: GeometryValidationReason[] = [];
+    const emptyCrossContact: CrossSolidContactReport = {
+      checked: false,
+      sharedEdgesAcrossSolids: 0,
+      sharedVerticesAcrossSolids: 0,
+      hasZeroThicknessContact: false,
+    };
+
+    if (!shape || shape.IsNull()) {
+      if (!resolved.allowEmpty) {
+        addUniqueReason(reasons, 'NULL_OR_EMPTY');
+      } else if (
+        resolved.expectedSolidCount !== undefined &&
+        !matchesSolidCountExpectation(0, resolved.expectedSolidCount)
+      ) {
+        addUniqueReason(reasons, 'UNEXPECTED_SOLID_COUNT');
+      }
+      return {
+        valid: reasons.length === 0,
+        reasons,
+        intent: resolved,
+        isEmpty: true,
+        brepValid: false,
+        solidCount: 0,
+        faceCount: 0,
+        totalVolume: 0,
+        solids: [],
+        edgeSummary: emptyEdgeSummary(),
+        vertexSummary: emptyVertexSummary(),
+        crossSolidContact: emptyCrossContact,
+      };
+    }
+
+    const cppReport = tryValidateGeometryWithCppDiagnostics(
+      oc,
+      shape,
+      localScope,
+      resolved,
+      intent
+    );
+    if (cppReport) {
+      return cppReport;
+    }
+
+    return validateGeometryLegacyFallback(oc, shape, localScope, intent);
+  } finally {
+    localScope.dispose();
+  }
+}
+
+/**
+ * 保留原有 JS `TopExp_Explorer` 逐面／逐邊拓撲驗證實作，作為舊版 WASM 或非快路徑案件的安全退回。
+ */
+export function validateGeometryLegacyFallback(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape | null | undefined,
   scope: OCCTScope,

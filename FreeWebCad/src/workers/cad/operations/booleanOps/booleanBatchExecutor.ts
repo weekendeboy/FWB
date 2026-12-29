@@ -209,6 +209,37 @@ function hasAtMostNFaces(
   return true;
 }
 
+const extremaDisjointCache = new WeakMap<TopoDS_Shape, WeakMap<TopoDS_Shape, boolean>>();
+
+function getCachedExtremaDisjoint(a: TopoDS_Shape, b: TopoDS_Shape): boolean | undefined {
+  const mA = extremaDisjointCache.get(a);
+  if (mA) {
+    const hit = mA.get(b);
+    if (hit !== undefined) return hit;
+  }
+  const mB = extremaDisjointCache.get(b);
+  if (mB) {
+    const hit = mB.get(a);
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+}
+
+function setCachedExtremaDisjoint(a: TopoDS_Shape, b: TopoDS_Shape, val: boolean): void {
+  let mA = extremaDisjointCache.get(a);
+  if (!mA) {
+    mA = new WeakMap<TopoDS_Shape, boolean>();
+    extremaDisjointCache.set(a, mA);
+  }
+  mA.set(b, val);
+  let mB = extremaDisjointCache.get(b);
+  if (!mB) {
+    mB = new WeakMap<TopoDS_Shape, boolean>();
+    extremaDisjointCache.set(b, mB);
+  }
+  mB.set(a, val);
+}
+
 function areShapesDisjointByExtrema(
   oc: OpenCascadeInstance,
   shapeA: TopoDS_Shape,
@@ -220,6 +251,12 @@ function areShapesDisjointByExtrema(
     !oc.Extrema_ExtAlgo
   ) {
     return false;
+  }
+  if (shapeA && !shapeA.IsNull() && shapeB && !shapeB.IsNull()) {
+    const cached = getCachedExtremaDisjoint(shapeA, shapeB);
+    if (cached !== undefined) {
+      return cached;
+    }
   }
   const localScope = new OCCTScope();
   try {
@@ -239,8 +276,10 @@ function areShapesDisjointByExtrema(
     );
     if (dss.IsDone()) {
       const dist = dss.Value();
-      if (Number.isFinite(dist) && dist > AABB_DISJOINT_MARGIN_MM) {
-        return true;
+      if (Number.isFinite(dist)) {
+        const disjoint = dist > AABB_DISJOINT_MARGIN_MM;
+        setCachedExtremaDisjoint(shapeA, shapeB, disjoint);
+        return disjoint;
       }
     }
   } catch {
@@ -658,13 +697,19 @@ function verifyBatchCutCoverageImpl(
       maxSingleExpectedOverlapMm3 = 0;
 
       for (let i = 0; i < toolShapes.length; i++) {
-        const overlap = measurePairCommonSolidVolume(
-          oc,
-          baseShape,
-          toolShapes[i],
-          baseBBox,
-          toolBBoxes[i]
-        );
+        const knownToolVol = lazyState?.toolVolumesMm3?.[i];
+        const overlap =
+          knownToolVol !== undefined &&
+          Number.isFinite(knownToolVol) &&
+          knownToolVol <= EFFECTIVE_TOOL_OVERLAP_MIN_MM3
+            ? 0
+            : measurePairCommonSolidVolume(
+                oc,
+                baseShape,
+                toolShapes[i],
+                baseBBox,
+                toolBBoxes[i]
+              );
         const expectedVol = overlap !== null && overlap > 0 ? overlap : 0;
         expectedOverlapsMm3.push(expectedVol);
         if (expectedVol > EFFECTIVE_TOOL_OVERLAP_MIN_MM3) {
