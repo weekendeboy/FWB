@@ -522,7 +522,7 @@ export function usePattern3DController() {
       document,
       () => buildPatternFeature(featureOptions),
       {
-        debounceMs: 150,
+        debounceMs: 300,
         onResult: (payload: TransferableMeshPayload | null) => {
           setPreviewMeshPayload(payload);
           setErrorMessage(null);
