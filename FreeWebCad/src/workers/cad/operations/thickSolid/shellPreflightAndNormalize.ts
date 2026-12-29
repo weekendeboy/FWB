@@ -1,3 +1,4 @@
+import { getOcctEnumToken, isSameOcctEnum } from '../../occtCompat';
 /**
  * 抽殼單一預檢閘門與正規化控制模組 (Sprint 1)
  * File: FreeWebCad/src/workers/cad/operations/thickSolid/shellPreflightAndNormalize.ts
@@ -48,15 +49,9 @@ function computeFaceOutwardNormalAtCenter(
 ): Vec3 | null {
   try {
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-    const st = surf.GetType().value;
-    const planeVal = oc.GeomAbs_SurfaceType?.GeomAbs_Plane?.value;
-    const rawReversed = oc.TopAbs_Orientation?.TopAbs_REVERSED;
-    const isReversedVal =
-      typeof rawReversed === 'number' ? rawReversed : rawReversed?.value;
-    const rawFaceOri = face.Orientation_1?.();
-    const faceOriVal =
-      typeof rawFaceOri === 'number' ? rawFaceOri : rawFaceOri?.value;
-    const reversed = isReversedVal !== undefined && faceOriVal === isReversedVal;
+    const st = getOcctEnumToken(surf.GetType());
+    const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane);
+    const reversed = isSameOcctEnum(face.Orientation_1?.(), oc.TopAbs_Orientation?.TopAbs_REVERSED);
     const sign = reversed ? -1 : 1;
 
     if (planeVal !== undefined && st === planeVal) {
@@ -195,11 +190,11 @@ export function runShellPreflightCheck(
   }
 
   const stEnum = oc.GeomAbs_SurfaceType;
-  const revVal = stEnum?.GeomAbs_SurfaceOfRevolution?.value;
-  const bspVal = stEnum?.GeomAbs_BSplineSurface?.value;
-  const bezVal = stEnum?.GeomAbs_BezierSurface?.value;
-  const extVal = stEnum?.GeomAbs_SurfaceOfExtrusion?.value;
-  const offVal = stEnum?.GeomAbs_OffsetSurface?.value;
+  const revVal = getOcctEnumToken(stEnum?.GeomAbs_SurfaceOfRevolution);
+  const bspVal = getOcctEnumToken(stEnum?.GeomAbs_BSplineSurface);
+  const bezVal = getOcctEnumToken(stEnum?.GeomAbs_BezierSurface);
+  const extVal = getOcctEnumToken(stEnum?.GeomAbs_SurfaceOfExtrusion);
+  const offVal = getOcctEnumToken(stEnum?.GeomAbs_OffsetSurface);
 
   let nonAnalyticFaceCount = 0;
   let hasPeriodicRevolution = false;
@@ -207,7 +202,7 @@ export function runShellPreflightCheck(
   for (const face of uniqueFaces) {
     try {
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      const st = surf.GetType().value;
+      const st = getOcctEnumToken(surf.GetType());
       if (revVal !== undefined && st === revVal) {
         nonAnalyticFaceCount += 1;
         hasPeriodicRevolution = true;

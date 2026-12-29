@@ -49,7 +49,7 @@ import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { readStepStream, loadStepToMesh } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
-import { getFaceTriangulation, createProgressRange } from '../cad/occtCompat';
+import { getFaceTriangulation, createProgressRange, getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 import { DEFAULT_DATUM_PLANES } from '../../utils/datumPlanes';
 import { normalizeVec, crossVec } from '../../utils/sketchPlaneMath';
 
@@ -272,7 +272,7 @@ function collectEdgeRefsMatching(
     p0: { x: number; y: number; z: number };
     pm: { x: number; y: number; z: number };
     p1: { x: number; y: number; z: number };
-    curveType: number;
+    curveType: OcctEnumToken | undefined;
     radius?: number;
   }) => boolean
 ): TopoSubShapeRef[] {
@@ -280,7 +280,7 @@ function collectEdgeRefsMatching(
   const refs: TopoSubShapeRef[] = [];
   try {
     const pool = buildSubShapeIndex(oc, shape, scope);
-    const circleVal = oc.GeomAbs_CurveType.GeomAbs_Circle.value;
+    const circleVal = getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Circle);
     for (let i = 0; i < pool.edges.length; i++) {
       const edge = scope.track(oc.TopoDS.Edge_1(getSubShape(oc, pool, 'EDGE', i)));
       const ca = scope.track(new oc.BRepAdaptor_Curve_2(edge));
@@ -292,7 +292,7 @@ function collectEdgeRefsMatching(
       const chordLen = Math.hypot(gp1.X() - gp0.X(), gp1.Y() - gp0.Y(), gp1.Z() - gp0.Z());
       const midLen = Math.hypot(gpm.X() - gp0.X(), gpm.Y() - gp0.Y(), gpm.Z() - gp0.Z());
       if (chordLen < 1e-3 && midLen < 1e-3) continue; // skip degenerate zero-length vertex edges
-      const ct = ca.GetType().value;
+      const ct = getOcctEnumToken(ca.GetType());
       let radius: number | undefined;
       if (ct === circleVal && typeof ca.Circle === 'function') {
         const c = scope.track(ca.Circle());
@@ -322,7 +322,7 @@ function collectFaceRefsMatching(
   sourceFeatureId: string,
   tagPrefix: string,
   predicate: (info: {
-    surfType: number;
+    surfType: OcctEnumToken | undefined;
     area: number;
     cm: { x: number; y: number; z: number };
     normal?: { x: number; y: number; z: number };
@@ -333,12 +333,12 @@ function collectFaceRefsMatching(
   const refs: TopoSubShapeRef[] = [];
   try {
     const pool = buildSubShapeIndex(oc, shape, scope);
-    const planeVal = oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
-    const cylVal = oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value ?? -1;
+    const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
+    const cylVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) ?? -1;
     for (let i = 0; i < pool.faces.length; i++) {
       const face = scope.track(oc.TopoDS.Face_1(getSubShape(oc, pool, 'FACE', i)));
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      const st = surf.GetType().value;
+      const st = getOcctEnumToken(surf.GetType());
       const props = scope.track(new oc.GProp_GProps_1());
       oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
       const gpCm = scope.track(props.CentreOfMass());
@@ -944,7 +944,7 @@ function buildStage1Features(oc: OpenCascadeInstance): {
       for (let m = 0; m < numOut; m++) {
         const target = (total * m) / (numOut - 1);
         let j = 0;
-        while (j + 1 < cum.length && cum[j + 1] < target) j++;
+        while (j + 2 < cum.length && cum[j + 1] < target) j++;
         const len = Math.max(1e-9, cum[j + 1] - cum[j]);
         const t = Math.min(1, Math.max(0, (target - cum[j]) / len));
         resampled.push({
@@ -1142,8 +1142,8 @@ async function buildStage2Features(
   }
   const sFillet = tmpReg2.get('fillet-nose-r15')!;
 
-  const planeVal = oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
-  const cylVal = oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value ?? -1;
+  const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
+  const cylVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) ?? -1;
 
   // 4 個特殊厚面 (5 mm)：底面(Y=0)、前直壁(X=25)、R25 圓柱、20° 底斜面
   const specialFaces = collectFaceRefsMatching(
@@ -1393,10 +1393,10 @@ async function buildStage4Features(
   tmpEngR3.recomputeDocument(buildDoc(s3.features), oc);
   await new Promise((r) => setTimeout(r, 0));
   const s3Solid = tmpRegR3.get('pocket-valve-keyway')!;
-  const cylVal = oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value ?? -1;
-  const bsplineVal = oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface?.value ?? -1;
-  const offsetSurfVal = oc.GeomAbs_SurfaceType.GeomAbs_OffsetSurface?.value;
-  const revVal = oc.GeomAbs_SurfaceType.GeomAbs_SurfaceOfRevolution?.value ?? -1;
+  const cylVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) ?? -1;
+  const bsplineVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface) ?? -1;
+  const offsetSurfVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_OffsetSurface);
+  const revVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_SurfaceOfRevolution) ?? -1;
   const outerBackFaces = collectFaceRefsMatching(
     oc,
     s3Solid,
@@ -1587,7 +1587,7 @@ async function buildStage4Features(
   const hullClsScope = new OCCTScope();
   const ClsCtor = oc.BRepClass3d_SolidClassifier_2!;
   const hullCls = hullClsScope.track(new ClsCtor(sFilletPreR3));
-  const onVal = oc.TopAbs_State!.TopAbs_ON.value;
+  const onVal = getOcctEnumToken(oc.TopAbs_State!.TopAbs_ON);
   let outerR3Edges: TopoSubShapeRef[];
   try {
     outerR3Edges = collectEdgeRefsMatching(
@@ -1613,7 +1613,7 @@ async function buildStage4Features(
         if (Math.hypot(pm.x - 104, pm.z) < 10.2 && pm.y > 45 && pm.y < 60) return false;
         const pTest = hullClsScope.track(new oc.gp_Pnt_3(pm.x, pm.y, pm.z));
         hullCls.Perform(pTest, 0.05);
-        return hullCls.State().value === onVal;
+        return getOcctEnumToken(hullCls.State()) === onVal;
       }
     );
   } finally {
@@ -1804,7 +1804,7 @@ describe('Exam 301-2 Headless OCCT Alignment (Stage 1-4)', () => {
     const tmpEng = new DAGEngine(tmpReg);
     tmpEng.recomputeDocument(buildDoc([...DEFAULT_DATUM_PLANES, skBox, padBox]), oc);
     const boxSolid = tmpReg.get(padBox.id)!;
-    const planeVal = oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
+    const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
     const bottomFace = collectFaceRefsMatching(
       oc,
       boxSolid,

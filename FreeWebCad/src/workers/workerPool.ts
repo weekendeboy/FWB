@@ -31,6 +31,8 @@ import {
   SHELL_PREVIEW_SOFT_DEADLINE_MS,
   SHELL_FORMAL_SOFT_DEADLINE_MS,
   SHELL_DEGRADED_HARD_TIMEOUT_MS,
+  SHELL_MULTI_THICKNESS_SOFT_DEADLINE_MS,
+  SHELL_MULTI_THICKNESS_HARD_TIMEOUT_MS,
   SHELL_NORMAL_HARD_TIMEOUT_MS,
 } from './shellSandboxPool';
 import { InterferenceSandboxPool } from './interferenceSandboxPool';
@@ -144,12 +146,14 @@ export class WorkerPool {
   private shellSandboxEnabled: boolean;
   private shellNormalTimeoutMs: number;
   private shellDegradedTimeoutMs: number;
+  private hasCustomShellDegradedTimeout: boolean;
 
   constructor(options: WorkerFactoryOptions = {}) {
     this.customFactory = options;
     this.highWatermarkBytes =
       options.memoryHighWatermarkBytes ?? DEFAULT_CAD_MEMORY_HIGH_WATERMARK_BYTES;
     this.shellNormalTimeoutMs = options.shellNormalTimeoutMs ?? SHELL_NORMAL_HARD_TIMEOUT_MS;
+    this.hasCustomShellDegradedTimeout = options.shellDegradedTimeoutMs !== undefined;
     this.shellDegradedTimeoutMs = options.shellDegradedTimeoutMs ?? SHELL_DEGRADED_HARD_TIMEOUT_MS;
     this.shellSandboxEnabled =
       options.shellSandboxEnabled ??
@@ -424,7 +428,9 @@ export class WorkerPool {
           createSandboxWorker: this.customFactory.createShellSandboxWorker,
           wrapSandboxWorker: this.customFactory.wrapShellSandboxWorker,
           normalTimeoutMs: this.shellNormalTimeoutMs,
-          degradedTimeoutMs: this.shellDegradedTimeoutMs,
+          ...(this.hasCustomShellDegradedTimeout
+            ? { degradedTimeoutMs: this.shellDegradedTimeoutMs }
+            : {}),
         });
       }
 
@@ -630,6 +636,7 @@ export class WorkerPool {
           this.activePreviewSandboxJobSeq = previewJobSeq;
         }
 
+        const isFormalShell = !isPreview && !this.hasCustomShellDegradedTimeout;
         let resp: ShellSandboxRunResponse;
         try {
           resp = await this.shellSandboxPool.executeShell(
@@ -649,13 +656,17 @@ export class WorkerPool {
                 : {}),
               signedOffset: input.signedOffset,
               closingTolerance: input.closingTolerance,
-              softDeadlineMs: SHELL_FORMAL_SOFT_DEADLINE_MS,
+              softDeadlineMs: isFormalShell
+                ? SHELL_MULTI_THICKNESS_SOFT_DEADLINE_MS
+                : SHELL_FORMAL_SOFT_DEADLINE_MS,
               optionsBitmask:
                 SHELL_V2_OPTIONS.NORMALIZE_ANALYTIC | SHELL_V2_OPTIONS.PACK_BIN_RESULT,
               wantPreviewMesh: false,
             },
             {
-              hardTimeoutMs: this.shellDegradedTimeoutMs,
+              hardTimeoutMs: isFormalShell
+                ? SHELL_MULTI_THICKNESS_HARD_TIMEOUT_MS
+                : this.shellDegradedTimeoutMs,
               degradedMode: true,
               ...(isPreview && signal ? { signal } : {}),
               ...(previewJobSeq !== undefined ? { jobSeq: previewJobSeq } : {}),

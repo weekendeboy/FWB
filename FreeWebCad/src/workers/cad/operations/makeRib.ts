@@ -1,3 +1,4 @@
+import { getOcctEnumToken } from '../occtCompat';
 /**
  * OpenCASCADE 3D 加強肋特徵建模核心 (Rib Feature Engine)
  * File: FreeWebCad/src/workers/cad/operations/makeRib.ts
@@ -516,10 +517,10 @@ export function makeRibToolShape(
         const cur = internalScope.track(faceExp.Current());
         const face = internalScope.track(oc.TopoDS.Face_1(cur));
         const surf = internalScope.track(new oc.BRepAdaptor_Surface_2(face, true));
-        const sType = surf.GetType()?.value;
+        const sType = getOcctEnumToken(surf.GetType());
         if (
           oc.GeomAbs_SurfaceType?.GeomAbs_Plane &&
-          sType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value
+          sType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane)
         ) {
           const pln = internalScope.track(surf.Plane());
           const pos = internalScope.track(pln.Position());

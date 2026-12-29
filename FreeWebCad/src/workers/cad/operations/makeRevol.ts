@@ -67,18 +67,13 @@ export interface RevolutionAxis {
   direction: Vector3D;
 }
 
+import { getOcctEnumToken, OcctEnumToken } from '../occtCompat';
+
 function getEnumNumericValue(
   enumObj: Record<string, unknown> | undefined,
   key: string
-): number | undefined {
-  if (!enumObj) return undefined;
-  const entry = enumObj[key];
-  if (typeof entry === 'number') return entry;
-  if (typeof entry === 'object' && entry !== null && 'value' in entry) {
-    const val = (entry as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+): OcctEnumToken | undefined {
+  return enumObj ? getOcctEnumToken(enumObj[key]) : undefined;
 }
 
 function projectSketchLineToAxis(
@@ -293,7 +288,7 @@ export function resolveRevolutionAxis(
         const circleVal = getEnumNumericValue(curveEnum, 'GeomAbs_Circle');
         const lineVal = getEnumNumericValue(curveEnum, 'GeomAbs_Line');
         const curveTypeVal =
-          typeof curveAdaptor.GetType === 'function' ? curveAdaptor.GetType()?.value : undefined;
+          typeof curveAdaptor.GetType === 'function' ? getOcctEnumToken(curveAdaptor.GetType()) : undefined;
 
         if (
           circleVal !== undefined &&
@@ -794,7 +789,7 @@ function reorientRevolvedSphericalCaps(
     const origVol = Math.abs(origVolProps.Mass());
     if (!Number.isFinite(origVol) || origVol <= 1e-6) return revolShape;
 
-    const sphereTypeVal = sphereTypeEnum.value;
+    const sphereTypeVal = getOcctEnumToken(sphereTypeEnum);
     const faces: TopoDS_Face[] = [];
     const fExp = innerScope.track(
       new oc.TopExp_Explorer_2(
@@ -809,15 +804,17 @@ function reorientRevolvedSphericalCaps(
     }
     if (faces.length === 0) return revolShape;
 
-    const measureFaceArea = (f: TopoDS_Face): number => {
+    const measureSignedFaceArea = (f: TopoDS_Face): number => {
       const gp = innerScope.track(new oc.GProp_GProps_1());
       oc.BRepGProp.SurfaceProperties_1(f, gp, false, false);
-      return Math.abs(gp.Mass());
+      return gp.Mass();
     };
+
+    const measureFaceArea = (f: TopoDS_Face): number => Math.abs(measureSignedFaceArea(f));
 
     const tryRebuildEquatorialCap = (origFace: TopoDS_Face): TopoDS_Face | null => {
       const surf = innerScope.track(new oc.BRepAdaptor_Surface_2(origFace, true));
-      if (surf.GetType().value !== sphereTypeVal) return null;
+      if (getOcctEnumToken(surf.GetType()) !== sphereTypeVal) return null;
       if (
         typeof surf.FirstVParameter !== 'function' ||
         typeof surf.LastVParameter !== 'function' ||
@@ -912,11 +909,15 @@ function reorientRevolvedSphericalCaps(
             candFace = fixed;
           }
         }
-        const candArea = measureFaceArea(candFace);
-        if (Math.abs(candArea - origArea) / origArea <= 1e-3) {
-          return candFace;
+        const candSignedArea = measureSignedFaceArea(candFace);
+        if (!(candSignedArea > 0) || Math.abs(candSignedArea - origArea) / origArea > 1e-3) {
+          return null;
         }
-        return null;
+        const candChecker = innerScope.track(new oc.BRepCheck_Analyzer(candFace, true));
+        if (!candChecker.IsValid_2()) {
+          return null;
+        }
+        return candFace;
       };
 
       return buildCandidateFace(false) ?? buildCandidateFace(true);

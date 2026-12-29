@@ -40,6 +40,7 @@ import type {
   SurfaceBoundaryFeature,
   SurfaceThickenFeature,
 } from '../../types/features';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 // ============================================================================
 // 幾何量測與輔助建構工具（嚴格零 any，100% 對齊 src/types/occ.ts）
@@ -485,7 +486,7 @@ describe('P0 Stage 5: 多路徑導引放樣、首尾相切約束與統一邊界�
       while (cylExp.More()) {
         const f = scope.track(oc.TopoDS.Face_1(scope.track(cylExp.Current())));
         const surf = scope.track(new oc.BRepAdaptor_Surface_2(f, true));
-        if (surf.GetType().value === oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value) {
+        if (getOcctEnumToken(surf.GetType()) === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder)) {
           cylFace = f;
           break;
         }

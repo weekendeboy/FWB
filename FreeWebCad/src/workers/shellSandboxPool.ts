@@ -26,6 +26,8 @@ export const SHELL_PREVIEW_SOFT_DEADLINE_MS = 2600;
 export const SHELL_FORMAL_SOFT_DEADLINE_MS = 2800;
 export const SHELL_NORMAL_HARD_TIMEOUT_MS = 3000;
 export const SHELL_DEGRADED_HARD_TIMEOUT_MS = 4500;
+export const SHELL_MULTI_THICKNESS_SOFT_DEADLINE_MS = 12000;
+export const SHELL_MULTI_THICKNESS_HARD_TIMEOUT_MS = 15000;
 export const SHELL_COLD_START_TIMEOUT_MS = 15000;
 /** 向後相容別名（等同 SHELL_PREVIEW_SOFT_DEADLINE_MS） */
 export const SHELL_DEFAULT_SOFT_DEADLINE_MS = SHELL_PREVIEW_SOFT_DEADLINE_MS;
@@ -35,6 +37,7 @@ export interface ShellSandboxPoolOptions {
   wrapSandboxWorker?: (worker: Worker) => Comlink.Remote<ShellSandboxWorkerAPI>;
   normalTimeoutMs?: number;
   degradedTimeoutMs?: number;
+  multiThicknessTimeoutMs?: number;
   initTimeoutMs?: number;
 }
 
@@ -124,6 +127,8 @@ export class ShellSandboxPool {
   private options: ShellSandboxPoolOptions;
   private normalTimeoutMs: number;
   private degradedTimeoutMs: number;
+  private hasCustomDegradedTimeout: boolean;
+  private multiThicknessTimeoutMs: number;
   private initTimeoutMs: number;
 
   private pendingQueue: TrackedShellJob[] = [];
@@ -137,7 +142,10 @@ export class ShellSandboxPool {
   constructor(options: ShellSandboxPoolOptions = {}) {
     this.options = options;
     this.normalTimeoutMs = options.normalTimeoutMs ?? SHELL_NORMAL_HARD_TIMEOUT_MS;
+    this.hasCustomDegradedTimeout = options.degradedTimeoutMs !== undefined;
     this.degradedTimeoutMs = options.degradedTimeoutMs ?? SHELL_DEGRADED_HARD_TIMEOUT_MS;
+    this.multiThicknessTimeoutMs =
+      options.multiThicknessTimeoutMs ?? SHELL_MULTI_THICKNESS_HARD_TIMEOUT_MS;
     this.initTimeoutMs = options.initTimeoutMs ?? SHELL_COLD_START_TIMEOUT_MS;
   }
 
@@ -664,7 +672,9 @@ export class ShellSandboxPool {
       job.options?.hardTimeoutMs ??
       job.request.attemptBudgetMs ??
       (job.options?.degradedMode ? this.degradedTimeoutMs : this.normalTimeoutMs);
-    const hardLimitMs = Math.min(this.degradedTimeoutMs, Math.max(50, requestedBudget));
+    const isFormalShell = !job.request.wantPreviewMesh && !this.hasCustomDegradedTimeout;
+    const maxCapMs = isFormalShell ? this.multiThicknessTimeoutMs : this.degradedTimeoutMs;
+    const hardLimitMs = Math.min(maxCapMs, Math.max(50, requestedBudget));
 
     const boundSlotId = slot.id;
     const boundJobSeq = job.jobSeq;

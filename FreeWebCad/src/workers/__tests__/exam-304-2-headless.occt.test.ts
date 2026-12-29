@@ -47,6 +47,7 @@ import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
+import { getOcctEnumToken, isSameOcctEnum, OcctEnumToken } from '../cad/occtCompat';
 
 interface StepMetrics {
   solids: number;
@@ -142,7 +143,7 @@ function getFaceDetails(oc: OpenCascadeInstance, shape: TopoDS_Shape, scope: OCC
   const idx = buildSubShapeIndex(oc, shape, scope);
   const details: Array<{
     index: number;
-    surfType: number;
+    surfType: OcctEnumToken | undefined;
     area: number;
     centroid: [number, number, number];
     normal?: [number, number, number];
@@ -156,15 +157,15 @@ function getFaceDetails(oc: OpenCascadeInstance, shape: TopoDS_Shape, scope: OCC
     const area = sProps.Mass();
     const cm = scope.track(sProps.CentreOfMass());
     const adaptor = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-    const surfType = adaptor.GetType().value;
+    const surfType = getOcctEnumToken(adaptor.GetType());
 
     let normal: [number, number, number] | undefined;
     let radius: number | undefined;
-    if (surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value) {
+    if (surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane)) {
       const pln = scope.track(adaptor.Plane());
       const dir = scope.track(scope.track(pln.Axis()).Direction());
       normal = [dir.X(), dir.Y(), dir.Z()];
-    } else if (surfType === oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value) {
+    } else if (surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder)) {
       const cyl = adaptor.Cylinder ? scope.track(adaptor.Cylinder()) : undefined;
       radius = cyl?.Radius();
     }
@@ -812,11 +813,7 @@ function isSurfaceNormalOutward(oc: OpenCascadeInstance, surfShape: TopoDS_Shape
     surf.D1?.(uMid, vMid, p, d1u, d1v);
     const crossX = d1u.Y() * d1v.Z() - d1u.Z() * d1v.Y();
     const crossZ = d1u.X() * d1v.Y() - d1u.Y() * d1v.X();
-    const orientRaw = face.Orientation_1?.();
-    const orientVal = typeof orientRaw === 'number' ? orientRaw : orientRaw?.value;
-    const revRaw = oc.TopAbs_Orientation.TopAbs_REVERSED as number | { value?: number };
-    const revVal = typeof revRaw === 'number' ? revRaw : revRaw?.value;
-    const rev = orientVal === revVal ? -1 : 1;
+    const rev = isSameOcctEnum(face.Orientation_1?.(), oc.TopAbs_Orientation.TopAbs_REVERSED) ? -1 : 1;
     const nx = crossX * rev;
     const nz = crossZ * rev;
     process.stderr.write(`[SURF NORM] p=(${p.X().toFixed(2)},${p.Y().toFixed(2)},${p.Z().toFixed(2)}) rev=${rev} dot=${(nx * p.X() + nz * p.Z()).toFixed(2)}\n`);
@@ -1250,7 +1247,7 @@ async function buildStage3TailFeatures(
       for (let i = 0; i < idx.edges.length; i++) {
         const edge = scope.track(oc.TopoDS.Edge_1(getSubShape(oc, idx, 'EDGE', i)));
         const adaptor = scope.track(new oc.BRepAdaptor_Curve_2(edge));
-        if (adaptor.GetType().value === oc.GeomAbs_CurveType.GeomAbs_Line.value) {
+        if (getOcctEnumToken(adaptor.GetType()) === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line)) {
           const u1 = adaptor.FirstParameter();
           const u2 = adaptor.LastParameter();
           const p1 = scope.track(adaptor.Value(u1));

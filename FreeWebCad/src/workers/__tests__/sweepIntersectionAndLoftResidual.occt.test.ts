@@ -15,6 +15,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { loadRealOCCT, loadFreshOCCT } from './helpers/loadRealOCCT';
 import { OCCTScope } from '../cad/OCCTScope';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 import { makeDraft } from '../cad/operations/makeDraft';
 import { makePartingDraftWithAtomicHooks } from '../cad/operations/draft/draftModeExecutors';
 import {
@@ -119,8 +120,8 @@ const PLANE_YZ: SketchPlaneDefinition = {
   yDir: { x: 0, y: 0, z: 1 },
 };
 
-function getEnumVal(v: number | { value: number }): number {
-  return typeof v === 'number' ? v : v.value;
+function getEnumVal(v: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(v);
 }
 
 type MakeEdgeArcCtor = new (
@@ -171,7 +172,7 @@ interface FaceMetrics {
   area: number;
   centroid: Vector3D;
   normal: Vector3D;
-  surfType: number;
+  surfType: OcctEnumToken | undefined;
 }
 
 function makeBoxSolid(

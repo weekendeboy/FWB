@@ -250,6 +250,8 @@ export function createLocatedInstanceShape(
   };
 }
 
+import { getOcctEnumToken, isSameOcctEnum, OcctEnumToken } from '../occtCompat';
+
 function getOrientationSign(oc: OpenCascadeInstance, shape: TopoDS_Shape): number {
   const ori =
     typeof shape.Orientation_1 === 'function'
@@ -257,23 +259,11 @@ function getOrientationSign(oc: OpenCascadeInstance, shape: TopoDS_Shape): numbe
       : typeof shape.Orientation === 'function'
       ? shape.Orientation()
       : 0;
-  const oriValue =
-    typeof ori === 'object' && ori !== null && 'value' in ori
-      ? Number((ori as { value: number }).value)
-      : Number(ori);
-  const reversedEnum = oc.TopAbs_Orientation.TopAbs_REVERSED as unknown;
-  const reversedValue =
-    typeof reversedEnum === 'object' && reversedEnum !== null && 'value' in reversedEnum
-      ? Number((reversedEnum as { value: number }).value)
-      : Number(reversedEnum);
-  return oriValue === reversedValue ? -1 : 1;
+  return isSameOcctEnum(ori, oc.TopAbs_Orientation.TopAbs_REVERSED) ? -1 : 1;
 }
 
-function enumValue(e: unknown): number {
-  if (typeof e === 'object' && e !== null && 'value' in e) {
-    return Number((e as { value: number }).value);
-  }
-  return Number(e);
+function enumValue(e: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(e);
 }
 
 /**

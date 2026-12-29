@@ -2,6 +2,8 @@
  * File: FreeWebCad/src/workers/cad/executors/surfaceCreateExecutor.ts
  */
 
+import { isSameOcctEnum } from '../occtCompat';
+
 import {
   TopoDS_Shape,
   TopoDS_Edge,
@@ -126,7 +128,7 @@ export function executeSurfaceCreateShape(
     const sw = feat as SurfaceSweepFeature;
 
     const extractSingleWireFromShape = (shape: TopoDS_Shape, label: string): TopoDS_Wire => {
-      if (shape.ShapeType() === oc.TopAbs_ShapeEnum.TopAbs_WIRE) {
+      if (isSameOcctEnum(shape.ShapeType(), oc.TopAbs_ShapeEnum.TopAbs_WIRE)) {
         return scope.track(oc.TopoDS.Wire_1(shape));
       }
       const wExp = scope.track(

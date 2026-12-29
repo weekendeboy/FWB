@@ -115,13 +115,10 @@ const MAX_EDGE_TOL_MARGIN = 0.25;
 const MAX_DIRECT_TOOL_FACES_FILTER = 200;
 const CLUSTER_COUNT = 8;
 
-function getEnumVal(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+import { getOcctEnumToken, OcctEnumToken } from '../occtCompat';
+
+function getEnumVal(raw: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(raw);
 }
 
 function shapeHash(s: TopoDS_Shape): number {
@@ -450,8 +447,8 @@ function classifyCoincidentFacePiece(
   face: TopoDS_Face,
   baseClassifier: BRepClass3d_SolidClassifier,
   toolClassifiers: BRepClass3d_SolidClassifier[],
-  stateIn: number,
-  stateOut: number,
+  stateIn: OcctEnumToken,
+  stateOut: OcctEnumToken,
   scope: OCCTScope
 ): CoincidentFaceDecision {
   const sample = sampleInteriorPointAndNormalOnFace(oc, face, scope, true);

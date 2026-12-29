@@ -89,10 +89,21 @@ async function getNodeOCCT(): Promise<OpenCascadeInstance> {
     if (typeof g.initOpenCascade !== 'function') {
       const gluePath = path.join(occDir, 'opencascade.wasm.js');
       const glueScript = fs.readFileSync(gluePath, 'utf8');
-      const localRequire =
-        typeof require === 'function' ? require : createRequire(path.join(process.cwd(), 'package.json'));
-      const runner = new Function('self', '__dirname', '__filename', 'require', glueScript);
-      runner.call(globalThis, globalThis, occDir, gluePath, localRequire);
+      if (/\bexport\s+default\b/.test(glueScript) || /\bimport\.meta\b/.test(glueScript)) {
+        const { pathToFileURL } = await import('node:url');
+        const dynImport = new Function('u', 'return import(u)') as (
+          u: string
+        ) => Promise<{ default?: typeof g.initOpenCascade }>;
+        const mod = await dynImport(pathToFileURL(gluePath).href);
+        if (typeof mod?.default === 'function') {
+          g.initOpenCascade = mod.default;
+        }
+      } else {
+        const localRequire =
+          typeof require === 'function' ? require : createRequire(path.join(process.cwd(), 'package.json'));
+        const runner = new Function('self', '__dirname', '__filename', 'require', glueScript);
+        runner.call(globalThis, globalThis, occDir, gluePath, localRequire);
+      }
     }
     if (typeof g.initOpenCascade !== 'function') {
       throw new Error('Gate 3.J: failed to load initOpenCascade');
@@ -101,9 +112,13 @@ async function getNodeOCCT(): Promise<OpenCascadeInstance> {
     const ocResult = g.initOpenCascade({ wasmBinary: nodeWasmBuf }) as unknown as
       | { ready?: Promise<OpenCascadeInstance> }
       | Promise<OpenCascadeInstance>;
-    return ocResult && 'ready' in ocResult && ocResult.ready instanceof Promise
-      ? await ocResult.ready
-      : await (ocResult as Promise<OpenCascadeInstance>);
+    const oc =
+      ocResult && 'ready' in ocResult && ocResult.ready instanceof Promise
+        ? await ocResult.ready
+        : await (ocResult as Promise<OpenCascadeInstance>);
+    const { installOCCT76CompatLayer } = await import('../src/workers/cad/occtCompat');
+    installOCCT76CompatLayer(oc);
+    return oc;
   })();
 
   return nodeOccPromise;

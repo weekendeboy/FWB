@@ -3,6 +3,7 @@
  */
 
 import { Vector3D } from '../../../types/math';
+import { isSameOcctEnum } from '../occtCompat';
 import {
   OpenCascadeInstance,
   TopoDS_Shape,
@@ -53,7 +54,7 @@ function extractFirstWireFromShape(
   label: string,
   scope: OCCTScope
 ): TopoDS_Wire {
-  if (shape.ShapeType() === oc.TopAbs_ShapeEnum.TopAbs_WIRE) {
+  if (isSameOcctEnum(shape.ShapeType(), oc.TopAbs_ShapeEnum.TopAbs_WIRE)) {
     return scope.track(oc.TopoDS.Wire_1(shape));
   }
   const wExp = scope.track(

@@ -1344,6 +1344,16 @@ export function healFilletedSolidIfInvalid(
         return fixed;
       }
     }
+    const deslivered = removeDegenerateZeroAreaFilletFaces(oc, rawResult, internalScope);
+    if (deslivered !== rawResult) {
+      const checkSliver = internalScope.track(new oc.BRepCheck_Analyzer(deslivered, true));
+      if (checkSliver.IsValid_1(deslivered)) {
+        getActiveImmutableSolidMetricsCache()?.set(oc, deslivered, { brepValid: true });
+        internalScope.untrack(deslivered);
+        return deslivered;
+      }
+      internalScope.track(deslivered);
+    }
     const stepHealed = healViaStepRoundTrip(oc, rawResult, internalScope);
     if (stepHealed) {
       internalScope.untrack(stepHealed);

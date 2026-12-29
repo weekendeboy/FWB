@@ -30,6 +30,7 @@ import { DocumentTree } from '../../types/document';
 import { ChamferFeature, RevolveFeature, SketchFeature } from '../../types/features';
 import { OpenCascadeInstance, TopoDS_Edge, TopoDS_Shape } from '../../types/occ';
 import { TopoSubShapeRef } from '../../types/tnp';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 function computeSolidVolume(
   oc: OpenCascadeInstance,
@@ -354,12 +355,12 @@ describe('Task 3.33: 3D 實體建模深化 OCCT WASM 驗收測試', () => {
       const subIdx = buildSubShapeIndex(oc, cyl, scope);
 
       let circleEdgeIdx = -1;
-      const curveEnum = oc.GeomAbs_CurveType as Record<string, { value: number }>;
-      const circleVal = curveEnum.GeomAbs_Circle.value;
+      const curveEnum = oc.GeomAbs_CurveType as Record<string, unknown>;
+      const circleVal = getOcctEnumToken(curveEnum.GeomAbs_Circle);
       for (let i = 0; i < subIdx.edgeCount; i++) {
         const te = scope.track(oc.TopoDS.Edge_1(subIdx.edges[i]));
         const adaptor = scope.track(new oc.BRepAdaptor_Curve_2(te));
-        if (adaptor.GetType().value === circleVal) {
+        if (getOcctEnumToken(adaptor.GetType()) === circleVal) {
           circleEdgeIdx = i;
           break;
         }
@@ -775,12 +776,12 @@ describe('Task 3.33: 3D 實體建模深化 OCCT WASM 驗收測試', () => {
 
       // 在 roundedBox 頂面 (Z=10) 找 1 條直線邊
       const roundedSub = buildSubShapeIndex(oc, roundedBox, scope);
-      const lineEnumVal = (oc.GeomAbs_CurveType as Record<string, { value: number }>).GeomAbs_Line.value;
+      const lineEnumVal = getOcctEnumToken(oc.GeomAbs_CurveType?.GeomAbs_Line);
       let topStraightEdgeIdx = -1;
       for (let i = 0; i < roundedSub.edgeCount; i++) {
         const te = scope.track(oc.TopoDS.Edge_1(roundedSub.edges[i]));
         const adaptor = scope.track(new oc.BRepAdaptor_Curve_2(te));
-        if (adaptor.GetType().value === lineEnumVal) {
+        if (getOcctEnumToken(adaptor.GetType()) === lineEnumVal) {
           const p1 = scope.track(adaptor.Value(adaptor.FirstParameter()));
           const p2 = scope.track(adaptor.Value(adaptor.LastParameter()));
           if (Math.abs(p1.Z() - 10) < 1e-3 && Math.abs(p2.Z() - 10) < 1e-3) {

@@ -167,12 +167,10 @@ export interface MakeSurfaceSweepResult {
   quality: SurfaceSweepQualityReport;
 }
 
-export function getNumericEnum(v: unknown): number {
-  if (typeof v === 'number') return v;
-  if (v && typeof v === 'object' && 'value' in v) {
-    return Number((v as { value: number }).value);
-  }
-  return 0;
+import { getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
+
+export function getNumericEnum(v: unknown): OcctEnumToken {
+  return getOcctEnumToken(v) ?? 0;
 }
 
 export function isShapeReversed(oc: OpenCascadeInstance, shape: TopoDS_Shape): boolean {

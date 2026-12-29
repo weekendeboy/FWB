@@ -1,3 +1,4 @@
+import { getOcctEnumToken } from '../../occtCompat';
 /**
  * 放樣截面環對齊、導引穿刺檢查與曲面法向插值
  * File: FreeWebCad/src/workers/cad/operations/loftBoundary/loftSectionAndNormal.ts
@@ -2269,7 +2270,7 @@ export function verifyHollowLoftNoSealedHoles(
   const inner = new OCCTScope();
   try {
     const classifier = inner.track(new oc.BRepClass3d_SolidClassifier_2(solidShape));
-    const inVal = oc.TopAbs_State.TopAbs_IN.value;
+    const inVal = getOcctEnumToken(oc.TopAbs_State.TopAbs_IN);
 
     for (let hIdx = 0; hIdx < holeGroups.length; hIdx++) {
       const group = holeGroups[hIdx];
@@ -2288,7 +2289,7 @@ export function verifyHollowLoftNoSealedHoles(
           const probe = addVec(baseProbe, disp);
           const gpPnt = inner.track(new oc.gp_Pnt_3(probe.x, probe.y, probe.z));
           classifier.Perform(gpPnt, 1e-6);
-          if (classifier.State().value === inVal) {
+          if (getOcctEnumToken(classifier.State()) === inVal) {
             throw new Error(
               `放樣內孔 #${hIdx + 1} 在第 ${sIdx + 1} 段（t=${t.toFixed(2)}）發生封孔或內芯未貫穿，禁止靜默封孔輸出。`
             );

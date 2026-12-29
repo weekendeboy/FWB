@@ -29,6 +29,7 @@ import type { SketchEntity, SketchConstraint } from '../../types/sketch';
 import type { EmbossWrapFeature, SketchFeature, PadFeature } from '../../types/features';
 import type { TopoSubShapeRef } from '../../types/tnp';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 const XY_PLANE: SketchPlaneDefinition = {
   id: 'plane-front',
@@ -125,7 +126,7 @@ function findCylinderFaceRef(
     const fShape = getSubShape(oc, idx, 'FACE', i);
     const face = scope.track(oc.TopoDS.Face_1(fShape));
     const adaptor = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-    if (cylVal !== undefined && adaptor.GetType().value === cylVal) {
+    if (cylVal !== undefined && getOcctEnumToken(adaptor.GetType()) === cylVal) {
       const fp = computeSubShapeFingerprint(oc, face, 'FACE', scope);
       return {
         persistentId: `${sourceFeatureId}:Face:${i}`,

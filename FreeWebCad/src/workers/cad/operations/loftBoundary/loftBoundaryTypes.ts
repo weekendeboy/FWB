@@ -235,13 +235,10 @@ export interface MakeBoundarySurfaceResult {
 // 內部向量與幾何輔助
 // ============================================================================
 
-export function getNumericEnum(v: unknown): number {
-  if (typeof v === 'number') return v;
-  if (typeof v === 'object' && v !== null && 'value' in v) {
-    const val = (v as { value?: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return -1;
+import { getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
+
+export function getNumericEnum(v: unknown): OcctEnumToken {
+  return getOcctEnumToken(v) ?? -1;
 }
 
 export function addVec(a: Vector3D, b: Vector3D): Vector3D {

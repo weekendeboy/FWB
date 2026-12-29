@@ -34,7 +34,7 @@ import type {
 } from '../../../types/features';
 import type { Point2D } from '../../../types/sketch';
 import { OCCTScope } from '../OCCTScope';
-import { createProgressRange } from '../occtCompat';
+import { createProgressRange, isSameOcctEnum } from '../occtCompat';
 import {
   computePolygonSignedArea,
 } from './wireFaceNesting';
@@ -171,7 +171,7 @@ function buildBandSolidFromLoop(
   const sewed = internalScope.track(sew.SewedShape());
   let shell: TopoDS_Shell;
   const shellEnumVal = oc.TopAbs_ShapeEnum.TopAbs_SHELL;
-  if (sewed.ShapeType() === shellEnumVal) {
+  if (isSameOcctEnum(sewed.ShapeType(), shellEnumVal)) {
     shell = internalScope.track(oc.TopoDS.Shell_1(sewed));
   } else {
     const shExp = internalScope.track(

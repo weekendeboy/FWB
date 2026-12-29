@@ -9,6 +9,7 @@
 
 import type {
   OpenCascadeInstance,
+  TopoDS_Edge,
 } from '../../../../types/occ';
 import {
   SketchCircleEntity,
@@ -323,27 +324,66 @@ export function buildEdgeSegmentsAndLoops(
 
     const startPt = arcStartPoint(arc);
     const endPt = arcEndPoint(arc);
-    const midAngle = arc.startAngle + sweep * 0.5;
-    const midPt: Point2D = {
-      x: arc.center.x + arc.radius * Math.cos(midAngle),
-      y: arc.center.y + arc.radius * Math.sin(midAngle),
-    };
 
-    const p1_3d = project2Dto3D(startPt, plane);
-    const p2_3d = project2Dto3D(midPt, plane);
-    const p3_3d = project2Dto3D(endPt, plane);
+    let arcEdge: TopoDS_Edge | null = null;
+    if (
+      typeof oc.BRepBuilderAPI_MakeEdge_9 === 'function' &&
+      typeof oc.gp_Ax2_2 === 'function' &&
+      typeof oc.gp_Circ_2 === 'function'
+    ) {
+      const center3D = project2Dto3D(arc.center, plane);
+      const cxN = plane.normal.y * plane.xDir.z - plane.normal.z * plane.xDir.y;
+      const cyN = plane.normal.z * plane.xDir.x - plane.normal.x * plane.xDir.z;
+      const czN = plane.normal.x * plane.xDir.y - plane.normal.y * plane.xDir.x;
+      const axisSign =
+        cxN * plane.yDir.x + cyN * plane.yDir.y + czN * plane.yDir.z < 0 ? -1 : 1;
 
-    const p1 = scope.track(new oc.gp_Pnt_3(p1_3d.x, p1_3d.y, p1_3d.z));
-    const p2 = scope.track(new oc.gp_Pnt_3(p2_3d.x, p2_3d.y, p2_3d.z));
-    const p3 = scope.track(new oc.gp_Pnt_3(p3_3d.x, p3_3d.y, p3_3d.z));
+      const pCenter = scope.track(new oc.gp_Pnt_3(center3D.x, center3D.y, center3D.z));
+      const nDir = scope.track(
+        new oc.gp_Dir_4(
+          plane.normal.x * axisSign,
+          plane.normal.y * axisSign,
+          plane.normal.z * axisSign
+        )
+      );
+      const cosStart = Math.cos(arc.startAngle);
+      const sinStart = Math.sin(arc.startAngle);
+      const xArcX = cosStart * plane.xDir.x + sinStart * plane.yDir.x;
+      const xArcY = cosStart * plane.xDir.y + sinStart * plane.yDir.y;
+      const xArcZ = cosStart * plane.xDir.z + sinStart * plane.yDir.z;
+      const xDir = scope.track(new oc.gp_Dir_4(xArcX, xArcY, xArcZ));
+      const ax2 = scope.track(new oc.gp_Ax2_2(pCenter, nDir, xDir));
+      const gpCirc = scope.track(new oc.gp_Circ_2(ax2, arc.radius));
+      const mkEdgeExact = scope.track(new oc.BRepBuilderAPI_MakeEdge_9(gpCirc, 0, sweep));
+      if (mkEdgeExact.IsDone()) {
+        arcEdge = scope.track(mkEdgeExact.Edge());
+      }
+    }
 
-    const mkArc = scope.track(new oc.GC_MakeArcOfCircle_4(p1, p2, p3));
-    if (!mkArc.IsDone()) continue;
+    if (!arcEdge) {
+      const midAngle = arc.startAngle + sweep * 0.5;
+      const midPt: Point2D = {
+        x: arc.center.x + arc.radius * Math.cos(midAngle),
+        y: arc.center.y + arc.radius * Math.sin(midAngle),
+      };
 
-    const trimmedCurve = scope.track(mkArc.Value());
-    const curveHandle = scope.track(new oc.Handle_Geom_Curve_2(trimmedCurve.get()));
-    const mkEdge = scope.track(new oc.BRepBuilderAPI_MakeEdge_24(curveHandle));
-    if (!mkEdge.IsDone()) continue;
+      const p1_3d = project2Dto3D(startPt, plane);
+      const p2_3d = project2Dto3D(midPt, plane);
+      const p3_3d = project2Dto3D(endPt, plane);
+
+      const p1 = scope.track(new oc.gp_Pnt_3(p1_3d.x, p1_3d.y, p1_3d.z));
+      const p2 = scope.track(new oc.gp_Pnt_3(p2_3d.x, p2_3d.y, p2_3d.z));
+      const p3 = scope.track(new oc.gp_Pnt_3(p3_3d.x, p3_3d.y, p3_3d.z));
+
+      const mkArc = scope.track(new oc.GC_MakeArcOfCircle_4(p1, p2, p3));
+      if (!mkArc.IsDone()) continue;
+
+      const trimmedCurve = scope.track(mkArc.Value());
+      const curveHandle = scope.track(new oc.Handle_Geom_Curve_2(trimmedCurve.get()));
+      const mkEdge = scope.track(new oc.BRepBuilderAPI_MakeEdge_24(curveHandle));
+      if (!mkEdge.IsDone()) continue;
+      arcEdge = scope.track(mkEdge.Edge());
+    }
 
     const arcSamples: Point2D[] = [];
     const numArcPts = 16;
@@ -359,7 +399,7 @@ export function buildEdgeSegmentsAndLoops(
       sourceEntityId: arc.id,
       start: startPt,
       end: endPt,
-      edge: scope.track(mkEdge.Edge()),
+      edge: arcEdge,
       samples: arcSamples,
     });
   }

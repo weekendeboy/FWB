@@ -10,6 +10,7 @@
 import { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import { OCCTScope } from '../OCCTScope';
 import { remapActiveEvolutionInputShape } from '../tnpEvolutionHistory';
+import { getOcctEnumToken, OcctEnumToken } from '../occtCompat';
 
 export interface WorkingShapeBundle<T extends TopoDS_Shape> {
   workingSolid: TopoDS_Shape;
@@ -17,26 +18,20 @@ export interface WorkingShapeBundle<T extends TopoDS_Shape> {
   isolated: boolean;
 }
 
-function getNumericShapeType(shape: TopoDS_Shape): number | undefined {
-  const raw = shape.ShapeType?.() as unknown;
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+function getNumericShapeType(shape: TopoDS_Shape): OcctEnumToken | undefined {
+  return getOcctEnumToken(shape.ShapeType?.() as unknown);
 }
 
 function findSubShapeIndexIn(
   oc: OpenCascadeInstance,
   container: TopoDS_Shape,
   target: TopoDS_Shape,
-  kind: number,
+  kind: unknown,
   scope: OCCTScope
 ): number {
   const seen: TopoDS_Shape[] = [];
   const exp = scope.track(
-    new oc.TopExp_Explorer_2(container, kind, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    new oc.TopExp_Explorer_2(container, kind as never, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
   );
   while (exp.More()) {
     const cur = scope.track(exp.Current());
@@ -54,14 +49,14 @@ function findSubShapeIndexIn(
 function getSubShapeAtIndex(
   oc: OpenCascadeInstance,
   container: TopoDS_Shape,
-  kind: number,
+  kind: unknown,
   index: number,
   scope: OCCTScope
 ): TopoDS_Shape | null {
   if (index < 0) return null;
   const seen: TopoDS_Shape[] = [];
   const exp = scope.track(
-    new oc.TopExp_Explorer_2(container, kind, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    new oc.TopExp_Explorer_2(container, kind as never, oc.TopAbs_ShapeEnum.TopAbs_SHAPE)
   );
   while (exp.More()) {
     const cur = scope.track(exp.Current());
@@ -153,7 +148,7 @@ export function prepareWorkingShapeWithSubShapes<T extends TopoDS_Shape>(
         }
       }
       if (!mapped || mapped.IsNull()) {
-        const subType = getNumericShapeType(sub) ?? getNumericShapeTypeFromEnum(oc.TopAbs_ShapeEnum.TopAbs_FACE)!;
+        const subType = sub.ShapeType?.() ?? oc.TopAbs_ShapeEnum.TopAbs_FACE;
         const idx = findSubShapeIndexIn(oc, exactSolid, sub, subType, scope);
         mapped = getSubShapeAtIndex(oc, workingSolid, subType, idx, scope);
       }
@@ -182,11 +177,6 @@ export function prepareWorkingShapeWithSubShapes<T extends TopoDS_Shape>(
   }
 }
 
-function getNumericShapeTypeFromEnum(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+function getNumericShapeTypeFromEnum(raw: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(raw);
 }

@@ -918,7 +918,7 @@ async function pick3DEdgesUI(page: Page, candidates: EdgePickCandidate[]): Promi
       }
       // 若誤點到非目標邊線，立即點擊面板最後一列移除並重試下一個取樣點
       if (after.length > before) {
-        const removeBtns = leftDock.locator('button[title="移除此項目"]');
+        const removeBtns = leftDock.locator('button[title="移除此項目"], button[title="移除此邊線"]');
         const cnt = await removeBtns.count();
         if (cnt > 0) {
           await removeBtns.nth(cnt - 1).click();

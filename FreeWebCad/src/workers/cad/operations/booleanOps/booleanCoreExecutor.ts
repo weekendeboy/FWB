@@ -85,7 +85,9 @@ interface FusePairCheckCache {
 
 const CREASE_EDGE_HASH_BOUND = 1_000_003;
 
-function getEdgeOrientationNumeric(shape: TopoDS_Shape): number | undefined {
+import { getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
+
+function getEdgeOrientationNumeric(shape: TopoDS_Shape): OcctEnumToken | undefined {
   if (typeof shape.Orientation_1 === 'function') {
     return getNumericEnum(shape.Orientation_1());
   }
@@ -1926,7 +1928,170 @@ function executeClassifiedCutOp(
     );
   }
 
+function hasCoplanarMicroStep(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): boolean {
+  void scope;
+  const planeTok = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane);
+  const ocAny = oc as unknown as {
+    TopTools_IndexedMapOfShape_1?: new () => {
+      Extent: () => number;
+      FindKey: (idx: number) => TopoDS_Shape;
+      delete: () => void;
+    };
+    TopExp?: {
+      MapShapes_1?: (s: TopoDS_Shape, t: unknown, m: unknown) => void;
+    };
+  };
+  if (
+    planeTok === undefined ||
+    typeof ocAny.TopTools_IndexedMapOfShape_1 !== 'function' ||
+    typeof ocAny.TopExp?.MapShapes_1 !== 'function' ||
+    typeof oc.BRepAdaptor_Surface_2 !== 'function'
+  ) {
+    return false;
+  }
+  const localScope = new OCCTScope();
+  try {
+    const faceMap = localScope.track(new ocAny.TopTools_IndexedMapOfShape_1());
+    ocAny.TopExp.MapShapes_1(shape, oc.TopAbs_ShapeEnum.TopAbs_FACE, faceMap);
+    const faceCount = faceMap.Extent();
+    if (faceCount <= 1 || faceCount > 120) return false;
+    const planes: Array<{ nx: number; ny: number; nz: number; d: number }> = [];
+    for (let i = 1; i <= faceCount; i++) {
+      const f = localScope.track(oc.TopoDS.Face_1(faceMap.FindKey(i)));
+      const ad = localScope.track(new oc.BRepAdaptor_Surface_2(f, true));
+      if (getOcctEnumToken(ad.GetType()) !== planeTok) continue;
+      const pln = localScope.track(ad.Plane());
+      const axis = localScope.track(pln.Axis());
+      const dir = localScope.track(axis.Direction());
+      const loc = localScope.track(pln.Location());
+      let nx = dir.X();
+      let ny = dir.Y();
+      let nz = dir.Z();
+      if (
+        nx < -1e-6 ||
+        (Math.abs(nx) <= 1e-6 && ny < -1e-6) ||
+        (Math.abs(nx) <= 1e-6 && Math.abs(ny) <= 1e-6 && nz < 0)
+      ) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      const d = nx * loc.X() + ny * loc.Y() + nz * loc.Z();
+      planes.push({ nx, ny, nz, d });
+    }
+    for (let a = 0; a < planes.length; a++) {
+      const pa = planes[a];
+      for (let b = a + 1; b < planes.length; b++) {
+        const pb = planes[b];
+        const dot = pa.nx * pb.nx + pa.ny * pb.ny + pa.nz * pb.nz;
+        const dd = Math.abs(pa.d - pb.d);
+        if (dot > 0.99999 && dd > 1e-9 && dd < 2e-5) {
+          return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    localScope.dispose();
+  }
+}
+
   if (isAcceptedOutcomeStatus(bestReport.status)) {
+    // 偵測 planegcs 1e-6 等級殘差造成的共面微階差（如 5.37e-7 mm 產生多餘平面）：
+    // 若存在且安全上限允許，以 fuzzy=1e-5 重試一次，僅在面數確實減少且體積守恆時採用。
+    if (
+      simplify &&
+      options?.fuzzyValue === undefined &&
+      bestShape &&
+      baseVol > 1e-9 &&
+      hasCoplanarMicroStep(oc, bestShape, scope)
+    ) {
+      const ceiling = computeSafeBooleanFuzzyCeiling(oc, safeBase, safeTool, scope);
+      const retryFuzzy = Math.min(1e-5, ceiling.maxSafeFuzzyMm);
+      if (retryFuzzy >= 5e-6) {
+        const afterAttempt1Checkpoint = captureActiveEvolutionCheckpoint();
+        const attempt1Faces = countFaces(oc, bestShape, scope);
+        const attempt1SignedVol =
+          bestShape === attempt1.shape && attempt1.hasKnownSignedVol
+            ? attempt1.signedVol
+            : measureSignedVolume(oc, bestShape, scope);
+        restoreActiveEvolutionCheckpoint(beforeBestCheckpoint);
+        const microRetry = runSingleCutAttempt(
+          oc,
+          safeBase,
+          safeTool,
+          baseVol,
+          'OFF',
+          simplify,
+          { ...options, fuzzyValue: retryFuzzy }
+        );
+        if (microRetry.isDone && microRetry.shape) {
+          const retryShape = finalizeCandidateIfNonEmpty(
+            oc,
+            microRetry.shape,
+            [safeBase, safeTool],
+            scope,
+            options?.keepShapes
+          );
+          if (retryShape) {
+            const retryUnchanged = retryShape === microRetry.shape;
+            const retryFaces = countFaces(oc, retryShape, scope);
+            const retrySignedVol =
+              retryUnchanged && microRetry.hasKnownSignedVol
+                ? microRetry.signedVol
+                : measureSignedVolume(oc, retryShape, scope);
+            const volTol = Math.max(1e-3, Math.abs(attempt1SignedVol) * 1e-4);
+            if (
+              retryFaces < attempt1Faces &&
+              Math.abs(retrySignedVol - attempt1SignedVol) <= volTol
+            ) {
+              const retryReport = classifySingleBooleanOutcome(
+                oc,
+                'CUT',
+                safeBase,
+                safeTool,
+                retryShape,
+                scope,
+                {
+                  ...classifyBaseOpts,
+                  fuzzyUsed: retryFuzzy,
+                  attempts: attempts + 1,
+                  hadWarnings: microRetry.hasWarnings,
+                  ...(retryUnchanged && microRetry.hasKnownSignedVol
+                    ? { knownCandidateSignedVolume: microRetry.signedVol }
+                    : {}),
+                  ...(retryUnchanged && microRetry.brepValid
+                    ? { knownCandidateBrepValid: true }
+                    : {}),
+                },
+                pairCache
+              );
+              if (isAcceptedOutcomeStatus(retryReport.status)) {
+                if (
+                  retryUnchanged &&
+                  microRetry.hasKnownSignedVol &&
+                  microRetry.centroid
+                ) {
+                  seedAcceptedBooleanResultMetrics(oc, retryReport, {
+                    shape: retryShape,
+                    signedVolume: microRetry.signedVol,
+                    centroid: microRetry.centroid,
+                  });
+                }
+                return retryReport;
+              }
+            }
+          }
+        }
+        restoreActiveEvolutionCheckpoint(afterAttempt1Checkpoint);
+      }
+    }
     if (bestShape && bestShape === attempt1.shape && attempt1.hasKnownSignedVol && attempt1.centroid) {
       seedAcceptedBooleanResultMetrics(oc, bestReport, {
         shape: bestShape,

@@ -3,6 +3,8 @@
  * File: FreeWebCad/src/workers/cad/operations/sweepPathSpineBuilder.ts
  */
 
+import { isSameOcctEnum } from '../occtCompat';
+
 import type {
   OpenCascadeInstance,
   TopoDS_Shape,
@@ -438,7 +440,7 @@ export function buildPathSpineWire(
     }
 
     let selectedWire: TopoDS_Wire | null = null;
-    if (curveShape.ShapeType() === oc.TopAbs_ShapeEnum.TopAbs_WIRE) {
+    if (isSameOcctEnum(curveShape.ShapeType(), oc.TopAbs_ShapeEnum.TopAbs_WIRE)) {
       selectedWire = scope.track(oc.TopoDS.Wire_1(curveShape));
     } else {
       const wires: TopoDS_Wire[] = [];

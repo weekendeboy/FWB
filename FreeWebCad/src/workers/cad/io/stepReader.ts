@@ -13,7 +13,7 @@
 import { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import { StepImportHealthReport, TransferableMeshPayload } from '../../../types/worker-rpc';
 import { OCCTScope } from '../OCCTScope';
-import { createProgressRange } from '../occtCompat';
+import { createProgressRange, getOcctEnumToken, OcctEnumToken } from '../occtCompat';
 import { shapeRegistry } from '../ShapeRegistry';
 import {
   collectFaces,
@@ -38,13 +38,8 @@ export interface HealedStepResult {
   health: StepImportHealthReport;
 }
 
-function getNumericEnum(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+function getNumericEnum(raw: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(raw);
 }
 
 function isShapeTopologicallyValid(
@@ -125,6 +120,82 @@ function runShapeFix(
     // 忽略局部 ShapeFix 例外，保留候選形體供後續縫合嘗試
   }
   return null;
+}
+
+function countTopologicalFreeEdges(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape,
+  scope: OCCTScope
+): number {
+  const faces = collectFaces(oc, shape, scope);
+  if (faces.length === 0) return -1;
+
+  const edgeEnum = oc.TopAbs_ShapeEnum?.TopAbs_EDGE;
+  const shapeEnum = oc.TopAbs_ShapeEnum?.TopAbs_SHAPE;
+  if (edgeEnum === undefined || shapeEnum === undefined) return -1;
+
+  const buckets = new Map<number, Array<{ edge: TopoDS_Shape; count: number }>>();
+  const hasDegenerated = typeof oc.BRep_Tool?.Degenerated === 'function';
+  const hasIsClosed2 = typeof oc.BRep_Tool?.IsClosed_2 === 'function';
+
+  for (const face of faces) {
+    if (!face || face.IsNull()) continue;
+    const fScope = new OCCTScope();
+    try {
+      const topoFace = fScope.track(oc.TopoDS.Face_1(face));
+      const exp = fScope.track(new oc.TopExp_Explorer_2(face, edgeEnum, shapeEnum));
+      while (exp.More()) {
+        const curE = exp.Current();
+        let tracked = false;
+        try {
+          const topoEdge = fScope.track(oc.TopoDS.Edge_1(curE));
+          if (hasDegenerated && oc.BRep_Tool.Degenerated?.(topoEdge)) {
+            exp.Next();
+            continue;
+          }
+          const isSeam = hasIsClosed2 && Boolean(oc.BRep_Tool.IsClosed_2?.(topoEdge, topoFace));
+          const inc = isSeam ? 2 : 1;
+          const hash =
+            typeof curE.HashCode === 'function' ? curE.HashCode(1_000_003) : 0;
+          let list = buckets.get(hash);
+          let matched: { edge: TopoDS_Shape; count: number } | undefined;
+          if (list) {
+            matched = list.find((item) =>
+              item.edge.IsSame ? item.edge.IsSame(curE) : item.edge === curE
+            );
+          } else {
+            list = [];
+            buckets.set(hash, list);
+          }
+          if (matched) {
+            matched.count += inc;
+          } else {
+            // Keep edge handle alive in outer scope until counting finishes
+            scope.track(curE);
+            tracked = true;
+            list.push({ edge: curE, count: inc });
+          }
+        } finally {
+          if (!tracked) {
+            fScope.track(curE);
+          }
+        }
+        exp.Next();
+      }
+    } finally {
+      fScope.dispose();
+    }
+  }
+
+  let freeEdges = 0;
+  for (const list of buckets.values()) {
+    for (const item of list) {
+      if (item.count < 2) {
+        freeEdges += 1;
+      }
+    }
+  }
+  return freeEdges;
 }
 
 function trySewAndPromoteToSolid(
@@ -356,49 +427,62 @@ export function healImportedStepShape(
     }
 
     // 3. Step C: 漸進容差 Sewing (1e-4 -> 1e-3) + 升格 Solid + OrientClosedSolid
-    const sewingTolerances = [1e-4, 1e-3];
-    for (const tol of sewingTolerances) {
-      const sewRes = trySewAndPromoteToSolid(oc, bestCandidate, tol, internalScope);
-      if (sewRes.freeEdgeCount >= 0 && (minFreeEdges < 0 || sewRes.freeEdgeCount < minFreeEdges)) {
-        minFreeEdges = sewRes.freeEdgeCount;
-      }
-      if (sewRes.sewedShape && !sewRes.sewedShape.IsNull()) {
-        bestSewedSurface = sewRes.sewedShape;
-      }
+    // 若候選已含 Solid 且拓撲邊界已封閉（零自由邊），跳過 Sewing 避免拆解既有實體並觸發 OCCT 8.0.2 WASM 記憶體越界
+    const candidateSolidsBeforeSew = collectSolids(oc, bestCandidate, internalScope);
+    const openEdgesBeforeSew =
+      candidateSolidsBeforeSew.length > 0
+        ? countTopologicalFreeEdges(oc, bestCandidate, internalScope)
+        : -1;
+    const shouldRunSewing = candidateSolidsBeforeSew.length === 0 || openEdgesBeforeSew > 0;
+    if (!shouldRunSewing) {
+      minFreeEdges = 0;
+    }
 
-      if (sewRes.solidShape && !sewRes.solidShape.IsNull()) {
-        internalScope.track(sewRes.solidShape);
-        let finalSolid = sewRes.solidShape;
-        if (!isShapeTopologicallyValid(oc, finalSolid, internalScope)) {
-          const postFixed = runShapeFix(oc, finalSolid, internalScope, tol, 1e-2);
-          if (postFixed && !postFixed.IsNull()) {
-            internalScope.track(postFixed);
-            if (collectSolids(oc, postFixed, internalScope).length > 0) {
-              orientAllSolids(oc, postFixed, internalScope);
-              finalSolid = postFixed;
-            }
-          }
+    const sewingTolerances = [1e-4, 1e-3];
+    if (shouldRunSewing) {
+      for (const tol of sewingTolerances) {
+        const sewRes = trySewAndPromoteToSolid(oc, bestCandidate, tol, internalScope);
+        if (sewRes.freeEdgeCount >= 0 && (minFreeEdges < 0 || sewRes.freeEdgeCount < minFreeEdges)) {
+          minFreeEdges = sewRes.freeEdgeCount;
+        }
+        if (sewRes.sewedShape && !sewRes.sewedShape.IsNull()) {
+          bestSewedSurface = sewRes.sewedShape;
         }
 
-        const finalValid = isShapeTopologicallyValid(oc, finalSolid, internalScope);
-        const solidCount = collectSolids(oc, finalSolid, internalScope).length;
-        if (solidCount > 0 && finalValid) {
-          internalScope.untrack(finalSolid);
-          const shellCount = collectUniqueShells(oc, finalSolid, internalScope).length;
-          const faceCount = collectFaces(oc, finalSolid, internalScope).length;
-          return {
-            shape: finalSolid,
-            health: {
-              status: 'HEALED_SOLID',
-              repaired: true,
-              solidCount,
-              shellCount,
-              faceCount,
-              freeEdgeCount: 0,
-              isValid: true,
-              diagnosticMessage: `已自動縫合轉正為有效 STEP 實體（容差 ${tol} mm，${solidCount} 實體 / ${faceCount} 面）`,
-            },
-          };
+        if (sewRes.solidShape && !sewRes.solidShape.IsNull()) {
+          internalScope.track(sewRes.solidShape);
+          let finalSolid = sewRes.solidShape;
+          if (!isShapeTopologicallyValid(oc, finalSolid, internalScope)) {
+            const postFixed = runShapeFix(oc, finalSolid, internalScope, tol, 1e-2);
+            if (postFixed && !postFixed.IsNull()) {
+              internalScope.track(postFixed);
+              if (collectSolids(oc, postFixed, internalScope).length > 0) {
+                orientAllSolids(oc, postFixed, internalScope);
+                finalSolid = postFixed;
+              }
+            }
+          }
+
+          const finalValid = isShapeTopologicallyValid(oc, finalSolid, internalScope);
+          const solidCount = collectSolids(oc, finalSolid, internalScope).length;
+          if (solidCount > 0 && finalValid) {
+            internalScope.untrack(finalSolid);
+            const shellCount = collectUniqueShells(oc, finalSolid, internalScope).length;
+            const faceCount = collectFaces(oc, finalSolid, internalScope).length;
+            return {
+              shape: finalSolid,
+              health: {
+                status: 'HEALED_SOLID',
+                repaired: true,
+                solidCount,
+                shellCount,
+                faceCount,
+                freeEdgeCount: 0,
+                isValid: true,
+                diagnosticMessage: `已自動縫合轉正為有效 STEP 實體（容差 ${tol} mm，${solidCount} 實體 / ${faceCount} 面）`,
+              },
+            };
+          }
         }
       }
     }
@@ -489,16 +573,10 @@ function readStepStreamImpl(
     const status = reader.ReadFile(tempPath);
 
     const doneStatus = oc.IFSelect_ReturnStatus?.IFSelect_RetDone ?? 1;
-    const statusVal =
-      typeof status === 'object' && status !== null && 'value' in (status as Record<string, unknown>)
-        ? Number((status as { value: number }).value)
-        : Number(status);
-    const doneVal =
-      typeof doneStatus === 'object' && doneStatus !== null && 'value' in (doneStatus as Record<string, unknown>)
-        ? Number((doneStatus as { value: number }).value)
-        : Number(doneStatus);
+    const statusVal = getOcctEnumToken(status);
+    const doneVal = getOcctEnumToken(doneStatus);
     if (statusVal !== doneVal && status !== doneStatus) {
-      throw new Error(`STEPControl_Reader 讀取失敗，狀態碼: ${statusVal}`);
+      throw new Error(`STEPControl_Reader 讀取失敗，狀態碼: ${String(statusVal ?? status)}`);
     }
 
     const transProg = createProgressRange(oc, scope);

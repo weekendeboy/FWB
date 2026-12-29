@@ -26,7 +26,7 @@
 import * as fflate from 'fflate';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { loadRealOCCT } from './helpers/loadRealOCCT';
-import { installOCCT76CompatLayer } from '../cad/occtCompat';
+import { getOcctEnumToken, installOCCT76CompatLayer, OcctEnumToken } from '../cad/occtCompat';
 import { OCCTScope } from '../cad/OCCTScope';
 import { ShapeRegistry, shapeRegistry } from '../cad/ShapeRegistry';
 import { DAGEngine, extractPlaneFromSolidFace } from '../cad/DAGEngine';
@@ -63,17 +63,11 @@ import type { DAGRepairedFeatureUpdate } from '../../types/worker-rpc';
 
 const SHAPE_HASH_UPPER = 0x3fffffff;
 
-function getEnumNumericValue(enumObj: unknown, key: string): number | undefined {
+function getEnumNumericValue(enumObj: unknown, key: string): OcctEnumToken | undefined {
   if ((typeof enumObj !== 'object' && typeof enumObj !== 'function') || enumObj === null) {
     return undefined;
   }
-  const entry = (enumObj as Record<string, unknown>)[key];
-  if (typeof entry === 'number') return entry;
-  if (typeof entry === 'object' && entry !== null && 'value' in entry) {
-    const val = (entry as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+  return getOcctEnumToken((enumObj as Record<string, unknown>)[key]);
 }
 
 function getTopAbsShapeEnumEntry(

@@ -41,6 +41,7 @@ import {
 } from '../../types/features';
 import { SketchEntity } from '../../types/sketch';
 import { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 
 function makeRectSketchEntities(
   prefix: string,
@@ -114,15 +115,9 @@ function computeBounds(oc: OpenCascadeInstance, shape: TopoDS_Shape) {
   return { minX, maxX, minY, maxY, minZ, maxZ };
 }
 
-function getEnumValue(enumObj: Record<string, unknown> | undefined, key: string): number | undefined {
+function getEnumValue(enumObj: Record<string, unknown> | undefined, key: string): OcctEnumToken | undefined {
   if (!enumObj) return undefined;
-  const entry = enumObj[key];
-  if (typeof entry === 'number') return entry;
-  if (typeof entry === 'object' && entry !== null && 'value' in entry) {
-    const val = (entry as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+  return getOcctEnumToken(enumObj[key]);
 }
 
 describe('Task 3.43: 3D Pattern / Mirror UnifySameDomain & Reference Remediation', () => {
@@ -354,7 +349,7 @@ describe('Task 3.43: 3D Pattern / Mirror UnifySameDomain & Reference Remediation
         const f = getSubShape(oc, subIdx, 'FACE', i);
         const topoFace = scope.track(oc.TopoDS.Face_1(f));
         const adaptor = scope.track(new oc.BRepAdaptor_Surface_2(topoFace, true));
-        if (adaptor.GetType()?.value === coneEnumVal) {
+        if (getOcctEnumToken(adaptor.GetType()) === coneEnumVal) {
           coneFaceIdx = i;
           break;
         }

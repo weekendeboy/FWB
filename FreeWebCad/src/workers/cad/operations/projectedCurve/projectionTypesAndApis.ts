@@ -108,15 +108,13 @@ export interface MakeProjectedCurveResult {
   repairedTargetFaces?: TopoSubShapeRef[];
 }
 
-export function getNumericEnumVal(v: unknown): number {
-  if (typeof v === 'number') return v;
-  if (v && typeof v === 'object' && 'value' in v) {
-    return Number((v as { value: number }).value);
-  }
-  return 0;
+import { getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
+
+export function getNumericEnumVal(v: unknown): OcctEnumToken {
+  return getOcctEnumToken(v) ?? 0;
 }
 
-export function getNumericOrientation(shape: TopoDS_Shape): number {
+export function getNumericOrientation(shape: TopoDS_Shape): OcctEnumToken {
   const raw =
     typeof shape.Orientation === 'function'
       ? shape.Orientation()

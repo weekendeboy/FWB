@@ -198,15 +198,11 @@ const FACE_BBOX_CORNER_TOL_MM = 0.5;
 const FACE_AMBIGUITY_SCORE_GAP = 0.15;
 const FACE_AMBIGUITY_SCORE_RATIO = 1.5;
 
-function getEnumValue(enumObj: unknown, key: string): number | undefined {
+import { getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
+
+function getEnumValue(enumObj: unknown, key: string): OcctEnumToken | undefined {
   if (!enumObj || (typeof enumObj !== 'object' && typeof enumObj !== 'function')) return undefined;
-  const entry = (enumObj as Record<string, unknown>)[key];
-  if (typeof entry === 'number') return entry;
-  if (typeof entry === 'object' && entry !== null && 'value' in entry) {
-    const val = (entry as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+  return getOcctEnumToken((enumObj as Record<string, unknown>)[key]);
 }
 
 function isShapeReversed(oc: OpenCascadeInstance, shape: TopoDS_Shape): boolean {
@@ -217,12 +213,7 @@ function isShapeReversed(oc: OpenCascadeInstance, shape: TopoDS_Shape): boolean 
       : typeof shape.Orientation === 'function'
         ? shape.Orientation()
         : undefined;
-  const oriVal =
-    typeof ori === 'number'
-      ? ori
-      : ori && typeof ori === 'object' && 'value' in ori
-        ? ori.value
-        : undefined;
+  const oriVal = getOcctEnumToken(ori);
   if (oriVal === undefined) return false;
   return revVal !== undefined ? oriVal === revVal : oriVal === 1;
 }
@@ -331,7 +322,7 @@ function measureFaceAnchorFromFace(
 
   try {
     const surfAdaptor = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-    const typeVal = surfAdaptor.GetType().value;
+    const typeVal = getOcctEnumToken(surfAdaptor.GetType());
     const surfEnum = oc.GeomAbs_SurfaceType;
     const planeVal = getEnumValue(surfEnum, 'GeomAbs_Plane');
     const cylVal = getEnumValue(surfEnum, 'GeomAbs_Cylinder');

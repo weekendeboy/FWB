@@ -55,7 +55,7 @@ async function ensureTestGlueLoaded(): Promise<void> {
   const occDir = path.resolve(process.cwd(), 'public/occ');
   const glueFilePath = path.join(occDir, 'opencascade.wasm.js');
   const glueScript = await fs.readFile(glueFilePath, 'utf-8');
-  if (/^\s*export\s+default\b/m.test(glueScript)) {
+  if (/\bexport\s+default\b/.test(glueScript)) {
     try {
       const mod = (await import(/* @vite-ignore */ pathToFileURL(glueFilePath).href)) as { default?: unknown };
       if (typeof mod?.default === 'function') {

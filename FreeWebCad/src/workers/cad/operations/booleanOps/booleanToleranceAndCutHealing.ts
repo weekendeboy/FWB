@@ -16,7 +16,7 @@ import {
 } from '../../../../types/occ';
 import type { BooleanOperationType } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
-import { createProgressRange } from '../../occtCompat';
+import { createProgressRange, getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
 import { captureActiveBuilderEvolution, TopoHistoryProvider } from '../../TNPEngine';
 import { isKernelProfilerEnabled, profileProcedure } from '../../profiler';
 import {
@@ -541,13 +541,8 @@ interface DirectedEdgeEntry {
   endV: TopoDS_Shape;
 }
 
-function readTopoEnumVal(v: unknown): number {
-  if (typeof v === 'number') return v;
-  if (v && typeof v === 'object' && 'value' in v) {
-    const inner = (v as { value?: unknown }).value;
-    if (typeof inner === 'number') return inner;
-  }
-  return -1;
+function readTopoEnumVal(v: unknown): OcctEnumToken {
+  return getOcctEnumToken(v) ?? -1;
 }
 
 function isSameTopoShape(a: TopoDS_Shape, b: TopoDS_Shape): boolean {
@@ -590,7 +585,7 @@ function getEdgeDirectedEndpoints(
 function readCylinderSpec(
   oc: OpenCascadeInstance,
   face: TopoDS_Face,
-  cylTypeVal: number,
+  cylTypeVal: OcctEnumToken,
   scope: OCCTScope
 ): CylinderSpec | null {
   const ad = scope.track(

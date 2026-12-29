@@ -1,3 +1,4 @@
+import { getOcctEnumToken } from '../occtCompat';
 /**
  * OpenCASCADE 3D 薄殼掏空 (Shell / ThickSolid) 幾何特徵運算
  * File: FreeWebCad/src/workers/cad/operations/makeThickSolid.ts
@@ -17,6 +18,8 @@ import {
   TopoDS_Face,
 } from '../../../types/occ';
 import type { ThickSolidFaceOverride } from '../../../types/features';
+import { SHELL_V2_OPTIONS } from '../../../types/worker-rpc';
+import { normalizeInputIfBloated } from './booleanOps/booleanToleranceAndCutHealing';
 import { OCCTScope } from '../OCCTScope';
 import {
   createBRepBuilder,
@@ -120,8 +123,8 @@ function applyCoreShellCavityBySubtraction(
   }
 
   const cls = scope.track(new oc.BRepClass3d_SolidClassifier_2(coreSolid));
-  const inVal = oc.TopAbs_State.TopAbs_IN.value;
-  const outVal = oc.TopAbs_State.TopAbs_OUT.value;
+  const inVal = getOcctEnumToken(oc.TopAbs_State.TopAbs_IN);
+  const outVal = getOcctEnumToken(oc.TopAbs_State.TopAbs_OUT);
   const innerInfos: FaceTopologyInfo[] = [];
 
   for (let i = 0; i < meshInfos.length; i++) {
@@ -149,14 +152,14 @@ function applyCoreShellCavityBySubtraction(
 
     for (let nIdx = 1; nIdx <= nbNodes; nIdx++) {
       const node = tri.Node(nIdx);
-      let stateVal: number;
+      let stateVal: ReturnType<typeof getOcctEnumToken>;
       if (isIdentity || !trsf) {
         cls.Perform(node, probeTol);
-        stateVal = cls.State().value;
+        stateVal = getOcctEnumToken(cls.State());
       } else {
         const pnt = node.Transformed(trsf);
         cls.Perform(pnt, probeTol);
-        stateVal = cls.State().value;
+        stateVal = getOcctEnumToken(cls.State());
         pnt.delete();
       }
       node.delete();
@@ -193,7 +196,7 @@ function applyCoreShellCavityBySubtraction(
       t1.delete?.();
 
       cls.Perform(mid, probeTol);
-      const stateVal = cls.State().value;
+      const stateVal = getOcctEnumToken(cls.State());
       if (stateVal === outVal) hasOut = true;
       else if (stateVal === inVal) inCount++;
     }
@@ -354,6 +357,11 @@ function shellSingleSolidOpen(
       if (v2Res.IsOk()) {
         const v2Shape = internalScope.track(v2Res.Shape());
         if (v2Shape && !v2Shape.IsNull()) {
+          const cleaned = normalizeInputIfBloated(oc, v2Shape, internalScope);
+          if (cleaned !== v2Shape) {
+            internalScope.untrack(cleaned);
+            return cleaned;
+          }
           internalScope.untrack(v2Shape);
           return v2Shape;
         }
@@ -368,6 +376,41 @@ function shellSingleSolidOpen(
         throw new Error(
           `ThickSolid (Shell) soft deadline (${budgetMs} ms) exceeded after ShellSolidV2Shape.`
         );
+      }
+      if (
+        (optionsBitmask & SHELL_V2_OPTIONS.NORMALIZE_ANALYTIC) !== 0 &&
+        !isBudgetExhausted(budget, 150)
+      ) {
+        const unnormBitmask = optionsBitmask & ~SHELL_V2_OPTIONS.NORMALIZE_ANALYTIC;
+        const unnormBudgetMs = budget ? Math.max(1, Math.floor(remainingBudgetMs(budget))) : 2800;
+        const unnormRes = internalScope.track(
+          oc.FwcKernelFacade.ShellSolidV2Shape(
+            solid,
+            options.openingFaceIndices.join(','),
+            effectiveOffset,
+            closingTolerance,
+            unnormBudgetMs,
+            unnormBitmask
+          )
+        );
+        if (unnormRes.IsOk()) {
+          const unnormShape = internalScope.track(unnormRes.Shape());
+          if (unnormShape && !unnormShape.IsNull()) {
+            const cleaned = normalizeInputIfBloated(oc, unnormShape, internalScope);
+            if (cleaned !== unnormShape) {
+              internalScope.untrack(cleaned);
+              return cleaned;
+            }
+            internalScope.untrack(unnormShape);
+            return unnormShape;
+          }
+        }
+        if (unnormRes.TimedOut() || unnormRes.StatusCode() === -1) {
+          throw new Error(
+            unnormRes.ErrorMessage() ||
+              `ThickSolid (Shell) aborted by un-normalized ShellSolidV2 guard (status=${unnormRes.StatusCode()})`
+          );
+        }
       }
       console.warn('[makeThickSolid] ShellSolidV2Shape fallback to JS pipeline', {
         statusCode: v2Res.StatusCode(),
@@ -429,6 +472,22 @@ function shellSingleSolidOpen(
     );
     if (fastArc) {
       return fastArc;
+    }
+
+    if (workSolid !== solid && !isBudgetExhausted(budget, 150)) {
+      const fastArcUnnorm = tryMakeThickSolidWithSanityCheck(
+        oc,
+        solid,
+        solidOpeningFaces,
+        effectiveOffset,
+        closingTolerance,
+        internalScope,
+        [oc.GeomAbs_JoinType.GeomAbs_Arc],
+        budget
+      );
+      if (fastArcUnnorm) {
+        return fastArcUnnorm;
+      }
     }
 
     if (budget) {

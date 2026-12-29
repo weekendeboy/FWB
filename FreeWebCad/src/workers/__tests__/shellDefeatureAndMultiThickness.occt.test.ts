@@ -7,7 +7,7 @@
 
 import { describe, it, expect, beforeAll } from 'vitest';
 import { loadRealOCCT } from './helpers/loadRealOCCT';
-import { installOCCT76CompatLayer, createBRepBuilder, createTopoDSCompound } from '../cad/occtCompat';
+import { installOCCT76CompatLayer, createBRepBuilder, createTopoDSCompound, getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 import { OCCTScope } from '../cad/OCCTScope';
 import { makeThickSolid } from '../cad/operations/makeThickSolid';
 import { cutShapes, fuseShapes } from '../cad/operations/booleanOps';
@@ -36,15 +36,9 @@ function getWasmHeapBytes(oc: OpenCascadeInstance): number {
   return mod.HEAPU8?.byteLength ?? 0;
 }
 
-function getEnumValue(enumObj: unknown, key: string): number | undefined {
-  if (!enumObj || (typeof enumObj !== 'object' && typeof enumObj !== 'function')) return undefined;
-  const entry = (enumObj as Record<string, unknown>)[key];
-  if (typeof entry === 'number') return entry;
-  if (typeof entry === 'object' && entry !== null && 'value' in entry) {
-    const val = (entry as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+function getEnumValue(enumObj: unknown, key: string): OcctEnumToken | undefined {
+  if (!enumObj || typeof enumObj !== 'object') return undefined;
+  return getOcctEnumToken((enumObj as Record<string, unknown>)[key]);
 }
 
 function makeTranslatedBox(
@@ -106,7 +100,7 @@ function findPlanarFaceIndexByNormalAndAxis(
   for (let i = 0; i < faces.length; i++) {
     const fi = faces[i];
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(fi.face, true));
-    if (planeVal !== undefined && surf.GetType().value !== planeVal) continue;
+    if (planeVal !== undefined && getOcctEnumToken(surf.GetType()) !== planeVal) continue;
     if (Math.abs(fi.centroid[axis] - targetCoord) <= tol && fi.area > bestArea) {
       bestArea = fi.area;
       bestIdx = i;
@@ -137,7 +131,7 @@ function findCylindricalFacesNear(
   for (const fi of faces) {
     if (fi.centroid[2] < minZ) continue;
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(fi.face, true));
-    if (cylVal !== undefined && surf.GetType().value !== cylVal) continue;
+    if (cylVal !== undefined && getOcctEnumToken(surf.GetType()) !== cylVal) continue;
     if (typeof surf.Cylinder !== 'function') continue;
     const cyl = scope.track(surf.Cylinder());
     const radius = cyl.Radius();
@@ -167,7 +161,7 @@ function measurePointToNearestParallelFaceDistance(
   let bestDist = Infinity;
   for (const fi of faces) {
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(fi.face, true));
-    if (planeVal !== undefined && surf.GetType().value !== planeVal) continue;
+    if (planeVal !== undefined && getOcctEnumToken(surf.GetType()) !== planeVal) continue;
     const coord = fi.centroid[axis];
     if (coord < expectedMinCoord || coord > expectedMaxCoord) continue;
     const pln = scope.track(surf.Plane());
@@ -213,9 +207,9 @@ function classifyPointInSolid(
   const cls = scope.track(new ClassifierCtor(solid));
   const pt = scope.track(new oc.gp_Pnt_3(point[0], point[1], point[2]));
   cls.Perform(pt, 1e-3);
-  const st = cls.State().value;
-  if (st === topAbsState.TopAbs_IN.value) return 'IN';
-  if (st === topAbsState.TopAbs_OUT.value) return 'OUT';
+  const st = getOcctEnumToken(cls.State());
+  if (st === getOcctEnumToken(topAbsState.TopAbs_IN)) return 'IN';
+  if (st === getOcctEnumToken(topAbsState.TopAbs_OUT)) return 'OUT';
   return 'ON';
 }
 

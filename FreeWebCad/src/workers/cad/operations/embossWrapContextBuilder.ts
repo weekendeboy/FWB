@@ -1,3 +1,4 @@
+import { getOcctEnumToken, isSameOcctEnum } from '../occtCompat';
 /**
  * 曲面包覆/浮雕 2D 輪廓正規化與 UV 展開上下文建構器
  * File: FreeWebCad/src/workers/cad/operations/embossWrapContextBuilder.ts
@@ -417,8 +418,8 @@ export function detectOutwardSignOnFace(
   const nUnit = { x: geomNormal.x / nLen, y: geomNormal.y / nLen, z: geomNormal.z / nLen };
 
   if (hasSolids && typeof oc.BRepClass3d_SolidClassifier_2 === 'function') {
-    const outVal = oc.TopAbs_State?.TopAbs_OUT?.value ?? 1;
-    const inVal = oc.TopAbs_State?.TopAbs_IN?.value ?? 0;
+    const outVal = getOcctEnumToken(oc.TopAbs_State?.TopAbs_OUT) ?? 1;
+    const inVal = getOcctEnumToken(oc.TopAbs_State?.TopAbs_IN) ?? 0;
     const solids = extractSolidsFromShape(oc, baseShape, scope);
     if (solids.length > 0) {
       const eps = 0.05;
@@ -435,9 +436,9 @@ export function detectOutwardSignOnFace(
       for (const s of solids) {
         const cls = scope.track(new oc.BRepClass3d_SolidClassifier_2(s));
         cls.Perform(gpPlus, 1e-5);
-        const sPlus = cls.State().value;
+        const sPlus = getOcctEnumToken(cls.State());
         cls.Perform(gpMinus, 1e-5);
-        const sMinus = cls.State().value;
+        const sMinus = getOcctEnumToken(cls.State());
         if (sPlus === inVal) plusInAnySolid = true;
         if (sMinus === inVal) minusInAnySolid = true;
         if (sPlus !== outVal) plusOutAll = false;
@@ -453,11 +454,9 @@ export function detectOutwardSignOnFace(
 
   // Fallback：檢查 TopoDS_Face 拓撲朝向
   if (typeof targetFace.Orientation_1 === 'function') {
-    const ori = targetFace.Orientation_1();
-    const oriNum = typeof ori === 'number' ? ori : ori.value;
-    const revRaw = oc.TopAbs_Orientation?.TopAbs_REVERSED;
-    const revNum = typeof revRaw === 'number' ? revRaw : revRaw?.value ?? 1;
-    if (oriNum === revNum) return -1;
+    if (isSameOcctEnum(targetFace.Orientation_1(), oc.TopAbs_Orientation?.TopAbs_REVERSED)) {
+      return -1;
+    }
   }
   return 1;
 }
@@ -480,7 +479,7 @@ export function buildSurfaceWrapContext(
   const planeVal = getEnumNumericValue(surfEnum, 'GeomAbs_Plane');
   const cylVal = getEnumNumericValue(surfEnum, 'GeomAbs_Cylinder');
   const coneVal = getEnumNumericValue(surfEnum, 'GeomAbs_Cone');
-  const typeVal = adaptor.GetType().value;
+  const typeVal = getOcctEnumToken(adaptor.GetType());
 
   const uMin = typeof adaptor.FirstUParameter === 'function' ? adaptor.FirstUParameter() : 0;
   const uMax = typeof adaptor.LastUParameter === 'function' ? adaptor.LastUParameter() : 2 * Math.PI;

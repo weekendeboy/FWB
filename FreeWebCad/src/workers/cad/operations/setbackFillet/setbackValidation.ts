@@ -213,13 +213,10 @@ export interface Deletable {
 // 基礎向量與幾何運算輔助
 // ============================================================================
 
-export function getNumericEnum(v: unknown): number {
-  if (typeof v === 'number') return v;
-  if (typeof v === 'object' && v !== null && 'value' in v) {
-    const val = (v as { value?: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return -1;
+import { getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
+
+export function getNumericEnum(v: unknown): OcctEnumToken {
+  return getOcctEnumToken(v) ?? -1;
 }
 
 export function addVec(a: Vector3D, b: Vector3D): Vector3D {
@@ -863,7 +860,7 @@ export function buildAdaptiveEdgeSampleParams(input: AdaptiveSampleParamsInput):
 interface CachedFaceInfo {
   index: number;
   face: TopoDS_Face;
-  surfType: number;
+  surfType: OcctEnumToken;
   isPlanar: boolean;
   isCylindrical: boolean;
   planeOrigin?: Vector3D;

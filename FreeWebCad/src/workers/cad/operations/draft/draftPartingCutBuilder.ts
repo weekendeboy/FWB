@@ -15,6 +15,7 @@ import {
   subVec,
 } from '../../../../utils/sketchPlaneMath';
 import { OCCTScope } from '../../OCCTScope';
+import { getOcctEnumToken } from '../../occtCompat';
 import { requireMatchingSubShape } from '../../TNPEngine';
 import { getEnumNumericValue } from '../../dagReferenceResolver';
 import { buildSubShapeIndex, getSubShape } from '../tesselate';
@@ -206,10 +207,7 @@ function getFaceOrientationSign(oc: OpenCascadeInstance, face: TopoDS_Face): 1 |
   );
   const rawOri =
     typeof face.Orientation_1 === 'function' ? face.Orientation_1() : face.Orientation();
-  const oriVal =
-    typeof rawOri === 'object' && rawOri !== null && 'value' in rawOri
-      ? (rawOri as { value: number }).value
-      : Number(rawOri);
+  const oriVal = getOcctEnumToken(rawOri);
   return (revEnumVal !== undefined ? oriVal === revEnumVal : oriVal === 1) ? -1 : 1;
 }
 

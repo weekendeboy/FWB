@@ -32,7 +32,104 @@ type DynamicFunction = ((...args: unknown[]) => unknown) & { argCount?: number }
 type DynamicRecord = Record<string, unknown>;
 type CtorFunction = (new (...args: unknown[]) => object) & DynamicRecord;
 
+export type OcctEnumToken = number | string;
+
+/**
+ * 統一抽取 OCCT 列舉識別碼（同時相容 OCCT 7.6.2 `{ value: number }` 與 libcascade 8.0.2 字串列舉）。
+ */
+export function getOcctEnumToken(raw: unknown): OcctEnumToken | undefined {
+  if (typeof raw === 'number' || typeof raw === 'string') {
+    return raw;
+  }
+  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
+    const val = (raw as { value: unknown }).value;
+    if (typeof val === 'number' || typeof val === 'string') {
+      return val;
+    }
+  }
+  return undefined;
+}
+
+export function isSameOcctEnum(a: unknown, b: unknown): boolean {
+  const ta = getOcctEnumToken(a);
+  const tb = getOcctEnumToken(b);
+  return ta !== undefined && tb !== undefined && ta === tb;
+}
+
 const patchedInstances = new WeakSet<object>();
+
+interface NullHandleLike {
+  IsNull(): true;
+  get(): null;
+  delete(): void;
+  isDeleted(): false;
+}
+
+function createNullHandle(): NullHandleLike {
+  return {
+    IsNull: () => true,
+    get: () => null,
+    delete: () => {},
+    isDeleted: () => false,
+  };
+}
+
+function isOutParamRef(val: unknown): val is { current: number } {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      'current' in val &&
+      typeof (val as { current: unknown }).current === 'number'
+  );
+}
+
+function hasProgressRange(ocRecord: DynamicRecord): boolean {
+  return (
+    typeof ocRecord.Message_ProgressRange_1 === 'function' ||
+    typeof ocRecord.Message_ProgressRange === 'function'
+  );
+}
+
+/**
+ * 安全解碼 Emscripten 6.0.1 / OCCT 8.0.2 原生 WebAssembly.Exception (exnref) 訊息並釋放 refcount。
+ */
+export function formatOCCTException(oc: OpenCascadeInstance | null | undefined, err: unknown): string {
+  const wasmNs = (
+    typeof WebAssembly !== 'undefined' ? (WebAssembly as unknown as { Exception?: new (...args: never[]) => object }) : undefined
+  );
+  if (
+    oc &&
+    typeof wasmNs?.Exception === 'function' &&
+    err instanceof wasmNs.Exception
+  ) {
+    const ocRecord = oc as unknown as DynamicRecord;
+    const getMsg = ocRecord.getExceptionMessage as ((ex: unknown) => unknown) | undefined;
+    const decRef = ocRecord.decrementExceptionRefcount as ((ex: unknown) => void) | undefined;
+    try {
+      if (typeof getMsg === 'function') {
+        const msg = getMsg(err);
+        if (Array.isArray(msg)) {
+          return msg.map((x) => String(x)).join(': ');
+        }
+        return String(msg);
+      }
+    } catch {
+      // ignore decoding failures
+    } finally {
+      if (typeof decRef === 'function') {
+        try {
+          decRef(err);
+        } catch {
+          // ignore refcount cleanup failures
+        }
+      }
+    }
+  }
+  if (err instanceof Error) {
+    return err.message;
+  }
+  return String(err);
+}
 
 export function createProgressRange(
   oc: OpenCascadeInstance,
@@ -40,6 +137,11 @@ export function createProgressRange(
 ): ProgressArg | undefined {
   if (typeof oc.Message_ProgressRange_1 === 'function') {
     return scope.track(new oc.Message_ProgressRange_1());
+  }
+  const ocRecord = oc as unknown as DynamicRecord;
+  const ModernRange = ocRecord.Message_ProgressRange as (new () => ProgressArg & Deletable) | undefined;
+  if (typeof ModernRange === 'function') {
+    return scope.track(new ModernRange());
   }
   if (typeof oc.Handle_Message_ProgressIndicator_1 === 'function') {
     return scope.track(new oc.Handle_Message_ProgressIndicator_1());
@@ -67,7 +169,7 @@ export function getFaceTriangulation(
 ): Handle_Poly_Triangulation {
   const triFn = oc.BRep_Tool.Triangulation as unknown as DynamicFunction;
   if (
-    typeof oc.Message_ProgressRange_1 === 'function' ||
+    hasProgressRange(oc as unknown as DynamicRecord) ||
     (typeof triFn.argCount === 'number' && triFn.argCount >= 3) ||
     triFn.length >= 3
   ) {
@@ -86,7 +188,7 @@ export function cleanShapeTriangulation(
     return;
   }
   if (
-    typeof oc.Message_ProgressRange_1 === 'function' ||
+    hasProgressRange(oc as unknown as DynamicRecord) ||
     (typeof cleanFn.argCount === 'number' && cleanFn.argCount >= 2) ||
     cleanFn.length >= 2
   ) {
@@ -108,7 +210,10 @@ export function createBRepCheckAnalyzer(
   scope?: OCCTScope
 ): BRepCheck_Analyzer {
   const ctor = oc.BRepCheck_Analyzer as unknown as CtorFunction & { argCount?: number };
-  if (typeof oc.Message_ProgressRange_1 === 'function' || (typeof ctor.argCount === 'number' && ctor.argCount >= 3)) {
+  if (
+    hasProgressRange(oc as unknown as DynamicRecord) ||
+    (typeof ctor.argCount === 'number' && ctor.argCount >= 3)
+  ) {
     return trackWithOptionalScope(scope, new oc.BRepCheck_Analyzer(shape, geomControls, isParallel));
   }
   return trackWithOptionalScope(scope, new oc.BRepCheck_Analyzer(shape, geomControls));
@@ -188,9 +293,11 @@ export function createUnifySameDomain(
 }
 
 function withTempProgress<T>(ocRecord: DynamicRecord, fn: (range: Deletable) => T): T {
-  const RangeCtor = ocRecord.Message_ProgressRange_1 as (new () => Deletable) | undefined;
+  const RangeCtor = (ocRecord.Message_ProgressRange_1 ?? ocRecord.Message_ProgressRange) as
+    | (new () => Deletable)
+    | undefined;
   if (typeof RangeCtor !== 'function') {
-    throw new Error('Missing Message_ProgressRange_1 in OCCT 7.6+ compat wrapper');
+    throw new Error('Missing Message_ProgressRange_1 / Message_ProgressRange in OCCT 7.6+ compat wrapper');
   }
   const range = new RangeCtor();
   try {
@@ -200,6 +307,34 @@ function withTempProgress<T>(ocRecord: DynamicRecord, fn: (range: Deletable) => 
       range.delete();
     }
   }
+}
+
+const FUNCTION_OWN_KEYS_SKIP = new Set(['length', 'name', 'prototype', 'arguments', 'caller']);
+
+function wrapEmbindMethod(
+  host: DynamicRecord,
+  methodName: string,
+  impl: (orig: DynamicFunction, self: unknown, args: unknown[]) => unknown,
+  ownOnly = false
+): void {
+  if (ownOnly && !Object.prototype.hasOwnProperty.call(host, methodName)) {
+    return;
+  }
+  const orig = host[methodName] as DynamicFunction | undefined;
+  if (typeof orig !== 'function') {
+    return;
+  }
+  const wrapped: DynamicFunction = function (this: unknown, ...args: unknown[]): unknown {
+    return impl(orig, this, args);
+  };
+  for (const key of Object.getOwnPropertyNames(orig)) {
+    if (FUNCTION_OWN_KEYS_SKIP.has(key)) continue;
+    const desc = Object.getOwnPropertyDescriptor(orig, key);
+    if (desc) {
+      Object.defineProperty(wrapped, key, desc);
+    }
+  }
+  host[methodName] = wrapped;
 }
 
 function wrapProtoProgressMethod(
@@ -221,12 +356,17 @@ function wrapProtoProgressMethod(
   if (typeof orig.argCount === 'number' && orig.argCount < expectedArgCount) {
     return;
   }
-  proto[methodName] = function (this: unknown, ...args: unknown[]): unknown {
-    if (args.length >= expectedArgCount && args[expectedArgCount - 1] !== undefined && args[expectedArgCount - 1] !== null) {
-      return orig.apply(this, args);
-    }
-    return withTempProgress(ocRecord, (range) => orig.apply(this, buildArgs(args, range)));
-  };
+  wrapEmbindMethod(
+    proto,
+    methodName,
+    (origFn, self, args) => {
+      if (args.length >= expectedArgCount && args[expectedArgCount - 1] !== undefined && args[expectedArgCount - 1] !== null) {
+        return origFn.apply(self, args);
+      }
+      return withTempProgress(ocRecord, (range) => origFn.apply(self, buildArgs(args, range)));
+    },
+    true
+  );
 }
 
 function wrapTrailingProgressCtor(
@@ -255,8 +395,683 @@ function wrapTrailingProgressCtor(
   });
 }
 
+function wrapV8Ctor(
+  ocRecord: DynamicRecord,
+  className: string,
+  constructFn: (target: CtorFunction, argList: unknown[], newTarget: CtorFunction) => object
+): void {
+  const ctor = ocRecord[className] as CtorFunction | undefined;
+  if (typeof ctor !== 'function') return;
+  ocRecord[className] = new Proxy(ctor, {
+    construct(target, argList, newTarget) {
+      return constructFn(target, argList, newTarget as CtorFunction);
+    },
+  });
+}
+
+function wrapV8ProtoMethod(
+  ocRecord: DynamicRecord,
+  className: string,
+  methodName: string,
+  impl: (orig: DynamicFunction, self: unknown, args: unknown[]) => unknown
+): void {
+  const proto = (ocRecord[className] as { prototype?: DynamicRecord } | undefined)?.prototype;
+  if (!proto) return;
+  wrapEmbindMethod(proto, methodName, impl, true);
+}
+
+function installLibcascadeV8CompatLayer(ocRecord: DynamicRecord, oc: OpenCascadeInstance): void {
+  // a) Standard_Transient.prototype 補齊 handle 相容方法 IsNull() / get()
+  const stdTransient = ocRecord.Standard_Transient as { prototype?: DynamicRecord } | undefined;
+  const stProto = stdTransient?.prototype;
+  if (stProto) {
+    if (typeof stProto.IsNull !== 'function') {
+      Object.defineProperty(stProto, 'IsNull', {
+        value: function (): boolean {
+          return false;
+        },
+        configurable: true,
+        writable: true,
+      });
+    }
+    if (typeof stProto.get !== 'function') {
+      Object.defineProperty(stProto, 'get', {
+        value: function (this: unknown): unknown {
+          return this;
+        },
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+
+  // b) Handle_* 建構子相容墊片（libcascade V8 直接使用 Embind smart_ptr，不輸出獨立 Handle_* 類別）
+  const msgRangeCtor = ocRecord.Message_ProgressRange;
+  if (typeof msgRangeCtor === 'function') {
+    ocRecord.Message_ProgressRange_1 = msgRangeCtor;
+    ocRecord.Handle_Message_ProgressIndicator_1 = msgRangeCtor;
+  }
+
+  const makeHandleShim = function (obj?: unknown): unknown {
+    if (obj === undefined || obj === null) {
+      return createNullHandle();
+    }
+    const rec = obj as { clone?: () => unknown };
+    return typeof rec.clone === 'function' ? rec.clone() : obj;
+  };
+  for (const handleName of [
+    'Handle_Geom_Curve',
+    'Handle_Geom_Curve_1',
+    'Handle_Geom_Curve_2',
+    'Handle_Geom_Surface',
+    'Handle_Geom_Surface_1',
+    'Handle_Geom_Surface_2',
+    'Handle_Geom2d_Curve',
+    'Handle_Geom2d_Curve_1',
+    'Handle_Geom2d_Curve_2',
+  ]) {
+    if (typeof ocRecord[handleName] !== 'function') {
+      ocRecord[handleName] = makeHandleShim;
+    }
+  }
+
+  // c) NCollection typedef 別名補齊
+  const collectionAliases: Array<[string, string]> = [
+    ['TopTools_ListOfShape', 'NCollection_List_TopoDS_Shape'],
+    ['TopTools_SequenceOfShape', 'NCollection_Sequence_TopoDS_Shape'],
+    ['TopTools_IndexedMapOfShape', 'NCollection_IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher'],
+    ['TColgp_Array1OfPnt', 'NCollection_Array1_gp_Pnt'],
+    ['TColgp_Array1OfPnt2d', 'NCollection_Array1_gp_Pnt2d'],
+    ['TColgp_Array1OfDir', 'NCollection_Array1_gp_Dir'],
+    ['TColStd_Array1OfInteger', 'NCollection_Array1_int'],
+    ['TColStd_Array1OfReal', 'NCollection_Array1_double'],
+  ];
+  for (const [legacyName, modernName] of collectionAliases) {
+    if (typeof ocRecord[legacyName] !== 'function' && typeof ocRecord[modernName] === 'function') {
+      ocRecord[legacyName] = ocRecord[modernName];
+    }
+  }
+
+  // d) 簽章與預設參數包裝（必須在泛用後綴別名產生之前，確保 _1/_2/_3 別名繼承包裝後的方法）
+  const topAbsShape = (ocRecord.TopAbs_ShapeEnum as DynamicRecord | undefined) ?? {};
+  const geomAbsShape = (ocRecord.GeomAbs_Shape as DynamicRecord | undefined) ?? {};
+  const filletShapeEnum = (ocRecord.ChFi3d_FilletShape as DynamicRecord | undefined) ?? {};
+
+  // d1) 建構子預設參數補齊（libcascade Embind 不會自動填補 C++ 預設參數）
+  wrapV8Ctor(ocRecord, 'BRepCheck_Analyzer', (target, args, newTarget) => {
+    if (args.length >= 1 && args.length <= 3) {
+      return Reflect.construct(
+        target,
+        [args[0], args[1] ?? true, args[2] ?? false, args[3] ?? false],
+        newTarget
+      );
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepBuilderAPI_Transform', (target, args, newTarget) => {
+    if (args.length === 2 || args.length === 3) {
+      return Reflect.construct(
+        target,
+        [args[0], args[1], args[2] ?? false, args[3] ?? false],
+        newTarget
+      );
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepBuilderAPI_Copy', (target, args, newTarget) => {
+    if (args.length === 1 || args.length === 2) {
+      return Reflect.construct(target, [args[0], args[1] ?? true, args[2] ?? false], newTarget);
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  for (const boolCtor of ['BRepAlgoAPI_Cut', 'BRepAlgoAPI_Fuse', 'BRepAlgoAPI_Common']) {
+    wrapV8Ctor(ocRecord, boolCtor, (target, args, newTarget) => {
+      if (args.length === 2 || (args.length === 3 && (args[2] === undefined || args[2] === null))) {
+        return withTempProgress(ocRecord, (range) =>
+          Reflect.construct(target, [args[0], args[1], range], newTarget)
+        );
+      }
+      return Reflect.construct(target, args, newTarget);
+    });
+  }
+
+  wrapV8Ctor(ocRecord, 'BRepExtrema_DistShapeShape', (target, args, newTarget) => {
+    if (args.length >= 2 && args.length <= 5) {
+      const inst = Reflect.construct(target, [], newTarget) as {
+        LoadS1(s: unknown): void;
+        LoadS2(s: unknown): void;
+        Perform(r: unknown): boolean;
+      };
+      inst.LoadS1(args[0]);
+      inst.LoadS2(args[1]);
+      if (args.length === 5 && args[4] !== undefined && args[4] !== null) {
+        inst.Perform(args[4]);
+      } else {
+        withTempProgress(ocRecord, (range) => inst.Perform(range));
+      }
+      return inst;
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'GeomAPI_PointsToBSpline', (target, args, newTarget) => {
+    if (args.length >= 1 && args.length <= 5) {
+      const inst = Reflect.construct(target, [], newTarget) as {
+        Init(pts: unknown, degMin: number, degMax: number, cont: unknown, tol: number): void;
+      };
+      inst.Init(
+        args[0],
+        (args[1] as number | undefined) ?? 3,
+        (args[2] as number | undefined) ?? 8,
+        args[3] ?? geomAbsShape.GeomAbs_C2 ?? 'GeomAbs_C2',
+        (args[4] as number | undefined) ?? 1e-3
+      );
+      return inst;
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepGProp_Face', (target, args, newTarget) => {
+    if (args.length === 1) {
+      return Reflect.construct(target, [args[0], false], newTarget);
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepMesh_IncrementalMesh', (target, args, newTarget) => {
+    if (args.length >= 2 && args.length <= 4 && typeof args[1] === 'number') {
+      return Reflect.construct(
+        target,
+        [args[0], args[1], args[2] ?? false, args[3] ?? 0.5, false],
+        newTarget
+      );
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'ShapeUpgrade_UnifySameDomain', (target, args, newTarget) => {
+    if (args.length >= 1 && args.length <= 3) {
+      return Reflect.construct(
+        target,
+        [args[0], args[1] ?? true, args[2] ?? true, args[3] ?? false],
+        newTarget
+      );
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'TopExp_Explorer', (target, args, newTarget) => {
+    if (args.length === 2) {
+      return Reflect.construct(target, [args[0], args[1], topAbsShape.TopAbs_SHAPE], newTarget);
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepBuilderAPI_Sewing', (target, args, newTarget) => {
+    if (args.length <= 4) {
+      return Reflect.construct(
+        target,
+        [args[0] ?? 1e-6, args[1] ?? true, args[2] ?? true, args[3] ?? true, args[4] ?? false],
+        newTarget
+      );
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepFilletAPI_MakeFillet', (target, args, newTarget) => {
+    if (args.length === 1) {
+      return Reflect.construct(
+        target,
+        [args[0], filletShapeEnum.ChFi3d_Rational ?? 'ChFi3d_Rational'],
+        newTarget
+      );
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepOffsetAPI_ThruSections', (target, args, newTarget) => {
+    if (args.length <= 2) {
+      return Reflect.construct(
+        target,
+        [args[0] ?? false, args[1] ?? false, args[2] ?? 1e-6],
+        newTarget
+      );
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepPrimAPI_MakePrism', (target, args, newTarget) => {
+    if (args.length >= 2 && args.length <= 4) {
+      const arg1Name = (args[1] as { constructor?: { name?: string } } | null | undefined)?.constructor?.name;
+      if (arg1Name === 'gp_Dir') {
+        if (args.length === 2 || args.length === 3) {
+          return Reflect.construct(
+            target,
+            [args[0], args[1], args[2] ?? true, false, true],
+            newTarget
+          );
+        }
+        return Reflect.construct(target, args, newTarget);
+      }
+      const PrismVecCtor = ocRecord.FwcPrismBuilder as CtorFunction | undefined;
+      if (typeof PrismVecCtor === 'function') {
+        return Reflect.construct(
+          PrismVecCtor,
+          [
+            args[0],
+            args[1],
+            Boolean(args[2] ?? false),
+            args[3] !== undefined ? Boolean(args[3]) : true,
+          ],
+          PrismVecCtor
+        );
+      }
+      return Reflect.construct(target, [args[0], args[1], args[2] ?? false, true], newTarget);
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'FwcPrismBuilder', 'FirstShape', (orig, self, args) => {
+    if (args.length === 1) {
+      const rec = self as { FirstShapeOf?: (s: unknown) => unknown };
+      if (typeof rec.FirstShapeOf === 'function') {
+        return rec.FirstShapeOf(args[0]);
+      }
+    }
+    return orig.apply(self, args);
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'FwcPrismBuilder', 'LastShape', (orig, self, args) => {
+    if (args.length === 1) {
+      const rec = self as { LastShapeOf?: (s: unknown) => unknown };
+      if (typeof rec.LastShapeOf === 'function') {
+        return rec.LastShapeOf(args[0]);
+      }
+    }
+    return orig.apply(self, args);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepPrimAPI_MakeRevol', (target, args, newTarget) => {
+    if (args.length === 2) {
+      return Reflect.construct(target, [args[0], args[1], false], newTarget);
+    }
+    if (args.length === 3 && typeof args[2] === 'number') {
+      return Reflect.construct(target, [args[0], args[1], args[2], false], newTarget);
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepOffsetAPI_MakePipe', (target, args, newTarget) => {
+    if (args.length === 3) {
+      return Reflect.construct(target, [args[0], args[1], args[2], false], newTarget);
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'Geom_TrimmedCurve', (target, args, newTarget) => {
+    if (args.length === 3 || args.length === 4) {
+      return Reflect.construct(
+        target,
+        [args[0], args[1], args[2], args[3] ?? true, args[4] ?? true],
+        newTarget
+      );
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepAlgoAPI_Section', (target, args, newTarget) => {
+    if (args.length === 2) {
+      return Reflect.construct(target, [args[0], args[1], true], newTarget);
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  wrapV8Ctor(ocRecord, 'BRepBuilderAPI_MakeFace', (target, args, newTarget) => {
+    const getShapeType = (obj: unknown): unknown =>
+      (obj as { ShapeType?: () => unknown } | null | undefined)?.ShapeType?.();
+    if (args.length === 1 && getShapeType(args[0]) === topAbsShape.TopAbs_WIRE) {
+      return Reflect.construct(target, [args[0], false], newTarget);
+    }
+    if (
+      args.length === 2 &&
+      getShapeType(args[1]) === topAbsShape.TopAbs_WIRE &&
+      getShapeType(args[0]) !== topAbsShape.TopAbs_FACE
+    ) {
+      return Reflect.construct(target, [args[0], args[1], true], newTarget);
+    }
+    return Reflect.construct(target, args, newTarget);
+  });
+
+  // d2) 靜態方法與原型方法預設參數補齊（以 wrapEmbindMethod 保留 Embind .Va 多載表）
+  const brepBndLib = ocRecord.BRepBndLib as DynamicRecord | undefined;
+  if (brepBndLib) {
+    wrapEmbindMethod(brepBndLib, 'Add', (origAdd, self, args) => {
+      if (args.length === 2) {
+        return origAdd.call(self, args[0], args[1], true);
+      }
+      return origAdd.apply(self, args);
+    });
+    wrapEmbindMethod(brepBndLib, 'AddOptimal', (origAddOpt, self, args) => {
+      if (args.length === 2 || args.length === 3) {
+        return origAddOpt.call(self, args[0], args[1], args[2] ?? true, args[3] ?? false);
+      }
+      return origAddOpt.apply(self, args);
+    });
+  }
+
+  const brepTool = ocRecord.BRep_Tool as DynamicRecord | undefined;
+  if (brepTool) {
+    wrapEmbindMethod(brepTool, 'Triangulation', (origTri, self, args) => {
+      const [face, loc, purpose] = args;
+      const res = origTri.call(self, face, loc, purpose ?? 0);
+      return res === null || res === undefined ? createNullHandle() : res;
+    });
+    wrapEmbindMethod(brepTool, 'Surface', (origSurf, self, args) => {
+      const res = origSurf.apply(self, args);
+      return res === null || res === undefined ? createNullHandle() : res;
+    });
+    wrapEmbindMethod(brepTool, 'Curve', (origCurve, self, args) => {
+      if (args.length === 3 && isOutParamRef(args[1]) && isOutParamRef(args[2])) {
+        const [edge, fRef, lRef] = args as [unknown, { current: number }, { current: number }];
+        const res = origCurve.call(self, edge, fRef.current, lRef.current) as
+          | { returnValue?: unknown; First?: number; Last?: number }
+          | null
+          | undefined;
+        if (!res) {
+          return createNullHandle();
+        }
+        if (typeof res.First === 'number') fRef.current = res.First;
+        if (typeof res.Last === 'number') lRef.current = res.Last;
+        return res.returnValue === null || res.returnValue === undefined
+          ? createNullHandle()
+          : res.returnValue;
+      }
+      return origCurve.apply(self, args);
+    });
+  }
+
+  const brepTools = ocRecord.BRepTools as DynamicRecord | undefined;
+  if (brepTools) {
+    wrapEmbindMethod(brepTools, 'Clean', (origClean, self, args) => {
+      return origClean.call(self, args[0], args[1] ?? true);
+    });
+    wrapEmbindMethod(brepTools, 'Read', (origRead, self, args) => {
+      const [sh, file, builder, prog] = args;
+      if (prog !== undefined && prog !== null) {
+        return origRead.call(self, sh, file, builder, prog);
+      }
+      return withTempProgress(ocRecord, (range) => origRead.call(self, sh, file, builder, range));
+    });
+    wrapEmbindMethod(brepTools, 'Write', (origWrite, self, args) => {
+      if (args.length === 2 && typeof args[1] === 'string') {
+        return withTempProgress(ocRecord, (range) => origWrite.call(self, args[0], args[1], range));
+      }
+      if (args.length === 3 && (args[2] === undefined || args[2] === null)) {
+        return withTempProgress(ocRecord, (range) => origWrite.call(self, args[0], args[1], range));
+      }
+      return origWrite.apply(self, args);
+    });
+  }
+
+  const brepGProp = ocRecord.BRepGProp as DynamicRecord | undefined;
+  if (brepGProp) {
+    wrapEmbindMethod(brepGProp, 'VolumeProperties', (origVol, self, args) => {
+      if (args.length === 2) {
+        return origVol.call(self, args[0], args[1], false, false, false);
+      }
+      if (args.length === 3 && typeof args[2] !== 'number') {
+        return origVol.call(self, args[0], args[1], args[2] ?? false, false, false);
+      }
+      if (args.length === 4 && typeof args[2] !== 'number') {
+        return origVol.call(self, args[0], args[1], args[2] ?? false, args[3] ?? false, false);
+      }
+      return origVol.apply(self, args);
+    });
+    wrapEmbindMethod(brepGProp, 'SurfaceProperties', (origSurf, self, args) => {
+      if (args.length === 2) {
+        return origSurf.call(self, args[0], args[1], false, false);
+      }
+      if (args.length === 3 && typeof args[2] !== 'number') {
+        return origSurf.call(self, args[0], args[1], args[2] ?? false, false);
+      }
+      return origSurf.apply(self, args);
+    });
+    wrapEmbindMethod(brepGProp, 'LinearProperties', (origLin, self, args) => {
+      if (args.length === 2) {
+        return origLin.call(self, args[0], args[1], false, false);
+      }
+      if (args.length === 3) {
+        return origLin.call(self, args[0], args[1], args[2] ?? false, false);
+      }
+      return origLin.apply(self, args);
+    });
+  }
+
+  const stepWriterProto = (ocRecord.STEPControl_Writer as { prototype?: DynamicRecord } | undefined)?.prototype;
+  if (stepWriterProto) {
+    wrapEmbindMethod(stepWriterProto, 'Transfer', (origTransfer, self, args) => {
+      if (args.length >= 4 && args[3] !== undefined && args[3] !== null) {
+        return origTransfer.apply(self, args);
+      }
+      const compgraph = args.length >= 3 && args[2] !== undefined ? args[2] : true;
+      return withTempProgress(ocRecord, (range) =>
+        origTransfer.call(self, args[0], args[1], compgraph, range)
+      );
+    });
+  }
+
+  const v8BuildClasses = [
+    'BRepBuilderAPI_MakeShape',
+    'BRepAlgoAPI_BuilderAlgo',
+    'BRepAlgoAPI_BooleanOperation',
+    'BRepAlgoAPI_Section',
+    'BRepAlgoAPI_Defeaturing',
+    'BRepAlgoAPI_Splitter',
+    'BRepFilletAPI_MakeFillet',
+    'BRepFilletAPI_MakeChamfer',
+    'BRepFeat_SplitShape',
+    'BRepPrimAPI_MakeBox',
+    'BRepPrimAPI_MakeOneAxis',
+    'BRepPrimAPI_MakePrism',
+    'BRepPrimAPI_MakeRevol',
+    'BRepOffsetAPI_MakeFilling',
+    'BRepOffsetAPI_MakeOffsetShape',
+    'BRepOffsetAPI_MakeOffset',
+    'BRepOffsetAPI_DraftAngle',
+    'BRepOffsetAPI_MakePipeShell',
+    'BRepOffsetAPI_ThruSections',
+    'BRepOffsetAPI_MakeThickSolid',
+    'BRepOffsetAPI_MakePipe',
+  ];
+  for (const cls of v8BuildClasses) {
+    wrapV8ProtoMethod(ocRecord, cls, 'Build', (orig, self, args) => {
+      if (args.length >= 1 && args[0] !== undefined && args[0] !== null) {
+        return orig.apply(self, args);
+      }
+      return withTempProgress(ocRecord, (range) => orig.call(self, range));
+    });
+  }
+
+  for (const cls of [
+    'BRepBuilderAPI_Sewing',
+    'ShapeFix_Shape',
+    'ShapeFix_Wire',
+    'ShapeFix_Face',
+    'BRepExtrema_DistShapeShape',
+    'BRepMesh_DiscretRoot',
+    'BRepMesh_IncrementalMesh',
+  ]) {
+    wrapV8ProtoMethod(ocRecord, cls, 'Perform', (orig, self, args) => {
+      if (args.length >= 1 && args[0] !== undefined && args[0] !== null) {
+        return orig.apply(self, args);
+      }
+      return withTempProgress(ocRecord, (range) => orig.call(self, range));
+    });
+  }
+
+  wrapV8ProtoMethod(ocRecord, 'XSControl_Reader', 'TransferRoots', (orig, self, args) => {
+    if (args.length >= 1 && args[0] !== undefined && args[0] !== null) {
+      return orig.apply(self, args);
+    }
+    return withTempProgress(ocRecord, (range) => orig.call(self, range));
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'BRepOffsetAPI_MakeThickSolid', 'MakeThickSolidByJoin', (orig, self, args) => {
+    if (args.length === 9 || (args.length === 10 && (args[9] === undefined || args[9] === null))) {
+      return withTempProgress(ocRecord, (range) =>
+        orig.call(self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], range)
+      );
+    }
+    return orig.apply(self, args);
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'BRepOffsetAPI_MakeOffsetShape', 'PerformByJoin', (orig, self, args) => {
+    if (args.length === 8 || (args.length === 9 && (args[8] === undefined || args[8] === null))) {
+      return withTempProgress(ocRecord, (range) =>
+        orig.call(self, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], range)
+      );
+    }
+    return orig.apply(self, args);
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'BRepBuilderAPI_Sewing', 'Init', (orig, self, args) => {
+    if (args.length <= 4) {
+      return orig.call(self, args[0] ?? 1e-6, args[1] ?? true, args[2] ?? true, args[3] ?? true, args[4] ?? false);
+    }
+    return orig.apply(self, args);
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'ShapeUpgrade_UnifySameDomain', 'Initialize', (orig, self, args) => {
+    if (args.length >= 1 && args.length <= 3) {
+      return orig.call(self, args[0], args[1] ?? true, args[2] ?? true, args[3] ?? false);
+    }
+    return orig.apply(self, args);
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'TopExp_Explorer', 'Init', (orig, self, args) => {
+    if (args.length === 2) {
+      return orig.call(self, args[0], args[1], topAbsShape.TopAbs_SHAPE);
+    }
+    return orig.apply(self, args);
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'BRepBuilderAPI_Transform', 'Perform', (orig, self, args) => {
+    if (args.length === 1 || args.length === 2) {
+      return orig.call(self, args[0], args[1] ?? false, args[2] ?? false);
+    }
+    return orig.apply(self, args);
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'BRepBuilderAPI_Copy', 'Perform', (orig, self, args) => {
+    if (args.length === 1 || args.length === 2) {
+      return orig.call(self, args[0], args[1] ?? true, args[2] ?? false);
+    }
+    return orig.apply(self, args);
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'BRepOffsetAPI_DraftAngle', 'Add', (orig, self, args) => {
+    if (args.length === 4) {
+      return orig.call(self, args[0], args[1], args[2], args[3], true);
+    }
+    return orig.apply(self, args);
+  });
+
+  wrapV8ProtoMethod(ocRecord, 'BRepOffsetAPI_ThruSections', 'CheckCompatibility', (orig, self, args) => {
+    if (args.length === 0) {
+      return orig.call(self, true);
+    }
+    return orig.apply(self, args);
+  });
+
+  const shapeProto = (ocRecord.TopoDS_Shape as { prototype?: DynamicRecord } | undefined)?.prototype;
+  if (shapeProto) {
+    wrapEmbindMethod(shapeProto, 'Moved', (origMoved, self, args) => {
+      return origMoved.call(self, args[0], args[1] ?? false);
+    });
+    wrapEmbindMethod(shapeProto, 'Located', (origLocated, self, args) => {
+      return origLocated.call(self, args[0], args[1] ?? false);
+    });
+  }
+
+  const bcheckProto = (ocRecord.BRepCheck_Analyzer as { prototype?: DynamicRecord } | undefined)?.prototype;
+  if (bcheckProto) {
+    wrapEmbindMethod(bcheckProto, 'Init', (origInit, self, args) => {
+      const [s, gc, isParallel] = args;
+      const selfRec = self as DynamicRecord;
+      if (isParallel !== undefined && typeof selfRec.SetParallel === 'function') {
+        selfRec.SetParallel(Boolean(isParallel));
+      }
+      return origInit.call(self, s, gc !== undefined ? Boolean(gc) : true);
+    });
+  }
+
+  // e) 泛用舊版 _1.._N 多載後綴別名補齊（只針對非後綴之基底名稱與函式屬性，絕不觸發 getter）
+  const STATIC_SKIP = new Set(['length', 'name', 'prototype', 'bb', 'argCount', 'Va']);
+  const PROTO_SKIP = new Set([
+    'constructor',
+    'delete',
+    'isDeleted',
+    'clone',
+    'deleteLater',
+    'isAliasOf',
+    'IsNull',
+    'get',
+  ]);
+  const baseNames = Object.getOwnPropertyNames(ocRecord);
+  for (const name of baseNames) {
+    if (/_\d+$/.test(name)) continue;
+    const desc = Object.getOwnPropertyDescriptor(ocRecord, name);
+    if (!desc || typeof desc.value !== 'function') continue;
+    const cls = desc.value as CtorFunction;
+    if (!cls.prototype) continue;
+
+    const maxCtorSuffix =
+      name === 'BRepBuilderAPI_MakeEdge' || name === 'BRepBuilderAPI_MakeFace' ? 40 : 9;
+    for (let i = 1; i <= maxCtorSuffix; i++) {
+      const alias = `${name}_${i}`;
+      if (ocRecord[alias] === undefined) {
+        ocRecord[alias] = cls;
+      }
+    }
+
+    const staticKeys = Object.getOwnPropertyNames(cls);
+    for (const m of staticKeys) {
+      if (STATIC_SKIP.has(m) || /_\d+$/.test(m)) continue;
+      const mDesc = Object.getOwnPropertyDescriptor(cls, m);
+      if (!mDesc || typeof mDesc.value !== 'function') continue;
+      for (let i = 1; i <= 5; i++) {
+        const alias = `${m}_${i}`;
+        if (!Object.prototype.hasOwnProperty.call(cls, alias)) {
+          (cls as DynamicRecord)[alias] = mDesc.value;
+        }
+      }
+    }
+
+    const proto = cls.prototype as DynamicRecord;
+    const protoKeys = Object.getOwnPropertyNames(proto);
+    for (const m of protoKeys) {
+      if (PROTO_SKIP.has(m) || /_\d+$/.test(m)) continue;
+      const mDesc = Object.getOwnPropertyDescriptor(proto, m);
+      if (!mDesc || typeof mDesc.value !== 'function') continue;
+      for (let i = 1; i <= 5; i++) {
+        const alias = `${m}_${i}`;
+        if (!Object.prototype.hasOwnProperty.call(proto, alias)) {
+          proto[alias] = mDesc.value;
+        }
+      }
+    }
+  }
+
+  if (isKernelProfilerEnabled()) {
+    installOCCTProfilerHooks(oc);
+  }
+}
+
 /**
- * 為 OCCT 7.6+ WASM 實例安裝向下相容簽章包裝（Idempotent）。
+ * 為 OCCT 7.6+ / 8.0+ WASM 實例安裝向下相容簽章包裝（Idempotent）。
  * 讓現有測試與深層呼叫點無需修改既有參數數量即可正確執行且不洩漏 C++ 物件。
  */
 export function installOCCT76CompatLayer(oc: OpenCascadeInstance): void {
@@ -264,11 +1079,19 @@ export function installOCCT76CompatLayer(oc: OpenCascadeInstance): void {
     return;
   }
   const ocRecord = oc as unknown as DynamicRecord;
-  // 僅對 OCCT 7.6+（具 Message_ProgressRange_1 且無舊版 Handle_Message_ProgressIndicator_1）啟用
-  if (typeof ocRecord.Message_ProgressRange_1 !== 'function') {
+  if (!hasProgressRange(ocRecord)) {
     return;
   }
   patchedInstances.add(oc);
+
+  // libcascade OCCT 8.0.2：無 _1 後綴之單一名稱多載分派 + smart_ptr 直接回傳
+  if (
+    typeof ocRecord.Message_ProgressRange === 'function' &&
+    typeof ocRecord.Message_ProgressRange_1 !== 'function'
+  ) {
+    installLibcascadeV8CompatLayer(ocRecord, oc);
+    return;
+  }
 
   // 1. 單一建構子類別失去 _1 後綴的別名補齊
   const aliasPairs: Array<[string, string]> = [

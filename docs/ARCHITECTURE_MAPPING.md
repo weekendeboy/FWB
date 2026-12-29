@@ -54,7 +54,7 @@
 
 ### 1.1 前端專案目錄樹與職責分配
 
-本專案嚴格遵守工作區邊界規範：**工作區根目錄維持僅放置 `GEMINI.md`、`docs/` 與唯讀 C++ 參考庫**；所有生成之前端專案設定檔與原始碼**一律強制放入 `FreeWebCad/` 資料夾內**（即 `FreeWebCad/package.json`、`FreeWebCad/vite.config.ts`、`FreeWebCad/tsconfig.json`、`FreeWebCad/public/occ/...`、`FreeWebCad/src/...`）。既有的 `FreeWebCad/public/occ/` WASM 4 分塊二進位檔必須妥善保留不可誤刪。所有檔案路徑與命名必須 100% 遵守以下約定，嚴禁隨意新增未定義的根目錄：
+本專案嚴格遵守工作區邊界規範：**工作區根目錄維持僅放置 `GEMINI.md`、`docs/` 與唯讀 C++ 參考庫**；所有生成之前端專案設定檔與原始碼**一律強制放入 `FreeWebCad/` 資料夾內**（即 `FreeWebCad/package.json`、`FreeWebCad/vite.config.ts`、`FreeWebCad/tsconfig.json`、`FreeWebCad/public/occ/...`、`FreeWebCad/src/...`）。既有的 `FreeWebCad/public/occ/` WASM 2 分塊二進位檔必須妥善保留不可誤刪。所有檔案路徑與命名必須 100% 遵守以下約定，嚴禁隨意新增未定義的根目錄：
 
 ```text
 FreeWebCad/
@@ -63,8 +63,8 @@ FreeWebCad/
 ├── vite.config.ts                       # Vite 配置 (Worker 模組格式、SharedArrayBuffer 跨域標頭)
 ├── tsconfig.json                        # TypeScript Strict 配置 (嚴格模式，禁用 any)
 ├── public/
-│   ├── occ/                             # OpenCASCADE 7.6.2 客製 WASM 檔案發布目錄 (occt-7.6.2-2947da0)
-│   │   ├── manifest.json                # WASM 2 分塊分段資訊清單 (totalSize: 17,714,081 bytes, sha256)
+│   ├── occ/                             # OpenCASCADE 8.0.2 客製 WASM 檔案發布目錄 (occt-8.0.2-bce8225, V8_0_2, Emscripten 6.0.1, exnref)
+│   │   ├── manifest.json                # WASM 2 分塊分段資訊清單 (totalSize: 25,213,080 bytes = 24.05 MiB raw / 7.31 MiB gzip, sha256)
 │   │   ├── opencascade.wasm.js          # Emscripten 膠水程式碼 (self.initOpenCascade)
 │   │   ├── opencascade.wasm.part0.bin   # 分塊 0
 │   │   └── opencascade.wasm.part1.bin   # 分塊 1
@@ -230,7 +230,7 @@ FreeWebCad/
     ├── workers/                         # Web Worker 幾何與數值運算核心 (173 檔，隔離於主執行緒外)
     │   ├── workerPool.ts                # WorkerPool 生命週期管理器 (CAD/Sketch/Assembly 雙向 RPC 與熱回收)
     │   ├── shellSandboxPool.ts          # 抽殼隔離沙盒 WorkerPool (硬 terminate 逾時防禦與並發槽位)
-    │   ├── cad/                         # OpenCASCADE.js 7.6.2 幾何建模工作執行緒 (157 檔：主層 27 + executors 11 + headless 20 + io 6 + operations 87 + profiler 6)
+    │   ├── cad/                         # OpenCASCADE.js 8.0.2 幾何建模工作執行緒 (157 檔：主層 27 + executors 11 + headless 20 + io 6 + operations 87 + profiler 6)
     │   │   ├── cad.worker.ts            # Worker 進入點 (整合 DAG/Headless/ShellSandbox/Profiler RPC)
     │   │   ├── occtCompat.ts            # OCCT 7.6+ 相容層 (installOCCT76CompatLayer: ProgressRange / Triangulation / Clean)
     │   │   ├── shellSandbox.worker.ts   # 獨立抽殼隔離沙盒 Worker (無文件狀態、支援 BinTools / ASCII BRep)
@@ -351,7 +351,7 @@ flowchart LR
     end
 
     subgraph Workers["背景 Web Workers (Comlink RPC)"]
-        CADWorker["CAD Worker (OpenCASCADE.js 7.6.2 客製 WASM)"]
+        CADWorker["CAD Worker (OpenCASCADE.js 8.0.2 客製 WASM)"]
         ShellSandbox["Shell Sandbox Worker (隔離抽殼沙盒 / 硬 terminate)"]
         SketchWorker["Sketch Worker (@salusoft89/planegcs)"]
         AssemWorker["Assembly Worker (Phase 4 待建: 6-DOF 剛體機構求解)"]
@@ -2069,7 +2069,7 @@ export function disposeThreeMesh(mesh: THREE.Mesh | THREE.LineSegments | THREE.P
 - **Gate 3.K 測試狀態 (Task 3.78 ～ Task 3.89)**：
   - `tsc --noEmit` **0 錯誤**、`vitest run --pool=forks --no-file-parallelism` **86/86 檔 766/766 通過**、`vitest.occt.config.ts --pool=forks --no-file-parallelism` **67/67 檔 311/311 通過**、`vitest.occt.stress.config.ts --pool=forks --no-file-parallelism` **3/3 檔 4/4 通過**（`HEAPU8` 固定 `67,108,864 bytes / 64.00 MB`，`0 bytes` 增長）、Playwright **12 套件 / 43 測項 100% 通過**（Gate 3.G～3.K 批次 `36/36`，含 `p0-advanced-modeling-gate3k.spec.ts` 6/6、`gate3g` 16/16、`gate3h` 6/6、`gate3i` 5/5、`gate3j` 3/3；丙級考題批次 `exam-301-1` & `exam-302-1` `2/2` 與 `303-2`/`304-3-3`/`308-1`～`308-3` `5/5` 全數通過）、`vite build` **0 錯誤通過**（2330 模組）。
 - **Post-Gate 3.K 重大演進 (2026-12-04 ～ 2026-12-27，邁向 Phase 4 組合圖前基線)**：
-  - **客製 OCCT 7.6.2 WASM 與相容層**：已部署 2 分塊客製 WASM `occt-7.6.2-2947da0`（`17,714,081 bytes`，`manifest.json` 含 `sha256`）並統一經由 `occtCompat.ts`（`installOCCT76CompatLayer(oc)`）橋接 `Message_ProgressRange` / `Triangulation` / `BRepTools.Clean`。
+  - **客製 OCCT 8.0.2 WASM 與相容層（`baseline-occt-8.0.2`）**：已部署 2 分塊客製 WASM `occt-8.0.2-bce8225`（`V8_0_2`、Emscripten `6.0.1`、純 `exnref`、`custom-occt-8.0.yml` + `FwcPrismBuilder`；`totalSize: 25,213,080 bytes` = `24.05 MiB` raw / `7.31 MiB` gzip vs `17.7 MiB` 基線，SHA-256 `df53a15c61fe4cef9eb1106cc49274637abae1a3a7d7d51c9a202c4e9dd33d0a`），並統一經由 `occtCompat.ts`（`installOCCT76CompatLayer(oc)`）與 `getOcctEnumToken` / `isSameOcctEnum` 橋接 `Message_ProgressRange` / `Triangulation` / `BRepTools.Clean` / Emscripten 6.0.1 enum 比較。Stage 3 全回歸通過：**112/112 `.occt.test.*`**（受影響 53 檔 276/276 重驗通過）、**118/118 單元測試（971/971）**、**65/65 Playwright E2E**、`tsc --noEmit` 與 `vite build` 0 錯誤。
   - **P1/P3 輪廓解析與效能引擎 (`Task 3.90 ～ 3.97`)**：已實作 `contourResolver2D.ts`、`SelectedContoursSection.tsx`、`ContourRegionOverlay.ts`、`batchBooleanShapes`、`faceRanges`/`edgeRanges` 二分反查、平行分塊 WASM 啟動＋熱回收 `rehydrateDocument` 與 `e2e/contour-resolver-and-perf-gate3l.spec.ts`。
   - **Shell 隔離沙盒與 4 層效能剖析器**：已完成 `shellSandbox.worker.ts`、`shellSandboxPool.ts`、`shellBinTransfer.ts`（Sprint 1–2）以及 `workers/cad/profiler/`＋`PERF-1/2/3a/3b/3c`。
   - **Sprint 1–6A 幾何強韌度與製造驗證**：完成布林穩定化／SL1–SL3、TNP 持久演變（T01–T04）、變化半徑／縮進圓角（F01–F04）、拔模／掃掠／放樣三態診斷（D01–D02 / S01–S02 / L01–L02）與水密 Binary STL 製造驗證（M01–M03）。
@@ -2078,4 +2078,4 @@ export function disposeThreeMesh(mesh: THREE.Mesh | THREE.LineSegments | THREE.P
   - **Phase 4 組裝件架構定案與 Phase 4A 模組骨架**：依 [`docs/reports/phase4-assembly-architecture-research.md`](reports/phase4-assembly-architecture-research.md) 拆分為 Phase 4A (`Task 4.1`–`4.5`) / 4B (`4.6`–`4.10`) / 4C (`4.11`–`4.15`)。Phase 4A 新增/擴充模組：`src/io/wcasm/` (`sha256.ts`、`assemblyDagGuard.ts`、`WCASMWriter.ts`、`WCASMReader.ts`)、`src/utils/` (`assemblyMath.ts`、`assemblyController.ts`、`headlessAssemblyBridge.ts`)、`src/workers/cad/assembly/PartShapeCache.ts`、`src/workers/assembly/` (`so3Math.ts`、`mateResiduals.ts`、`analyticalFastPath.ts`、`KinematicSolver.ts`、`assembly.worker.ts`)、`src/viewport/` (`AssemblyRenderer.ts`、`SmartMateManager.ts`、`MatePopupToolbar.tsx`)、`src/ui/Dialogs/InsertComponentDialog.tsx`、`src/ui/LeftPanel/` (`AssemblyManagerTree.tsx`、`MatePropertyManager.tsx`)。
 
 ---
-*文件修訂記錄：v2.1 (2026-12-27 全面同步 OCCT 7.6.2-2947da0 2 分塊 WASM、Shell 隔離沙盒、4 層 Profiler、Sprint 1–6A、9/9 OCCT 債清零、P1/P3 輪廓與效能引擎、Headless Pipeline Phase 1–5、雙色 SVG 圖示庫與 42 種特徵契約；實測目錄規模：生產碼 458 檔 233,857 LOC、單元/OCCT 測試 220 檔 121,915 LOC（含 110 支 `.occt.test.*`）、E2E 63 支 `.spec.ts` 35,476 LOC，全庫合計 741 檔 391,248 LOC)*
+*文件修訂記錄：v2.2 (2026-12-29 升級至 OCCT 8.0.2 `occt-8.0.2-bce8225` / `V8_0_2` / Emscripten `6.0.1` / 純 `exnref` / 2 分塊 `24.05 MiB` raw / `7.31 MiB` gzip vs `17.7 MiB` 基線、`custom-occt-8.0.yml` + `FwcPrismBuilder`，並通過 112/112 真實 OCCT、118/118 單元測試 971/971、65/65 Playwright E2E、`tsc --noEmit` 與 `vite build`；承接 v2.1 Phase 4A/4B 與先前模組統計)*

@@ -25,6 +25,7 @@ import {
   TopoDS_Wire,
   TopoDS_Vertex,
 } from '../../types/occ';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 
 interface FaceWithTopology {
   face: TopoDS_Face;
@@ -75,12 +76,8 @@ function countSolids(oc: OpenCascadeInstance, shape: TopoDS_Shape, scope: OCCTSc
   return seen.length;
 }
 
-function getPlaneEnumValue(oc: OpenCascadeInstance): number {
-  const raw = oc.GeomAbs_SurfaceType?.GeomAbs_Plane;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    return (raw as { value: number }).value;
-  }
-  return typeof raw === 'number' ? raw : 0;
+function getPlaneEnumValue(oc: OpenCascadeInstance): OcctEnumToken | undefined {
+  return getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane);
 }
 
 function getBoundingBoxSpans(
@@ -142,12 +139,12 @@ function matchFacesOnShape(
 ): TopoDS_Face[] {
   const candidates = collectFacesWithTopology(oc, targetShape, scope);
   const matched: TopoDS_Face[] = [];
-  const planeEnumVal = oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
+  const planeEnumVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
 
   for (const rf of refFaces) {
     const rProps = computeFaceAreaAndCentroid(oc, rf, scope);
     const rSurf = scope.track(new oc.BRepAdaptor_Surface_2(rf, true));
-    const rIsPlane = rSurf.GetType().value === planeEnumVal;
+    const rIsPlane = getOcctEnumToken(rSurf.GetType()) === planeEnumVal;
     let rDir: [number, number, number] | null = null;
     if (rIsPlane) {
       const rPln = scope.track(rSurf.Plane());
@@ -161,7 +158,7 @@ function matchFacesOnShape(
     for (const c of candidates) {
       if (rIsPlane && rDir) {
         const cSurf = scope.track(new oc.BRepAdaptor_Surface_2(c.face, true));
-        if (cSurf.GetType().value !== planeEnumVal) continue;
+        if (getOcctEnumToken(cSurf.GetType()) !== planeEnumVal) continue;
         const cPln = scope.track(cSurf.Plane());
         const cAx = scope.track(cPln.Axis());
         const d = scope.track(cAx.Direction());
@@ -248,11 +245,11 @@ function tryMakeThickSolidWithSanityCheck(
   const resFaces = collectFacesWithTopology(oc, sh, scope);
   for (const openFace of openFaces) {
     const openSurf = scope.track(new oc.BRepAdaptor_Surface_2(openFace, true));
-    if (openSurf.GetType().value !== planeEnumVal) continue;
+    if (getOcctEnumToken(openSurf.GetType()) !== planeEnumVal) continue;
     const openProps = computeFaceAreaAndCentroid(oc, openFace, scope);
     for (const rf of resFaces) {
       const rfSurf = scope.track(new oc.BRepAdaptor_Surface_2(rf.face, true));
-      if (rfSurf.GetType().value !== planeEnumVal) continue;
+      if (getOcctEnumToken(rfSurf.GetType()) !== planeEnumVal) continue;
       const dist = Math.hypot(
         rf.centroid[0] - openProps.centroid[0],
         rf.centroid[1] - openProps.centroid[1],
@@ -284,7 +281,7 @@ function pruneThinExternalFlanges(
 
   let current = inputSolid;
   const flanges: TopoDS_Shape[] = [];
-  const planeEnumVal = oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
+  const planeEnumVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
 
   for (let pass = 0; pass < 4; pass++) {
     const faceInfos = collectFacesWithTopology(oc, current, scope);
@@ -300,7 +297,7 @@ function pruneThinExternalFlanges(
     for (let i = 0; i < faceInfos.length; i++) {
       if (curOpen.some((of) => of.IsSame?.(faceInfos[i].face))) continue;
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(faceInfos[i].face, true));
-      if (surf.GetType().value !== planeEnumVal) continue;
+      if (getOcctEnumToken(surf.GetType()) !== planeEnumVal) continue;
       const pln = scope.track(surf.Plane());
       const ax = scope.track(pln.Axis());
       const dir = scope.track(ax.Direction());
@@ -401,7 +398,7 @@ function getTrueOutwardNormal(
     new oc.gp_Pnt_3(centroid[0] + nx * eps, centroid[1] + ny * eps, centroid[2] + nz * eps)
   );
   cls.Perform(probePt, 1e-5);
-  return cls.State().value === oc.TopAbs_State.TopAbs_OUT.value ? [nx, ny, nz] : [-nx, -ny, -nz];
+  return getOcctEnumToken(cls.State()) === getOcctEnumToken(oc.TopAbs_State.TopAbs_OUT) ? [nx, ny, nz] : [-nx, -ny, -nz];
 }
 
 /**
@@ -427,11 +424,11 @@ function shellCoreWithPocketFallback(
 
   const faceInfos = collectFacesWithTopology(oc, coreSolid, scope);
   const coreVol = computeVolume(oc, coreSolid, scope);
-  const planeEnumVal = oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
+  const planeEnumVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
 
   for (const candOpen of openFaces) {
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(candOpen, true));
-    if (surf.GetType().value !== planeEnumVal) continue;
+    if (getOcctEnumToken(surf.GetType()) !== planeEnumVal) continue;
 
     const candInfo = faceInfos.find((fi) => fi.face.IsSame?.(candOpen));
     if (!candInfo) continue;
@@ -883,7 +880,7 @@ describe('ThickSolid Resilience Isolation Suite (Stage 2: 304-3-3 Thin Flange & 
       const planeVal = getPlaneEnumValue(oc);
       const planarFaces = finalFaces.filter((fi) => {
         const surf = scope.track(new oc.BRepAdaptor_Surface_2(fi.face, true));
-        return surf.GetType().value === planeVal;
+        return getOcctEnumToken(surf.GetType()) === planeVal;
       });
       expect(finalFaces.length).toBe(32);
       expect(planarFaces.length).toBe(6);
@@ -905,7 +902,7 @@ describe('ThickSolid Resilience Isolation Suite (Stage 2: 304-3-3 Thin Flange & 
         const cls = scope.track(new oc.BRepClass3d_SolidClassifier_2(finalSolid));
         const centerHolePt = scope.track(new oc.gp_Pnt_3(0, 42, 0));
         cls.Perform(centerHolePt, 1e-4);
-        expect(cls.State().value).toBe(oc.TopAbs_State.TopAbs_OUT.value);
+        expect(getOcctEnumToken(cls.State())).toBe(getOcctEnumToken(oc.TopAbs_State.TopAbs_OUT));
       }
 
       const finalSpans = getBoundingBoxSpans(oc, finalSolid, scope);
@@ -980,7 +977,7 @@ describe('ThickSolid Resilience Isolation Suite (Stage 2: 304-3-3 Thin Flange & 
       const planeVal = getPlaneEnumValue(oc);
       const planarFaces = shelledFaces.filter((fi) => {
         const surf = scope.track(new oc.BRepAdaptor_Surface_2(fi.face, true));
-        return surf.GetType().value === planeVal;
+        return getOcctEnumToken(surf.GetType()) === planeVal;
       });
       expect(planarFaces.length).toBe(6);
       const y42Planes = planarFaces.filter((fi) => Math.abs(fi.centroid[1] - 42.0) < 0.2);
@@ -989,7 +986,7 @@ describe('ThickSolid Resilience Isolation Suite (Stage 2: 304-3-3 Thin Flange & 
       if (typeof oc.BRepClass3d_SolidClassifier_2 === 'function' && oc.TopAbs_State) {
         const cls = scope.track(new oc.BRepClass3d_SolidClassifier_2(shelled));
         cls.Perform(scope.track(new oc.gp_Pnt_3(0, 42, 0)), 1e-4);
-        expect(cls.State().value).toBe(oc.TopAbs_State.TopAbs_OUT.value);
+        expect(getOcctEnumToken(cls.State())).toBe(getOcctEnumToken(oc.TopAbs_State.TopAbs_OUT));
       }
     } finally {
       scope.dispose();

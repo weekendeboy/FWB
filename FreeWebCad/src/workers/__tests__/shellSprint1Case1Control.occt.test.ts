@@ -30,7 +30,7 @@ import {
 import { runShellPreflightCheck } from '../cad/operations/thickSolid/shellPreflightAndNormalize';
 import { cutShapes } from '../cad/operations/booleanOps';
 import { makeWireFaces } from '../cad/operations/makeWireFace';
-import { createProgressRange } from '../cad/occtCompat';
+import { createProgressRange, getOcctEnumToken } from '../cad/occtCompat';
 import { SKETCH_PLANE_FRONT } from '../../utils/sketchPlaneMath';
 import type { SketchEntity } from '../../types/sketch';
 
@@ -60,13 +60,13 @@ function findTopDualOpeningIndices(
   upAxis: 1 | 2 = 2
 ): number[] {
   const faces = collectFacesWithTopology(oc, shape, scope);
-  const planeVal = oc.GeomAbs_SurfaceType?.GeomAbs_Plane?.value;
+  const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane);
 
   const planarFaces: Array<{ index: number; upCoord: number; area: number; face: TopoDS_Face }> = [];
   for (let i = 0; i < faces.length; i++) {
     const f = faces[i];
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(f.face, true));
-    if (planeVal !== undefined && surf.GetType().value !== planeVal) continue;
+    if (planeVal !== undefined && getOcctEnumToken(surf.GetType()) !== planeVal) continue;
     planarFaces.push({ index: i, upCoord: f.centroid[upAxis], area: f.area, face: f.face });
   }
   planarFaces.sort((a, b) => b.upCoord - a.upCoord || b.area - a.area);

@@ -1,3 +1,4 @@
+import { getOcctEnumToken, isSameOcctEnum, OcctEnumToken } from '../occtCompat';
 /**
  * OpenCASCADE 3D 圓角結果完整性守衛與週期圓柱縫線重定位恢復引擎
  * File: FreeWebCad/src/workers/cad/operations/filletSeamRelocation.ts
@@ -187,15 +188,9 @@ export function validateFilletResultIntegrity(
     const outSignedVol = computeSignedVolume(oc, candidateShape, scope, true);
     const stRaw = typeof candidateShape.ShapeType === 'function' ? (candidateShape.ShapeType() as unknown) : undefined;
     const solidRaw = oc.TopAbs_ShapeEnum.TopAbs_SOLID as unknown;
-    const stVal =
-      typeof stRaw === 'object' && stRaw !== null && 'value' in stRaw
-        ? (stRaw as { value: number }).value
-        : Number(stRaw);
-    const solidVal =
-      typeof solidRaw === 'object' && solidRaw !== null && 'value' in solidRaw
-        ? (solidRaw as { value: number }).value
-        : Number(solidRaw);
-    const isSingleDirectSolid = outSolids === 1 && stVal === solidVal;
+    const stVal = getOcctEnumToken(stRaw);
+    const solidVal = getOcctEnumToken(solidRaw);
+    const isSingleDirectSolid = outSolids === 1 && stVal !== undefined && stVal === solidVal;
     const outSolidsVol =
       baseSolids > 0
         ? isSingleDirectSolid
@@ -230,10 +225,17 @@ export function validateFilletResultIntegrity(
 
     const maxTol = measureMaxVertexEdgeTolerance(oc, candidateShape);
     if (Number.isFinite(maxTol) && maxTol > 0.5) {
-      return {
-        intact: false,
-        reason: `gross tolerance inflation (maxTol=${maxTol.toFixed(4)} mm)`,
-      };
+      const baseMaxTol = measureMaxVertexEdgeTolerance(oc, baseShape);
+      const isPreExistingUninflated =
+        Number.isFinite(baseMaxTol) &&
+        baseMaxTol > 0.5 &&
+        maxTol <= baseMaxTol + 1e-3;
+      if (!isPreExistingUninflated) {
+        return {
+          intact: false,
+          reason: `gross tolerance inflation (maxTol=${maxTol.toFixed(4)} mm, baseMaxTol=${baseMaxTol.toFixed(4)} mm)`,
+        };
+      }
     }
 
     void callerScope;
@@ -418,7 +420,7 @@ function relocateSingleCylinderSeam(
 ): TopoDS_Shape | null {
   const BuilderCtor = oc.BRep_Builder_1 ?? oc.BRep_Builder;
   const FaceCtor = oc.TopoDS_Face;
-  const cylTypeVal = oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value;
+  const cylTypeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder);
   if (
     typeof oc.BRepAlgoAPI_Splitter_1 !== 'function' ||
     typeof oc.ShapeFix_Face_2 !== 'function' ||
@@ -439,7 +441,7 @@ function relocateSingleCylinderSeam(
   const fCyl = scope.track(oc.TopoDS.Face_1(sub.faces[cylFaceIndex]));
   const surfAdaptor = scope.track(new oc.BRepAdaptor_Surface_2(fCyl, true));
   if (
-    surfAdaptor.GetType().value !== cylTypeVal ||
+    getOcctEnumToken(surfAdaptor.GetType()) !== cylTypeVal ||
     typeof surfAdaptor.Cylinder !== 'function'
   ) {
     return null;
@@ -585,7 +587,7 @@ function relocateSingleCylinderSeam(
     const candFace = scope.track(oc.TopoDS.Face_1(vSub.faces[i]));
     const candSurf = scope.track(new oc.BRepAdaptor_Surface_2(candFace, true));
     if (
-      candSurf.GetType().value !== cylTypeVal ||
+      getOcctEnumToken(candSurf.GetType()) !== cylTypeVal ||
       typeof candSurf.Cylinder !== 'function'
     ) {
       continue;
@@ -781,12 +783,12 @@ export function trySeamRelocatedFillet(
     for (let pass = 0; pass < 4; pass++) {
       const sub = buildSubShapeIndex(oc, workingShape, localScope);
       let collidingCylIdx = -1;
-      const cylTypeVal = oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value;
+      const cylTypeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder);
       if (cylTypeVal === undefined) break;
       for (let fi = 0; fi < sub.faceCount; fi++) {
         const f = localScope.track(oc.TopoDS.Face_1(sub.faces[fi]));
         const surf = localScope.track(new oc.BRepAdaptor_Surface_2(f, true));
-        if (surf.GetType().value !== cylTypeVal) continue;
+        if (getOcctEnumToken(surf.GetType()) !== cylTypeVal) continue;
 
         let seamHitsTargetVertex = false;
         const trueSeams = collectTrueSeamEdges(oc, f, localScope);
@@ -999,11 +1001,9 @@ function computeOutwardNormalNearPoint(
   const nz = d1u.X() * d1v.Y() - d1u.Y() * d1v.X();
   const mag = Math.hypot(nx, ny, nz);
   if (mag <= 1e-12) return null;
-  const oriVal = (v: unknown): number | undefined =>
-    typeof v === 'number' ? v : (v as { value?: number } | undefined)?.value;
-  const faceOri = typeof face.Orientation_1 === 'function' ? oriVal(face.Orientation_1()) : undefined;
-  const revVal = oriVal(oc.TopAbs_Orientation?.TopAbs_REVERSED);
-  const isReversed = faceOri !== undefined && revVal !== undefined && faceOri === revVal;
+  const isReversed =
+    typeof face.Orientation_1 === 'function' &&
+    isSameOcctEnum(face.Orientation_1(), oc.TopAbs_Orientation?.TopAbs_REVERSED);
   const sign = isReversed ? -1 : 1;
   return { x: (sign * nx) / mag, y: (sign * ny) / mag, z: (sign * nz) / mag };
 }
@@ -1096,19 +1096,19 @@ function tryMergeSingleSeamSplitPair(
   workingShape: TopoDS_Shape,
   scope: OCCTScope
 ): TopoDS_Shape | null {
-  const cylTypeVal = oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value;
-  const bspTypeVal = oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface?.value;
+  const cylTypeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder);
+  const bspTypeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface);
   if (cylTypeVal === undefined || bspTypeVal === undefined) return null;
 
   const sub = buildSubShapeIndex(oc, workingShape, scope);
   const cylSeamPts: Vector3D[] = [];
   const allTrueSeams: TopoDS_Edge[] = [];
-  const faceSurfTypes: number[] = [];
+  const faceSurfTypes: Array<OcctEnumToken | undefined> = [];
 
   for (let fi = 0; fi < sub.faceCount; fi++) {
     const f = scope.track(oc.TopoDS.Face_1(sub.faces[fi]));
     const sf = scope.track(new oc.BRepAdaptor_Surface_2(f, true));
-    const st = sf.GetType().value;
+    const st = getOcctEnumToken(sf.GetType());
     faceSurfTypes.push(st);
     if (st !== cylTypeVal) continue;
     for (const se of collectTrueSeamEdges(oc, f, scope)) {

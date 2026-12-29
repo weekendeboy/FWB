@@ -68,6 +68,7 @@ import { buildSubShapeIndex, getSubShape, tesselateShape } from '../cad/operatio
 import { extractOpenProfileDetails } from '../cad/operations/wireEdge/sketchLoopBuilder2D';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 
 interface StepSummaryMetrics {
   solids: number;
@@ -475,7 +476,7 @@ function findMatchingFaces(
   sourceFeatureId: string,
   predicate: (info: {
     index: number;
-    surfType: number;
+    surfType: OcctEnumToken | undefined;
     cx: number;
     cy: number;
     cz: number;
@@ -494,7 +495,7 @@ function findMatchingFaces(
       if (!fShape || fShape.IsNull()) continue;
       const face = scope.track(oc.TopoDS.Face_1(fShape));
       const ad = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      const surfType = ad.GetType().value;
+      const surfType = getOcctEnumToken(ad.GetType());
       const props = scope.track(new oc.GProp_GProps_1());
       oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
       const area = Math.abs(props.Mass());
@@ -502,7 +503,7 @@ function findMatchingFaces(
       let nx = 0;
       let ny = 0;
       let nz = 0;
-      if (surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value) {
+      if (surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane)) {
         const pln = scope.track(ad.Plane());
         const dir = scope.track(scope.track(pln.Axis()).Direction());
         const rawOrient = face.Orientation_1?.();
@@ -544,7 +545,7 @@ function findMatchingEdges(
   sourceFeatureId: string,
   predicate: (info: {
     index: number;
-    curveType: number;
+    curveType: OcctEnumToken | undefined;
     mx: number;
     my: number;
     mz: number;
@@ -574,7 +575,7 @@ function findMatchingEdges(
       if (
         predicate({
           index: i,
-          curveType: curve.GetType().value,
+          curveType: getOcctEnumToken(curve.GetType()),
           mx: pm.X(),
           my: pm.Y(),
           mz: pm.Z(),
@@ -1895,7 +1896,7 @@ function buildConstrainedStage3(
     const ex = 38 * dx;
     const ez = 38 * dz;
     const edgeRefs = findMatchingEdges(oc, cur.shape, cur.tipId, (e) => {
-      const isLine = e.curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value;
+      const isLine = e.curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line);
       return (
         isLine &&
         Math.abs(e.my - -10) < 0.2 &&
@@ -1906,7 +1907,7 @@ function buildConstrainedStage3(
     expect(edgeRefs.length).toBe(1);
 
     const refFaceRefs = findMatchingFaces(oc, cur.shape, cur.tipId, (f) => {
-      const isPlane = f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
+      const isPlane = f.surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
       if (!isPlane) return false;
       const dot = f.nx * -dx + f.nz * -dz;
       return (
@@ -1975,7 +1976,7 @@ function buildConstrainedStage3(
 
   // 底座外頂緣 R3 圓角（8 條圓弧邊 -> 8 個圓環面）
   const baseTopRimEdges = findMatchingEdges(oc, cur.shape, cur.tipId, (e) => {
-    const isCircle = e.curveType === oc.GeomAbs_CurveType.GeomAbs_Circle.value;
+    const isCircle = e.curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Circle);
     if (!isCircle) return false;
     const r = Math.hypot(e.mx, e.mz);
     return Math.abs(e.my - 10) < 0.2 && r > 51.5;
@@ -1997,7 +1998,7 @@ function buildConstrainedStage3(
 
   // 把手交界處 4 條垂直內角邊 R15 圓角
   const handleR15Edges = findMatchingEdges(oc, cur.shape, cur.tipId, (e) => {
-    const isLine = e.curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value;
+    const isLine = e.curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line);
     if (!isLine) return false;
     const isVertical = Math.abs(e.p1.x - e.p0.x) < 0.05 && Math.abs(e.p1.z - e.p0.z) < 0.05;
     if (!isVertical) return false;
@@ -2032,7 +2033,7 @@ function buildConstrainedStage3(
 
   // 把手底部 4 條水平側緣 R5 圓角
   const handleR5Edges = findMatchingEdges(oc, cur.shape, cur.tipId, (e) => {
-    const isLine = e.curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value;
+    const isLine = e.curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line);
     if (!isLine) return false;
     const isAlongX = Math.abs(e.p1.y - e.p0.y) < 0.05 && Math.abs(e.p1.z - e.p0.z) < 0.05;
     return (

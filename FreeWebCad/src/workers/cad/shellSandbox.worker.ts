@@ -184,8 +184,13 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
       };
 
       // Fast path when no anchors and no multi-thickness overrides are present
+      let triedNativeShellV2 = false;
       if (canUseShellSolidV2 && !hasAnchors && facade) {
-        return runNativeShellSolidV2(request.openingFaceIndices);
+        triedNativeShellV2 = true;
+        const nativeResp = runNativeShellSolidV2(request.openingFaceIndices);
+        if (nativeResp.ok || nativeResp.timedOut) {
+          return nativeResp;
+        }
       }
 
       const baseSolid = decodeShapeFromSandboxTransfer(
@@ -244,8 +249,12 @@ const shellSandboxAPI: ShellSandboxWorkerAPI = {
       }
 
       // Single-thickness C++ ShellSolidV2 path after anchor reverification
-      if (canUseShellSolidV2 && facade) {
-        return runNativeShellSolidV2(verifiedOpeningFaceIndices);
+      if (canUseShellSolidV2 && facade && !triedNativeShellV2) {
+        triedNativeShellV2 = true;
+        const nativeResp = runNativeShellSolidV2(verifiedOpeningFaceIndices);
+        if (nativeResp.ok || nativeResp.timedOut) {
+          return nativeResp;
+        }
       }
 
       // Bridge & multi-thickness override path: execute makeThickSolid inside isolated sandbox

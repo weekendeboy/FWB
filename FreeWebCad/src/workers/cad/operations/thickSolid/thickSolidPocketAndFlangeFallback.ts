@@ -1,3 +1,4 @@
+import { getOcctEnumToken } from '../../occtCompat';
 /**
  * 薄殼薄邊法蘭修剪與口袋退路求解
  * File: FreeWebCad/src/workers/cad/operations/thickSolid/thickSolidPocketAndFlangeFallback.ts
@@ -64,7 +65,7 @@ export function pruneThinExternalFlanges(
   let hasDefeaturedPrune = false;
   let flangeExtractionValid = true;
   const planeEnumVal = getPlaneEnumValue(oc);
-  const torusEnumVal = oc.GeomAbs_SurfaceType?.GeomAbs_Torus?.value;
+  const torusEnumVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Torus);
 
   const tryDefeatureCandidate = (
     facesToRemove: TopoDS_Face[],
@@ -187,28 +188,18 @@ export function pruneThinExternalFlanges(
     }> = [];
 
     const revRaw = oc.TopAbs_Orientation?.TopAbs_REVERSED as unknown;
-    const revVal =
-      typeof revRaw === 'number'
-        ? revRaw
-        : typeof revRaw === 'object' && revRaw !== null && 'value' in revRaw
-          ? (revRaw as { value: number }).value
-          : 1;
+    const revVal = getOcctEnumToken(revRaw) ?? 1;
 
     for (let i = 0; i < faceInfos.length; i++) {
       if (curOpen.some((of) => of.IsSame?.(faceInfos[i].face))) continue;
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(faceInfos[i].face, true));
-      const sType = surf.GetType().value;
+      const sType = getOcctEnumToken(surf.GetType());
       if (sType === planeEnumVal) {
         const pln = scope.track(surf.Plane());
         const ax = scope.track(pln.Axis());
         const dir = scope.track(ax.Direction());
         const oriRaw = faceInfos[i].face.Orientation_1?.() as unknown;
-        const oriVal =
-          typeof oriRaw === 'number'
-            ? oriRaw
-            : typeof oriRaw === 'object' && oriRaw !== null && 'value' in oriRaw
-              ? (oriRaw as { value: number }).value
-              : 0;
+        const oriVal = getOcctEnumToken(oriRaw) ?? 0;
         const oriSign = (oriVal === revVal ? -1 : 1) * (curVol < 0 ? -1 : 1);
         const nx = dir.X();
         const ny = dir.Y();
@@ -393,7 +384,7 @@ export function getTrueOutwardNormal(
     new oc.gp_Pnt_3(centroid[0] + nx * 0.05, centroid[1] + ny * 0.05, centroid[2] + nz * 0.05)
   );
   cls.Perform(probePt, 1e-5);
-  return cls.State().value === oc.TopAbs_State.TopAbs_OUT.value ? [nx, ny, nz] : [-nx, -ny, -nz];
+  return getOcctEnumToken(cls.State()) === getOcctEnumToken(oc.TopAbs_State.TopAbs_OUT) ? [nx, ny, nz] : [-nx, -ny, -nz];
 }
 
 /**
@@ -443,7 +434,7 @@ export function shellCoreWithPocketFallback(
       return null;
     }
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(candOpen, true));
-    if (surf.GetType().value !== planeEnumVal) continue;
+    if (getOcctEnumToken(surf.GetType()) !== planeEnumVal) continue;
 
     const candInfo = faceInfos.find((fi) => fi.face.IsSame?.(candOpen));
     if (!candInfo) continue;

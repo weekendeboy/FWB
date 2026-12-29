@@ -52,6 +52,7 @@ import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 interface StepMetrics {
   solids: number;
@@ -278,7 +279,7 @@ function findLoftBSplineFaceRef(oc: OpenCascadeInstance, solid: TopoDS_Shape, fe
       if (!fShape) continue;
       const face = oc.TopoDS.Face_1(fShape);
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      if (surf.GetType()?.value === oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface?.value) {
+      if (getOcctEnumToken(surf.GetType()) === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface)) {
         return createTopoSubShapeRef(oc, solid, 'FACE', i, featId, `${featId}:Face`, scope);
       }
     }
@@ -427,7 +428,7 @@ function buildStage2Bottle(
       if (!fShape) continue;
       const face = oc.TopoDS.Face_1(fShape);
       const surf = sc3.track(new oc.BRepAdaptor_Surface_2(face, true));
-      if (surf.GetType()?.value === oc.GeomAbs_SurfaceType.GeomAbs_Plane?.value) {
+      if (getOcctEnumToken(surf.GetType()) === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane)) {
         const pln = sc3.track(surf.Plane());
         const loc = sc3.track(pln.Location());
         if (Math.abs(loc.Y() - 150) < 0.05) {

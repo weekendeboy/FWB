@@ -34,14 +34,15 @@ import type {
   ThickSolidFeature,
   DraftFeature,
 } from '../../types/features';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 
 function findFaces(
   oc: OpenCascadeInstance,
   shape: TopoDS_Shape,
   scope: OCCTScope
-): Array<{ index: number; surfType: number; centroid: [number, number, number] }> {
+): Array<{ index: number; surfType: OcctEnumToken | number; centroid: [number, number, number] }> {
   const idx = buildSubShapeIndex(oc, shape, scope);
-  const out: Array<{ index: number; surfType: number; centroid: [number, number, number] }> = [];
+  const out: Array<{ index: number; surfType: OcctEnumToken | number; centroid: [number, number, number] }> = [];
   for (let i = 0; i < idx.faceCount; i++) {
     const raw = getSubShape(oc, idx, 'FACE', i);
     if (!raw) continue;
@@ -52,7 +53,7 @@ function findFaces(
     const cm = scope.track(props.CentreOfMass());
     out.push({
       index: i,
-      surfType: surf.GetType()?.value ?? -1,
+      surfType: getOcctEnumToken(surf.GetType()) ?? -1,
       centroid: [cm.X(), cm.Y(), cm.Z()],
     });
   }
@@ -248,7 +249,7 @@ describe('Task 3.65 (308-3): 相切尖點拔模、坍縮圓角薄殼與基準面
       const filletedFaces = findFaces(oc, filletedSolid, scope);
       const filletedBottom = filletedFaces.find(
         (f) =>
-          f.surfType === oc.GeomAbs_SurfaceType?.GeomAbs_Plane?.value &&
+          f.surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane) &&
           Math.abs(f.centroid[1]) < 0.05
       )!;
       expect(filletedBottom).toBeDefined();
@@ -383,7 +384,7 @@ describe('Task 3.65 (308-3): 相切尖點拔模、坍縮圓角薄殼與基準面
       engine.recomputeDocument(doc, oc);
       const cylSolid = registry.get('pad-cyl')!;
       const cylFace = findFaces(oc, cylSolid, scope).find(
-        (f) => f.surfType === oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder?.value
+        (f) => f.surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder)
       )!;
       expect(cylFace).toBeDefined();
 

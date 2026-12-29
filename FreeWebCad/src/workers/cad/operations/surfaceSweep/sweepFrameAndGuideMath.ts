@@ -20,6 +20,7 @@ import {
 } from '../../../../utils/sketchPlaneMath';
 import { chooseOrthogonalVector } from '../../../../utils/datumPlanes';
 import { OCCTScope } from '../../OCCTScope';
+import { isSameOcctEnum } from '../../occtCompat';
 import type { OpenCascadeInstance } from '../../../../types/occ';
 
 export * from './surfaceSweepTypes';
@@ -359,11 +360,6 @@ export function intersectGuideCurveWithNormalPlane(
       reversed: boolean;
     }> = [];
 
-    const revEnum =
-      typeof oc.TopAbs_Orientation?.TopAbs_REVERSED === 'number'
-        ? oc.TopAbs_Orientation.TopAbs_REVERSED
-        : (oc.TopAbs_Orientation?.TopAbs_REVERSED as unknown as { value?: number })?.value ?? -1;
-
     for (const e of edges) {
       const gp = scope.track(new oc.GProp_GProps_1());
       oc.BRepGProp.LinearProperties(e, gp, false, false);
@@ -376,12 +372,9 @@ export function intersectGuideCurveWithNormalPlane(
       const p1g = scope.track(ad.Value(u1));
       const p0: Vector3D = { x: p0g.X(), y: p0g.Y(), z: p0g.Z() };
       const p1: Vector3D = { x: p1g.X(), y: p1g.Y(), z: p1g.Z() };
-      let rev = false;
-      if (typeof e.Orientation_1 === 'function') {
-        const ori = e.Orientation_1() as unknown as number | { value?: number };
-        const oriVal = typeof ori === 'number' ? ori : ori?.value ?? -2;
-        rev = oriVal === revEnum;
-      }
+      const rev =
+        typeof e.Orientation_1 === 'function' &&
+        isSameOcctEnum(e.Orientation_1(), oc.TopAbs_Orientation?.TopAbs_REVERSED);
       rawChain.push({
         edge: e,
         start: rev ? p1 : p0,

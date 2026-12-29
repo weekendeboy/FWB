@@ -1,3 +1,4 @@
+import { getOcctEnumToken } from '../occtCompat';
 /**
  * 加強肋 2D 開放骨架組裝、延伸貼合與帶狀面建構器
  * File: FreeWebCad/src/workers/cad/operations/ribProfile2DBuilder.ts
@@ -99,15 +100,15 @@ export function classifyPointInShape(
   }
   const solids = extractSolidsFromShape(oc, shape, scope);
   const gpPt = scope.track(new oc.gp_Pnt_3(pt.x, pt.y, pt.z));
-  const inVal = oc.TopAbs_State.TopAbs_IN.value;
-  const onVal = oc.TopAbs_State.TopAbs_ON.value;
+  const inVal = getOcctEnumToken(oc.TopAbs_State.TopAbs_IN);
+  const onVal = getOcctEnumToken(oc.TopAbs_State.TopAbs_ON);
 
   let sawOn = false;
   for (const solid of solids) {
     try {
       const classifier = scope.track(new oc.BRepClass3d_SolidClassifier_2(solid));
       classifier.Perform(gpPt, tol);
-      const st = classifier.State().value;
+      const st = getOcctEnumToken(classifier.State());
       if (st === inVal) return 'IN';
       if (st === onVal) sawOn = true;
     } catch {

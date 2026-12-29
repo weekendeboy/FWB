@@ -1,3 +1,4 @@
+import { getOcctEnumToken } from '../occtCompat';
 /**
  * OpenCASCADE 3D 自由曲面建模核心 (Surface Modeling Operations Engine)
  * File: FreeWebCad/src/workers/cad/operations/makeSurface.ts
@@ -581,29 +582,34 @@ export function makeSurfaceFill(
       }
 
       const mkFillAny = mkFill as unknown as { G0Error?: () => number };
-      let g0Err: number | null =
+      const boundG0Err: number | null =
         typeof mkFillAny.G0Error === 'function' ? mkFillAny.G0Error() : null;
-
-      // When G0Error() is not bound in Embind WASM, measure real geometric deviation
-      // against passingPoints and sampled boundary midpoints/quarters so looser
-      // compact fills never slip through and cause downstream fillet tolerance blow-up.
-      if (g0Err === null) {
-        let maxDev = 0;
-        if (typeof oc.BRep_Tool?.Tolerance_2 === 'function') {
-          const eExp = passScope.track(
-            new oc.TopExp_Explorer_2(
-              shape,
-              oc.TopAbs_ShapeEnum.TopAbs_EDGE,
-              oc.TopAbs_ShapeEnum.TopAbs_SHAPE
-            )
-          );
-          while (eExp.More()) {
-            const e = passScope.track(oc.TopoDS.Edge_1(passScope.track(eExp.Current())));
-            const et = oc.BRep_Tool.Tolerance_2(e);
-            if (Number.isFinite(et) && et > maxDev) maxDev = et;
-            eExp.Next();
-          }
+      let maxEdgeTol = 0;
+      if (typeof oc.BRep_Tool?.Tolerance_2 === 'function') {
+        const eExp = passScope.track(
+          new oc.TopExp_Explorer_2(
+            shape,
+            oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+            oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+          )
+        );
+        while (eExp.More()) {
+          const e = passScope.track(oc.TopoDS.Edge_1(passScope.track(eExp.Current())));
+          const et = oc.BRep_Tool.Tolerance_2(e);
+          if (Number.isFinite(et) && et > maxEdgeTol) maxEdgeTol = et;
+          eExp.Next();
         }
+      }
+
+      // Even when G0Error() is bound in Embind WASM (OCCT 8.0+), it only reports
+      // internal plate constraint error and can miss loose boundary edge tolerances
+      // (e.g., 0.712 mm edge tol with 0.0005 mm G0Error on compact 4x6 fills).
+      // Combine both, and measure real geometric deviation when G0Error() is absent.
+      let g0Err: number | null =
+        boundG0Err !== null ? Math.max(boundG0Err, maxEdgeTol) : null;
+
+      if (g0Err === null) {
+        let maxDev = maxEdgeTol;
         const DistShapeCtor = oc.BRepExtrema_DistShapeShape_2;
         const MakeVertexCtor = oc.BRepBuilderAPI_MakeVertex;
         const extFlag = oc.Extrema_ExtFlag;
@@ -824,20 +830,8 @@ function computeFaceNormalAtMidUV(
       const cz = d1u.X() * d1v.Y() - d1u.Y() * d1v.X();
       const len = Math.hypot(cx, cy, cz);
       if (Number.isFinite(len) && len > 1e-9) {
-        const orientRaw = face.Orientation_1?.() as unknown;
-        const orientVal =
-          typeof orientRaw === 'number'
-            ? orientRaw
-            : typeof orientRaw === 'object' && orientRaw !== null && 'value' in orientRaw
-              ? (orientRaw as { value: number }).value
-              : 0;
-        const revRaw = oc.TopAbs_Orientation?.TopAbs_REVERSED as unknown;
-        const revVal =
-          typeof revRaw === 'number'
-            ? revRaw
-            : typeof revRaw === 'object' && revRaw !== null && 'value' in revRaw
-              ? (revRaw as { value: number }).value
-              : 1;
+        const orientVal = getOcctEnumToken(face.Orientation_1?.() as unknown) ?? 0;
+        const revVal = getOcctEnumToken(oc.TopAbs_Orientation?.TopAbs_REVERSED as unknown) ?? 1;
         const sign = orientVal === revVal ? -1 : 1;
         return [(cx * sign) / len, (cy * sign) / len, (cz * sign) / len];
       }
@@ -1702,20 +1696,14 @@ function isHighComplexityBSplineFace(
   if (!face || face.IsNull() || typeof oc.BRepAdaptor_Surface_2 !== 'function') {
     return false;
   }
-  const bspEnumRaw = oc.GeomAbs_SurfaceType?.GeomAbs_BSplineSurface as unknown;
-  const bspEnumVal =
-    typeof bspEnumRaw === 'number'
-      ? bspEnumRaw
-      : typeof bspEnumRaw === 'object' && bspEnumRaw !== null && 'value' in bspEnumRaw
-        ? (bspEnumRaw as { value: number }).value
-        : undefined;
+  const bspEnumVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_BSplineSurface as unknown);
   if (bspEnumVal === undefined) {
     return false;
   }
   const inner = new OCCTScope();
   try {
     const ad = inner.track(new oc.BRepAdaptor_Surface_2(face, true));
-    if (ad.GetType().value !== bspEnumVal) {
+    if (getOcctEnumToken(ad.GetType()) !== bspEnumVal) {
       return false;
     }
     const adTyped = ad as unknown as {
@@ -1758,13 +1746,7 @@ function tryBakeOffsetFaceToCubicBSpline(
   scope: OCCTScope,
   sourceFace?: TopoDS_Face
 ): TopoDS_Face | null {
-  const offEnumRaw = oc.GeomAbs_SurfaceType?.GeomAbs_OffsetSurface as unknown;
-  const offEnumVal =
-    typeof offEnumRaw === 'number'
-      ? offEnumRaw
-      : typeof offEnumRaw === 'object' && offEnumRaw !== null && 'value' in offEnumRaw
-        ? (offEnumRaw as { value: number }).value
-        : undefined;
+  const offEnumVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_OffsetSurface as unknown);
   if (offEnumVal === undefined || typeof oc.TopExp_Explorer_2 !== 'function') {
     return null;
   }
@@ -1785,7 +1767,7 @@ function tryBakeOffsetFaceToCubicBSpline(
 
     const offFace = localScope.track(oc.TopoDS.Face_1(firstFaceRaw));
     const ad = localScope.track(new oc.BRepAdaptor_Surface_2(offFace, true));
-    if (ad.GetType().value !== offEnumVal) return null;
+    if (getOcctEnumToken(ad.GetType()) !== offEnumVal) return null;
 
     const uniformRefit = tryRefitFaceToUniformCubicBSpline(oc, offFace, scope, {
       gridSizes: [8, 12],

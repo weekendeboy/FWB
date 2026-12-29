@@ -18,6 +18,7 @@ import {
 } from '../../../../types/sketch';
 import { SketchPlaneDefinition } from '../../../../utils/sketchPlaneMath';
 import { OCCTScope } from '../../OCCTScope';
+import { getOcctEnumToken } from '../../occtCompat';
 import { normalizeSketchEntities } from './sketchLoopBuilder2D';
 import { buildEdgeSegmentsAndLoops } from './sketchWireSegments2D';
 
@@ -61,17 +62,11 @@ function normalizeVector3D(v: Vector3D): Vector3D {
 
 function getEdgeOrientationReversed(oc: OpenCascadeInstance, edge: TopoDS_Edge): boolean {
   const revRaw = oc.TopAbs_Orientation.TopAbs_REVERSED;
-  const revVal =
-    typeof revRaw === 'object' && revRaw !== null && 'value' in revRaw
-      ? revRaw.value
-      : Number(revRaw);
+  const revVal = getOcctEnumToken(revRaw);
   const oriRaw =
     typeof edge.Orientation_1 === 'function' ? edge.Orientation_1() : edge.Orientation();
-  const oriVal =
-    typeof oriRaw === 'object' && oriRaw !== null && 'value' in oriRaw
-      ? oriRaw.value
-      : Number(oriRaw);
-  return oriVal === revVal;
+  const oriVal = getOcctEnumToken(oriRaw);
+  return revVal !== undefined && oriVal !== undefined && oriVal === revVal;
 }
 
 /**
