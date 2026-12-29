@@ -8,13 +8,13 @@
  *   node package-wasm-bundle.mjs \
  *     --input-dir tools/occt-custom-build \
  *     --output-dir tools/occt-custom-build/dist-bundle \
- *     --chunk-mb 9 \
+ *     --chunk-mb 5 \
  *     --occt-version 8.0.2 \
  *     --emscripten-version 6.0.1 \
  *     --exception-mode exnref \
  *     --baseline-bytes 17714081 \
  *     --max-raw-mib 20 \
- *     --max-chunks 3 \
+ *     --max-chunks 5 \
  *     --version-tag occt-8.0.2-custom-v1
  */
 import crypto from 'node:crypto';
@@ -28,13 +28,13 @@ function parseArgs(argv) {
   const out = {
     inputDir: '.',
     outputDir: './dist-bundle',
-    chunkMb: 9,
+    chunkMb: 5,
     occtVersion: 'unknown',
     emscriptenVersion: 'unknown',
     exceptionMode: 'exnref',
     baselineBytes: DEFAULT_BASELINE_BYTES,
     maxRawMib: 20,
-    maxChunks: 3,
+    maxChunks: 5,
     versionTag: '',
     baseName: 'opencascade.wasm',
   };
@@ -133,11 +133,15 @@ const chunkSizeBytes = Math.max(1024 * 1024, Math.floor(args.chunkMb * 1024 * 10
 fs.rmSync(outputDir, { recursive: true, force: true });
 fs.mkdirSync(occOutDir, { recursive: true });
 
+const builtAt = new Date().toISOString();
+const version = args.versionTag || `occt-${args.occtVersion}-${builtAt.slice(0, 10)}`;
+const partVersionSlug = version.replace(/^occt-/, '').replace(/[^a-zA-Z0-9._-]/g, '-');
+
 const parts = [];
 for (let offset = 0, partIdx = 0; offset < totalSize; offset += chunkSizeBytes, partIdx++) {
   const end = Math.min(totalSize, offset + chunkSizeBytes);
   const slice = wasmBytes.subarray(offset, end);
-  const partName = `opencascade.wasm.part${partIdx}.bin`;
+  const partName = `opencascade.${partVersionSlug}.wasm.part${partIdx}.bin`;
   fs.writeFileSync(path.join(occOutDir, partName), slice);
   parts.push(partName);
 }
@@ -204,9 +208,6 @@ if (dtsFile) {
   }
   dtsAudit.dtsPresent = true;
 }
-
-const builtAt = new Date().toISOString();
-const version = args.versionTag || `occt-${args.occtVersion}-${builtAt.slice(0, 10)}`;
 
 const deltaBytes = totalSize - args.baselineBytes;
 const baselineMiB = Number((args.baselineBytes / (1024 * 1024)).toFixed(2));
