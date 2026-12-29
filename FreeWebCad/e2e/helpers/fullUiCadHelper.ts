@@ -121,9 +121,52 @@ export async function waitForCadAndSolverIdle(page: Page, timeoutMs = 20000): Pr
 }
 
 /**
- * 動態偵測 Three.js 相機動畫穩定（連續兩幀姿態不變即通過，取代寫死 waitForTimeout(380)）
+ * 等待指定數量的動畫幀，確保 React 事件處理與 Three.js 渲染已提交
+ */
+async function waitForAnimationFrames(page: Page, frames = 1): Promise<void> {
+  await page.evaluate(
+    (count) =>
+      new Promise<void>((resolve) => {
+        let remaining = Math.max(1, count);
+        const step = () => {
+          remaining -= 1;
+          if (remaining <= 0) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+    frames
+  );
+}
+
+/**
+ * 動態偵測 Three.js 相機動畫穩定（reduced-motion 下零延遲瞬移後確認單幀未動畫；一般模式連續兩幀姿態不變）
  */
 export async function waitForCameraStable(page: Page, initialDelayMs = 45): Promise<void> {
+  const isReducedMotion = await page.evaluate(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+
+  if (isReducedMotion) {
+    try {
+      await waitForAnimationFrames(page, 1);
+      await page.waitForFunction(
+        () => {
+          const controller = window.__test_bridge__?.viewportController;
+          return !controller || !controller.isAnimating;
+        },
+        undefined,
+        { timeout: 650, polling: 'raf' }
+      );
+    } catch {
+      // 若視埠剛卸載，容錯放行
+    }
+    return;
+  }
+
   if (initialDelayMs > 0) {
     await page.waitForTimeout(initialDelayMs);
   }
@@ -319,8 +362,12 @@ export async function clickSketch2D(
 ): Promise<ScreenClientPoint> {
   const scr = await sketch2DToCanvasScreen(page, x, y);
   // 先移動滑鼠觸發 pointermove，讓 React 更新 currentCursor 與 activeSnapState
-  await page.mouse.move(scr.clientX, scr.clientY, { steps: 3 });
-  await page.waitForTimeout(options?.settleMs ?? 40);
+  await page.mouse.move(scr.clientX, scr.clientY, { steps: 1 });
+  if (options?.settleMs !== undefined) {
+    await page.waitForTimeout(options.settleMs);
+  } else {
+    await waitForAnimationFrames(page, 1);
+  }
 
   if (options?.shift) {
     await page.keyboard.down('Shift');
@@ -338,7 +385,7 @@ export async function clickSketch2D(
     await page.keyboard.up('Shift');
   }
 
-  await page.waitForTimeout(40);
+  await waitForAnimationFrames(page, 1);
   await waitForCadAndSolverIdle(page);
   return scr;
 }
@@ -353,8 +400,8 @@ export async function moveSketch2D(
   steps = 8
 ): Promise<ScreenClientPoint> {
   const scr = await sketch2DToCanvasScreen(page, x, y);
-  await page.mouse.move(scr.clientX, scr.clientY, { steps });
-  await page.waitForTimeout(35);
+  await page.mouse.move(scr.clientX, scr.clientY, { steps: Math.min(steps, 4) });
+  await waitForAnimationFrames(page, 1);
   return scr;
 }
 
@@ -370,13 +417,13 @@ export async function dragSketch2D(
   const sFrom = await sketch2DToCanvasScreen(page, from.x, from.y);
   const sTo = await sketch2DToCanvasScreen(page, to.x, to.y);
 
-  await page.mouse.move(sFrom.clientX, sFrom.clientY, { steps: 3 });
-  await page.waitForTimeout(40);
+  await page.mouse.move(sFrom.clientX, sFrom.clientY, { steps: 1 });
+  await waitForAnimationFrames(page, 1);
   await page.mouse.down();
-  await page.mouse.move(sTo.clientX, sTo.clientY, { steps });
-  await page.waitForTimeout(40);
+  await page.mouse.move(sTo.clientX, sTo.clientY, { steps: Math.min(steps, 6) });
+  await waitForAnimationFrames(page, 1);
   await page.mouse.up();
-  await page.waitForTimeout(50);
+  await waitForAnimationFrames(page, 1);
   await waitForCadAndSolverIdle(page);
 }
 
@@ -391,8 +438,8 @@ export async function clickWorld3D(
   options?: { shift?: boolean; ctrl?: boolean }
 ): Promise<ScreenClientPoint> {
   const scr = await world3DToCanvasScreen(page, x, y, z);
-  await page.mouse.move(scr.clientX, scr.clientY, { steps: 3 });
-  await page.waitForTimeout(50);
+  await page.mouse.move(scr.clientX, scr.clientY, { steps: 1 });
+  await waitForAnimationFrames(page, 1);
 
   if (options?.shift) await page.keyboard.down('Shift');
   if (options?.ctrl) await page.keyboard.down('Control');
@@ -402,7 +449,7 @@ export async function clickWorld3D(
   if (options?.ctrl) await page.keyboard.up('Control');
   if (options?.shift) await page.keyboard.up('Shift');
 
-  await page.waitForTimeout(60);
+  await waitForAnimationFrames(page, 1);
   return scr;
 }
 
@@ -425,7 +472,7 @@ export async function orbitViewportUI(
   await page.mouse.down({ button: 'middle' });
   await page.mouse.move(cx + deltaX, cy + deltaY, { steps: Math.min(steps, 6) });
   await page.mouse.up({ button: 'middle' });
-  await page.waitForTimeout(40);
+  await waitForAnimationFrames(page, 1);
 }
 
 /**
@@ -440,7 +487,7 @@ export async function zoomViewportByWheel(page: Page, deltaY: number): Promise<v
   const cy = box.y + box.height / 2;
   await page.mouse.move(cx, cy);
   await page.mouse.wheel(0, deltaY);
-  await page.waitForTimeout(45);
+  await waitForAnimationFrames(page, 1);
 }
 
 /**
@@ -494,7 +541,7 @@ export async function selectSketchRibbonToolUI(
       await btn.click();
     }
   }
-  await page.waitForTimeout(15);
+  await waitForAnimationFrames(page, 1);
 }
 
 /**
@@ -511,7 +558,7 @@ export async function placeSmartDimensionUI(
   const classes = (await smartDimBtn.getAttribute('class')) ?? '';
   if (!classes.includes('bg-blue-600')) {
     await smartDimBtn.click();
-    await page.waitForTimeout(40);
+    await waitForAnimationFrames(page, 1);
   }
 
   for (const pt of targetPoints2D) {
@@ -548,7 +595,7 @@ export async function addSketchRelationViaUI(
   });
   if (activeTool !== 'SELECT' && activeTool !== null) {
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(50);
+    await waitForAnimationFrames(page, 1);
   }
 
   // 先點擊空白處清空選取，或依序以 Shift 點擊多目標
@@ -579,7 +626,7 @@ export async function confirmSketchViaUI(page: Page): Promise<void> {
   });
   if (hasSecondary) {
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(50);
+    await waitForAnimationFrames(page, 1);
   }
 
   const confirmCorner = page.locator('aside[aria-label="確認角落"]');

@@ -515,3 +515,122 @@ describe('SelectionRaycaster', () => {
     disposeModelGroup(group);
   });
 });
+
+describe('ViewportController reduced-motion & animation cancellation (Wave 3A)', () => {
+  it('snaps synchronously when prefers-reduced-motion: reduce matches', () => {
+    const win = globalThis as unknown as {
+      window?: {
+        matchMedia?: (query: string) => { matches: boolean };
+        addEventListener?: typeof addEventListener;
+        removeEventListener?: typeof removeEventListener;
+      };
+      requestAnimationFrame?: (cb: FrameRequestCallback) => number;
+    };
+    const prevWindow = win.window;
+    const prevRaf = win.requestAnimationFrame;
+    const rafSpy = vi.fn(() => 1);
+    const mockMatchMedia = vi.fn((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+    }));
+
+    win.window = {
+      ...(prevWindow ?? {}),
+      matchMedia: mockMatchMedia,
+      addEventListener: prevWindow?.addEventListener ?? vi.fn(),
+      removeEventListener: prevWindow?.removeEventListener ?? vi.fn(),
+    };
+    win.requestAnimationFrame = rafSpy;
+
+    try {
+      const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+      camera.position.set(0, 0, 100);
+      camera.lookAt(0, 0, 0);
+      const domElement = {
+        clientWidth: 500,
+        clientHeight: 500,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 500, height: 500 } as DOMRect),
+      } as unknown as HTMLElement;
+      const controller = new ViewportController(camera, domElement);
+
+      controller.setOrientation('TOP', true);
+      expect(controller.isAnimating).toBe(false);
+      expect(camera.position.y).toBeGreaterThan(50);
+      expect(Math.abs(camera.position.z)).toBeLessThan(1e-4);
+      expect(rafSpy).not.toHaveBeenCalled();
+
+      const rightPlane = {
+        id: 'plane-right',
+        name: 'Right Plane',
+        origin: { x: 0, y: 0, z: 0 },
+        normal: { x: 1, y: 0, z: 0 },
+        xDir: { x: 0, y: 0, z: -1 },
+        yDir: { x: 0, y: 1, z: 0 },
+      };
+      controller.setNormalToPlane(rightPlane, true);
+      expect(controller.isAnimating).toBe(false);
+      expect(camera.position.x).toBeGreaterThan(50);
+      expect(camera.up.y).toBeCloseTo(1, 4);
+      expect(rafSpy).not.toHaveBeenCalled();
+    } finally {
+      win.window = prevWindow;
+      win.requestAnimationFrame = prevRaf;
+    }
+  });
+
+  it('cancels an in-flight orientation animation when zoomToFit is called', () => {
+    const win = globalThis as unknown as {
+      window?: {
+        matchMedia?: (query: string) => { matches: boolean };
+        addEventListener?: typeof addEventListener;
+        removeEventListener?: typeof removeEventListener;
+      };
+      requestAnimationFrame?: (cb: FrameRequestCallback) => number;
+    };
+    const prevWindow = win.window;
+    const prevRaf = win.requestAnimationFrame;
+    const queuedFrames: FrameRequestCallback[] = [];
+
+    win.window = {
+      ...(prevWindow ?? {}),
+      matchMedia: vi.fn(() => ({ matches: false })),
+      addEventListener: prevWindow?.addEventListener ?? vi.fn(),
+      removeEventListener: prevWindow?.removeEventListener ?? vi.fn(),
+    };
+    win.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      queuedFrames.push(cb);
+      return queuedFrames.length;
+    });
+
+    try {
+      const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+      camera.position.set(0, 0, 100);
+      const domElement = {
+        clientWidth: 500,
+        clientHeight: 500,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 500, height: 500 } as DOMRect),
+      } as unknown as HTMLElement;
+      const controller = new ViewportController(camera, domElement);
+
+      controller.setOrientation('TOP', true);
+      expect(controller.isAnimating).toBe(true);
+      expect(queuedFrames.length).toBe(1);
+
+      const box = new THREE.Box3(new THREE.Vector3(-20, -20, -20), new THREE.Vector3(20, 20, 20));
+      controller.zoomToFit(box);
+      expect(controller.isAnimating).toBe(false);
+      const fittedPos = camera.position.clone();
+
+      // Running the stale frame callback must not overwrite zoomToFit result
+      queuedFrames[0](performance.now() + 100);
+      expect(camera.position.distanceTo(fittedPos)).toBeLessThan(1e-6);
+      expect(controller.isAnimating).toBe(false);
+    } finally {
+      win.window = prevWindow;
+      win.requestAnimationFrame = prevRaf;
+    }
+  });
+});

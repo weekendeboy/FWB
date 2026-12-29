@@ -488,6 +488,7 @@ export interface SketchHistoryClipboardActions {
 }
 
 export interface SketchDiagnosticsSolverState {
+  isSolving: boolean;
   dof: number;
   solverStatus: SketchSolverStatus;
   entityDofMap: Record<string, boolean>;

@@ -22,6 +22,14 @@ import { useCadStore } from '../store/useCadStore';
 
 export type CameraProjectionMode = 'PERSPECTIVE' | 'ORTHOGRAPHIC';
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 export interface ViewportControllerOptions {
   orbitSpeed?: number;
   panSpeed?: number;
@@ -59,6 +67,12 @@ export class ViewportController {
 
   private onUpdateCallback?: () => void;
   private boundingBoxProvider: (() => THREE.Box3 | null) | null = null;
+  private animationToken = 0;
+  private _isAnimating = false;
+
+  public get isAnimating(): boolean {
+    return this._isAnimating;
+  }
 
   constructor(
     camera: THREE.PerspectiveCamera | THREE.OrthographicCamera,
@@ -619,6 +633,8 @@ export class ViewportController {
    * 聚焦至指定目標或全場景之最適大小 (Zoom to Fit - F)
    */
   public zoomToFit(box?: THREE.Box3): void {
+    this.animationToken += 1;
+    this._isAnimating = false;
     const providedBox = !box && this.boundingBoxProvider ? this.boundingBoxProvider() : null;
     const targetBox = box || providedBox || new THREE.Box3(
       new THREE.Vector3(-25, -25, -25),
@@ -727,7 +743,9 @@ export class ViewportController {
       }
     }
 
-    if (!animate) {
+    const token = ++this.animationToken;
+    if (!animate || prefersReducedMotion()) {
+      this._isAnimating = false;
       this.camera.position.copy(this.target).add(newOffset);
       this.camera.lookAt(this.target);
       this.syncCameras();
@@ -736,12 +754,14 @@ export class ViewportController {
     }
 
     // 平滑插值過渡
+    this._isAnimating = true;
     const startPos = this.camera.position.clone();
     const endPos = this.target.clone().add(newOffset);
     const startTime = performance.now();
     const duration = 250; // 250ms 平滑過渡
 
     const animateStep = () => {
+      if (token !== this.animationToken) return;
       const now = performance.now();
       const elapsed = now - startTime;
       const progress = Math.min(elapsed / duration, 1);
@@ -755,6 +775,8 @@ export class ViewportController {
 
       if (progress < 1) {
         requestAnimationFrame(animateStep);
+      } else {
+        this._isAnimating = false;
       }
     };
 
@@ -794,7 +816,9 @@ export class ViewportController {
       }
     };
 
-    if (!animate) {
+    const token = ++this.animationToken;
+    if (!animate || prefersReducedMotion()) {
+      this._isAnimating = false;
       this.target.copy(targetVec);
       this.camera.position.copy(posVec);
       this.camera.up.copy(upVec);
@@ -805,6 +829,7 @@ export class ViewportController {
       return;
     }
 
+    this._isAnimating = true;
     const startPos = this.camera.position.clone();
     const startTarget = this.target.clone();
     const startUp = this.camera.up.clone().normalize();
@@ -832,6 +857,7 @@ export class ViewportController {
     }
 
     const animateStep = () => {
+      if (token !== this.animationToken) return;
       const now = performance.now();
       const elapsed = now - startTime;
       const progress = Math.min(elapsed / duration, 1);
@@ -854,6 +880,8 @@ export class ViewportController {
 
       if (progress < 1) {
         requestAnimationFrame(animateStep);
+      } else {
+        this._isAnimating = false;
       }
     };
 

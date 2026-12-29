@@ -20,6 +20,7 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:3000',
     headless: true, // 背景無頭模式，不干擾實體滑鼠與鍵盤
+    reducedMotion: 'reduce',
     viewport: { width: 1280, height: 800 },
     screenshot: 'only-on-failure',
     video:

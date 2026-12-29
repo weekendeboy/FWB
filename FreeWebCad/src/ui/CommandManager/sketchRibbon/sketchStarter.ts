@@ -23,6 +23,21 @@ export const resolveSelectedPlaneOrFace = (): {
   return resolvePlaneFromSelection(selectedIds, selectedSubShapes, meshPayloads, document);
 };
 
+const scheduleNormalToSketch = (): void => {
+  if (typeof window === 'undefined') return;
+  const dispatchNormalTo = () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '8', ctrlKey: true }));
+  };
+  if (
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    queueMicrotask(dispatchNormalTo);
+  } else {
+    setTimeout(dispatchNormalTo, 50);
+  }
+};
+
 export const tryStartSketch = (requestedTool: SketchActiveTool = 'SELECT'): boolean => {
   const resolved = resolveSelectedPlaneOrFace();
   if (resolved === 'REJECTED_CURVED') {
@@ -45,11 +60,7 @@ export const tryStartSketch = (requestedTool: SketchActiveTool = 'SELECT'): bool
     if (requestedTool && requestedTool !== 'SELECT') {
       useSketchStore.getState().setActiveTool(requestedTool);
     }
-    if (typeof window !== 'undefined') {
-      setTimeout(() => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: '8', ctrlKey: true }));
-      }, 50);
-    }
+    scheduleNormalToSketch();
     return true;
   }
 
@@ -73,11 +84,7 @@ export const tryStartSketch = (requestedTool: SketchActiveTool = 'SELECT'): bool
     if (requestedTool && requestedTool !== 'SELECT') {
       useSketchStore.getState().setActiveTool(requestedTool);
     }
-    if (typeof window !== 'undefined') {
-      setTimeout(() => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: '8', ctrlKey: true }));
-      }, 50);
-    }
+    scheduleNormalToSketch();
     return true;
   }
 

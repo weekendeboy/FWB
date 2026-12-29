@@ -17,7 +17,10 @@ import {
 export const createSketchDiagnosticsSolverSlice: SketchSlice<SketchDiagnosticsSolverSlice> = (
   set,
   get
-) => ({
+) => {
+  let activeSolveCount = 0;
+  return {
+  isSolving: false,
   dof: 0,
   solverStatus: 'EMPTY',
   entityDofMap: {},
@@ -276,6 +279,10 @@ export const createSketchDiagnosticsSolverSlice: SketchSlice<SketchDiagnosticsSo
       );
     });
     const { entities, constraints } = get();
+    activeSolveCount += 1;
+    set((state) => {
+      state.isSolving = true;
+    });
     try {
       const worker = workerPool.getSketchWorker();
       const result = await worker.solveSketch(entities, constraints);
@@ -294,11 +301,22 @@ export const createSketchDiagnosticsSolverSlice: SketchSlice<SketchDiagnosticsSo
       }
       console.error('Failed to solve sketch in worker:', err);
       throw err;
+    } finally {
+      activeSolveCount = Math.max(0, activeSolveCount - 1);
+      if (activeSolveCount === 0) {
+        set((state) => {
+          state.isSolving = false;
+        });
+      }
     }
   },
 
   dragSolve: async (entityId, subIndex, targetX, targetY) => {
     const { entities, constraints } = get();
+    activeSolveCount += 1;
+    set((state) => {
+      state.isSolving = true;
+    });
     try {
       const worker = workerPool.getSketchWorker();
       const result = await worker.dragSolve(
@@ -324,6 +342,14 @@ export const createSketchDiagnosticsSolverSlice: SketchSlice<SketchDiagnosticsSo
       }
       console.error('Failed to drag solve in worker:', err);
       throw err;
+    } finally {
+      activeSolveCount = Math.max(0, activeSolveCount - 1);
+      if (activeSolveCount === 0) {
+        set((state) => {
+          state.isSolving = false;
+        });
+      }
     }
   },
-});
+  };
+};
