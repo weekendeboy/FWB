@@ -332,6 +332,12 @@ test.describe('維度三：互動導航全鏈路 Playwright E2E 深度審計', (
 
     test('1.7 全域鍵盤快捷鍵審計 (S 捷徑列缺失 P13-NAV-03, Space 視角缺失, Ctrl+8 正視於, Esc 階梯式退回, Enter)', async ({ page }) => {
       await page.goto('/');
+      await expect(page.locator('#root')).toBeVisible();
+      await expect(page.locator('header')).toBeVisible();
+      await expect(page.locator('footer')).toBeVisible();
+      await page.evaluate(
+        () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      );
 
       // 1. 驗證 P13-NAV-03 已修復：按下 S 鍵觸發 SolidWorks S 快捷工具列
       await page.keyboard.press('s');

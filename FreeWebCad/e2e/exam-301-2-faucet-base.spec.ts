@@ -1023,7 +1023,12 @@ async function pickSpecificEdgeVia3DClickUI(
 async function pickSpecificFaceVia3DClickUI(
   page: Page,
   face: PickFaceInfo,
-  options?: { viewDir?: Pt3; zoomSteps?: number; expectInSelectedSubShapes?: boolean }
+  options?: {
+    viewDir?: Pt3;
+    standardView?: '下視圖' | '上視圖' | '前視圖' | '後視圖' | '左視圖' | '右視圖' | '等角視圖';
+    zoomSteps?: number;
+    expectInSelectedSubShapes?: boolean;
+  }
 ): Promise<void> {
   const baseDir = options?.viewDir ?? face.normal;
   const dirAttempts: Pt3[] = [
@@ -1034,7 +1039,11 @@ async function pickSpecificFaceVia3DClickUI(
 
   for (let attempt = 0; attempt < dirAttempts.length; attempt++) {
     const dir = dirAttempts[attempt];
-    await orbitToTargetDirUI(page, dir);
+    if (attempt === 0 && options?.standardView) {
+      await setStandardViewUI(page, options.standardView);
+    } else {
+      await orbitToTargetDirUI(page, dir);
+    }
     await zoomToFitUI(page);
     await panWorldToCenterUI(page, face.samplePt.x, face.samplePt.y, face.samplePt.z);
     const zSteps = (options?.zoomSteps ?? 0) + attempt * 2;
@@ -2111,12 +2120,16 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
         if (alreadySelected) continue;
         missingCount++;
         const isNarrowWall = Math.abs(face.centroid.x - 25) < 0.5 && face.centroid.y < 5;
+        const isBottomY0 = Math.abs(face.normal.y) > 0.98 && Math.abs(face.centroid.y) < 0.15;
         const viewDir: Pt3 = isNarrowWall
           ? { x: 0.88, y: -0.42, z: 0.22 }
+          : isBottomY0
+          ? { x: 0.12, y: -0.92, z: 0.37 }
           : { x: face.normal.x, y: face.normal.y, z: face.normal.z + 0.18 };
         await pickSpecificFaceVia3DClickUI(page, face, {
           viewDir,
-          zoomSteps: isNarrowWall ? 5 : 2,
+          ...(isBottomY0 ? { standardView: '下視圖' as const } : {}),
+          zoomSteps: isNarrowWall ? 5 : isBottomY0 ? 0 : 2,
         });
       }
       const totalSelected = await page.evaluate(

@@ -211,11 +211,17 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
       useHistoryStore.getState().clearHistory();
       if (typeof Worker !== 'undefined') {
         try {
-          workerPool.getCADWorker().disposeAll().catch((err) => {
-            console.warn('Failed to disposeAll in cad worker during createNewDocument:', err);
-          });
+          if (typeof workerPool.resetCADWorkerForNewDocument === 'function') {
+            workerPool.resetCADWorkerForNewDocument(doc).catch((err) => {
+              console.warn('Failed to reset cad worker during createNewDocument:', err);
+            });
+          } else {
+            workerPool.getCADWorker().disposeAll().catch((err) => {
+              console.warn('Failed to disposeAll in cad worker during createNewDocument:', err);
+            });
+          }
         } catch (err) {
-          console.warn('workerPool.getCADWorker error in createNewDocument:', err);
+          console.warn('workerPool error in createNewDocument:', err);
         }
       }
 

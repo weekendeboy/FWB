@@ -41,6 +41,7 @@ import type { AssemblySolverWorkerAPI } from './assembly/assembly.worker';
 export type WorkerErrorListener = (event: ErrorEvent) => void;
 
 export const DEFAULT_CAD_MEMORY_HIGH_WATERMARK_BYTES = 512 * 1024 * 1024;
+export const NEW_DOC_CAD_RECYCLE_THRESHOLD_BYTES = 128 * 1024 * 1024;
 
 export interface PreviewDispatchStats {
   requestedCount: number;
@@ -158,6 +159,7 @@ export class WorkerPool {
   private inflightCADTasks = 0;
   private idleResolvers: Array<() => void> = [];
   private recyclePromise: Promise<boolean> | null = null;
+  private pendingNewDocResetPromise: Promise<void> | null = null;
   private recycleCount = 0;
 
   private latestPreviewSeq = 0;
@@ -253,6 +255,9 @@ export class WorkerPool {
   private async runCADTask<T>(
     task: (worker: Comlink.Remote<CADWorkerAPI>) => Promise<T>
   ): Promise<T> {
+    if (this.pendingNewDocResetPromise) {
+      await this.pendingNewDocResetPromise.catch(() => {});
+    }
     if (this.recyclePromise) {
       await this.recyclePromise;
     }
@@ -1038,6 +1043,52 @@ export class WorkerPool {
   }
 
   /**
+   * 透過 CAD Worker 佇列讀取 STEP 串流（確保等待任何進行中的新建文件重置與熱回收）
+   */
+  public async loadStepStream(
+    featureId: string,
+    stepBuffer: ArrayBuffer
+  ): Promise<TransferableMeshPayload | null> {
+    return this.runCADTask(async (worker) => {
+      if (typeof worker.loadStepStream !== 'function') {
+        return null;
+      }
+      return worker.loadStepStream(featureId, stepBuffer);
+    });
+  }
+
+  /**
+   * 新建文件時序列化清空 CAD Worker 快取；若 WASM Heap 超過門檻則無縫熱回收重建乾淨 Worker
+   */
+  public async resetCADWorkerForNewDocument(doc?: DocumentTree): Promise<boolean> {
+    const prevReset = this.pendingNewDocResetPromise;
+    let recycled = false;
+    const resetRun: Promise<void> = (async () => {
+      if (prevReset) {
+        await prevReset.catch(() => {});
+      }
+      await this.waitForCADIdle();
+      const worker = this.getCADWorker();
+      await worker.disposeAll();
+      this.lastKnownDocument = doc ?? null;
+      if (this.cadReady && typeof worker.getMemoryTelemetry === 'function') {
+        const telemetry = await worker.getMemoryTelemetry();
+        this.lastMemoryTelemetry = telemetry;
+        if (telemetry.wasmHeapBytes >= NEW_DOC_CAD_RECYCLE_THRESHOLD_BYTES) {
+          recycled = await this.recycleCADWorker(doc);
+        }
+      }
+    })().finally(() => {
+      if (this.pendingNewDocResetPromise === resetRun) {
+        this.pendingNewDocResetPromise = null;
+      }
+    });
+    this.pendingNewDocResetPromise = resetRun;
+    await resetRun;
+    return recycled;
+  }
+
+  /**
    * 搶佔式即時預覽排程 (Last-Write-Wins)
    * 若同時間或排隊期間有更新的預覽請求抵達，較舊請求會直接略過並回傳 null
    */
@@ -1404,6 +1455,7 @@ export class WorkerPool {
     }
     this.shellSandboxPrewarmPromise = null;
     this.recyclePromise = null;
+    this.pendingNewDocResetPromise = null;
   }
 
   /**

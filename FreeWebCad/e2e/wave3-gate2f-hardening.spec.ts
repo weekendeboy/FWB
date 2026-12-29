@@ -420,8 +420,16 @@ test.describe('Gate 2.F Hardening: 9 大核心幾何與交互硬斷言回歸測�
 
     // 移動游標至上方決定水平/對齊尺寸位置
     await page.mouse.move(cx, cy - 70);
-    // 點擊空白處放置
+    // 點擊空白處放置 -> 應透過真實 UI 建立兩端點 DISTANCE_X 約束並開啟「修改尺寸」視窗
     await page.mouse.click(cx, cy - 70);
+
+    const dimPopover = page.locator('main div:has(> div:has-text("修改尺寸"))').first();
+    await expect(dimPopover).toBeVisible({ timeout: 5000 });
+    const dimPopoverInput = dimPopover.locator('input[type="text"]').first();
+    await expect(dimPopoverInput).toBeVisible({ timeout: 5000 });
+    await dimPopoverInput.fill('100');
+    await dimPopoverInput.press('Enter');
+    await expect(dimPopover).toBeHidden({ timeout: 5000 });
 
     // Store 取證與動態切換契約驗證
     const dimResult = await page.evaluate(async () => {
@@ -429,22 +437,36 @@ test.describe('Gate 2.F Hardening: 9 大核心幾何與交互硬斷言回歸測�
       const useSketchStore = bridge ? bridge.useSketchStore : (await import('/src/store/useSketchStore.ts')).useSketchStore;
       const store = useSketchStore.getState();
       const lineEnt = Object.values(store.entities).find((e: any) => e.type === 'LINE') as any;
-
-      if (lineEnt) {
-        // 驗證 DISTANCE_X / DISTANCE_Y 雙端點尺寸契約
-        store.addConstraint({
-          id: 'dim-two-point-h',
-          type: 'DISTANCE_X',
-          targets: [{ entityId: lineEnt.id, subIndex: 0 }, { entityId: lineEnt.id, subIndex: 1 }],
-          value: 100,
-          isDriving: true,
-        } as any);
-        const res = await store.solveSketch();
-        return { status: res.status, conflicts: res.conflictingConstraints.length };
+      if (!lineEnt) {
+        return { foundLine: false, hasUiDim: false, spanX: 0, status: 'MISSING', conflicts: -1 };
       }
-      return { status: 'SUCCESS', conflicts: 0 };
+
+      const matchingConstraint = Object.values(store.constraints).find((c: any) => {
+        if (c.type !== 'DISTANCE_X' || !c.isDriving || !Array.isArray(c.targets) || c.targets.length !== 2) {
+          return false;
+        }
+        const keys = c.targets
+          .map((t: any) => `${t.entityId}:${t.subIndex}`)
+          .sort()
+          .join('|');
+        return keys === [`${lineEnt.id}:0`, `${lineEnt.id}:1`].sort().join('|');
+      }) as any;
+
+      const res = await store.solveSketch();
+      const updatedLine = useSketchStore.getState().entities[lineEnt.id] as any;
+      const spanX = updatedLine ? Math.abs(updatedLine.end.x - updatedLine.start.x) : 0;
+      return {
+        foundLine: true,
+        hasUiDim: Boolean(matchingConstraint && matchingConstraint.value === 100),
+        spanX,
+        status: res.status,
+        conflicts: res.conflictingConstraints.length,
+      };
     });
 
+    expect(dimResult.foundLine).toBe(true);
+    expect(dimResult.hasUiDim).toBe(true);
+    expect(Math.abs(dimResult.spanX - 100)).toBeLessThan(0.1);
     expect(dimResult.conflicts).toBe(0);
     expect(['UNDER_CONSTRAINED', 'SOLVED', 'CONVERGED', 'SUCCESS']).toContain(dimResult.status);
   });

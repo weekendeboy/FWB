@@ -26,13 +26,39 @@ import {
 import { parseMathExpression } from '../../utils/mathExpressionParser';
 import { ShellSandboxError, workerPool } from '../../workers/workerPool';
 
-interface OverrideDraft {
+export interface ShellOverrideDraft {
   id: string;
   thicknessExpr: string;
   faces: TopoSubShapeRef[];
 }
 
-type ActivePickSlot = { kind: 'OPENING' } | { kind: 'OVERRIDE'; id: string };
+export type ShellActivePickSlot = { kind: 'OPENING' } | { kind: 'OVERRIDE'; id: string };
+
+type OverrideDraft = ShellOverrideDraft;
+type ActivePickSlot = ShellActivePickSlot;
+
+export function removeOverrideFaceFromDrafts(
+  overrides: ShellOverrideDraft[],
+  ovId: string,
+  persistentId: string,
+  activeSlot: ShellActivePickSlot
+): {
+  nextOverrides: ShellOverrideDraft[];
+  nextSelectedFaces: TopoSubShapeRef[] | null;
+} {
+  const targetOv = overrides.find((ov) => ov.id === ovId);
+  const nextFaces = targetOv
+    ? targetOv.faces.filter((f) => f.persistentId !== persistentId)
+    : [];
+  const nextOverrides = overrides.map((ov) =>
+    ov.id === ovId
+      ? { ...ov, faces: ov.faces.filter((f) => f.persistentId !== persistentId) }
+      : ov
+  );
+  const nextSelectedFaces =
+    activeSlot.kind === 'OVERRIDE' && activeSlot.id === ovId ? nextFaces : null;
+  return { nextOverrides, nextSelectedFaces };
+}
 
 type ShellErrorCategory =
   | 'INIT_FAILURE'
@@ -379,17 +405,16 @@ export const ShellPropertyManager: React.FC = () => {
   };
 
   const handleRemoveOverrideFace = (ovId: string, persistentId: string) => {
-    let nextFaces: TopoSubShapeRef[] = [];
-    setOverrides((prev) =>
-      prev.map((ov) => {
-        if (ov.id !== ovId) return ov;
-        nextFaces = ov.faces.filter((f) => f.persistentId !== persistentId);
-        return { ...ov, faces: nextFaces };
-      })
+    const { nextOverrides, nextSelectedFaces } = removeOverrideFaceFromDrafts(
+      overrides,
+      ovId,
+      persistentId,
+      activeSlot
     );
-    if (activeSlot.kind === 'OVERRIDE' && activeSlot.id === ovId) {
+    setOverrides(nextOverrides);
+    if (nextSelectedFaces !== null) {
       suppressSyncRef.current = true;
-      setSelectedSubShapes(nextFaces);
+      setSelectedSubShapes(nextSelectedFaces);
     }
   };
 

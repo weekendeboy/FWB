@@ -48,12 +48,16 @@ export async function importStepFileBuffer(
   const { setDocument, addMeshPayload } = useCadStore.getState();
 
   setStatusMessage(`正在透過 CAD Worker 讀取 STEP 實體: ${filename}...`);
-  const cadWorker = workerPool.getCADWorker();
   const featId = `step-${Date.now()}`;
 
   let payload: TransferableMeshPayload | null = null;
-  if (typeof cadWorker.loadStepStream === 'function') {
-    payload = await cadWorker.loadStepStream(featId, buffer);
+  if (typeof workerPool.loadStepStream === 'function') {
+    payload = await workerPool.loadStepStream(featId, buffer);
+  } else {
+    const cadWorker = workerPool.getCADWorker();
+    if (typeof cadWorker.loadStepStream === 'function') {
+      payload = await cadWorker.loadStepStream(featId, buffer);
+    }
   }
 
   const newDoc = createDefaultDocument(filename.replace(/\.(step|stp)$/i, ''));
