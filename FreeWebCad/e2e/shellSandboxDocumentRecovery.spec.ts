@@ -561,4 +561,188 @@ test.describe('Sprint 2 E2E: 隔離薄殼沙盒、文件正式重算與失敗復
     expect(finalMass).not.toBeNull();
     expect(Math.abs(finalMass!.volume - 67776) / 67776).toBeLessThan(0.001);
   });
+
+  test('Wave 3B-4: 啟動零預熱，首次透過 UI 開啟薄殼按需冷啟動雙槽沙盒且體積精準', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await waitForCadKernelAndSandboxReady(page);
+
+    // 建立 80×60×50 方盒，刻意不呼叫 prewarmShellSandbox()
+    await page.evaluate(async () => {
+      const bridge = window.__test_bridge__!;
+      const { useCadStore, useSketchStore } = bridge;
+
+      const plane = {
+        id: 'plane-front',
+        name: '前基準面',
+        origin: { x: 0, y: 0, z: 0 },
+        normal: { x: 0, y: 0, z: 1 },
+        xDir: { x: 1, y: 0, z: 0 },
+        yDir: { x: 0, y: 1, z: 0 },
+      };
+
+      useCadStore.getState().createNewDocument('LazyShellE2E');
+      useSketchStore.getState().startSketch('sk-box', 'plane-front', plane);
+      useSketchStore.getState().addEntities([
+        { id: 'p1', type: 'POINT', position: { x: 0, y: 0 }, isConstruction: false },
+        { id: 'p2', type: 'POINT', position: { x: 80, y: 0 }, isConstruction: false },
+        { id: 'p3', type: 'POINT', position: { x: 80, y: 60 }, isConstruction: false },
+        { id: 'p4', type: 'POINT', position: { x: 0, y: 60 }, isConstruction: false },
+        { id: 'l1', type: 'LINE', start: { x: 0, y: 0 }, end: { x: 80, y: 0 }, isConstruction: false },
+        { id: 'l2', type: 'LINE', start: { x: 80, y: 0 }, end: { x: 80, y: 60 }, isConstruction: false },
+        { id: 'l3', type: 'LINE', start: { x: 80, y: 60 }, end: { x: 0, y: 60 }, isConstruction: false },
+        { id: 'l4', type: 'LINE', start: { x: 0, y: 60 }, end: { x: 0, y: 0 }, isConstruction: false },
+      ]);
+      await useSketchStore.getState().confirmSketch();
+
+      useCadStore.getState().addFeature({
+        id: 'pad-box',
+        name: '基礎方盒',
+        type: 'PAD',
+        isVisible: true,
+        isSuppressed: false,
+        sketchId: 'sk-box',
+        depth: 50,
+        isSymmetric: false,
+        isReversed: false,
+      });
+
+      await useCadStore.getState().recomputeDocument();
+    });
+
+    await page.waitForFunction(
+      () => {
+        const st = window.__test_bridge__!.useCadStore.getState();
+        return (
+          !st.isRecomputing &&
+          st.meshPayloads.some((p) => p.featureId === 'pad-box' && p.faceIndices.length > 0)
+        );
+      },
+      undefined,
+      { timeout: 60_000 }
+    );
+
+    const beforeStats = await page.evaluate(async () => {
+      const { workerPool } = await import('/src/workers/workerPool.ts');
+      return {
+        stats: workerPool.getShellSandboxLifecycleStats(),
+        hasPool: workerPool.getShellSandboxPool() !== null,
+      };
+    });
+    expect(beforeStats.hasPool).toBe(false);
+    expect(beforeStats.stats).toMatchObject({
+      enabled: true,
+      configured: false,
+      lazyInitAttempts: 0,
+      explicitPrewarmCalls: 0,
+      totalWorkersSpawned: 0,
+    });
+
+    const topFace = await page.evaluate((): FaceInfoSummary => {
+      const payload = window.__test_bridge__!.useCadStore
+        .getState()
+        .meshPayloads.find((p) => p.featureId === 'pad-box');
+      if (!payload) throw new Error('pad-box mesh payload missing');
+
+      const map = new Map<
+        number,
+        { nxSum: number; nySum: number; nzSum: number; sx: number; sy: number; sz: number; area: number }
+      >();
+      const pos = payload.facePositions;
+      const norm = payload.faceNormals;
+      const idx = payload.faceIndices;
+      const fid = payload.faceIdMap;
+
+      for (let t = 0; t < fid.length; t++) {
+        const faceIdx = fid[t];
+        const i0 = idx[t * 3] * 3;
+        const i1 = idx[t * 3 + 1] * 3;
+        const i2 = idx[t * 3 + 2] * 3;
+        const ax = pos[i1] - pos[i0];
+        const ay = pos[i1 + 1] - pos[i0 + 1];
+        const az = pos[i1 + 2] - pos[i0 + 2];
+        const bx = pos[i2] - pos[i0];
+        const by = pos[i2 + 1] - pos[i0 + 1];
+        const bz = pos[i2 + 2] - pos[i0 + 2];
+        const cx = ay * bz - az * by;
+        const cy = az * bx - ax * bz;
+        const cz = ax * by - ay * bx;
+        const triArea = 0.5 * Math.hypot(cx, cy, cz);
+        const cur = map.get(faceIdx) ?? { nxSum: 0, nySum: 0, nzSum: 0, sx: 0, sy: 0, sz: 0, area: 0 };
+        cur.nxSum += ((norm[i0] + norm[i1] + norm[i2]) / 3) * triArea;
+        cur.nySum += ((norm[i0 + 1] + norm[i1 + 1] + norm[i2 + 1]) / 3) * triArea;
+        cur.nzSum += ((norm[i0 + 2] + norm[i1 + 2] + norm[i2 + 2]) / 3) * triArea;
+        cur.sx += ((pos[i0] + pos[i1] + pos[i2]) / 3) * triArea;
+        cur.sy += ((pos[i0 + 1] + pos[i1 + 1] + pos[i2 + 1]) / 3) * triArea;
+        cur.sz += ((pos[i0 + 2] + pos[i1 + 2] + pos[i2 + 2]) / 3) * triArea;
+        cur.area += triArea;
+        map.set(faceIdx, cur);
+      }
+
+      for (const [localIndex, acc] of map.entries()) {
+        if (acc.area <= 1e-6) continue;
+        const nz = acc.nzSum / acc.area;
+        const cz = acc.sz / acc.area;
+        if (nz > 0.9 && Math.abs(cz - 50) < 0.5) {
+          return {
+            localIndex,
+            normal: { x: acc.nxSum / acc.area, y: acc.nySum / acc.area, z: nz },
+            centroid: { x: acc.sx / acc.area, y: acc.sy / acc.area, z: cz },
+            area: acc.area,
+          };
+        }
+      }
+      throw new Error('Top face not found');
+    });
+
+    await openShellPropertyManagerUI(page);
+    await selectFaceSubShape(page, 'pad-box', topFace, false);
+    await page.getByTestId('shell-thickness-input').fill('4');
+
+    // 首次預覽應自動按需冷啟動雙槽沙盒並回傳預覽網格，絕不誤判逾時
+    await page.waitForFunction(
+      () => Boolean(window.__test_bridge__!.useCadStore.getState().previewMeshPayload),
+      undefined,
+      { timeout: 30_000 }
+    );
+    await expect(page.getByTestId('shell-error-banner')).toHaveCount(0);
+
+    await page.getByTestId('shell-confirm-btn').click();
+    await page.waitForFunction(
+      () => {
+        const st = window.__test_bridge__!.useCadStore.getState();
+        return (
+          !st.isRecomputing &&
+          Object.keys(st.featureErrors).length === 0 &&
+          st.meshPayloads.length > 0
+        );
+      },
+      undefined,
+      { timeout: 45_000 }
+    );
+
+    const after = await page.evaluate(async () => {
+      const bridge = window.__test_bridge__!;
+      const { workerPool } = await import('/src/workers/workerPool.ts');
+      return {
+        stats: workerPool.getShellSandboxLifecycleStats(),
+        featureErrors: bridge.useCadStore.getState().featureErrors,
+        mass: await bridge.getBRepMassProperties!(),
+      };
+    });
+    expect(after.featureErrors).toEqual({});
+    expect(after.stats).toMatchObject({
+      configured: true,
+      lazyInitAttempts: 1,
+      explicitPrewarmCalls: 0,
+      initSuccessCount: 1,
+      hasActiveSlot: true,
+      hardTerminateCount: 0,
+    });
+    expect(after.stats.totalWorkersSpawned).toBeGreaterThanOrEqual(1);
+    expect(after.stats.totalWorkersSpawned).toBeLessThanOrEqual(2);
+    expect(after.mass).not.toBeNull();
+    expect(Math.abs(after.mass!.volume - 67776) / 67776).toBeLessThan(0.001);
+  });
 });

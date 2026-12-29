@@ -10,7 +10,11 @@ import {
 import { useSketchStore } from './store/useSketchStore';
 import { useUIStore } from './store/useUIStore';
 import { useHistoryStore } from './store/useHistoryStore';
-import { workerPool, type PreviewDispatchStats } from './workers/workerPool';
+import {
+  workerPool,
+  type PreviewDispatchStats,
+  type ShellSandboxLifecycleStats,
+} from './workers/workerPool';
 import { getMeshSyncStats, type MeshSyncStats } from './viewport/hooks/useMeshSync';
 import type { BRepMassProperties } from './types/worker-rpc';
 import type { ViewportController } from './viewport/ViewportController';
@@ -35,6 +39,7 @@ declare global {
       getRecomputeDispatchStats?: () => RecomputeDispatchStats;
       getPreviewDispatchStats?: () => PreviewDispatchStats;
       getMeshSyncStats?: () => MeshSyncStats;
+      getShellSandboxLifecycleStats?: () => ShellSandboxLifecycleStats;
     };
   }
 }
@@ -53,6 +58,7 @@ if (typeof window !== 'undefined') {
     getRecomputeDispatchStats,
     getPreviewDispatchStats: () => workerPool.getPreviewDispatchStats(),
     getMeshSyncStats,
+    getShellSandboxLifecycleStats: () => workerPool.getShellSandboxLifecycleStats(),
   };
 }
 

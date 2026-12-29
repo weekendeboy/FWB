@@ -65,6 +65,7 @@ export interface ShellSandboxPoolStats {
   hardTerminateCount: number;
   standbyPromotions: number;
   moduleCacheHits: number;
+  totalSlotsSpawned: number;
 }
 
 type SlotInitOutcome = 'READY' | 'FAILED' | 'TIMEOUT' | 'CANCELLED' | 'DISPOSED';
@@ -137,6 +138,8 @@ export class ShellSandboxPool {
   private hardTerminateCount = 0;
   private standbyPromotions = 0;
   private moduleCacheHits = 0;
+  private totalSlotsSpawned = 0;
+  private pendingInitCancelHooks: Set<(reason: 'DISPOSED') => void> = new Set();
   private disposed = false;
 
   constructor(options: ShellSandboxPoolOptions = {}) {
@@ -200,6 +203,7 @@ export class ShellSandboxPool {
       hardTerminateCount: this.hardTerminateCount,
       standbyPromotions: this.standbyPromotions,
       moduleCacheHits: this.moduleCacheHits,
+      totalSlotsSpawned: this.totalSlotsSpawned,
     };
   }
 
@@ -229,6 +233,8 @@ export class ShellSandboxPool {
     const remote = this.options.wrapSandboxWorker
       ? this.options.wrapSandboxWorker(worker)
       : Comlink.wrap<ShellSandboxWorkerAPI>(worker);
+
+    this.totalSlotsSpawned += 1;
 
     const slot: SandboxSlot = {
       id: this.nextSlotId++,
@@ -407,9 +413,14 @@ export class ShellSandboxPool {
       let done = false;
       let timerId: ReturnType<typeof setTimeout> | null = null;
 
+      const disposeHook = (): void => {
+        finish('DISPOSED');
+      };
+
       const finish = (outcome: SlotInitOutcome): void => {
         if (done) return;
         done = true;
+        this.pendingInitCancelHooks.delete(disposeHook);
         if (timerId !== null) {
           clearTimeout(timerId);
           timerId = null;
@@ -426,6 +437,8 @@ export class ShellSandboxPool {
       const cancelInit = (reason: 'CANCELLED' | 'DISPOSED'): void => {
         finish(reason === 'DISPOSED' ? 'DISPOSED' : 'CANCELLED');
       };
+
+      this.pendingInitCancelHooks.add(disposeHook);
 
       if (job) {
         job.cancelHook = cancelInit;
@@ -1005,6 +1018,12 @@ export class ShellSandboxPool {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+
+    const initHooks = Array.from(this.pendingInitCancelHooks);
+    this.pendingInitCancelHooks.clear();
+    for (const hook of initHooks) {
+      hook('DISPOSED');
+    }
 
     const queuedCopy = this.pendingQueue.slice();
     for (const job of queuedCopy) {

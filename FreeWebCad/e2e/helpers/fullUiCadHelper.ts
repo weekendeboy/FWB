@@ -118,6 +118,12 @@ export function attachCadErrorMonitor(page: Page): CadErrorMonitor {
         if (meshSyncStats) {
           console.log('[E2E MeshSync Telemetry]', JSON.stringify(meshSyncStats));
         }
+        const shellStats = await page.evaluate(
+          () => window.__test_bridge__?.getShellSandboxLifecycleStats?.() ?? null
+        );
+        if (shellStats) {
+          console.log('[E2E ShellSandbox Telemetry]', JSON.stringify(shellStats));
+        }
       }
     },
   };

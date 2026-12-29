@@ -51,6 +51,23 @@ export interface PreviewDispatchStats {
   cancelCallsCount: number;
 }
 
+export interface ShellSandboxLifecycleStats {
+  enabled: boolean;
+  configured: boolean;
+  initializing: boolean;
+  lazyInitAttempts: number;
+  explicitPrewarmCalls: number;
+  initSuccessCount: number;
+  initFailureCount: number;
+  totalWorkersSpawned: number;
+  hasActiveSlot: boolean;
+  hasStandbySlot: boolean;
+  standbyReady: boolean;
+  hardTerminateCount: number;
+  standbyPromotions: number;
+  moduleCacheHits: number;
+}
+
 export interface WorkerFactoryOptions {
   createCADWorker?: () => Worker;
   createSketchWorker?: () => Worker;
@@ -160,6 +177,12 @@ export class WorkerPool {
   private shellSandboxPool: ShellSandboxPool | null = null;
   private cachedWasmModule: WebAssembly.Module | null = null;
   private shellSandboxPrewarmPromise: Promise<boolean> | null = null;
+  private shellSandboxLifecycleEpoch = 0;
+  private shellSandboxLazyInitAttempts = 0;
+  private shellSandboxExplicitPrewarmCalls = 0;
+  private shellSandboxInitSuccessCount = 0;
+  private shellSandboxInitFailureCount = 0;
+  private shellSandboxDisposedWorkersTotal = 0;
   private shellSandboxEnabled: boolean;
   private shellNormalTimeoutMs: number;
   private shellDegradedTimeoutMs: number;
@@ -314,10 +337,6 @@ export class WorkerPool {
         );
         if (this.cadInitPromise === initPromise) {
           this.cadReady = ok;
-          if (ok && this.shellSandboxEnabled) {
-            // 非阻塞背景預熱雙槽抽殼沙盒（優先使用 WebAssembly.Module 快取，零二次網路下載）
-            void this.prewarmShellSandbox(wasmBinary ? { wasmBinary } : undefined).catch(() => {});
-          }
         }
         return ok;
       } catch (err) {
@@ -404,13 +423,13 @@ export class WorkerPool {
     }
   }
 
-  /**
-   * 預熱雙槽隔離抽殼沙盒（快取單一 WebAssembly.Module 並啟動活躍 + 熱備份槽）
-   */
-  public async prewarmShellSandbox(source?: {
-    wasmModule?: WebAssembly.Module;
-    wasmBinary?: ArrayBuffer;
-  }): Promise<boolean> {
+  private async initShellSandboxInternal(
+    source: {
+      wasmModule?: WebAssembly.Module;
+      wasmBinary?: ArrayBuffer;
+    } | undefined,
+    isLazy: boolean
+  ): Promise<boolean> {
     if (!this.shellSandboxEnabled) return false;
     if (this.shellSandboxPool?.isConfigured()) {
       return true;
@@ -419,29 +438,53 @@ export class WorkerPool {
       return this.shellSandboxPrewarmPromise;
     }
 
-    const runPrewarm = async (): Promise<boolean> => {
+    if (isLazy) {
+      this.shellSandboxLazyInitAttempts += 1;
+    } else {
+      this.shellSandboxExplicitPrewarmCalls += 1;
+    }
+
+    const epoch = this.shellSandboxLifecycleEpoch;
+
+    const runInit = async (): Promise<boolean> => {
       let wasmModule = source?.wasmModule ?? this.cachedWasmModule;
       const wasmBinary = source?.wasmBinary ?? this.lastWasmBinary;
 
       if (!wasmModule && wasmBinary && typeof WebAssembly?.compile === 'function') {
         try {
           wasmModule = await WebAssembly.compile(wasmBinary.slice(0));
+          if (epoch !== this.shellSandboxLifecycleEpoch) {
+            return false;
+          }
           this.cachedWasmModule = wasmModule;
         } catch {
+          if (epoch !== this.shellSandboxLifecycleEpoch) {
+            return false;
+          }
           wasmModule = null;
         }
       }
 
-      if (!wasmModule && !wasmBinary && !this.customFactory.createShellSandboxWorker) {
-        wasmModule = await this.loadAndCompileBrowserWasmModule();
-      }
-
-      if (!wasmModule && !wasmBinary && !this.customFactory.createShellSandboxWorker) {
+      if (epoch !== this.shellSandboxLifecycleEpoch) {
         return false;
       }
 
-      if (!this.shellSandboxPool) {
-        this.shellSandboxPool = new ShellSandboxPool({
+      if (!wasmModule && !wasmBinary && !this.customFactory.createShellSandboxWorker) {
+        wasmModule = await this.loadAndCompileBrowserWasmModule();
+        if (epoch !== this.shellSandboxLifecycleEpoch) {
+          return false;
+        }
+      }
+
+      if (!wasmModule && !wasmBinary && !this.customFactory.createShellSandboxWorker) {
+        this.shellSandboxInitFailureCount += 1;
+        return false;
+      }
+
+      const createdFreshPool = !this.shellSandboxPool;
+      const pool =
+        this.shellSandboxPool ??
+        new ShellSandboxPool({
           createSandboxWorker: this.customFactory.createShellSandboxWorker,
           wrapSandboxWorker: this.customFactory.wrapShellSandboxWorker,
           normalTimeoutMs: this.shellNormalTimeoutMs,
@@ -449,18 +492,95 @@ export class WorkerPool {
             ? { degradedTimeoutMs: this.shellDegradedTimeoutMs }
             : {}),
         });
+      this.shellSandboxPool = pool;
+
+      let ok = false;
+      try {
+        ok = await pool.configureAndPrewarm({
+          ...(wasmModule ? { wasmModule } : {}),
+          ...(wasmBinary ? { wasmBinary } : {}),
+        });
+      } catch {
+        ok = false;
       }
 
-      return this.shellSandboxPool.configureAndPrewarm({
-        ...(wasmModule ? { wasmModule } : {}),
-        ...(wasmBinary ? { wasmBinary } : {}),
-      });
+      if (epoch !== this.shellSandboxLifecycleEpoch) {
+        if (this.shellSandboxPool === pool) {
+          this.shellSandboxDisposedWorkersTotal += pool.getStats().totalSlotsSpawned;
+          pool.dispose();
+          this.shellSandboxPool = null;
+        }
+        return false;
+      }
+
+      if (!ok) {
+        this.shellSandboxInitFailureCount += 1;
+        if (createdFreshPool) {
+          this.shellSandboxDisposedWorkersTotal += pool.getStats().totalSlotsSpawned;
+          pool.dispose();
+          if (this.shellSandboxPool === pool) {
+            this.shellSandboxPool = null;
+          }
+        }
+        return false;
+      }
+
+      this.shellSandboxInitSuccessCount += 1;
+      return true;
     };
 
-    this.shellSandboxPrewarmPromise = runPrewarm().finally(() => {
-      this.shellSandboxPrewarmPromise = null;
+    let currentPromise!: Promise<boolean>;
+    currentPromise = runInit().finally(() => {
+      if (this.shellSandboxPrewarmPromise === currentPromise) {
+        this.shellSandboxPrewarmPromise = null;
+      }
     });
-    return this.shellSandboxPrewarmPromise;
+    this.shellSandboxPrewarmPromise = currentPromise;
+    return currentPromise;
+  }
+
+  /**
+   * 預熱雙槽隔離抽殼沙盒（快取單一 WebAssembly.Module 並啟動活躍 + 熱備份槽）
+   */
+  public async prewarmShellSandbox(source?: {
+    wasmModule?: WebAssembly.Module;
+    wasmBinary?: ArrayBuffer;
+  }): Promise<boolean> {
+    return this.initShellSandboxInternal(source, false);
+  }
+
+  /**
+   * 按需冷啟動雙槽隔離抽殼沙盒（並發請求共享同一初始化 Promise）
+   */
+  public async ensureShellSandboxReady(source?: {
+    wasmModule?: WebAssembly.Module;
+    wasmBinary?: ArrayBuffer;
+  }): Promise<boolean> {
+    return this.initShellSandboxInternal(source, true);
+  }
+
+  /**
+   * 讀取隔離抽殼沙盒生命週期遙測數據（只讀快照）
+   */
+  public getShellSandboxLifecycleStats(): ShellSandboxLifecycleStats {
+    const poolStats = this.shellSandboxPool?.getStats() ?? null;
+    return {
+      enabled: this.shellSandboxEnabled,
+      configured: Boolean(this.shellSandboxPool?.isConfigured()),
+      initializing: this.shellSandboxPrewarmPromise !== null,
+      lazyInitAttempts: this.shellSandboxLazyInitAttempts,
+      explicitPrewarmCalls: this.shellSandboxExplicitPrewarmCalls,
+      initSuccessCount: this.shellSandboxInitSuccessCount,
+      initFailureCount: this.shellSandboxInitFailureCount,
+      totalWorkersSpawned:
+        this.shellSandboxDisposedWorkersTotal + (poolStats?.totalSlotsSpawned ?? 0),
+      hasActiveSlot: poolStats?.hasActive ?? false,
+      hasStandbySlot: poolStats?.hasStandby ?? false,
+      standbyReady: poolStats?.standbyReady ?? false,
+      hardTerminateCount: poolStats?.hardTerminateCount ?? 0,
+      standbyPromotions: poolStats?.standbyPromotions ?? 0,
+      moduleCacheHits: poolStats?.moduleCacheHits ?? 0,
+    };
   }
 
   private isEligibleForShellSandbox(feat: FeatureNode): feat is ThickSolidFeature {
@@ -554,10 +674,19 @@ export class WorkerPool {
     doc: DocumentTree,
     nextRemote: Comlink.Remote<CADWorkerAPI>
   ): Promise<{ telemetry: ShellSandboxRunTelemetry[]; injectedAny: boolean }> {
-    const sandboxActive =
+    const hasEligibleShell = this.hasEligibleShellFeature(doc);
+    const supportsSandbox =
+      typeof nextRemote.prepareShellSandboxInput === 'function' &&
+      typeof nextRemote.injectPrecomputedShellResult === 'function';
+    let sandboxActive =
       this.shellSandboxEnabled && Boolean(this.shellSandboxPool?.isConfigured());
-    await this.invokeSetShellSandboxEnforced(nextRemote, sandboxActive);
-    if (!sandboxActive || !this.hasEligibleShellFeature(doc)) {
+    if (hasEligibleShell && this.shellSandboxEnabled && supportsSandbox && !sandboxActive) {
+      sandboxActive = await this.ensureShellSandboxReady();
+    }
+    const enforceSandbox =
+      sandboxActive || (hasEligibleShell && this.shellSandboxEnabled && supportsSandbox);
+    await this.invokeSetShellSandboxEnforced(nextRemote, enforceSandbox);
+    if (!sandboxActive || !hasEligibleShell) {
       return { telemetry: [], injectedAny: false };
     }
     const res = await this.precomputeShellFeaturesInSandbox(doc, {
@@ -845,9 +974,22 @@ export class WorkerPool {
   ): Promise<RecomputeDocumentResult> {
     this.cancelPendingPreviews();
     this.lastKnownDocument = doc;
-    const sandboxActive =
+    const hasEligibleShell = this.hasEligibleShellFeature(doc);
+    const candidateWorker =
+      hasEligibleShell && this.shellSandboxEnabled ? this.getCADWorker() : null;
+    const supportsSandbox = Boolean(
+      candidateWorker &&
+        typeof candidateWorker.prepareShellSandboxInput === 'function' &&
+        typeof candidateWorker.injectPrecomputedShellResult === 'function'
+    );
+    let sandboxActive =
       this.shellSandboxEnabled && Boolean(this.shellSandboxPool?.isConfigured());
-    const hasShell = sandboxActive && this.hasEligibleShellFeature(doc);
+    if (hasEligibleShell && this.shellSandboxEnabled && supportsSandbox && !sandboxActive) {
+      sandboxActive = await this.ensureShellSandboxReady();
+    }
+    const hasShell = sandboxActive && hasEligibleShell;
+    const enforceSandbox =
+      sandboxActive || (hasEligibleShell && this.shellSandboxEnabled && supportsSandbox);
     let shellPrecompute: { telemetry: ShellSandboxRunTelemetry[]; injectedAny: boolean } = {
       telemetry: [],
       injectedAny: false,
@@ -867,7 +1009,7 @@ export class WorkerPool {
           }
         ).setShellSandboxEnforced;
         if (typeof setFn === 'function') {
-          await setFn(sandboxActive);
+          await setFn(enforceSandbox);
         }
       }
       const nextPayloads = await worker.recomputeDocument(doc);
@@ -925,13 +1067,32 @@ export class WorkerPool {
       }
 
       try {
-        // Sprint 2: 若為任意未抑制 THICK_SOLID 預覽且雙槽沙盒已就緒，一律走 3s 硬上限隔離沙盒（含多厚度覆寫與連續薄殼），
-        // 嚴禁任何繞道退回主 CAD Worker 執行 makeThickSolid。
-        const sandboxActive =
-          this.shellSandboxEnabled && Boolean(this.shellSandboxPool?.isConfigured());
-        if (this.isEligibleForShellSandbox(activeFeature) && sandboxActive && this.shellSandboxPool) {
+        // Sprint 2 / Wave 3B-4: 若為任意未抑制 THICK_SOLID 預覽且啟用沙盒，一律按需冷啟動並走 3s 硬上限隔離沙盒
+        // （含多厚度覆寫與連續薄殼），嚴禁任何繞道退回主 CAD Worker 執行 makeThickSolid。
+        if (this.isEligibleForShellSandbox(activeFeature) && this.shellSandboxEnabled) {
           const worker = this.getCADWorker();
-          if (typeof worker.prepareShellSandboxInput === 'function') {
+          const supportsSandbox =
+            typeof worker.prepareShellSandboxInput === 'function' &&
+            typeof worker.injectPrecomputedShellResult === 'function';
+          if (supportsSandbox) {
+            let sandboxPool = this.shellSandboxPool;
+            if (!sandboxPool?.isConfigured()) {
+              await this.ensureShellSandboxReady();
+              if (mySeq !== this.latestPreviewSeq || previewAbortController.signal.aborted) {
+                this.previewStats.cancelledPendingCount += 1;
+                return null;
+              }
+              sandboxPool = this.shellSandboxPool;
+            }
+            if (!sandboxPool || !sandboxPool.isConfigured()) {
+              throw new ShellSandboxError('隔離抽殼沙盒初始化失敗，無法執行薄殼預覽', {
+                failureReason: 'INIT_FAILED',
+                timedOut: false,
+                cancelled: false,
+                riskFlags: 0,
+              });
+            }
+
             await this.runCADTask((w) => this.invokeSetShellSandboxEnforced(w, true));
             if (mySeq !== this.latestPreviewSeq || previewAbortController.signal.aborted) {
               this.previewStats.cancelledPendingCount += 1;
@@ -980,7 +1141,7 @@ export class WorkerPool {
             this.previewStats.workerDispatchedCount += 1;
             let resp: ShellSandboxRunResponse;
             try {
-              resp = await this.shellSandboxPool.executeShell(
+              resp = await sandboxPool.executeShell(
                 {
                   featureId: input.featureId,
                   shapeBuffer: input.shapeBuffer,
@@ -1229,6 +1390,7 @@ export class WorkerPool {
    * 終止 CAD Worker 實例並釋放資源
    */
   public terminateCADWorker(): void {
+    this.shellSandboxLifecycleEpoch += 1;
     this.releaseWorkerPair(this.cadWorkerInstance, this.cadWorkerRemote);
     this.cadWorkerInstance = null;
     this.cadWorkerRemote = null;
@@ -1236,6 +1398,7 @@ export class WorkerPool {
     this.cadInitPromise = null;
     this.terminateStandbyCADWorker();
     if (this.shellSandboxPool) {
+      this.shellSandboxDisposedWorkersTotal += this.shellSandboxPool.getStats().totalSlotsSpawned;
       this.shellSandboxPool.dispose();
       this.shellSandboxPool = null;
     }
