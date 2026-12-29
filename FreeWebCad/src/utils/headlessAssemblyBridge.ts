@@ -5,11 +5,19 @@
 
 import { useAssemblyStore } from '../store/useAssemblyStore';
 import type {
+  AssemblyBomMode,
+  AssemblyBomReport,
+  AssemblyDatumEntity,
   AssemblyDatumKind,
   AssemblyDofReport,
   AssemblyInterferenceReport,
   AssemblyMassPropertiesReport,
   AssemblyPrimitiveSpec,
+  AssemblySubAssemblyNode,
+  ComponentPatternNode,
+  CrossPartTnpRepairReport,
+  ExplodedView,
+  InstanceLoadState,
   MateAlignment,
   MateTarget,
   MateType,
@@ -17,6 +25,12 @@ import type {
   WidthMateMode,
 } from '../types/assembly';
 import { computeAssemblyMassProperties } from './assemblyMassProperties';
+import { generateAssemblyBom } from './assemblyBom';
+import {
+  getViewportCaptureHandler,
+  type CapturedInspectionView,
+  type InspectionViewPreset,
+} from './viewportCaptureRegistry';
 import type { DocumentTree } from '../types/document';
 import type { BoundingBox3D, Matrix4x4, Placement, Vector3D } from '../types/math';
 import type { TopoShapeType } from '../types/tnp';
@@ -105,8 +119,44 @@ export interface WindowFwcHeadlessAssemblyAPI {
   getMassProperties(defaultDensityKgPerMm3?: number): AssemblyMassPropertiesReport;
   exportWCASM(): Uint8Array;
   loadWCASM(
-    bytes: ArrayBuffer | Uint8Array
-  ): Promise<{ instanceCount: number; deduplicatedPartCount: number }>;
+    bytes: ArrayBuffer | Uint8Array,
+    options?: { lightweight?: boolean }
+  ): Promise<{ instanceCount: number; deduplicatedPartCount: number; lightweight: boolean }>;
+  // Phase 4C Headless APIs
+  createSubAssembly(params: {
+    name: string;
+    childInstanceIds?: string[];
+    mode?: 'RIGID' | 'FLEXIBLE';
+    parentSubAssemblyId?: string;
+  }): AssemblySubAssemblyNode;
+  setSubAssemblyMode(subAssemblyId: string, mode: 'RIGID' | 'FLEXIBLE'): { ok: true };
+  setInstanceLoadState(instanceId: string, loadState: InstanceLoadState): { ok: true };
+  repairPrototypeTnp(
+    partIdOrHash: string,
+    newCatalog: AssemblyDatumEntity[]
+  ): CrossPartTnpRepairReport;
+  addPattern(pattern: ComponentPatternNode): { ok: true; drivenInstanceIds: string[] };
+  setExplodedView(view: ExplodedView): { ok: true; viewId: string };
+  setExplodeProgress(progress: number): { ok: true; progress: number };
+  getBom(mode?: AssemblyBomMode): AssemblyBomReport;
+  exportStepAssembly(schema?: 'AP214' | 'AP242'): Promise<string>;
+  importStepAssembly(stepText: string): {
+    schema: string;
+    instanceCount: number;
+    nodeCount: number;
+  };
+  importFCStdAssembly(zipBytes: ArrayBuffer | Uint8Array): {
+    instanceCount: number;
+    mateCount: number;
+    patternCount: number;
+  };
+  captureInspectionViews(params: {
+    presets: InspectionViewPreset[];
+    sectionPlanes?: SectionPlaneConfig[];
+    explodeProgress?: number;
+    width?: number;
+    height?: number;
+  }): Promise<CapturedInspectionView[]>;
   getStateSnapshot(): {
     assemblyId: string;
     name: string;
@@ -341,8 +391,107 @@ export function createHeadlessAssemblyAPI(): WindowFwcHeadlessAssemblyAPI {
       return assemblyController.exportToWCASM();
     },
 
-    loadWCASM(bytes) {
-      return assemblyController.loadFromWCASM(bytes);
+    loadWCASM(bytes, options) {
+      return assemblyController.loadFromWCASM(bytes, options);
+    },
+
+    createSubAssembly(params) {
+      return assemblyController.createSubAssembly(
+        params.name,
+        params.childInstanceIds ?? [],
+        params.mode ?? 'RIGID',
+        params.parentSubAssemblyId
+      );
+    },
+
+    setSubAssemblyMode(subAssemblyId, mode) {
+      assemblyController.setSubAssemblyMode(subAssemblyId, mode);
+      return { ok: true };
+    },
+
+    setInstanceLoadState(instanceId, loadState) {
+      assemblyController.setInstanceLoadState(instanceId, loadState);
+      return { ok: true };
+    },
+
+    repairPrototypeTnp(partIdOrHash, newCatalog) {
+      return assemblyController.updatePrototypeCatalogAndRepairTnp(partIdOrHash, newCatalog);
+    },
+
+    addPattern(pattern) {
+      const drivenInstanceIds = assemblyController.addComponentPattern(pattern);
+      return { ok: true, drivenInstanceIds };
+    },
+
+    setExplodedView(view) {
+      const store = useAssemblyStore.getState();
+      store.upsertExplodedView(view);
+      store.setActiveExplodedView(view.viewId);
+      return { ok: true, viewId: view.viewId };
+    },
+
+    setExplodeProgress(progress) {
+      const clamped = Math.max(0, Math.min(1, progress));
+      useAssemblyStore.getState().setExplodeProgress(clamped);
+      return { ok: true, progress: clamped };
+    },
+
+    getBom(mode = 'PARTS_ONLY') {
+      const s = useAssemblyStore.getState();
+      return generateAssemblyBom(s.toAssemblyDocument(), s.prototypes, mode);
+    },
+
+    exportStepAssembly(schema = 'AP214') {
+      return assemblyController.exportStepAssembly(schema);
+    },
+
+    importStepAssembly(stepText) {
+      return assemblyController.importStepAssembly(stepText);
+    },
+
+    importFCStdAssembly(zipBytes) {
+      return assemblyController.importFCStdAssembly(zipBytes);
+    },
+
+    async captureInspectionViews(params) {
+      const store = useAssemblyStore.getState();
+      const prevPlanes = store.sectionPlanes;
+      const prevExplode = store.explodeProgress;
+      const width = params.width ?? 640;
+      const height = params.height ?? 400;
+
+      if (params.sectionPlanes !== undefined) {
+        store.setSectionPlanes(params.sectionPlanes);
+      }
+      if (params.explodeProgress !== undefined) {
+        store.setExplodeProgress(params.explodeProgress);
+      }
+
+      try {
+        const handler = getViewportCaptureHandler();
+        if (handler) {
+          return await handler({
+            presets: params.presets,
+            width,
+            height,
+          });
+        }
+        const stubPng =
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+        return params.presets.map((preset) => ({
+          preset,
+          width,
+          height,
+          dataUrl: stubPng,
+        }));
+      } finally {
+        if (params.sectionPlanes !== undefined) {
+          store.setSectionPlanes(prevPlanes);
+        }
+        if (params.explodeProgress !== undefined) {
+          store.setExplodeProgress(prevExplode);
+        }
+      }
     },
 
     getStateSnapshot() {

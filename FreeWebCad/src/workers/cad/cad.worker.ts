@@ -29,6 +29,10 @@ import {
   computeCachedBoundingBox,
 } from './assembly/PartShapeCache';
 import { computePrototypeLocalMassProps } from './assembly/massPropertiesKernel';
+import {
+  exportAssemblyStepWithOCCT,
+  importAssemblyStepWithOCCT,
+} from './assembly/stepAssemblyExchange';
 import { ShapeRegistry as LocalShapeRegistry } from './ShapeRegistry';
 import { DocumentTree, PartBody } from '../../types/document';
 import {
@@ -1072,6 +1076,32 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
 
   async clearAssemblyPartCache(): Promise<void> {
     partShapeCache.clear();
+  },
+
+  async exportAssemblyStep(request) {
+    if (!isOCCTLoaded()) {
+      await initOCCT();
+    }
+    const oc = getOC();
+    return exportAssemblyStepWithOCCT(oc, request);
+  },
+
+  async importAssemblyStep(stepText, options) {
+    if (!isOCCTLoaded()) {
+      await initOCCT();
+    }
+    const oc = getOC();
+    const res = importAssemblyStepWithOCCT(oc, stepText, options);
+    return {
+      backend: res.backend,
+      schema: res.parsed.schema,
+      productNames: res.parsed.productNames,
+      instanceCount: res.parsed.instances.length,
+      nodeCount: res.parsed.nodes.length,
+      solidCount: res.solidCount,
+      centroidMm: res.centroidMm,
+      warnings: res.parsed.warnings,
+    };
   },
 };
 

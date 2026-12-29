@@ -552,6 +552,46 @@ export interface CADWorkerAPI {
   }>;
 
   clearAssemblyPartCache?(): Promise<void>;
+
+  // Phase 4C: STEP AP214/AP242 Assembly Exchange (XCAF or Part 21 + OCCT 8.0.2)
+  exportAssemblyStep?(request: {
+    assemblyName: string;
+    schema: 'AP214' | 'AP242';
+    convertYUpToZUp?: boolean;
+    prototypes: Array<{
+      contentHash: string;
+      name: string;
+      color?: [number, number, number];
+    }>;
+    nodes: Array<{
+      id: string;
+      name: string;
+      parentId?: string;
+      prototypeHash?: string;
+      transformMatrix: Matrix4x4;
+      color?: [number, number, number];
+      isAssembly: boolean;
+    }>;
+  }): Promise<{
+    backend: 'XCAF' | 'PART21_FALLBACK';
+    stepText: string;
+    prototypeCount: number;
+    nodeCount: number;
+  }>;
+
+  importAssemblyStep?(
+    stepText: string,
+    options?: { convertZUpToYUp?: boolean }
+  ): Promise<{
+    backend: 'XCAF' | 'PART21_FALLBACK';
+    schema: string;
+    productNames: string[];
+    instanceCount: number;
+    nodeCount: number;
+    solidCount: number;
+    centroidMm?: { x: number; y: number; z: number };
+    warnings: string[];
+  }>;
 }
 
 export interface AssemblyPartRegistrationResult {

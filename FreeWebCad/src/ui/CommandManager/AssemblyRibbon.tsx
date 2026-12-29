@@ -7,7 +7,7 @@ import {
   AssemblyInterferenceIcon,
 } from '../../components/icons/CadIcons';
 import { FileNewCadIcon, FileOpenCadIcon, FileExportCadIcon } from '../../components/icons/CadIcons';
-import { ArrowLeft, Scale, Scissors } from 'lucide-react';
+import { ArrowLeft, Grid3x3, Layers, Scale, Scissors, Table } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useAssemblyStore } from '../../store/useAssemblyStore';
 import { assemblyController } from '../../utils/assemblyController';
@@ -240,6 +240,35 @@ export const AssemblyRibbon: React.FC = () => {
         label="質量特性"
         icon={<Scale className="w-5 h-5 text-sky-400" />}
         onClick={handleMassProperties}
+      />
+      <RibbonDivider />
+      <RibbonButton
+        testId="asm-btn-pattern"
+        label="組件陣列"
+        icon={<Grid3x3 className="w-5 h-5 text-sky-300" />}
+        onClick={() =>
+          openPropertyManager({
+            title: '組件陣列',
+            data: { assemblyPanel: 'COMPONENT_PATTERN' },
+          })
+        }
+      />
+      <RibbonButton
+        testId="asm-btn-exploded"
+        label="爆炸視圖"
+        icon={<Layers className="w-5 h-5 text-amber-300" />}
+        onClick={() =>
+          openPropertyManager({
+            title: '爆炸視圖',
+            data: { assemblyPanel: 'EXPLODED_VIEW' },
+          })
+        }
+      />
+      <RibbonButton
+        testId="asm-btn-bom"
+        label="BOM 表"
+        icon={<Table className="w-5 h-5 text-cyan-300" />}
+        onClick={() => openDialog('BOM')}
       />
       {isAssemblyMode && (
         <>

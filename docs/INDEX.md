@@ -2,7 +2,7 @@
 
 > **目的**：取代每次開工整份讀入 `250 KB` 的 `ARCHITECTURE_MAPPING.md`（2,074 行）與 `freecad_vs_freewebcad_module_comparison_catalog.md`（331 行 / 超長表格行），改採 **「先讀本索引 ➔ 依任務類型只點讀目標行號區間」**，開局最高可節省 4～6 萬 Input Tokens。
 >
-> **現行基線（2026-12-29）**：客製 **`occt-8.0.2-bce8225`**（`V8_0_2`、Emscripten `6.0.1`、純 `exnref`、2 分塊 / `24.05 MiB` raw / `7.31 MiB` gzip vs `17.7 MiB` 基線、`custom-occt-8.0.yml` + `FwcPrismBuilder` + `occtCompat.ts`）、單元測試 **118 檔（971/971 通過）**、真實 OCCT 測試 **112 支 `.occt.test.*`（全數通過）**、E2E **65 支 `.spec.ts`（65/65 通過）**、**Headless Phase 1–5**、**9/9 OCCT 歷史債清零**與 **Phase 4A/4B 組合件核心**已完工，準備進入 **Phase 4C XCAF**。
+> **現行基線（2026-12-29，Phase 4 完工簽核）**：客製 **`occt-8.0.2-bce8225`**（`V8_0_2`、Emscripten `6.0.1`、純 `exnref`、2 分塊 / `24.05 MiB` raw / `7.31 MiB` gzip vs `17.7 MiB` 基線、`custom-occt-8.0.yml` + `FwcPrismBuilder` + 守衛式 `FwcXcafFacade` + `occtCompat.ts`）、單元測試 **124 檔（989/989 通過）**、真實 OCCT 8.0.2 測試 **114 支 `.occt.test.*`（567/567 通過）**、E2E **66 支 `.spec.ts`**（Gate 4A–4C **11/11 通過**）、**Headless Phase 1–5**、**9/9 OCCT 歷史債清零**與 **Phase 4A/4B/4C（Gate 4.A/4.B/4.C）組合件全系統**已完工簽核。
 
 ---
 

@@ -65,6 +65,7 @@ function getInstancePrefix(inst: AssemblyComponentInstance): {
 export const AssemblyManagerTree: React.FC = () => {
   const assemblyName = useAssemblyStore((s) => s.assemblyName);
   const instances = useAssemblyStore((s) => s.instances);
+  const subAssemblies = useAssemblyStore((s) => s.subAssemblies);
   const mates = useAssemblyStore((s) => s.mates);
   const selectedInstanceIds = useAssemblyStore((s) => s.selectedInstanceIds);
   const selectedMateIds = useAssemblyStore((s) => s.selectedMateIds);
@@ -79,12 +80,16 @@ export const AssemblyManagerTree: React.FC = () => {
   const toggleSuppressMate = useAssemblyStore((s) => s.toggleSuppressMate);
   const flipMateAlignment = useAssemblyStore((s) => s.flipMateAlignment);
   const removeMate = useAssemblyStore((s) => s.removeMate);
+  const setSubAssemblyMode = useAssemblyStore((s) => s.setSubAssemblyMode);
+  const toggleSuppressSubAssembly = useAssemblyStore((s) => s.toggleSuppressSubAssembly);
+  const setRebindMateContext = useAssemblyStore((s) => s.setRebindMateContext);
   const openDialog = useUIStore((s) => s.openDialog);
   const openPropertyManager = useUIStore((s) => s.openPropertyManager);
 
   const [matesExpanded, setMatesExpanded] = useState(true);
 
   const instanceList = Object.values(instances);
+  const subAssemblyList = Object.values(subAssemblies);
   const mateList = Object.values(mates);
   const conflictSet = new Set(conflictingMateIds);
 
@@ -156,6 +161,60 @@ export const AssemblyManagerTree: React.FC = () => {
         </div>
       )}
 
+      {/* Sub-Assemblies Section */}
+      {subAssemblyList.length > 0 && (
+        <div className="flex flex-col gap-0.5 mb-2 border-b border-slate-800 pb-2">
+          <div className="text-[10px] font-semibold text-slate-400 px-1 mb-0.5">
+            子組裝 ({subAssemblyList.length})
+          </div>
+          {subAssemblyList.map((sub) => (
+            <div
+              key={sub.subAssemblyId}
+              data-testid={`asm-tree-sub-${sub.subAssemblyId}`}
+              className={`flex items-center justify-between gap-1 px-2 py-1 rounded bg-slate-900/50 border border-slate-800 ${
+                sub.isSuppressed ? 'opacity-45 line-through' : ''
+              }`}
+            >
+              <span className="truncate font-medium text-sky-200">{sub.name}</span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  data-testid={`asm-sub-mode-${sub.subAssemblyId}`}
+                  onClick={() => {
+                    const nextMode = sub.mode === 'RIGID' ? 'FLEXIBLE' : 'RIGID';
+                    setSubAssemblyMode(sub.subAssemblyId, nextMode);
+                    void assemblyController.solveAndCommit();
+                  }}
+                  className={`text-[9px] px-1.5 py-0.5 rounded font-mono ${
+                    sub.mode === 'RIGID'
+                      ? 'bg-slate-700 text-slate-200'
+                      : 'bg-emerald-900/70 text-emerald-300'
+                  }`}
+                  title="切換剛性 / 彈性子組裝"
+                >
+                  {sub.mode === 'RIGID' ? 'Rigid' : 'Flex'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleSuppressSubAssembly(sub.subAssemblyId);
+                    void assemblyController.solveAndCommit();
+                  }}
+                  className="p-0.5 rounded hover:bg-slate-700 text-slate-300"
+                  title={sub.isSuppressed ? '解除抑制子組裝' : '抑制子組裝'}
+                >
+                  {sub.isSuppressed ? (
+                    <PlayCircle className="w-3 h-3 text-emerald-400" />
+                  ) : (
+                    <PauseCircle className="w-3 h-3" />
+                  )}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Instances List */}
       <div className="flex flex-col gap-0.5 mb-3">
         {instanceList.length === 0 ? (
@@ -194,6 +253,15 @@ export const AssemblyManagerTree: React.FC = () => {
                   </span>
                 )}
                 <span className="truncate flex-1">{inst.name}</span>
+                {inst.loadState === 'LIGHTWEIGHT' && (
+                  <span
+                    data-testid={`asm-badge-lw-${inst.instanceId}`}
+                    className="text-[9px] px-1 rounded bg-amber-900/60 text-amber-300 font-mono shrink-0"
+                    title="輕量模式 (未反序列化 B-Rep)"
+                  >
+                    LW
+                  </span>
+                )}
 
                 {/* Inline Action Icons */}
                 <div
@@ -305,10 +373,13 @@ export const AssemblyManagerTree: React.FC = () => {
               mateList.map((mate) => {
                 const isConflict = conflictSet.has(mate.id) || mate.status === 'CONFLICT';
                 const isRedundant = mate.status === 'REDUNDANT';
+                const isBroken = mate.status === 'BROKEN_REF' || mate.tnpWarningTier === 3;
+                const isTier2Warn = mate.tnpWarningTier === 2 && !isBroken;
                 const isSelected = selectedMateIds.includes(mate.id);
                 return (
                   <div
                     key={mate.id}
+                    data-testid={`asm-tree-mate-${mate.id}`}
                     onClick={() => selectMate(mate.id)}
                     className={`group flex items-center gap-1.5 px-2 py-1 rounded cursor-pointer ${
                       isSelected
@@ -320,7 +391,9 @@ export const AssemblyManagerTree: React.FC = () => {
                       className={`w-3 h-3 shrink-0 ${
                         isConflict
                           ? 'text-rose-400'
-                          : isRedundant
+                          : isBroken
+                          ? 'text-yellow-300'
+                          : isRedundant || isTier2Warn
                           ? 'text-amber-400'
                           : 'text-emerald-400'
                       }`}
@@ -328,6 +401,35 @@ export const AssemblyManagerTree: React.FC = () => {
                     <span className="truncate flex-1">
                       {MATE_SHORT_LABEL[mate.type]}: {mate.name}
                     </span>
+                    {isBroken && (
+                      <button
+                        type="button"
+                        data-testid={`asm-rebind-mate-${mate.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRebindMateContext({
+                            mateId: mate.id,
+                            slot: mate.entity2Broken ? 2 : 1,
+                          });
+                          openPropertyManager({
+                            title: '重綁結合參考',
+                            data: { assemblyPanel: 'MATE' },
+                          });
+                        }}
+                        className="text-[9px] bg-yellow-900/80 hover:bg-yellow-700 text-yellow-200 px-1 rounded font-mono"
+                        title={mate.tnpMessage ?? '參考遺失，點擊重綁'}
+                      >
+                        (?) 重綁
+                      </button>
+                    )}
+                    {isTier2Warn && (
+                      <span
+                        className="text-[9px] bg-amber-900/70 text-amber-200 px-1 rounded"
+                        title={mate.tnpMessage ?? 'TNP 幾何指紋自動重綁，建議複核'}
+                      >
+                        ⚠
+                      </span>
+                    )}
                     {isConflict && (
                       <span className="text-[9px] bg-rose-900/80 text-rose-200 px-1 rounded">
                         衝突

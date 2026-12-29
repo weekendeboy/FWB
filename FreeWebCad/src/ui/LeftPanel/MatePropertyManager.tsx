@@ -35,6 +35,9 @@ const ADVANCED_MATES: Array<{ type: MateType; label: string }> = [
 export const MatePropertyManager: React.FC = () => {
   const pendingMateTargets = useAssemblyStore((s) => s.pendingMateTargets);
   const instances = useAssemblyStore((s) => s.instances);
+  const mates = useAssemblyStore((s) => s.mates);
+  const rebindMateContext = useAssemblyStore((s) => s.rebindMateContext);
+  const setRebindMateContext = useAssemblyStore((s) => s.setRebindMateContext);
   const clearPendingMateTargets = useAssemblyStore((s) => s.clearPendingMateTargets);
   const setPendingMateTargets = useAssemblyStore((s) => s.setPendingMateTargets);
   const { registerPropertyManagerCallbacks, closePropertyManager, setStatusMessage } = useUIStore();
@@ -88,6 +91,21 @@ export const MatePropertyManager: React.FC = () => {
   }, [recommendation]);
 
   const handleConfirm = useCallback(async () => {
+    if (rebindMateContext) {
+      const picked = pendingMateTargets[0];
+      if (!picked?.cachedLocalDatum) {
+        setStatusMessage('請先點選一個新的幾何參考實體以完成重綁');
+        return;
+      }
+      await assemblyController.rebindBrokenMate(
+        rebindMateContext.mateId,
+        rebindMateContext.slot,
+        picked.cachedLocalDatum
+      );
+      setFeedback({ ok: true, text: '已成功重綁懸空參考並重新求解' });
+      clearPendingMateTargets();
+      return;
+    }
     if (pendingMateTargets.length !== 2) {
       setStatusMessage('請先於 3D 視埠點選兩個待結合幾何面、邊或頂點');
       return;
@@ -141,6 +159,7 @@ export const MatePropertyManager: React.FC = () => {
       });
     }
   }, [
+    rebindMateContext,
     pendingMateTargets,
     valueStr,
     limitMinStr,
@@ -156,9 +175,10 @@ export const MatePropertyManager: React.FC = () => {
   ]);
 
   const handleCancel = useCallback(() => {
+    setRebindMateContext(null);
     clearPendingMateTargets();
     closePropertyManager();
-  }, [clearPendingMateTargets, closePropertyManager]);
+  }, [setRebindMateContext, clearPendingMateTargets, closePropertyManager]);
 
   useEffect(() => {
     registerPropertyManagerCallbacks({
@@ -203,6 +223,16 @@ export const MatePropertyManager: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Rebind Banner */}
+      {rebindMateContext && (
+        <div
+          data-testid="mate-rebind-banner"
+          className="p-2 rounded border border-yellow-500/60 bg-yellow-950/50 text-yellow-200 text-[11px]"
+        >
+          正在重綁懸空參考：<strong>{mates[rebindMateContext.mateId]?.name ?? rebindMateContext.mateId}</strong> (端點 {rebindMateContext.slot})，請選取新幾何面後按確認。
+        </div>
+      )}
 
       {/* Selected Entities */}
       <section className="flex flex-col gap-1.5">

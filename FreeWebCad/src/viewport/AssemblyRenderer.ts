@@ -26,6 +26,9 @@ import {
   type HighlightLayers,
 } from './raycast/highlightMeshBuilder';
 import { computeWorldPickThreshold } from './raycast/raycastThreshold';
+import { ExplodeTrailRenderer } from './ExplodeTrailRenderer';
+import type { ExplodeTrailSegment } from '../utils/explodedView';
+import type { Matrix4x4 } from '../types/math';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -119,6 +122,8 @@ export class AssemblyRenderer {
   private readonly highlightLayers: HighlightLayers;
   private readonly interferenceGroup: THREE.Group;
   private readonly interferenceMaterial: THREE.MeshStandardMaterial;
+  private readonly explodeTrailRenderer: ExplodeTrailRenderer;
+  private explodeOverrides = new Map<string, Matrix4x4>();
   private readonly raycaster: THREE.Raycaster;
   private readonly tempBox = new THREE.Box3();
   private readonly tempMatrix = new THREE.Matrix4();
@@ -159,6 +164,8 @@ export class AssemblyRenderer {
     this.interferenceGroup = new THREE.Group();
     this.interferenceGroup.name = 'AssemblyInterferenceGroup';
     this.rootGroup.add(this.interferenceGroup);
+    this.explodeTrailRenderer = new ExplodeTrailRenderer();
+    this.rootGroup.add(this.explodeTrailRenderer.group);
     this.interferenceMaterial = new THREE.MeshStandardMaterial({
       color: 0xef4444,
       emissive: 0x7f1d1d,
@@ -503,7 +510,48 @@ export class AssemblyRenderer {
         : this.sharedEdgeMaterial;
       group.vertexPoints.visible = showVertices;
 
-      // 更新剛體矩陣
+      // 更新剛體矩陣 (若有非破壞性爆炸覆寫則優先套用渲染覆寫矩陣)
+      const renderMat = this.explodeOverrides.get(inst.instanceId) ?? inst.transformMatrix;
+      this.tempMatrix.fromArray(renderMat);
+      this.tempMatrix.decompose(this.tempVec, this.tempQuat, this.tempScale);
+      group.position.copy(this.tempVec);
+      group.quaternion.copy(this.tempQuat);
+      group.scale.set(1, 1, 1);
+      group.updateMatrixWorld(true);
+    }
+  }
+
+  /**
+   * 套用非破壞性爆炸視圖覆寫矩陣與虛線軌跡線 (絕不改寫 Store 名義位姿)
+   */
+  public setExplodeOverrides(
+    overrides: Record<string, Matrix4x4>,
+    trails: ExplodeTrailSegment[] = []
+  ): void {
+    this.explodeOverrides.clear();
+    for (const [id, mat] of Object.entries(overrides)) {
+      this.explodeOverrides.set(id, mat);
+      const group = this.instances.get(id);
+      if (!group) continue;
+      this.tempMatrix.fromArray(mat);
+      this.tempMatrix.decompose(this.tempVec, this.tempQuat, this.tempScale);
+      group.position.copy(this.tempVec);
+      group.quaternion.copy(this.tempQuat);
+      group.scale.set(1, 1, 1);
+      group.updateMatrixWorld(true);
+    }
+    this.explodeTrailRenderer.updateTrails(trails);
+  }
+
+  public clearExplodeOverrides(instances?: Record<string, AssemblyComponentInstance>): void {
+    const affected = Array.from(this.explodeOverrides.keys());
+    this.explodeOverrides.clear();
+    this.explodeTrailRenderer.clearGeometry();
+    if (!instances) return;
+    for (const id of affected) {
+      const inst = instances[id];
+      const group = this.instances.get(id);
+      if (!inst || !group) continue;
       this.tempMatrix.fromArray(inst.transformMatrix);
       this.tempMatrix.decompose(this.tempVec, this.tempQuat, this.tempScale);
       group.position.copy(this.tempVec);
@@ -713,6 +761,9 @@ export class AssemblyRenderer {
   public dispose(): void {
     this.clearHighlights();
     this.clearInterferenceMeshes();
+    this.explodeOverrides.clear();
+    this.explodeTrailRenderer.dispose();
+    this.rootGroup.remove(this.explodeTrailRenderer.group);
     this.interferenceMaterial.dispose();
     this.rootGroup.remove(this.interferenceGroup);
     disposeHighlightLayers(this.highlightLayers);

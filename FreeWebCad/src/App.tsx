@@ -10,7 +10,9 @@ import { ExportDialog } from './ui/Dialogs/ExportDialog';
 import { InsertComponentDialog } from './ui/Dialogs/InsertComponentDialog';
 import { InterferenceModal } from './ui/Dialogs/InterferenceModal';
 import { AssemblyMassPropertiesModal } from './ui/Dialogs/AssemblyMassPropertiesModal';
+import { AssemblyBomModal } from './ui/Dialogs/AssemblyBomModal';
 import { HeadlessDebugDrawer } from './ui/Dialogs/HeadlessDebugDrawer';
+import { ShortcutPalette } from './viewport/ShortcutPalette';
 import { useUIStore } from './store/useUIStore';
 import { workerPool } from './workers/workerPool';
 import { handleGlobalKeyDown } from './utils/hotkeys';
@@ -115,7 +117,9 @@ export const App: React.FC = () => {
       <InsertComponentDialog />
       <InterferenceModal />
       <AssemblyMassPropertiesModal />
+      <AssemblyBomModal />
       <HeadlessDebugDrawer />
+      <ShortcutPalette />
     </div>
   );
 };

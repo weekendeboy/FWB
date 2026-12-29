@@ -46,6 +46,11 @@ on:
         required: false
         default: false
         type: boolean
+      build_af:
+        description: 'Enable OCCT ApplicationFramework/XCAF (BUILD_AF=ON) for native STEPCAFControl_Reader/Writer'
+        required: false
+        default: false
+        type: boolean
 
   push:
     paths:
@@ -113,6 +118,8 @@ jobs:
           OCJS_REF="${{ inputs.ocjs_ref || 'pull/301/head' }}"
           LEGACY_IMAGE="${{ inputs.builder_image || 'donalffons/opencascade.js:2.0.0-beta.b5ff984' }}"
           CHUNK_MB="${{ inputs.chunk_size_mb || '13' }}"
+          BUILD_AF="OFF"
+          if [ "${{ inputs.build_af }}" = "true" ]; then BUILD_AF="ON"; fi
           echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
           echo "occt_tag=${OCCT_TAG}" >> "$GITHUB_OUTPUT"
           echo "emscripten_version=${EMSCRIPTEN_VER}" >> "$GITHUB_OUTPUT"
@@ -120,7 +127,8 @@ jobs:
           echo "ocjs_ref=${OCJS_REF}" >> "$GITHUB_OUTPUT"
           echo "legacy_image=${LEGACY_IMAGE}" >> "$GITHUB_OUTPUT"
           echo "chunk_mb=${CHUNK_MB}" >> "$GITHUB_OUTPUT"
-          echo "Build mode=${MODE}, OCCT_TAG=${OCCT_TAG}, EMSCRIPTEN=${EMSCRIPTEN_VER}, OCJS_REF=${OCJS_REF}"
+          echo "build_af=${BUILD_AF}" >> "$GITHUB_OUTPUT"
+          echo "Build mode=${MODE}, OCCT_TAG=${OCCT_TAG}, EMSCRIPTEN=${EMSCRIPTEN_VER}, OCJS_REF=${OCJS_REF}, BUILD_AF=${BUILD_AF}"
 
       - name: Set up Docker Buildx (occt8-source)
         if: ${{ steps.params.outputs.mode == 'occt8-source' }}
@@ -140,6 +148,7 @@ jobs:
             OCCT_TAG=${{ steps.params.outputs.occt_tag }}
             OCJS_REPO=${{ steps.params.outputs.ocjs_repo }}
             OCJS_REF=${{ steps.params.outputs.ocjs_ref }}
+            BUILD_AF=${{ steps.params.outputs.build_af }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

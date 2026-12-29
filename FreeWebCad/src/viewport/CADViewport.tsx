@@ -42,6 +42,13 @@ import { useAssemblyStore } from '../store/useAssemblyStore';
 import { AssemblyRenderer } from './AssemblyRenderer';
 import { AssemblyDragController } from './AssemblyDragController';
 import { SectionViewManager } from './SectionViewManager';
+import { evaluateExplodedView } from '../utils/explodedView';
+import {
+  registerViewportCaptureHandler,
+  type CapturedInspectionView,
+  type InspectionViewPreset,
+} from '../utils/viewportCaptureRegistry';
+import type { ViewOrientation } from '../types/viewport';
 import { MatePopupToolbar } from './MatePopupToolbar';
 import { Vector3D } from '../types/math';
 import {
@@ -96,6 +103,9 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     selectedInstanceIds,
     sectionPlanes,
     lastInterferenceReport,
+    explodedViews,
+    activeExplodedViewId,
+    explodeProgress,
   } = useAssemblyStore();
   const isSectionViewActive = useUIStore((s) => s.isSectionViewActive);
   const viewportStyle = useUIStore((s) => s.viewportStyle);
@@ -119,6 +129,7 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     cameraTick,
     sceneRef,
     cameraRef,
+    rendererRef,
     controllerRef,
     gizmoRef,
     raycasterRef,
@@ -255,6 +266,87 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     modelGroupsRef,
     controllerRef,
   ]);
+
+  // 同步非破壞性爆炸視圖覆寫矩陣與虛線軌跡線 (絕不改寫 Store 名義位姿)
+  useEffect(() => {
+    const asmRenderer = assemblyRendererRef.current;
+    if (!asmRenderer) return;
+    if (!isAssemblyMode || !activeExplodedViewId || explodeProgress <= 1e-6) {
+      asmRenderer.clearExplodeOverrides(instances);
+      return;
+    }
+    const view = explodedViews[activeExplodedViewId];
+    if (!view) {
+      asmRenderer.clearExplodeOverrides(instances);
+      return;
+    }
+    const evaluated = evaluateExplodedView(instances, view, explodeProgress);
+    asmRenderer.setExplodeOverrides(evaluated.renderMatrices, evaluated.trails);
+  }, [isAssemblyMode, activeExplodedViewId, explodedViews, explodeProgress, instances]);
+
+  // 註冊 Headless asm.captureInspectionViews 截圖回呼
+  useEffect(() => {
+    const presetMap: Record<InspectionViewPreset, ViewOrientation> = {
+      iso: 'ISOMETRIC',
+      front: 'FRONT',
+      top: 'TOP',
+      right: 'RIGHT',
+    };
+
+    registerViewportCaptureHandler(async ({ presets, width = 640, height = 400 }) => {
+      const renderer = rendererRef.current;
+      const scene = sceneRef.current;
+      const controller = controllerRef.current;
+      const asmRenderer = assemblyRendererRef.current;
+      if (!renderer || !scene || !controller) return [];
+
+      const activeCam = controller.activeCamera;
+      const savedPos = activeCam.position.clone();
+      const savedUp = activeCam.up.clone();
+      const savedQuat = activeCam.quaternion.clone();
+
+      const results: CapturedInspectionView[] = [];
+      try {
+        for (const preset of presets) {
+          controller.setOrientation(presetMap[preset], false);
+          if (asmRenderer && useAssemblyStore.getState().isAssemblyMode) {
+            const box = new THREE.Box3().setFromObject(asmRenderer.getRootGroup());
+            if (!box.isEmpty()) {
+              controller.zoomToFit(box);
+            }
+          }
+          renderer.render(scene, controller.activeCamera);
+
+          let dataUrl = '';
+          const srcCanvas = renderer.domElement;
+          if (typeof window !== 'undefined' && typeof window.document !== 'undefined') {
+            const outCanvas = window.document.createElement('canvas');
+            outCanvas.width = width;
+            outCanvas.height = height;
+            const ctx = outCanvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(srcCanvas, 0, 0, width, height);
+              dataUrl = outCanvas.toDataURL('image/png');
+            } else {
+              dataUrl = srcCanvas.toDataURL('image/png');
+            }
+          }
+          results.push({ preset, width, height, dataUrl });
+        }
+      } finally {
+        activeCam.position.copy(savedPos);
+        activeCam.up.copy(savedUp);
+        activeCam.quaternion.copy(savedQuat);
+        activeCam.updateMatrixWorld(true);
+        renderer.render(scene, activeCam);
+      }
+      return results;
+    });
+
+    return () => {
+      registerViewportCaptureHandler(null);
+    };
+  }, [rendererRef, sceneRef, controllerRef]);
 
   useEffect(() => {
     return subscribeTransformGizmoState((nextState) => {

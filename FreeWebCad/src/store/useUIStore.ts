@@ -19,6 +19,7 @@ export type DialogType =
   | 'MEASURE'
   | 'INTERFERENCE'
   | 'MASS_PROPERTIES'
+  | 'BOM'
   | 'EQUATIONS'
   | 'ORIENTATION';
 

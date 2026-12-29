@@ -2943,4 +2943,149 @@ private:
   BRepPrimAPI_MakePrism myOp;
 };
 
+#if __has_include(<STEPCAFControl_Reader.hxx>) && __has_include(<STEPCAFControl_Writer.hxx>) && __has_include(<XCAFDoc_DocumentTool.hxx>) && __has_include(<XCAFDoc_ShapeTool.hxx>) && __has_include(<XCAFDoc_ColorTool.hxx>) && __has_include(<TDocStd_Document.hxx>) && __has_include(<Interface_Static.hxx>) && __has_include(<Quantity_Color.hxx>)
+#include <Interface_Static.hxx>
+#include <Quantity_Color.hxx>
+#include <STEPCAFControl_Reader.hxx>
+#include <STEPCAFControl_Writer.hxx>
+#include <TDocStd_Document.hxx>
+#include <TDF_Label.hxx>
+#include <TDF_LabelSequence.hxx>
+#include <TDataStd_Name.hxx>
+#include <UnitsMethods_LengthUnit.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <XCAFDoc_ColorType.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
+#include <unordered_map>
+
+/**
+ * Minimal C++ XCAF Facade for OCCT 8.0.2 (activated only when BUILD_AF=ON).
+ * Exposes 5 high-level methods without leaking TDocStd_Document / TDF_Label to JS.
+ * Handles dirty-flag deferred UpdateAssemblies() and OCCT Bug #32977 color lookup.
+ */
+class FwcXcafFacade {
+public:
+  FwcXcafFacade() : myNextDocId(1), myNextLabelId(1) {}
+
+  int CreateDocument() {
+    const int docId = myNextDocId++;
+    DocState state;
+    state.doc = new TDocStd_Document("MDTV-XCAF");
+    state.dirty = false;
+    XCAFDoc_DocumentTool::SetLengthUnit(state.doc, 1.0, UnitsMethods_LengthUnit_Millimeter);
+    myDocs.emplace(docId, std::move(state));
+    return docId;
+  }
+
+  void DestroyDocument(int docId) {
+    myDocs.erase(docId);
+  }
+
+  int AddPrototype(
+    int docId,
+    const TopoDS_Shape& shape,
+    const std::string& name,
+    bool hasColor,
+    double r,
+    double g,
+    double b
+  ) {
+    auto it = myDocs.find(docId);
+    if (it == myDocs.end() || it->second.doc.IsNull()) return -1;
+    auto shapeTool = XCAFDoc_DocumentTool::ShapeTool(it->second.doc->Main());
+    auto colorTool = XCAFDoc_DocumentTool::ColorTool(it->second.doc->Main());
+    TDF_Label label = shapeTool->AddShape(shape, Standard_False);
+    if (!name.empty()) {
+      TDataStd_Name::Set(label, TCollection_ExtendedString(name.c_str(), Standard_True));
+    }
+    if (hasColor) {
+      colorTool->SetColor(label, Quantity_Color(r, g, b, Quantity_TOC_RGB), XCAFDoc_ColorSurf);
+    }
+    const int handleId = myNextLabelId++;
+    it->second.labels.emplace(handleId, label);
+    it->second.dirty = true;
+    return handleId;
+  }
+
+  int AddComponent(
+    int docId,
+    int parentLabelId,
+    int protoLabelId,
+    const std::vector<double>& m12RowMajor,
+    const std::string& name,
+    bool hasColor,
+    double r,
+    double g,
+    double b
+  ) {
+    auto it = myDocs.find(docId);
+    if (it == myDocs.end() || it->second.doc.IsNull() || m12RowMajor.size() < 12) return -1;
+    const double det =
+      m12RowMajor[0] * (m12RowMajor[5] * m12RowMajor[10] - m12RowMajor[6] * m12RowMajor[9]) -
+      m12RowMajor[1] * (m12RowMajor[4] * m12RowMajor[10] - m12RowMajor[6] * m12RowMajor[8]) +
+      m12RowMajor[2] * (m12RowMajor[4] * m12RowMajor[9] - m12RowMajor[5] * m12RowMajor[8]);
+    if (std::abs(det - 1.0) > 1e-2) return -2;
+
+    auto shapeTool = XCAFDoc_DocumentTool::ShapeTool(it->second.doc->Main());
+    auto colorTool = XCAFDoc_DocumentTool::ColorTool(it->second.doc->Main());
+    auto protoIt = it->second.labels.find(protoLabelId);
+    if (protoIt == it->second.labels.end()) return -1;
+
+    gp_Trsf trsf;
+    trsf.SetValues(
+      m12RowMajor[0], m12RowMajor[1], m12RowMajor[2], m12RowMajor[3],
+      m12RowMajor[4], m12RowMajor[5], m12RowMajor[6], m12RowMajor[7],
+      m12RowMajor[8], m12RowMajor[9], m12RowMajor[10], m12RowMajor[11]
+    );
+    TopLoc_Location loc(trsf);
+    TDF_Label parentLabel;
+    if (parentLabelId > 0) {
+      auto pIt = it->second.labels.find(parentLabelId);
+      if (pIt != it->second.labels.end()) parentLabel = pIt->second;
+    } else {
+      parentLabel = shapeTool->NewShape();
+    }
+    TDF_Label compLabel = shapeTool->AddComponent(parentLabel, protoIt->second, loc);
+    if (!name.empty()) {
+      TDataStd_Name::Set(compLabel, TCollection_ExtendedString(name.c_str(), Standard_True));
+    }
+    if (hasColor) {
+      colorTool->SetColor(compLabel, Quantity_Color(r, g, b, Quantity_TOC_RGB), XCAFDoc_ColorSurf);
+    }
+    const int handleId = myNextLabelId++;
+    it->second.labels.emplace(handleId, compLabel);
+    it->second.dirty = true;
+    return handleId;
+  }
+
+  bool FlushAndExportStep(int docId, bool schemaAp242, const std::string& memfsPath) {
+    auto it = myDocs.find(docId);
+    if (it == myDocs.end() || it->second.doc.IsNull()) return false;
+    auto shapeTool = XCAFDoc_DocumentTool::ShapeTool(it->second.doc->Main());
+    if (it->second.dirty) {
+      shapeTool->UpdateAssemblies();
+      it->second.dirty = false;
+    }
+    XCAFDoc_DocumentTool::SetLengthUnit(it->second.doc, 1.0, UnitsMethods_LengthUnit_Millimeter);
+    Interface_Static::SetIVal("write.step.schema", schemaAp242 ? 5 : 3);
+    STEPCAFControl_Writer writer;
+    writer.SetColorMode(Standard_True);
+    writer.SetNameMode(Standard_True);
+    if (!writer.Transfer(it->second.doc, STEPControl_AsIs)) return false;
+    return writer.Write(memfsPath.c_str()) == IFSelect_RetDone;
+  }
+
+private:
+  struct DocState {
+    opencascade::handle<TDocStd_Document> doc;
+    std::unordered_map<int, TDF_Label> labels;
+    bool dirty = false;
+  };
+  int myNextDocId;
+  int myNextLabelId;
+  std::unordered_map<int, DocState> myDocs;
+};
+#endif
+
 #endif

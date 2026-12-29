@@ -178,6 +178,13 @@ export interface AssemblyComponentInstance {
   remainingDof?: number;
   freeTranslationAxes?: Vector3D[];
   freeRotationAxes?: Vector3D[];
+  // Phase 4C 多層子組裝、陣列與 BOM 擴充欄位
+  parentSubAssemblyId?: string;
+  patternId?: string;
+  patternIndex?: number;
+  isDrivenPatternInstance?: boolean;
+  isReferenceEnvelope?: boolean;
+  configurationId?: string;
 }
 
 export type MateType =
@@ -243,6 +250,108 @@ export interface AssemblyMate {
   gearRatio?: number;
   screwPitch?: number;
   mechanicalRef?: MechanicalMateRef;
+  // Phase 4C 跨零件 TNP 三級容錯欄位
+  entity1Broken?: boolean;
+  entity2Broken?: boolean;
+  tnpWarningTier?: 2 | 3;
+  tnpScore?: number;
+  tnpMessage?: string;
+}
+
+export type CrossPartTnpTier = 1 | 2 | 3;
+
+export interface CrossPartTnpTargetResult {
+  slot: 1 | 2;
+  tier: CrossPartTnpTier;
+  score: number;
+  matchedEntityId?: string;
+  reason: string;
+}
+
+export interface CrossPartTnpMateResult {
+  mateId: string;
+  mateName: string;
+  worstTier: CrossPartTnpTier;
+  targets: CrossPartTnpTargetResult[];
+}
+
+export interface CrossPartTnpRepairReport {
+  partKey: string;
+  tier1Count: number;
+  tier2Count: number;
+  tier3Count: number;
+  mateResults: CrossPartTnpMateResult[];
+  brokenInstanceIds: string[];
+  updatedMates: AssemblyMate[];
+}
+
+export type ComponentPatternType = 'LINEAR' | 'CIRCULAR' | 'FEATURE_DRIVEN';
+
+export interface ComponentPatternNode {
+  patternId: string;
+  name: string;
+  type: ComponentPatternType;
+  seedInstanceIds: string[];
+  isSuppressed?: boolean;
+  skippedIndices: number[];
+  // LINEAR
+  direction?: Vector3D;
+  spacing?: number;
+  count?: number;
+  direction2?: Vector3D;
+  spacing2?: number;
+  count2?: number;
+  // CIRCULAR
+  axisOrigin?: Vector3D;
+  axisDirection?: Vector3D;
+  angleStepDeg?: number;
+  equalSpacing?: boolean;
+  // FEATURE_DRIVEN
+  featureTransforms?: Matrix4x4[];
+}
+
+export interface ExplodeStep {
+  stepId: string;
+  name: string;
+  instanceIds: string[];
+  translation: Vector3D;
+  radialOrigin?: Vector3D;
+  radialAxis?: Vector3D;
+  radialDistance?: number;
+  rotationAxis?: Vector3D;
+  rotationAngleDeg?: number;
+}
+
+export interface ExplodedView {
+  viewId: string;
+  name: string;
+  steps: ExplodeStep[];
+}
+
+export type AssemblyBomMode = 'TOP_LEVEL' | 'PARTS_ONLY' | 'INDENTED';
+
+export interface AssemblyBomRow {
+  itemNumber: string;
+  level: number;
+  kind: 'PART' | 'SUBASSEMBLY';
+  id: string;
+  name: string;
+  partId?: string;
+  configurationId?: string;
+  contentHash?: string;
+  quantity: number;
+  unitMassKg?: number;
+  totalMassKg?: number;
+  instanceIds: string[];
+}
+
+export interface AssemblyBomReport {
+  mode: AssemblyBomMode;
+  assemblyName: string;
+  rows: AssemblyBomRow[];
+  totalPartCount: number;
+  excludedSuppressedCount: number;
+  excludedEnvelopeCount: number;
 }
 
 export interface AssemblySubAssemblyNode {
@@ -253,6 +362,12 @@ export interface AssemblySubAssemblyNode {
   childSubAssemblyIds: string[];
   placement: Placement;
   transformMatrix: Matrix4x4;
+  // Phase 4C 擴充欄位
+  parentSubAssemblyId?: string;
+  isFixed?: boolean;
+  isSuppressed?: boolean;
+  isVisible?: boolean;
+  instancePath?: string[];
 }
 
 export interface AssemblyPartIndexEntry {
@@ -274,6 +389,11 @@ export interface AssemblyDocument {
   subAssemblies: AssemblySubAssemblyNode[];
   mates: AssemblyMate[];
   partIndex: Record<string, AssemblyPartIndexEntry>;
+  // Phase 4C 擴充欄位 (選填以相容舊版 .wcasm)
+  patterns?: ComponentPatternNode[];
+  explodedViews?: ExplodedView[];
+  activeExplodedViewId?: string | null;
+  explodeProgress?: number;
 }
 
 export interface InstanceDofReport {

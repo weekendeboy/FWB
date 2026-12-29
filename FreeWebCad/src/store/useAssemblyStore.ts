@@ -11,6 +11,10 @@ import type {
   AssemblyPoseUpdate,
   AssemblySubAssemblyNode,
   AssemblySolveOverallStatus,
+  ComponentPatternNode,
+  CrossPartTnpRepairReport,
+  ExplodedView,
+  InstanceLoadState,
   MateSolveStatus,
   MateTarget,
   MateType,
@@ -42,6 +46,11 @@ export interface AssemblyState {
   conflictingMateIds: string[];
   sectionPlanes: SectionPlaneConfig[];
   lastInterferenceReport: AssemblyInterferenceReport | null;
+  patterns: Record<string, ComponentPatternNode>;
+  explodedViews: Record<string, ExplodedView>;
+  activeExplodedViewId: string | null;
+  explodeProgress: number;
+  rebindMateContext: { mateId: string; slot: 1 | 2 } | null;
   version: number;
 }
 
@@ -101,6 +110,22 @@ export interface AssemblyActions {
   clearSelection: () => void;
   setSectionPlanes: (planes: SectionPlaneConfig[]) => void;
   setLastInterferenceReport: (report: AssemblyInterferenceReport | null) => void;
+  // Phase 4C actions
+  addSubAssembly: (node: AssemblySubAssemblyNode) => void;
+  removeSubAssembly: (subAssemblyId: string) => void;
+  setSubAssemblyMode: (subAssemblyId: string, mode: 'RIGID' | 'FLEXIBLE') => void;
+  toggleSuppressSubAssembly: (subAssemblyId: string, suppressed?: boolean) => void;
+  assignInstanceToSubAssembly: (instanceId: string, subAssemblyId: string | undefined) => void;
+  setInstanceLoadState: (instanceId: string, loadState: InstanceLoadState) => void;
+  addPattern: (pattern: ComponentPatternNode) => void;
+  updatePattern: (patternId: string, patch: Partial<ComponentPatternNode>) => void;
+  removePattern: (patternId: string) => void;
+  upsertExplodedView: (view: ExplodedView) => void;
+  removeExplodedView: (viewId: string) => void;
+  setActiveExplodedView: (viewId: string | null) => void;
+  setExplodeProgress: (progress: number) => void;
+  setRebindMateContext: (ctx: { mateId: string; slot: 1 | 2 } | null) => void;
+  applyTnpRepairReport: (report: CrossPartTnpRepairReport) => void;
 }
 
 function createInitialState(): AssemblyState {
@@ -125,6 +150,11 @@ function createInitialState(): AssemblyState {
     conflictingMateIds: [],
     sectionPlanes: [],
     lastInterferenceReport: null,
+    patterns: {},
+    explodedViews: {},
+    activeExplodedViewId: null,
+    explodeProgress: 0,
+    rebindMateContext: null,
     version: 0,
   };
 }
@@ -174,6 +204,17 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
         for (const mate of doc.mates) {
           state.mates[mate.id] = mate;
         }
+        state.patterns = {};
+        for (const pat of doc.patterns ?? []) {
+          state.patterns[pat.patternId] = pat;
+        }
+        state.explodedViews = {};
+        for (const ev of doc.explodedViews ?? []) {
+          state.explodedViews[ev.viewId] = ev;
+        }
+        state.activeExplodedViewId = doc.activeExplodedViewId ?? null;
+        state.explodeProgress = doc.explodeProgress ?? 0;
+        state.rebindMateContext = null;
         state.selectedInstanceIds = [];
         state.selectedMateIds = [];
         state.pendingMateTargets = [];
@@ -207,6 +248,10 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
         subAssemblies: Object.values(s.subAssemblies),
         mates: Object.values(s.mates),
         partIndex,
+        patterns: Object.values(s.patterns),
+        explodedViews: Object.values(s.explodedViews),
+        activeExplodedViewId: s.activeExplodedViewId,
+        explodeProgress: s.explodeProgress,
       };
     },
 
@@ -507,6 +552,167 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
     setLastInterferenceReport: (report) =>
       set((state) => {
         state.lastInterferenceReport = report;
+      }),
+
+    addSubAssembly: (node) =>
+      set((state) => {
+        state.subAssemblies[node.subAssemblyId] = node;
+        for (const instId of node.childInstanceIds) {
+          if (state.instances[instId]) {
+            state.instances[instId].parentSubAssemblyId = node.subAssemblyId;
+          }
+        }
+        if (node.parentSubAssemblyId && state.subAssemblies[node.parentSubAssemblyId]) {
+          const parent = state.subAssemblies[node.parentSubAssemblyId];
+          if (!parent.childSubAssemblyIds.includes(node.subAssemblyId)) {
+            parent.childSubAssemblyIds.push(node.subAssemblyId);
+          }
+        }
+        state.version += 1;
+      }),
+
+    removeSubAssembly: (subAssemblyId) =>
+      set((state) => {
+        const sub = state.subAssemblies[subAssemblyId];
+        if (!sub) return;
+        for (const inst of Object.values(state.instances)) {
+          if (inst.parentSubAssemblyId === subAssemblyId) {
+            inst.parentSubAssemblyId = sub.parentSubAssemblyId;
+          }
+        }
+        for (const childSub of Object.values(state.subAssemblies)) {
+          if (childSub.parentSubAssemblyId === subAssemblyId) {
+            childSub.parentSubAssemblyId = sub.parentSubAssemblyId;
+          }
+        }
+        if (sub.parentSubAssemblyId && state.subAssemblies[sub.parentSubAssemblyId]) {
+          const parent = state.subAssemblies[sub.parentSubAssemblyId];
+          parent.childSubAssemblyIds = parent.childSubAssemblyIds.filter(
+            (id) => id !== subAssemblyId
+          );
+        }
+        delete state.subAssemblies[subAssemblyId];
+        state.version += 1;
+      }),
+
+    setSubAssemblyMode: (subAssemblyId, mode) =>
+      set((state) => {
+        const sub = state.subAssemblies[subAssemblyId];
+        if (sub) {
+          sub.mode = mode;
+          state.version += 1;
+        }
+      }),
+
+    toggleSuppressSubAssembly: (subAssemblyId, suppressed) =>
+      set((state) => {
+        const sub = state.subAssemblies[subAssemblyId];
+        if (!sub) return;
+        sub.isSuppressed = suppressed !== undefined ? suppressed : !sub.isSuppressed;
+        state.version += 1;
+      }),
+
+    assignInstanceToSubAssembly: (instanceId, subAssemblyId) =>
+      set((state) => {
+        const inst = state.instances[instanceId];
+        if (!inst) return;
+        const oldParentId = inst.parentSubAssemblyId;
+        if (oldParentId && state.subAssemblies[oldParentId]) {
+          state.subAssemblies[oldParentId].childInstanceIds = state.subAssemblies[
+            oldParentId
+          ].childInstanceIds.filter((id) => id !== instanceId);
+        }
+        inst.parentSubAssemblyId = subAssemblyId;
+        if (subAssemblyId && state.subAssemblies[subAssemblyId]) {
+          if (!state.subAssemblies[subAssemblyId].childInstanceIds.includes(instanceId)) {
+            state.subAssemblies[subAssemblyId].childInstanceIds.push(instanceId);
+          }
+        }
+        state.version += 1;
+      }),
+
+    setInstanceLoadState: (instanceId, loadState) =>
+      set((state) => {
+        const inst = state.instances[instanceId];
+        if (!inst) return;
+        inst.loadState = loadState;
+        inst.isSuppressed = loadState === 'SUPPRESSED';
+        state.version += 1;
+      }),
+
+    addPattern: (pattern) =>
+      set((state) => {
+        state.patterns[pattern.patternId] = pattern;
+        state.version += 1;
+      }),
+
+    updatePattern: (patternId, patch) =>
+      set((state) => {
+        const pat = state.patterns[patternId];
+        if (pat) {
+          Object.assign(pat, patch);
+          state.version += 1;
+        }
+      }),
+
+    removePattern: (patternId) =>
+      set((state) => {
+        delete state.patterns[patternId];
+        for (const [instId, inst] of Object.entries(state.instances)) {
+          if (inst.patternId === patternId && inst.isDrivenPatternInstance) {
+            delete state.instances[instId];
+          }
+        }
+        state.version += 1;
+      }),
+
+    upsertExplodedView: (view) =>
+      set((state) => {
+        state.explodedViews[view.viewId] = view;
+        if (!state.activeExplodedViewId) {
+          state.activeExplodedViewId = view.viewId;
+        }
+        state.version += 1;
+      }),
+
+    removeExplodedView: (viewId) =>
+      set((state) => {
+        delete state.explodedViews[viewId];
+        if (state.activeExplodedViewId === viewId) {
+          const remaining = Object.keys(state.explodedViews);
+          state.activeExplodedViewId = remaining[0] ?? null;
+          state.explodeProgress = 0;
+        }
+        state.version += 1;
+      }),
+
+    setActiveExplodedView: (viewId) =>
+      set((state) => {
+        state.activeExplodedViewId = viewId;
+        state.version += 1;
+      }),
+
+    setExplodeProgress: (progress) =>
+      set((state) => {
+        state.explodeProgress = Math.max(0, Math.min(1, progress));
+      }),
+
+    setRebindMateContext: (ctx) =>
+      set((state) => {
+        state.rebindMateContext = ctx;
+      }),
+
+    applyTnpRepairReport: (report) =>
+      set((state) => {
+        for (const updated of report.updatedMates) {
+          state.mates[updated.id] = updated;
+        }
+        for (const instId of report.brokenInstanceIds) {
+          if (state.instances[instId]) {
+            state.instances[instId].dofStatus = 'BROKEN_REF';
+          }
+        }
+        state.version += 1;
       }),
   }))
 );

@@ -16,12 +16,33 @@ import type {
   AssemblyPartPrototype,
   AssemblyPrimitiveSpec,
   AssemblySolveResponse,
+  AssemblySubAssemblyNode,
+  ComponentPatternNode,
+  CrossPartTnpRepairReport,
+  InstanceLoadState,
   InterferencePairReport,
   MateAlignment,
   MateTarget,
   MateType,
   WidthMateMode,
 } from '../types/assembly';
+import {
+  projectSubAssembliesForSolver,
+  validateSubAssemblyLink,
+} from './subAssemblyHierarchy';
+import {
+  rebindBrokenMateTarget,
+  repairCrossPartTnpForPrototype,
+} from './crossPartTnpRepair';
+import {
+  evaluateDrivenPatternPoses,
+  generateDrivenPatternInstances,
+} from './componentPatterns';
+import {
+  buildStepPart21AssemblyText,
+  parseStepPart21Assembly,
+} from '../io/step/stepPart21Assembly';
+import { importFCStdAssembly } from '../io/fcstd/FCStdAssemblyImporter';
 import type { DocumentTree } from '../types/document';
 import type { Matrix4x4, Placement } from '../types/math';
 import { sha256Hex } from '../io/wcasm/sha256';
@@ -33,6 +54,7 @@ import { initializeMechanicalMateRef } from '../workers/assembly/advancedMateRes
 import { findBroadPhaseCandidatePairs } from './interferenceBroadPhase';
 import { workerPool } from '../workers/workerPool';
 import {
+  IDENTITY_MATRIX4X4 as IDENTITY_MATRIX4X4_LOCAL,
   IDENTITY_PLACEMENT,
   cloneMatrix4x4,
   clonePlacement,
@@ -449,19 +471,171 @@ export class AssemblyController {
     };
   }
 
+  public syncDrivenPatternInstances(): void {
+    const store = useAssemblyStore.getState();
+    const patterns = Object.values(store.patterns);
+    if (patterns.length === 0) return;
+    const allUpdates: Record<string, { placement: Placement; transformMatrix: Matrix4x4 }> = {};
+    for (const pat of patterns) {
+      const updates = evaluateDrivenPatternPoses(pat, store.instances);
+      Object.assign(allUpdates, updates);
+    }
+    if (Object.keys(allUpdates).length > 0) {
+      store.batchUpdateInstanceTransforms(allUpdates);
+    }
+  }
+
+  public addComponentPattern(pattern: ComponentPatternNode): string[] {
+    const store = useAssemblyStore.getState();
+    const seeds = pattern.seedInstanceIds
+      .map((id) => store.instances[id])
+      .filter((i): i is AssemblyComponentInstance => Boolean(i));
+    if (seeds.length === 0) return [];
+    store.addPattern(pattern);
+    const created = generateDrivenPatternInstances(pattern, seeds);
+    for (const inst of created) {
+      store.insertInstance(inst);
+    }
+    return created.map((c) => c.instanceId);
+  }
+
+  public createSubAssembly(
+    name: string,
+    childInstanceIds: string[] = [],
+    mode: 'RIGID' | 'FLEXIBLE' = 'RIGID',
+    parentSubAssemblyId?: string
+  ): AssemblySubAssemblyNode {
+    const store = useAssemblyStore.getState();
+    const subId = `sub-${Date.now().toString(36)}-${++instanceSeq}`;
+    if (parentSubAssemblyId) {
+      const doc = store.toAssemblyDocument();
+      validateSubAssemblyLink(doc, parentSubAssemblyId, subId);
+    }
+    const node: AssemblySubAssemblyNode = {
+      subAssemblyId: subId,
+      name,
+      mode,
+      childInstanceIds: [...childInstanceIds],
+      childSubAssemblyIds: [],
+      parentSubAssemblyId,
+      placement: clonePlacement(IDENTITY_PLACEMENT),
+      transformMatrix: cloneMatrix4x4(IDENTITY_MATRIX4X4_LOCAL),
+      isVisible: true,
+      isSuppressed: false,
+    };
+    store.addSubAssembly(node);
+    return node;
+  }
+
+  public setSubAssemblyMode(subAssemblyId: string, mode: 'RIGID' | 'FLEXIBLE'): void {
+    useAssemblyStore.getState().setSubAssemblyMode(subAssemblyId, mode);
+  }
+
+  public setInstanceLoadState(instanceId: string, loadState: InstanceLoadState): void {
+    useAssemblyStore.getState().setInstanceLoadState(instanceId, loadState);
+  }
+
+  public async ensureInstancesResolved(instanceIds?: string[]): Promise<number> {
+    const store = useAssemblyStore.getState();
+    const targetIds = instanceIds ?? Object.keys(store.instances);
+    let upgradedCount = 0;
+
+    for (const id of targetIds) {
+      const inst = store.instances[id];
+      if (!inst || inst.loadState !== 'LIGHTWEIGHT') continue;
+      const hash = inst.contentHash ?? inst.partDocumentId;
+      const proto = store.prototypes[hash];
+      if (proto && workerPool.isCADReady() && typeof Worker !== 'undefined') {
+        const cadWorker = workerPool.getCADWorker();
+        if (
+          proto.primitiveSpec &&
+          typeof cadWorker.registerAssemblyPartFromPrimitive === 'function'
+        ) {
+          try {
+            const reg = await cadWorker.registerAssemblyPartFromPrimitive(
+              proto.contentHash,
+              proto.partId,
+              proto.primitiveSpec
+            );
+            if (!proto.localMassProps && reg.localMassProps) {
+              proto.localMassProps = reg.localMassProps;
+            }
+          } catch {
+            // 保持既有 mesh/catalog 可用
+          }
+        }
+      }
+      store.setInstanceLoadState(id, 'RESOLVED');
+      upgradedCount += 1;
+    }
+    return upgradedCount;
+  }
+
+  public updatePrototypeCatalogAndRepairTnp(
+    partIdOrHash: string,
+    newCatalog: AssemblyDatumEntity[]
+  ): CrossPartTnpRepairReport {
+    const store = useAssemblyStore.getState();
+    const proto = store.prototypes[partIdOrHash];
+    if (proto) {
+      store.registerPrototype({
+        ...proto,
+        entityCatalog: newCatalog,
+      });
+    }
+    const report = repairCrossPartTnpForPrototype(
+      Object.values(store.mates),
+      Object.values(store.instances),
+      partIdOrHash,
+      newCatalog
+    );
+    store.applyTnpRepairReport(report);
+    return report;
+  }
+
+  public async rebindBrokenMate(
+    mateId: string,
+    slot: 1 | 2,
+    newEntity: AssemblyDatumEntity
+  ): Promise<AssemblyMate | null> {
+    const store = useAssemblyStore.getState();
+    const mate = store.mates[mateId];
+    if (!mate) return null;
+    const updated = rebindBrokenMateTarget(mate, slot, newEntity);
+    store.updateMate(mateId, updated);
+    store.setRebindMateContext(null);
+    await this.solveAndCommit();
+    return useAssemblyStore.getState().mates[mateId] ?? updated;
+  }
+
   public async solveAndCommit(): Promise<AssemblySolveResponse> {
     const store = useAssemblyStore.getState();
-    const res = await runSolver(
+    const projection = projectSubAssembliesForSolver(
       Object.values(store.instances),
+      Object.values(store.subAssemblies),
       Object.values(store.mates)
     );
+    const res = await runSolver(projection.activeInstances, projection.activeMates);
     store.batchUpdateInstanceTransforms(res.poses);
+    this.syncDrivenPatternInstances();
+
+    const syntheticSet = new Set(projection.syntheticRigidMateIds);
+    const realMateStatuses: AssemblySolveResponse['mateStatuses'] = {};
+    const realMateResiduals: AssemblySolveResponse['mateResiduals'] = {};
+    for (const [k, v] of Object.entries(res.mateStatuses)) {
+      if (!syntheticSet.has(k)) realMateStatuses[k] = v;
+    }
+    for (const [k, v] of Object.entries(res.mateResiduals)) {
+      if (!syntheticSet.has(k)) realMateResiduals[k] = v;
+    }
+    const realConflicts = res.conflictingMateIds.filter((id) => !syntheticSet.has(id));
+
     store.setSolveResult(
       res.dofReport,
       res.status,
-      res.mateStatuses,
-      res.mateResiduals,
-      res.conflictingMateIds
+      realMateStatuses,
+      realMateResiduals,
+      realConflicts
     );
     return res;
   }
@@ -547,20 +721,36 @@ export class AssemblyController {
     }
 
     const nextMates = [...Object.values(store.mates), mate];
-    const res = await runSolver(Object.values(store.instances), nextMates);
+    const projection = projectSubAssembliesForSolver(
+      Object.values(store.instances),
+      Object.values(store.subAssemblies),
+      nextMates
+    );
+    const res = await runSolver(projection.activeInstances, projection.activeMates);
 
+    const syntheticSet = new Set(projection.syntheticRigidMateIds);
+    const realConflicts = res.conflictingMateIds.filter((id) => !syntheticSet.has(id));
     const rejected =
       dryRun || (rejectOnConflict && res.status === 'OVERCONSTRAINED_CONFLICT');
 
     if (!rejected) {
+      const realMateStatuses: AssemblySolveResponse['mateStatuses'] = {};
+      const realMateResiduals: AssemblySolveResponse['mateResiduals'] = {};
+      for (const [k, v] of Object.entries(res.mateStatuses)) {
+        if (!syntheticSet.has(k)) realMateStatuses[k] = v;
+      }
+      for (const [k, v] of Object.entries(res.mateResiduals)) {
+        if (!syntheticSet.has(k)) realMateResiduals[k] = v;
+      }
       store.addMate(mate);
       store.batchUpdateInstanceTransforms(res.poses);
+      this.syncDrivenPatternInstances();
       store.setSolveResult(
         res.dofReport,
         res.status,
-        res.mateStatuses,
-        res.mateResiduals,
-        res.conflictingMateIds
+        realMateStatuses,
+        realMateResiduals,
+        realConflicts
       );
       useUIStore
         .getState()
@@ -595,6 +785,9 @@ export class AssemblyController {
     timeoutMs?: number;
   } = {}): Promise<AssemblyInterferenceReport> {
     const t0 = performance.now();
+    await this.ensureInstancesResolved(
+      options.scope === 'all' || !options.scope ? undefined : options.scope
+    );
     const store = useAssemblyStore.getState();
     const instances = Object.values(store.instances);
     const prototypes = store.prototypes;
@@ -693,21 +886,110 @@ export class AssemblyController {
     return report;
   }
 
+  public async exportStepAssembly(
+    schema: 'AP214' | 'AP242' = 'AP214'
+  ): Promise<string> {
+    await this.ensureInstancesResolved();
+    const store = useAssemblyStore.getState();
+    const doc = store.toAssemblyDocument();
+    const prototypes = Object.values(store.prototypes).map((p) => ({
+      key: p.contentHash || p.partId,
+      name: p.name,
+    }));
+    const nodes = [
+      ...doc.subAssemblies.map((s) => ({
+        id: s.subAssemblyId,
+        name: s.name,
+        parentId: s.parentSubAssemblyId,
+        transformMatrix: s.transformMatrix,
+        isAssembly: true,
+      })),
+      ...doc.instances
+        .filter((i) => !i.isSuppressed)
+        .map((i) => ({
+          id: i.instanceId,
+          name: i.name,
+          parentId: i.parentSubAssemblyId,
+          prototypeKey: i.contentHash ?? i.partDocumentId,
+          transformMatrix: i.transformMatrix,
+          color: i.color,
+          isAssembly: false,
+        })),
+    ];
+    return buildStepPart21AssemblyText({
+      assemblyName: doc.name,
+      schema,
+      convertYUpToZUp: true,
+      prototypes,
+      nodes,
+    });
+  }
+
+  public importStepAssembly(stepText: string): {
+    schema: string;
+    instanceCount: number;
+    nodeCount: number;
+  } {
+    const parsed = parseStepPart21Assembly(stepText, { convertZUpToYUp: true });
+    const store = useAssemblyStore.getState();
+    for (const node of parsed.instances) {
+      const id = node.id || makeInstanceId('step');
+      store.insertInstance({
+        instanceId: id,
+        partDocumentId: node.prototypeKey ?? node.name,
+        contentHash: `step:${node.prototypeKey ?? node.name}`,
+        name: node.name,
+        placement: matrix4x4ToPlacement(node.worldMatrix),
+        transformMatrix: node.worldMatrix,
+        isFixed: false,
+        color: node.color,
+        loadState: 'RESOLVED',
+        isVisible: true,
+        isSuppressed: false,
+      });
+    }
+    return {
+      schema: parsed.schema,
+      instanceCount: parsed.instances.length,
+      nodeCount: parsed.nodes.length,
+    };
+  }
+
+  public importFCStdAssembly(zipBytes: ArrayBuffer | Uint8Array): {
+    instanceCount: number;
+    mateCount: number;
+    patternCount: number;
+  } {
+    const res = importFCStdAssembly(zipBytes, { convertZUpToYUp: true });
+    const store = useAssemblyStore.getState();
+    store.loadAssemblyState(res.document, {});
+    return {
+      instanceCount: res.document.instances.length,
+      mateCount: res.document.mates.length,
+      patternCount: res.patterns.length,
+    };
+  }
+
   public exportToWCASM(): Uint8Array {
     const store = useAssemblyStore.getState();
     const doc = store.toAssemblyDocument();
     return WCASMWriter.serialize(doc, store.prototypes);
   }
 
-  public async loadFromWCASM(bytes: ArrayBuffer | Uint8Array): Promise<{
+  public async loadFromWCASM(
+    bytes: ArrayBuffer | Uint8Array,
+    options: { lightweight?: boolean } = {}
+  ): Promise<{
     instanceCount: number;
     deduplicatedPartCount: number;
+    lightweight: boolean;
   }> {
     const pkg = WCASMReader.deserialize(bytes);
     const store = useAssemblyStore.getState();
+    const lightweight = options.lightweight === true;
 
-    // 若原檔內含 primitiveSpec 且 CAD Worker 就緒，主動註冊 B-Rep 進 PartShapeCache
-    if (workerPool.isCADReady()) {
+    // 輕量模式跳過 CAD Worker B-Rep 反序列化 (零 WASM Heap 增量)
+    if (!lightweight && workerPool.isCADReady()) {
       const worker = workerPool.getCADWorker();
       for (const proto of Object.values(pkg.prototypes)) {
         if (
@@ -736,16 +1018,25 @@ export class AssemblyController {
       }
     }
 
+    if (lightweight) {
+      for (const inst of pkg.document.instances) {
+        if (!inst.isSuppressed) {
+          inst.loadState = 'LIGHTWEIGHT';
+        }
+      }
+    }
+
     store.loadAssemblyState(pkg.document, pkg.prototypes);
     useUIStore
       .getState()
       .setStatusMessage(
-        `已載入組合件 ${pkg.document.name} (${pkg.document.instances.length} 實例 / ${pkg.deduplicatedPartCount} 獨立原型)`
+        `已載入組合件 ${pkg.document.name} (${pkg.document.instances.length} 實例 / ${pkg.deduplicatedPartCount} 獨立原型${lightweight ? ' · Lightweight' : ''})`
       );
 
     return {
       instanceCount: pkg.document.instances.length,
       deduplicatedPartCount: pkg.deduplicatedPartCount,
+      lightweight,
     };
   }
 }

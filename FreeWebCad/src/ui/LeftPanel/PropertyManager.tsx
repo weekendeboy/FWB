@@ -37,6 +37,8 @@ import { SurfaceLoftPropertyManager } from './surface/SurfaceLoftPropertyManager
 import { SurfaceBoundaryPropertyManager } from './surface/SurfaceBoundaryPropertyManager';
 import { MatePropertyManager } from './MatePropertyManager';
 import { SectionViewPropertyManager } from './SectionViewPropertyManager';
+import { ComponentPatternPropertyManager } from './ComponentPatternPropertyManager';
+import { ExplodedViewPropertyManager } from './ExplodedViewPropertyManager';
 
 export const PropertyManager: React.FC = () => {
   const {
@@ -60,6 +62,14 @@ export const PropertyManager: React.FC = () => {
 
   if (activePropertyManager.data?.assemblyPanel === 'SECTION_VIEW') {
     return <SectionViewPropertyManager />;
+  }
+
+  if (activePropertyManager.data?.assemblyPanel === 'COMPONENT_PATTERN') {
+    return <ComponentPatternPropertyManager />;
+  }
+
+  if (activePropertyManager.data?.assemblyPanel === 'EXPLODED_VIEW') {
+    return <ExplodedViewPropertyManager />;
   }
 
   if (activePropertyManager.featureType === 'PAD') {
