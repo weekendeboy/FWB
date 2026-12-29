@@ -128,11 +128,13 @@ export interface DAGExecutionStats {
   cacheHitCount: number;
   skippedSuppressedCount: number;
   meshCacheHitCount?: number;
+  auxMeshCacheHitCount?: number;
   cleanedHistoryShapesCount?: number;
 }
 
 import {
   type TipMeshCacheEntry,
+  type AuxMeshCacheEntry,
   datumPlaneFeatureToSketchPlane,
   replayCachedSolidBloodline,
   tesselateBodyOutputs,
@@ -446,6 +448,7 @@ export class DAGEngine {
     cacheHitCount: 0,
     skippedSuppressedCount: 0,
     meshCacheHitCount: 0,
+    auxMeshCacheHitCount: 0,
     cleanedHistoryShapesCount: 0,
   };
 
@@ -453,6 +456,7 @@ export class DAGEngine {
   private recomputeVersion = 0;
   private lastDocument: DocumentTree | null = null;
   private tipMeshCache = new Map<string, TipMeshCacheEntry>();
+  private auxMeshCache = new Map<string, AuxMeshCacheEntry>();
   private lastEvolutionSteps: FeatureTopoEvolution[] = [];
   private precomputedShellResults = new Map<
     string,
@@ -490,6 +494,7 @@ export class DAGEngine {
       cacheHitCount: 0,
       skippedSuppressedCount: 0,
       meshCacheHitCount: 0,
+      auxMeshCacheHitCount: 0,
       cleanedHistoryShapesCount: 0,
     };
     this.recomputedThisRun.clear();
@@ -502,6 +507,7 @@ export class DAGEngine {
     this.solidRegistry.clearAll();
     this.bodyEffectiveSignatures.clear();
     this.tipMeshCache.clear();
+    this.auxMeshCache.clear();
     this.lastEvolutionSteps = [];
     if (!options?.preservePrecomputedShells) {
       this.clearPrecomputedShellResults();
@@ -528,6 +534,7 @@ export class DAGEngine {
     if (!targetFeatures || targetFeatures.length === 0) {
       this.featureFingerprints.delete(featureId);
       this.featurePreRepairEntries.delete(featureId);
+      this.auxMeshCache.delete(featureId);
       if (affectedBodyId) {
         this.tipMeshCache.delete(affectedBodyId);
       }
@@ -540,6 +547,7 @@ export class DAGEngine {
     for (const id of affectedSet) {
       this.featureFingerprints.delete(id);
       this.featurePreRepairEntries.delete(id);
+      this.auxMeshCache.delete(id);
       invalidated.push(id);
     }
     if (affectedBodyId && invalidated.length > 0) {
@@ -1071,6 +1079,11 @@ export class DAGEngine {
     for (const bId of Array.from(this.tipMeshCache.keys())) {
       if (!validBodyIds.has(bId)) {
         this.tipMeshCache.delete(bId);
+      }
+    }
+    for (const [featId, entry] of Array.from(this.auxMeshCache.entries())) {
+      if (!validIds.has(featId) || !validBodyIds.has(entry.bodyId)) {
+        this.auxMeshCache.delete(featId);
       }
     }
 
@@ -1651,6 +1664,7 @@ export class DAGEngine {
             this.featurePreRepairEntries.delete(feat.id);
           }
           this.tipMeshCache.delete(body.id);
+          this.auxMeshCache.delete(feat.id);
 
           const errMsg = featErr instanceof Error ? featErr.message : String(featErr);
           console.warn(`DAGEngine: feature ${feat.id} (${feat.name}) computation failed:`, errMsg);
@@ -1718,6 +1732,18 @@ export class DAGEngine {
             }
           }
         }
+        for (const [featId, entry] of Array.from(this.auxMeshCache.entries())) {
+          if (entry.bodyId !== body.id) continue;
+          const liveShape = this.shapeRegistry.get(featId);
+          const liveFp = this.featureFingerprints.get(featId) ?? '';
+          if (
+            featureStatuses[featId] === 'FAILED' ||
+            liveShape !== entry.shapeRef ||
+            liveFp !== entry.fingerprint
+          ) {
+            this.auxMeshCache.delete(featId);
+          }
+        }
       } else {
         tesselateBodyOutputs({
           oc,
@@ -1730,9 +1756,13 @@ export class DAGEngine {
           solidRegistry: this.solidRegistry,
           featureFingerprints: this.featureFingerprints,
           tipMeshCache: this.tipMeshCache,
+          auxMeshCache: this.auxMeshCache,
           payloads,
           onMeshCacheHit: () => {
             this.stats.meshCacheHitCount = (this.stats.meshCacheHitCount ?? 0) + 1;
+          },
+          onAuxMeshCacheHit: () => {
+            this.stats.auxMeshCacheHitCount = (this.stats.auxMeshCacheHitCount ?? 0) + 1;
           },
         });
       }

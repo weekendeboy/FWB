@@ -60,6 +60,119 @@ export interface TipMeshCacheEntry {
   payload: TransferableMeshPayload;
 }
 
+export type AuxMeshCacheKind = 'SURFACE' | 'CURVE' | 'SKETCH';
+
+export interface AuxMeshCacheEntry {
+  featureId: string;
+  bodyId: string;
+  kind: AuxMeshCacheKind;
+  fingerprint: string;
+  shapeRef: TopoDS_Shape;
+  payload: TransferableMeshPayload;
+}
+
+function hasIntactMeshPayloadBuffers(p: TransferableMeshPayload): boolean {
+  if (p.facePositions.length > 0 && p.facePositions.buffer.byteLength === 0) return false;
+  if (p.faceNormals.length > 0 && p.faceNormals.buffer.byteLength === 0) return false;
+  if (p.faceIndices.length > 0 && p.faceIndices.buffer.byteLength === 0) return false;
+  if (p.edgePositions.length > 0 && p.edgePositions.buffer.byteLength === 0) return false;
+  if (p.vertexPositions.length > 0 && p.vertexPositions.buffer.byteLength === 0) return false;
+  return true;
+}
+
+function tesselateAuxFeatureWithCache(params: {
+  oc: OpenCascadeInstance;
+  bodyId: string;
+  featureId: string;
+  kind: AuxMeshCacheKind;
+  shape: TopoDS_Shape;
+  featureStatus: DAGFeatureStatus | undefined;
+  featureFingerprints: Map<string, string>;
+  auxMeshCache?: Map<string, AuxMeshCacheEntry>;
+  payloads: TransferableMeshPayload[];
+  onAuxMeshCacheHit?: (kind: AuxMeshCacheKind) => void;
+}): void {
+  const {
+    oc,
+    bodyId,
+    featureId,
+    kind,
+    shape,
+    featureStatus,
+    featureFingerprints,
+    auxMeshCache,
+    payloads,
+    onAuxMeshCacheHit,
+  } = params;
+  const isFailed = featureStatus === 'FAILED';
+  const featFp = featureFingerprints.get(featureId) ?? '';
+  const cached = auxMeshCache?.get(featureId);
+
+  const isCacheHit =
+    !isFailed &&
+    cached !== undefined &&
+    cached.featureId === featureId &&
+    cached.bodyId === bodyId &&
+    cached.kind === kind &&
+    featFp.length > 0 &&
+    cached.fingerprint === featFp &&
+    cached.shapeRef === shape &&
+    !isDeletableDeleted(cached.shapeRef) &&
+    !cached.payload.qualityDiagnostics?.isIncomplete &&
+    hasIntactMeshPayloadBuffers(cached.payload);
+
+  if (isCacheHit && cached) {
+    onAuxMeshCacheHit?.(kind);
+    payloads.push(cloneMeshPayload(cached.payload));
+    return;
+  }
+
+  try {
+    const mesh = tesselateShape(oc, shape, featureId, {
+      expectedClosedSolid: false,
+    });
+    if (kind === 'SURFACE') {
+      mesh.bodyKind = 'SURFACE';
+      if (mesh.qualityDiagnostics?.isIncomplete) {
+        console.warn(`DAGEngine: incomplete surface mesh for ${featureId}:`, {
+          missingFaceIndices: mesh.qualityDiagnostics.missingFaceIndices,
+          nonFiniteCount: mesh.qualityDiagnostics.nonFiniteCount,
+          degenerateTriangleCount: mesh.qualityDiagnostics.degenerateTriangleCount,
+          flippedTriangleCount: mesh.qualityDiagnostics.flippedTriangleCount,
+        });
+      }
+    } else if (kind === 'CURVE') {
+      mesh.bodyKind = 'CURVE';
+    }
+
+    const isIncompleteMesh = mesh.qualityDiagnostics?.isIncomplete === true;
+    if (auxMeshCache) {
+      if (isFailed || isIncompleteMesh || featFp.length === 0) {
+        auxMeshCache.delete(featureId);
+      } else {
+        auxMeshCache.set(featureId, {
+          featureId,
+          bodyId,
+          kind,
+          fingerprint: featFp,
+          shapeRef: shape,
+          payload: cloneMeshPayload(mesh),
+        });
+      }
+    }
+    payloads.push(mesh);
+  } catch (meshErr) {
+    auxMeshCache?.delete(featureId);
+    if (kind === 'SURFACE') {
+      console.warn(`DAGEngine: failed to tesselate surface ${featureId}:`, meshErr);
+    } else if (kind === 'CURVE') {
+      console.warn(`DAGEngine: failed to tesselate curve ${featureId}:`, meshErr);
+    } else {
+      console.warn(`DAGEngine: failed to tesselate visible sketch ${featureId}:`, meshErr);
+    }
+  }
+}
+
 function cloneMeshQualityDiagnostics(
   diag: MeshQualityDiagnostics | undefined
 ): MeshQualityDiagnostics | undefined {
@@ -180,8 +293,10 @@ export function tesselateBodyOutputs(params: {
   solidRegistry: SolidIdentityRegistry;
   featureFingerprints: Map<string, string>;
   tipMeshCache: Map<string, TipMeshCacheEntry>;
+  auxMeshCache?: Map<string, AuxMeshCacheEntry>;
   payloads: TransferableMeshPayload[];
   onMeshCacheHit: () => void;
+  onAuxMeshCacheHit?: (kind: AuxMeshCacheKind) => void;
 }): void {
   if (isKernelProfilerEnabled()) {
     profileProcedure('tesselateBodyOutputs', 'TESSELLATION', 'dagMeshAndHistoryHelpers', () => {
@@ -203,12 +318,15 @@ function tesselateBodyOutputsInner(params: {
   solidRegistry: SolidIdentityRegistry;
   featureFingerprints: Map<string, string>;
   tipMeshCache: Map<string, TipMeshCacheEntry>;
+  auxMeshCache?: Map<string, AuxMeshCacheEntry>;
   payloads: TransferableMeshPayload[];
   onMeshCacheHit: () => void;
+  onAuxMeshCacheHit?: (kind: AuxMeshCacheKind) => void;
 }): void {
   const {
     oc, bodyId, lastSolidId, bodyHasFailedFeature, effectiveFeatures, featureStatuses,
-    shapeRegistry, solidRegistry, featureFingerprints, tipMeshCache, payloads, onMeshCacheHit,
+    shapeRegistry, solidRegistry, featureFingerprints, tipMeshCache, auxMeshCache,
+    payloads, onMeshCacheHit, onAuxMeshCacheHit,
   } = params;
   const body = { id: bodyId };
       // 5. 網格化輸出（Tip 未變更直接命中快取跳過 tesselateShape；失敗回滾狀態不寫入最新健康快取）
@@ -324,23 +442,20 @@ function tesselateBodyOutputsInner(params: {
         ) {
           const surfShape = shapeRegistry.get(feat.id);
           if (surfShape && !isDeletableDeleted(surfShape) && !surfShape.IsNull()) {
-            try {
-              const mesh = tesselateShape(oc, surfShape, feat.id, {
-                expectedClosedSolid: false,
-              });
-              mesh.bodyKind = 'SURFACE';
-              if (mesh.qualityDiagnostics?.isIncomplete) {
-                console.warn(`DAGEngine: incomplete surface mesh for ${feat.id}:`, {
-                  missingFaceIndices: mesh.qualityDiagnostics.missingFaceIndices,
-                  nonFiniteCount: mesh.qualityDiagnostics.nonFiniteCount,
-                  degenerateTriangleCount: mesh.qualityDiagnostics.degenerateTriangleCount,
-                  flippedTriangleCount: mesh.qualityDiagnostics.flippedTriangleCount,
-                });
-              }
-              payloads.push(mesh);
-            } catch (meshErr) {
-              console.warn(`DAGEngine: failed to tesselate surface ${feat.id}:`, meshErr);
-            }
+            tesselateAuxFeatureWithCache({
+              oc,
+              bodyId: body.id,
+              featureId: feat.id,
+              kind: 'SURFACE',
+              shape: surfShape,
+              featureStatus: featureStatuses[feat.id],
+              featureFingerprints,
+              auxMeshCache,
+              payloads,
+              onAuxMeshCacheHit,
+            });
+          } else {
+            auxMeshCache?.delete(feat.id);
           }
         }
       }
@@ -350,15 +465,20 @@ function tesselateBodyOutputsInner(params: {
         if (isReferenceCurveFeature(feat) && feat.isVisible && !feat.isSuppressed) {
           const curveShape = shapeRegistry.get(feat.id);
           if (curveShape && !isDeletableDeleted(curveShape) && !curveShape.IsNull()) {
-            try {
-              const mesh = tesselateShape(oc, curveShape, feat.id, {
-                expectedClosedSolid: false,
-              });
-              mesh.bodyKind = 'CURVE';
-              payloads.push(mesh);
-            } catch (meshErr) {
-              console.warn(`DAGEngine: failed to tesselate curve ${feat.id}:`, meshErr);
-            }
+            tesselateAuxFeatureWithCache({
+              oc,
+              bodyId: body.id,
+              featureId: feat.id,
+              kind: 'CURVE',
+              shape: curveShape,
+              featureStatus: featureStatuses[feat.id],
+              featureFingerprints,
+              auxMeshCache,
+              payloads,
+              onAuxMeshCacheHit,
+            });
+          } else {
+            auxMeshCache?.delete(feat.id);
           }
         }
       }
@@ -368,14 +488,20 @@ function tesselateBodyOutputsInner(params: {
         if (feat.type === 'SKETCH' && feat.isVisible && !feat.isSuppressed) {
           const skShape = shapeRegistry.get(feat.id);
           if (skShape && !isDeletableDeleted(skShape) && !skShape.IsNull()) {
-            try {
-              const mesh = tesselateShape(oc, skShape, feat.id, {
-                expectedClosedSolid: false,
-              });
-              payloads.push(mesh);
-            } catch (meshErr) {
-              console.warn(`DAGEngine: failed to tesselate visible sketch ${feat.id}:`, meshErr);
-            }
+            tesselateAuxFeatureWithCache({
+              oc,
+              bodyId: body.id,
+              featureId: feat.id,
+              kind: 'SKETCH',
+              shape: skShape,
+              featureStatus: featureStatuses[feat.id],
+              featureFingerprints,
+              auxMeshCache,
+              payloads,
+              onAuxMeshCacheHit,
+            });
+          } else {
+            auxMeshCache?.delete(feat.id);
           }
         }
       }
