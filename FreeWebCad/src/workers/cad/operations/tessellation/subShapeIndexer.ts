@@ -50,6 +50,12 @@ export interface TessellationOptions {
   solidMetadata?: TesselateSolidMetadata[];
   /** 是否在 BRepMesh 前透過 BRepBuilderAPI_Copy_2(..., true, false) 清除既有網格快取（預設 true） */
   cleanCachedMesh?: boolean;
+  /**
+   * 僅於 quality === 'PREVIEW' 時生效（預設 true）：
+   * 跳過非必要之逐面 BRep 面積健康檢查、共邊拓撲縫合、S6A-2 64 面局部加密、
+   * 高段數曲線採樣與未渲染頂點提取；對 'QUALITY' 或顯式數值公差完全不生效。
+   */
+  fastPreview?: boolean;
 }
 
 export type TesselateShapeOptions = TessellationOptions;

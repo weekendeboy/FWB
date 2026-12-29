@@ -69,6 +69,46 @@ export {
   alignSharedEdgesAcrossFaces,
 };
 
+export interface TessellationRuntimeStats {
+  totalCalls: number;
+  qualityCalls: number;
+  previewCalls: number;
+  previewFastPathCalls: number;
+  previewHealthAuditsSkipped: number;
+  previewAdjacencySkipped: number;
+  previewRefinementsSkipped: number;
+  totalQualityMs: number;
+  totalPreviewMs: number;
+}
+
+const tessellationRuntimeStats: TessellationRuntimeStats = {
+  totalCalls: 0,
+  qualityCalls: 0,
+  previewCalls: 0,
+  previewFastPathCalls: 0,
+  previewHealthAuditsSkipped: 0,
+  previewAdjacencySkipped: 0,
+  previewRefinementsSkipped: 0,
+  totalQualityMs: 0,
+  totalPreviewMs: 0,
+};
+
+export function getTessellationRuntimeStats(): TessellationRuntimeStats {
+  return { ...tessellationRuntimeStats };
+}
+
+export function resetTessellationRuntimeStats(): void {
+  tessellationRuntimeStats.totalCalls = 0;
+  tessellationRuntimeStats.qualityCalls = 0;
+  tessellationRuntimeStats.previewCalls = 0;
+  tessellationRuntimeStats.previewFastPathCalls = 0;
+  tessellationRuntimeStats.previewHealthAuditsSkipped = 0;
+  tessellationRuntimeStats.previewAdjacencySkipped = 0;
+  tessellationRuntimeStats.previewRefinementsSkipped = 0;
+  tessellationRuntimeStats.totalQualityMs = 0;
+  tessellationRuntimeStats.totalPreviewMs = 0;
+}
+
 function computeFaceTriangulationArea(
   triHandle: ReturnType<typeof getFaceTriangulation>
 ): number {
@@ -704,7 +744,7 @@ function recoverNullFaceTriangulation(
   baseLinDeflection: number,
   baseAngDeflection: number,
   scope: OCCTScope,
-  options?: { skipTier1?: boolean; origBrepArea?: number }
+  options?: { skipTier1?: boolean; origBrepArea?: number; tier1Only?: boolean }
 ): {
   face: TopoDS_Face;
   loc: InstanceType<typeof oc.TopLoc_Location_1>;
@@ -770,14 +810,19 @@ function recoverNullFaceTriangulation(
 
   // Tier 1: 隔離單面拷貝並嘗試多組離散偏差（含狹長面自適應細分；僅在 PCurve 翻折時跳過）
   if (!options?.skipTier1) {
-    const deflectionTiers: Array<[number, number]> = [
-      [baseLinDeflection, baseAngDeflection],
-      ...(sliverLin < baseLinDeflection - 1e-6
-        ? ([[sliverLin, sliverAng]] as Array<[number, number]>)
-        : []),
-      [Math.max(0.02, baseLinDeflection * 0.5), Math.max(0.15, baseAngDeflection * 0.7)],
-      [Math.max(0.25, baseLinDeflection * 2.0), Math.min(0.7, baseAngDeflection * 1.4)],
-    ];
+    const deflectionTiers: Array<[number, number]> = options?.tier1Only
+      ? [
+          [baseLinDeflection, baseAngDeflection],
+          [Math.max(0.02, baseLinDeflection * 0.5), Math.max(0.15, baseAngDeflection * 0.7)],
+        ]
+      : [
+          [baseLinDeflection, baseAngDeflection],
+          ...(sliverLin < baseLinDeflection - 1e-6
+            ? ([[sliverLin, sliverAng]] as Array<[number, number]>)
+            : []),
+          [Math.max(0.02, baseLinDeflection * 0.5), Math.max(0.15, baseAngDeflection * 0.7)],
+          [Math.max(0.25, baseLinDeflection * 2.0), Math.min(0.7, baseAngDeflection * 1.4)],
+        ];
     for (const [lin, ang] of deflectionTiers) {
       try {
         const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(origFace, true, false));
@@ -791,6 +836,10 @@ function recoverNullFaceTriangulation(
         // continue to next tier
       }
     }
+  }
+
+  if (options?.tier1Only) {
+    return bestPartial;
   }
 
   // Tier 2: 移除退化邊並以原解析曲面 + 乾淨 3D 邊線重建面（修復 STEP 往返畸變 2D p-curve，並保留內環）
@@ -1738,6 +1787,7 @@ function extractFaceMeshFromTopoFace(params: {
   hasLegacyNormals: boolean;
   forceCopyAndMesh: boolean;
   skipTier1OnRepair: boolean;
+  previewFastPath?: boolean;
 }): ExtractedFaceResult {
   const {
     oc,
@@ -1752,6 +1802,7 @@ function extractFaceMeshFromTopoFace(params: {
     hasLegacyNormals,
     forceCopyAndMesh,
     skipTier1OnRepair,
+    previewFastPath = false,
   } = params;
 
   const faceScope = new OCCTScope();
@@ -1816,7 +1867,7 @@ function extractFaceMeshFromTopoFace(params: {
           linDeflection,
           angDeflection,
           faceScope,
-          { skipTier1: skipTier1OnRepair }
+          { skipTier1: skipTier1OnRepair, tier1Only: previewFastPath }
         );
         if (recovered) {
           face = recovered.face;
@@ -1836,7 +1887,7 @@ function extractFaceMeshFromTopoFace(params: {
         linDeflection,
         angDeflection,
         faceScope,
-        { skipTier1: skipTier1OnRepair }
+        { skipTier1: skipTier1OnRepair, tier1Only: previewFastPath }
       );
       if (recovered) {
         face = recovered.face;
@@ -1844,6 +1895,9 @@ function extractFaceMeshFromTopoFace(params: {
         triHandle = recovered.triHandle;
         wasRecovered = true;
       }
+    } else if (previewFastPath) {
+      // Wave 3C-1: PREVIEW fast path skips per-face BRep area health audit and offset refinement
+      tessellationRuntimeStats.previewHealthAuditsSkipped += 1;
     } else {
       // A2: Detect non-null faces with corrupted 2D PCurves, capped inner loops, or under-covered sliver faces
       const origBrepArea = getFaceBrepArea(oc, face, faceScope);
@@ -2175,16 +2229,21 @@ function tesselateShapeImpl(
   }
 
   const scope = new OCCTScope();
+  const tessStartMs = performance.now();
+
+  const isOptionsCall =
+    typeof linDeflectionOrOptions === 'object' && linDeflectionOrOptions !== null;
+  const opts: TesselateShapeExtendedOptions = isOptionsCall
+    ? linDeflectionOrOptions
+    : (legacyOptions ?? {});
+  const quality: TessellationQualityPreset = opts.quality ?? 'QUALITY';
+  const isPreview = quality === 'PREVIEW';
+  const isPreviewFastPath = isPreview && opts.fastPreview !== false;
 
   try {
-    const isOptionsCall =
-      typeof linDeflectionOrOptions === 'object' && linDeflectionOrOptions !== null;
-    const opts: TesselateShapeExtendedOptions = isOptionsCall
-      ? linDeflectionOrOptions
-      : (legacyOptions ?? {});
-    const quality: TessellationQualityPreset = opts.quality ?? 'QUALITY';
     const useAdaptive = isOptionsCall && opts.adaptive !== false;
-    const useAnalyticalNormals = opts.useAnalyticalNormals !== false;
+    const useAnalyticalNormals =
+      opts.useAnalyticalNormals !== undefined ? opts.useAnalyticalNormals : !isPreviewFastPath;
     const expectedClosedSolid = opts.expectedClosedSolid;
 
     let effectiveLinDeflection =
@@ -2194,7 +2253,7 @@ function tesselateShapeImpl(
     let effectiveAngDeflection =
       typeof linDeflectionOrOptions === 'number'
         ? angDeflection
-        : (opts.angularDeflection ?? (quality === 'PREVIEW' ? 0.5 : 0.35));
+        : (opts.angularDeflection ?? (isPreview ? 0.5 : 0.35));
     let diagonalLength = 0;
 
     if (useAdaptive) {
@@ -2203,18 +2262,22 @@ function tesselateShapeImpl(
         angularDeflection: opts.angularDeflection,
       });
       effectiveAngDeflection = adaptiveParams.angularDeflection;
-      const tightDiag = computeTightTrimmedDiagonal(oc, shape, adaptiveParams.diagonalLength, scope);
-      diagonalLength = tightDiag;
-      if (opts.linearDeflection !== undefined && opts.linearDeflection > 0) {
+      if (isPreviewFastPath) {
+        diagonalLength = adaptiveParams.diagonalLength;
         effectiveLinDeflection = adaptiveParams.linearDeflection;
-      } else if (tightDiag < adaptiveParams.diagonalLength) {
-        const isPreview = quality === 'PREVIEW';
-        const coeff = isPreview ? 0.0025 : 0.001;
-        const minLin = isPreview ? 0.02 : 0.005;
-        const maxLin = isPreview ? 5.0 : 2.0;
-        effectiveLinDeflection = Math.min(maxLin, Math.max(minLin, tightDiag * coeff));
       } else {
-        effectiveLinDeflection = adaptiveParams.linearDeflection;
+        const tightDiag = computeTightTrimmedDiagonal(oc, shape, adaptiveParams.diagonalLength, scope);
+        diagonalLength = tightDiag;
+        if (opts.linearDeflection !== undefined && opts.linearDeflection > 0) {
+          effectiveLinDeflection = adaptiveParams.linearDeflection;
+        } else if (tightDiag < adaptiveParams.diagonalLength) {
+          const coeff = isPreview ? 0.0025 : 0.001;
+          const minLin = isPreview ? 0.02 : 0.005;
+          const maxLin = isPreview ? 5.0 : 2.0;
+          effectiveLinDeflection = Math.min(maxLin, Math.max(minLin, tightDiag * coeff));
+        } else {
+          effectiveLinDeflection = adaptiveParams.linearDeflection;
+        }
       }
     }
 
@@ -2256,7 +2319,12 @@ function tesselateShapeImpl(
       opts.solidMetadata && opts.solidMetadata.length > 0
         ? buildFaceToSolidMap(oc, meshTargetShape, subIndex, opts.solidMetadata, scope)
         : null;
-    const adjacency = buildSolidEdgeFaceAdjacency(oc, meshTargetShape, subIndex, scope);
+    let adjacency: ReturnType<typeof buildSolidEdgeFaceAdjacency> = null;
+    if (isPreviewFastPath) {
+      tessellationRuntimeStats.previewAdjacencySkipped += 1;
+    } else {
+      adjacency = buildSolidEdgeFaceAdjacency(oc, meshTargetShape, subIndex, scope);
+    }
 
     // 2. 提取表面 Face Mesh (三角化與解析光滑法線 / 退化面叉積法線回退)
     const facePositionsList: number[] = [];
@@ -2310,6 +2378,7 @@ function tesselateShapeImpl(
         hasLegacyNormals,
         forceCopyAndMesh: false,
         skipTier1OnRepair: false,
+        previewFastPath: isPreviewFastPath,
       });
 
       faceMeshes[fIdx] = extracted.faceMesh;
@@ -2318,25 +2387,74 @@ function tesselateShapeImpl(
       faceBrepFlippedCounts[fIdx] = extracted.brepFlippedCount;
     }
 
-    // 2.5 按實體與拓撲邊對齊相鄰面共邊取樣點與頂點座標（保留鋭角分離法向、保護內環/接縫/狹長面/薄壁）
-    alignSharedEdgesAcrossFaces(oc, subIndex, adjacency, faceMeshes, effectiveLinDeflection);
-
-    // 2.55 S6A-2 網格品質診斷與局部缺陷重網格閉環（問題面 + 相鄰面局部加密重網格 + 重新驗證共邊一致性）
-    const initialQuality = inspectMeshQuality({
-      faceMeshes,
-      faceUsedAnalyticalNormals,
-      faceBrepFlippedCounts,
-      expectedClosedSolid,
-      localRefinementAttempted: false,
-      refinedFaceIndices: [],
-    });
-
     let localRefinementAttempted = false;
     const refinedFaceIndices: number[] = [];
-    let sharedEdgeConsistencyVerified = initialQuality.openEdgeCount === 0;
+    let sharedEdgeConsistencyVerified = true;
     let effectiveAlignmentDeflection = effectiveLinDeflection;
 
-    if (initialQuality.isIncomplete && subIndex.faceCount > 0) {
+    if (isPreviewFastPath) {
+      // Wave 3C-1: skip shared-edge stitching and full 64-face S6A-2 refinement in PREVIEW fast path;
+      // still retry genuinely missing faces once (tier1Only) to preserve incomplete-face diagnostics.
+      const missingPreviewFaces: number[] = [];
+      for (let fIdx = 0; fIdx < faceMeshes.length; fIdx++) {
+        if (faceMeshes[fIdx].triangles.length === 0) {
+          missingPreviewFaces.push(fIdx);
+        }
+      }
+      if (missingPreviewFaces.length === 0) {
+        localRefinementAttempted = false;
+        sharedEdgeConsistencyVerified = true;
+        tessellationRuntimeStats.previewRefinementsSkipped += 1;
+      } else {
+        localRefinementAttempted = true;
+        const refinedLin = Math.max(1e-4, Math.min(effectiveLinDeflection * 0.35, 0.05));
+        const refinedAng = Math.max(0.08, effectiveAngDeflection * 0.5);
+        for (const fIdx of missingPreviewFaces) {
+          const origFm = faceMeshes[fIdx];
+          const faceShape = getSubShape(oc, subIndex, 'FACE', fIdx);
+          const candidate = extractFaceMeshFromTopoFace({
+            oc,
+            faceShape,
+            fIdx,
+            solidGroup: origFm.solidGroup,
+            ownerSIdx: origFm.ownerSolidIdx,
+            linDeflection: refinedLin,
+            angDeflection: refinedAng,
+            canUseAnalytical,
+            hasFacadeNormals,
+            hasLegacyNormals,
+            forceCopyAndMesh: true,
+            skipTier1OnRepair: false,
+            previewFastPath: true,
+          });
+          if (candidate.faceMesh.triangles.length > 0) {
+            candidate.faceMesh.wasRecovered = true;
+            faceMeshes[fIdx] = candidate.faceMesh;
+            faceUsedAnalyticalNormals[fIdx] = candidate.usedAnalyticalNormals;
+            faceUsedIdentityTransform[fIdx] = candidate.usedIdentityTransform;
+            faceBrepFlippedCounts[fIdx] = candidate.brepFlippedCount;
+            refinedFaceIndices.push(fIdx);
+          }
+        }
+        sharedEdgeConsistencyVerified = !faceMeshes.some((fm) => fm.triangles.length === 0);
+      }
+    } else {
+      // 2.5 按實體與拓撲邊對齊相鄰面共邊取樣點與頂點座標（保留鋭角分離法向、保護內環/接縫/狹長面/薄壁）
+      alignSharedEdgesAcrossFaces(oc, subIndex, adjacency, faceMeshes, effectiveLinDeflection);
+
+      // 2.55 S6A-2 網格品質診斷與局部缺陷重網格閉環（問題面 + 相鄰面局部加密重網格 + 重新驗證共邊一致性）
+      const initialQuality = inspectMeshQuality({
+        faceMeshes,
+        faceUsedAnalyticalNormals,
+        faceBrepFlippedCounts,
+        expectedClosedSolid,
+        localRefinementAttempted: false,
+        refinedFaceIndices: [],
+      });
+
+      sharedEdgeConsistencyVerified = initialQuality.openEdgeCount === 0;
+
+      if (initialQuality.isIncomplete && subIndex.faceCount > 0) {
       const defectiveFaceSet = new Set<number>([
         ...initialQuality.missingFaceIndices,
         ...initialQuality.nonFiniteFaceIndices,
@@ -2502,6 +2620,7 @@ function tesselateShapeImpl(
         }
       }
     }
+    }
 
     for (let fIdx = 0; fIdx < subIndex.faceCount; fIdx++) {
       if (faceUsedAnalyticalNormals[fIdx]) analyticalNormalFaces++;
@@ -2577,6 +2696,13 @@ function tesselateShapeImpl(
           let segments = 24;
           if (isLine) {
             segments = 1;
+          } else if (isPreviewFastPath && subIndex.faceCount > 0) {
+            // Wave 3C-1: skip 3-point curvature radius and 8-point arc-length sampling for solid/surface previews
+            const isCircle =
+              oc.GeomAbs_CurveType &&
+              curveTypeToken !== undefined &&
+              curveTypeToken === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Circle);
+            segments = isCircle ? 16 : 12;
           } else {
             let radius = 0;
             const isCircle =
@@ -2719,17 +2845,19 @@ function tesselateShapeImpl(
     // 4. 提取唯一關鍵頂點 Vertex Points
     const vertexPositionsList: number[] = [];
 
-    for (let vIdx = 0; vIdx < subIndex.vertexCount; vIdx++) {
-      const vertShape = getSubShape(oc, subIndex, 'VERTEX', vIdx);
-      const vertScope = new OCCTScope();
+    if (!isPreviewFastPath || (facePositionsList.length === 0 && edgePositionsList.length === 0)) {
+      for (let vIdx = 0; vIdx < subIndex.vertexCount; vIdx++) {
+        const vertShape = getSubShape(oc, subIndex, 'VERTEX', vIdx);
+        const vertScope = new OCCTScope();
 
-      try {
-        const vert: TopoDS_Vertex = vertScope.track(oc.TopoDS.Vertex_1(vertShape));
-        const pnt = vertScope.track(oc.BRep_Tool.Pnt(vert));
+        try {
+          const vert: TopoDS_Vertex = vertScope.track(oc.TopoDS.Vertex_1(vertShape));
+          const pnt = vertScope.track(oc.BRep_Tool.Pnt(vert));
 
-        vertexPositionsList.push(pnt.X(), pnt.Y(), pnt.Z());
-      } finally {
-        vertScope.dispose();
+          vertexPositionsList.push(pnt.X(), pnt.Y(), pnt.Z());
+        } finally {
+          vertScope.dispose();
+        }
       }
     }
 
@@ -2799,16 +2927,58 @@ function tesselateShapeImpl(
       if (!Number.isFinite(vertexPositionsList[i])) edgeVertexNonFiniteCount++;
     }
 
-    const qualityDiagnostics: MeshQualityDiagnostics = inspectMeshQuality({
-      faceMeshes,
-      faceUsedAnalyticalNormals,
-      faceBrepFlippedCounts,
-      expectedClosedSolid,
-      localRefinementAttempted,
-      refinedFaceIndices,
-      sharedEdgeConsistencyVerified,
-      extraNonFiniteCount: edgeVertexNonFiniteCount,
-    });
+    let qualityDiagnostics: MeshQualityDiagnostics;
+    if (isPreviewFastPath) {
+      const missingFaceIndices: number[] = [];
+      const nonFiniteFaceIndices: number[] = [];
+      let nonFiniteCount = edgeVertexNonFiniteCount;
+
+      for (let fIdx = 0; fIdx < faceMeshes.length; fIdx++) {
+        const fm = faceMeshes[fIdx];
+        if (fm.triangles.length === 0) {
+          missingFaceIndices.push(fIdx);
+        }
+        let faceNonFinite = 0;
+        for (let i = 0; i < fm.positions.length; i++) {
+          if (!Number.isFinite(fm.positions[i])) faceNonFinite++;
+        }
+        for (let i = 0; i < fm.normals.length; i++) {
+          if (!Number.isFinite(fm.normals[i])) faceNonFinite++;
+        }
+        if (faceNonFinite > 0) {
+          nonFiniteCount += faceNonFinite;
+          nonFiniteFaceIndices.push(fIdx);
+        }
+      }
+
+      qualityDiagnostics = {
+        totalFaceCount: faceMeshes.length,
+        missingFaceIndices,
+        nonFiniteCount,
+        nonFiniteFaceIndices,
+        degenerateTriangleCount: 0,
+        degenerateFaceIndices: [],
+        openEdgeCount: 0,
+        openEdgeFaceIndices: [],
+        flippedTriangleCount: 0,
+        flippedFaceIndices: [],
+        localRefinementAttempted,
+        refinedFaceIndices,
+        sharedEdgeConsistencyVerified,
+        isIncomplete: missingFaceIndices.length > 0 || nonFiniteCount > 0,
+      };
+    } else {
+      qualityDiagnostics = inspectMeshQuality({
+        faceMeshes,
+        faceUsedAnalyticalNormals,
+        faceBrepFlippedCounts,
+        expectedClosedSolid,
+        localRefinementAttempted,
+        refinedFaceIndices,
+        sharedEdgeConsistencyVerified,
+        extraNonFiniteCount: edgeVertexNonFiniteCount,
+      });
+    }
 
     return {
       featureId,
@@ -2827,6 +2997,18 @@ function tesselateShapeImpl(
       vertexPositions: new Float32Array(vertexPositionsList),
     };
   } finally {
+    const elapsedMs = performance.now() - tessStartMs;
+    tessellationRuntimeStats.totalCalls += 1;
+    if (isPreview) {
+      tessellationRuntimeStats.previewCalls += 1;
+      tessellationRuntimeStats.totalPreviewMs += elapsedMs;
+      if (isPreviewFastPath) {
+        tessellationRuntimeStats.previewFastPathCalls += 1;
+      }
+    } else {
+      tessellationRuntimeStats.qualityCalls += 1;
+      tessellationRuntimeStats.totalQualityMs += elapsedMs;
+    }
     scope.dispose();
   }
 }
