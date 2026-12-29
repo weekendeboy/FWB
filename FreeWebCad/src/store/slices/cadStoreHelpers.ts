@@ -59,6 +59,7 @@ export interface CadState {
   pausedFeatureIds: Record<string, string>;
   featureRecoveryHints: Record<string, string>;
   recomputeVersion: number;
+  documentRevision: number;
   isGeometryStale: boolean;
   solidCatalog: Record<string, SolidCatalogEntry[]>;
   highlightedSolidKey: string | null;
@@ -178,7 +179,7 @@ export interface CadActions {
   toggleFeatureVisibility: (featureId: string) => void;
   toggleFeatureSuppression: (featureId: string) => void;
   consumeSketchFeature: (sketchId: string) => void;
-  recomputeDocument: () => Promise<void>;
+  recomputeDocument: (options?: { source?: 'AUTO' | 'EXPLICIT' }) => Promise<void>;
   setGlobalVariable: (
     name: string,
     expression: string,
@@ -287,12 +288,17 @@ export async function syncParametricDependentsAfterVariableChange(
       if (solvedEntitiesBySketchId.size > 0) {
         setStore((state) => {
           if (!state.document) return;
+          let didUpdate = false;
           for (const body of state.document.bodies) {
             for (const feat of body.features) {
               if (feat.type === 'SKETCH' && solvedEntitiesBySketchId.has(feat.id)) {
                 feat.entities = solvedEntitiesBySketchId.get(feat.id)!;
+                didUpdate = true;
               }
             }
+          }
+          if (didUpdate) {
+            state.documentRevision += 1;
           }
         });
       }

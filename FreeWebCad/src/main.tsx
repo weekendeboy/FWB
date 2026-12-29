@@ -3,6 +3,10 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import './index.css';
 import { useCadStore } from './store/useCadStore';
+import {
+  getRecomputeDispatchStats,
+  type RecomputeDispatchStats,
+} from './store/slices/cadDocumentSlice';
 import { useSketchStore } from './store/useSketchStore';
 import { useUIStore } from './store/useUIStore';
 import { useHistoryStore } from './store/useHistoryStore';
@@ -27,6 +31,7 @@ declare global {
       modelGroups?: Map<string, ModelMeshGroup> | null;
       selectionRaycaster?: SelectionRaycaster | null;
       getBRepMassProperties?: (featureId?: string) => Promise<BRepMassProperties | null>;
+      getRecomputeDispatchStats?: () => RecomputeDispatchStats;
     };
   }
 }
@@ -42,6 +47,7 @@ if (typeof window !== 'undefined') {
       if (typeof cadWorker.getBRepMassProperties !== 'function') return null;
       return cadWorker.getBRepMassProperties(featureId);
     },
+    getRecomputeDispatchStats,
   };
 }
 

@@ -99,6 +99,14 @@ export function attachCadErrorMonitor(page: Page): CadErrorMonitor {
       expect(consoleErrors, '不應出現瀏覽器 console.error').toEqual([]);
       const fErrors = await getFeatureErrors();
       expect(fErrors, '不應出現任何 3D 特徵失敗 featureErrors').toEqual({});
+      if (process.env.FWC_E2E_PERF_TELEMETRY === '1') {
+        const stats = await page.evaluate(
+          () => window.__test_bridge__?.getRecomputeDispatchStats?.() ?? null
+        );
+        if (stats) {
+          console.log('[E2E Recompute Telemetry]', JSON.stringify(stats));
+        }
+      }
     },
   };
 }

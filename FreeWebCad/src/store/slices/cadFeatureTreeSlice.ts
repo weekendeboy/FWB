@@ -43,9 +43,10 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
           for (const body of state.document.bodies) {
             body.tipFeatureId = getLastSolidFeatureId(body.features, normalizedIndex);
           }
+          state.documentRevision += 1;
         }
       });
-      get().recomputeDocument().catch(() => {});
+      get().recomputeDocument({ source: 'AUTO' }).catch(() => {});
     },
 
     setActiveFeatureId: (id) =>
@@ -88,8 +89,9 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
         if (isSolidFeature(feature)) {
           activeBody.tipFeatureId = feature.id;
         }
+        state.documentRevision += 1;
       });
-      get().recomputeDocument().catch(() => {});
+      get().recomputeDocument({ source: 'AUTO' }).catch(() => {});
     },
 
     updateFeature: (featureId, updates) => {
@@ -112,11 +114,12 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
                 }
               }
             }
+            state.documentRevision += 1;
             break;
           }
         }
       });
-      get().recomputeDocument().catch(() => {});
+      get().recomputeDocument({ source: 'AUTO' }).catch(() => {});
     },
 
     consumeSketchFeature: (sketchId) => {
@@ -125,7 +128,10 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
         for (const body of state.document.bodies) {
           const feat = body.features.find((f) => f.id === sketchId);
           if (feat) {
-            feat.isVisible = false;
+            if (feat.isVisible !== false) {
+              feat.isVisible = false;
+              state.documentRevision += 1;
+            }
             break;
           }
         }
@@ -145,6 +151,7 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
           if (idx >= 0) {
             body.features.splice(idx, 1);
             body.tipFeatureId = getLastSolidFeatureId(body.features, state.rollbackIndex);
+            state.documentRevision += 1;
             break;
           }
         }
@@ -159,7 +166,7 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
           console.warn('workerPool.getCADWorker error in removeFeature:', err);
         }
       }
-      get().recomputeDocument().catch(() => {});
+      get().recomputeDocument({ source: 'AUTO' }).catch(() => {});
     },
 
     toggleFeatureVisibility: (featureId) => {
@@ -169,11 +176,12 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
           const feat = body.features.find((f) => f.id === featureId);
           if (feat) {
             feat.isVisible = !feat.isVisible;
+            state.documentRevision += 1;
             break;
           }
         }
       });
-      get().recomputeDocument().catch(() => {});
+      get().recomputeDocument({ source: 'AUTO' }).catch(() => {});
     },
 
     toggleFeatureSuppression: (featureId) => {
@@ -189,10 +197,11 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
           if (feat) {
             feat.isSuppressed = !feat.isSuppressed;
             body.tipFeatureId = getLastSolidFeatureId(body.features, state.rollbackIndex);
+            state.documentRevision += 1;
             break;
           }
         }
       });
-      get().recomputeDocument().catch(() => {});
+      get().recomputeDocument({ source: 'AUTO' }).catch(() => {});
     },
 });

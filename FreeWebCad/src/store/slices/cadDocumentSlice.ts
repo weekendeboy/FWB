@@ -21,9 +21,46 @@ import {
 import { useUIStore } from '../useUIStore';
 import { useHistoryStore } from '../useHistoryStore';
 import { workerPool } from '../../workers/workerPool';
+import type { DocumentTree } from '../../types/document';
+
+export interface RecomputeDispatchStats {
+  requestedCount: number;
+  coalescedCount: number;
+  workerDispatchedCount: number;
+  staleDiscardedCount: number;
+  failedCount: number;
+}
+
+interface InFlightRecomputeEntry {
+  doc: DocumentTree;
+  documentRevision: number;
+  requestSeq: number;
+  source: 'AUTO' | 'EXPLICIT';
+  promise: Promise<void>;
+}
 
 let activeRecomputeCount = 0;
 let latestRecomputeSeq = 0;
+let inFlightRecompute: InFlightRecomputeEntry | null = null;
+const recomputeDispatchStats: RecomputeDispatchStats = {
+  requestedCount: 0,
+  coalescedCount: 0,
+  workerDispatchedCount: 0,
+  staleDiscardedCount: 0,
+  failedCount: 0,
+};
+
+export function getRecomputeDispatchStats(): RecomputeDispatchStats {
+  return { ...recomputeDispatchStats };
+}
+
+export function resetRecomputeDispatchStats(): void {
+  recomputeDispatchStats.requestedCount = 0;
+  recomputeDispatchStats.coalescedCount = 0;
+  recomputeDispatchStats.workerDispatchedCount = 0;
+  recomputeDispatchStats.staleDiscardedCount = 0;
+  recomputeDispatchStats.failedCount = 0;
+}
 
 declare module './cadStoreHelpers' {
   interface CadState {
@@ -60,6 +97,7 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
     tnpDiagnostics: {},
     featureSelectionRevision: {},
     recomputeVersion: 0,
+    documentRevision: 0,
     isGeometryStale: false,
     solidCatalog: {},
     highlightedSolidKey: null,
@@ -84,8 +122,10 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
       }),
     setDocument: (doc) => {
       latestRecomputeSeq++;
+      inFlightRecompute = null;
       set((state) => {
         state.document = doc;
+        state.documentRevision += 1;
         state.meshPayloads = [];
         state.previewMeshPayload = null;
         state.featureErrors = {};
@@ -111,7 +151,7 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
         state.rollbackIndex = doc ? doc.rollbackIndex : -1;
       });
       if (doc && typeof Worker !== 'undefined') {
-        get().recomputeDocument().catch(() => {});
+        get().recomputeDocument({ source: 'AUTO' }).catch(() => {});
       }
     },
 
@@ -137,9 +177,11 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
 
     createNewDocument: (name = 'Part1') => {
       latestRecomputeSeq++;
+      inFlightRecompute = null;
       const doc = createDefaultDocument(name);
       set((state) => {
         state.document = doc;
+        state.documentRevision += 1;
         state.meshPayloads = [];
         state.previewMeshPayload = null;
         state.featureErrors = {};
@@ -179,205 +221,260 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
 
       return doc;
     },
-    recomputeDocument: async () => {
+    recomputeDocument: (options?: { source?: 'AUTO' | 'EXPLICIT' }) => {
       const doc = get().document;
-      if (!doc) return;
+      if (!doc) return Promise.resolve();
+      const docRevision = get().documentRevision;
+      const source: 'AUTO' | 'EXPLICIT' = options?.source ?? 'EXPLICIT';
+      recomputeDispatchStats.requestedCount += 1;
+
+      if (
+        inFlightRecompute !== null &&
+        inFlightRecompute.doc === doc &&
+        inFlightRecompute.documentRevision === docRevision &&
+        (inFlightRecompute.source === 'AUTO' || source === 'AUTO')
+      ) {
+        recomputeDispatchStats.coalescedCount += 1;
+        return inFlightRecompute.promise;
+      }
+
       const requestSeq = ++latestRecomputeSeq;
+      recomputeDispatchStats.workerDispatchedCount += 1;
       activeRecomputeCount++;
       set((state) => {
         state.isRecomputing = true;
       });
-      try {
-        let recomputeResult: RecomputeDocumentResult;
+
+      const entry: InFlightRecomputeEntry = {
+        doc,
+        documentRevision: docRevision,
+        requestSeq,
+        source,
+        promise: Promise.resolve(),
+      };
+      let settled = false;
+
+      const isStale = (): boolean =>
+        requestSeq !== latestRecomputeSeq ||
+        get().document !== doc ||
+        get().documentRevision !== docRevision;
+
+      const run = (async () => {
         try {
-          recomputeResult = await workerPool.recomputeDocumentWithMetadata(doc);
-        } catch (workerErr) {
-          if (
-            typeof Worker === 'undefined' &&
-            workerErr instanceof Error &&
-            workerErr.message.includes('Web Worker is not supported')
-          ) {
+          let recomputeResult: RecomputeDocumentResult;
+          try {
+            recomputeResult = await workerPool.recomputeDocumentWithMetadata(doc);
+          } catch (workerErr) {
+            if (
+              typeof Worker === 'undefined' &&
+              workerErr instanceof Error &&
+              workerErr.message.includes('Web Worker is not supported')
+            ) {
+              return;
+            }
+            throw workerErr;
+          }
+          if (isStale()) {
+            recomputeDispatchStats.staleDiscardedCount += 1;
             return;
           }
-          throw workerErr;
-        }
-        if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
 
-        const { payloads, metadata: meta } = recomputeResult;
+          const { payloads, metadata: meta } = recomputeResult;
 
-        const nextFeatureErrors: Record<string, string> = meta?.featureErrors ?? {};
-        const hasFeatureErrors = Object.keys(nextFeatureErrors).length > 0;
-        const nextFeatureStatuses: Record<string, DAGFeatureStatus> = meta?.featureStatuses
-          ? { ...meta.featureStatuses }
-          : {};
-        const nextPausedFeatureIds: Record<string, string> = meta?.pausedFeatureIds
-          ? { ...meta.pausedFeatureIds }
-          : {};
-        const nextFeatureRecoveryHints: Record<string, string> = {};
-        for (const [featId, errMsg] of Object.entries(nextFeatureErrors)) {
-          nextFeatureRecoveryHints[featId] = formatFeatureRecoveryHint(errMsg);
-        }
-        const nextTnpDiagnostics: Record<string, TnpFeatureDiagnostic[]> = {};
-        if (meta?.tnpDiagnostics) {
-          for (const [featId, diags] of Object.entries(meta.tnpDiagnostics)) {
-            if (diags.length > 0) {
-              nextTnpDiagnostics[featId] = [...diags];
-            }
+          const nextFeatureErrors: Record<string, string> = meta?.featureErrors ?? {};
+          const hasFeatureErrors = Object.keys(nextFeatureErrors).length > 0;
+          const nextFeatureStatuses: Record<string, DAGFeatureStatus> = meta?.featureStatuses
+            ? { ...meta.featureStatuses }
+            : {};
+          const nextPausedFeatureIds: Record<string, string> = meta?.pausedFeatureIds
+            ? { ...meta.pausedFeatureIds }
+            : {};
+          const nextFeatureRecoveryHints: Record<string, string> = {};
+          for (const [featId, errMsg] of Object.entries(nextFeatureErrors)) {
+            nextFeatureRecoveryHints[featId] = formatFeatureRecoveryHint(errMsg);
           }
-        }
-        const nextIsGeometryStale =
-          meta !== null ? Boolean(meta.isGeometryStale || hasFeatureErrors) : false;
-
-        let nextPayloads = payloads;
-        if (payloads.length === 0) {
-          // 若 Worker 回傳空網格，檢查是否具備對應未抑制實體特徵之預載快取 (例如 .wcad 網格快取)
-          const activeSolidIds = new Set<string>();
-          const activeBody = doc.bodies.find((b) => b.id === doc.activeBodyId) ?? doc.bodies[0];
-          for (const body of doc.bodies) {
-            const isActiveBody = activeBody ? body.id === activeBody.id : false;
-            const features =
-              isActiveBody && doc.rollbackIndex >= 0 && doc.rollbackIndex < body.features.length
-                ? body.features.slice(0, doc.rollbackIndex + 1)
-                : body.features;
-            for (const f of features) {
-              if (!f.isSuppressed && isSolidFeature(f)) {
-                activeSolidIds.add(f.id);
+          const nextTnpDiagnostics: Record<string, TnpFeatureDiagnostic[]> = {};
+          if (meta?.tnpDiagnostics) {
+            for (const [featId, diags] of Object.entries(meta.tnpDiagnostics)) {
+              if (diags.length > 0) {
+                nextTnpDiagnostics[featId] = [...diags];
               }
             }
           }
-          const currentPayloads = get().meshPayloads;
-          const hasValidPreloadedCache =
-            activeSolidIds.size > 0 &&
-            currentPayloads.some((p) => activeSolidIds.has(p.featureId));
+          const nextIsGeometryStale =
+            meta !== null ? Boolean(meta.isGeometryStale || hasFeatureErrors) : false;
 
-          nextPayloads =
-            !hasValidPreloadedCache || (meta !== null && hasFeatureErrors)
-              ? []
-              : currentPayloads;
-        }
-
-        if (meta) {
-          if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
-          set((state) => {
-            if (!state.document) return;
-            const recomputeVersionSnapshot = state.recomputeVersion;
-            state.meshPayloads = nextPayloads;
-            state.recomputeVersion =
-              typeof meta.recomputeVersion === 'number'
-                ? meta.recomputeVersion
-                : state.recomputeVersion + 1;
-            state.featureErrors = { ...nextFeatureErrors };
-            state.featureStatuses = nextFeatureStatuses;
-            state.pausedFeatureIds = nextPausedFeatureIds;
-            state.featureRecoveryHints = nextFeatureRecoveryHints;
-            state.tnpDiagnostics = nextTnpDiagnostics;
-            state.isGeometryStale = nextIsGeometryStale;
-            if (meta.solidCatalog) {
-              state.solidCatalog = meta.solidCatalog;
-              const targetBodyId =
-                state.document.activeBodyId ?? state.document.bodies[0]?.id;
-              if (targetBodyId && state.highlightedSolidKey) {
-                const bodyCatalog = meta.solidCatalog[targetBodyId] ?? [];
-                if (!bodyCatalog.some((entry) => entry.solidKey === state.highlightedSolidKey)) {
-                  state.highlightedSolidKey = null;
+          let nextPayloads = payloads;
+          if (payloads.length === 0) {
+            // 若 Worker 回傳空網格，檢查是否具備對應未抑制實體特徵之預載快取 (例如 .wcad 網格快取)
+            const activeSolidIds = new Set<string>();
+            const activeBody = doc.bodies.find((b) => b.id === doc.activeBodyId) ?? doc.bodies[0];
+            for (const body of doc.bodies) {
+              const isActiveBody = activeBody ? body.id === activeBody.id : false;
+              const features =
+                isActiveBody && doc.rollbackIndex >= 0 && doc.rollbackIndex < body.features.length
+                  ? body.features.slice(0, doc.rollbackIndex + 1)
+                  : body.features;
+              for (const f of features) {
+                if (!f.isSuppressed && isSolidFeature(f)) {
+                  activeSolidIds.add(f.id);
                 }
               }
-            } else {
+            }
+            const currentPayloads = get().meshPayloads;
+            const hasValidPreloadedCache =
+              activeSolidIds.size > 0 &&
+              currentPayloads.some((p) => activeSolidIds.has(p.featureId));
+
+            nextPayloads =
+              !hasValidPreloadedCache || (meta !== null && hasFeatureErrors)
+                ? []
+                : currentPayloads;
+          }
+
+          if (meta) {
+            if (isStale()) {
+              recomputeDispatchStats.staleDiscardedCount += 1;
+              return;
+            }
+            set((state) => {
+              if (!state.document) return;
+              const recomputeVersionSnapshot = state.recomputeVersion;
+              state.meshPayloads = nextPayloads;
+              state.recomputeVersion =
+                typeof meta.recomputeVersion === 'number'
+                  ? meta.recomputeVersion
+                  : state.recomputeVersion + 1;
+              state.featureErrors = { ...nextFeatureErrors };
+              state.featureStatuses = nextFeatureStatuses;
+              state.pausedFeatureIds = nextPausedFeatureIds;
+              state.featureRecoveryHints = nextFeatureRecoveryHints;
+              state.tnpDiagnostics = nextTnpDiagnostics;
+              state.isGeometryStale = nextIsGeometryStale;
+              if (meta.solidCatalog) {
+                state.solidCatalog = meta.solidCatalog;
+                const targetBodyId =
+                  state.document.activeBodyId ?? state.document.bodies[0]?.id;
+                if (targetBodyId && state.highlightedSolidKey) {
+                  const bodyCatalog = meta.solidCatalog[targetBodyId] ?? [];
+                  if (!bodyCatalog.some((entry) => entry.solidKey === state.highlightedSolidKey)) {
+                    state.highlightedSolidKey = null;
+                  }
+                }
+              } else {
+                state.solidCatalog = {};
+                state.highlightedSolidKey = null;
+              }
+              if (meta.bodyTips) {
+                for (const b of state.document.bodies) {
+                  if (b.id in meta.bodyTips) {
+                    b.tipFeatureId = meta.bodyTips[b.id];
+                  }
+                }
+              } else {
+                const body =
+                  state.document.bodies.find((b) => b.id === meta.bodyId) ?? state.document.bodies[0];
+                if (body) {
+                  body.tipFeatureId = meta.tipFeatureId;
+                }
+              }
+              for (const upd of meta.repairedFeatures) {
+                if (upd.repairVersion !== undefined) {
+                  const minFeatureRevision = state.featureSelectionRevision[upd.featureId] ?? 0;
+                  if (
+                    upd.repairVersion < minFeatureRevision ||
+                    upd.repairVersion < recomputeVersionSnapshot
+                  ) {
+                    continue;
+                  }
+                }
+                const repairPatch: Record<string, unknown> = {};
+                for (const [key, value] of Object.entries(upd)) {
+                  if (key !== 'repairVersion' && key !== 'featureId') {
+                    repairPatch[key] = value;
+                  }
+                }
+                for (const b of state.document.bodies) {
+                  const feat = b.features.find((f) => f.id === upd.featureId);
+                  if (feat) {
+                    Object.assign(feat, repairPatch);
+                    break;
+                  }
+                }
+              }
+            });
+
+            if (!meta.solidCatalog) {
+              if (isStale()) {
+                recomputeDispatchStats.staleDiscardedCount += 1;
+                return;
+              }
+              await get().refreshSolidCatalog();
+              if (isStale()) {
+                recomputeDispatchStats.staleDiscardedCount += 1;
+                return;
+              }
+            }
+
+            if (hasFeatureErrors) {
+              const firstEntry = Object.entries(nextFeatureErrors)[0];
+              if (firstEntry) {
+                const [failedId, failedMsg] = firstEntry;
+                let failedName = failedId;
+                for (const b of doc.bodies) {
+                  const found = b.features.find((f) => f.id === failedId);
+                  if (found) {
+                    failedName = found.name;
+                    break;
+                  }
+                }
+                const errCount = Object.keys(nextFeatureErrors).length;
+                const pausedCount = Object.keys(nextPausedFeatureIds).length;
+                const prefix = errCount > 1 ? `共有 ${errCount} 個特徵重算失敗 — ` : '';
+                const pausedSuffix =
+                  pausedCount > 0 ? `；已暫停 ${pausedCount} 個相依特徵` : '';
+                const hint = nextFeatureRecoveryHints[failedId];
+                const hintSuffix = hint ? `（建議：${hint}）` : '';
+                get().setStatusMessage?.(
+                  `${prefix}特徵「${failedName}」失敗: ${failedMsg}${pausedSuffix}${hintSuffix}`
+                );
+              }
+            }
+          } else {
+            set((state) => {
+              state.meshPayloads = nextPayloads;
+              state.featureErrors = {};
+              state.featureStatuses = {};
+              state.pausedFeatureIds = {};
+              state.featureRecoveryHints = {};
+              state.tnpDiagnostics = {};
+              state.isGeometryStale = false;
               state.solidCatalog = {};
               state.highlightedSolidKey = null;
-            }
-            if (meta.bodyTips) {
-              for (const b of state.document.bodies) {
-                if (b.id in meta.bodyTips) {
-                  b.tipFeatureId = meta.bodyTips[b.id];
-                }
-              }
-            } else {
-              const body =
-                state.document.bodies.find((b) => b.id === meta.bodyId) ?? state.document.bodies[0];
-              if (body) {
-                body.tipFeatureId = meta.tipFeatureId;
-              }
-            }
-            for (const upd of meta.repairedFeatures) {
-              if (upd.repairVersion !== undefined) {
-                const minFeatureRevision = state.featureSelectionRevision[upd.featureId] ?? 0;
-                if (
-                  upd.repairVersion < minFeatureRevision ||
-                  upd.repairVersion < recomputeVersionSnapshot
-                ) {
-                  continue;
-                }
-              }
-              const repairPatch: Record<string, unknown> = {};
-              for (const [key, value] of Object.entries(upd)) {
-                if (key !== 'repairVersion' && key !== 'featureId') {
-                  repairPatch[key] = value;
-                }
-              }
-              for (const b of state.document.bodies) {
-                const feat = b.features.find((f) => f.id === upd.featureId);
-                if (feat) {
-                  Object.assign(feat, repairPatch);
-                  break;
-                }
-              }
-            }
-          });
-
-          if (!meta.solidCatalog) {
-            if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
-            await get().refreshSolidCatalog();
-            if (requestSeq !== latestRecomputeSeq || get().document !== doc) return;
+            });
           }
-
-          if (hasFeatureErrors) {
-            const firstEntry = Object.entries(nextFeatureErrors)[0];
-            if (firstEntry) {
-              const [failedId, failedMsg] = firstEntry;
-              let failedName = failedId;
-              for (const b of doc.bodies) {
-                const found = b.features.find((f) => f.id === failedId);
-                if (found) {
-                  failedName = found.name;
-                  break;
-                }
-              }
-              const errCount = Object.keys(nextFeatureErrors).length;
-              const pausedCount = Object.keys(nextPausedFeatureIds).length;
-              const prefix = errCount > 1 ? `共有 ${errCount} 個特徵重算失敗 — ` : '';
-              const pausedSuffix =
-                pausedCount > 0 ? `；已暫停 ${pausedCount} 個相依特徵` : '';
-              const hint = nextFeatureRecoveryHints[failedId];
-              const hintSuffix = hint ? `（建議：${hint}）` : '';
-              get().setStatusMessage?.(
-                `${prefix}特徵「${failedName}」失敗: ${failedMsg}${pausedSuffix}${hintSuffix}`
-              );
-            }
+        } catch (err) {
+          recomputeDispatchStats.failedCount += 1;
+          console.warn('cadStore.recomputeDocument error:', err);
+        } finally {
+          settled = true;
+          if (inFlightRecompute === entry) {
+            inFlightRecompute = null;
           }
-        } else {
-          set((state) => {
-            state.meshPayloads = nextPayloads;
-            state.featureErrors = {};
-            state.featureStatuses = {};
-            state.pausedFeatureIds = {};
-            state.featureRecoveryHints = {};
-            state.tnpDiagnostics = {};
-            state.isGeometryStale = false;
-            state.solidCatalog = {};
-            state.highlightedSolidKey = null;
-          });
+          activeRecomputeCount = Math.max(0, activeRecomputeCount - 1);
+          if (activeRecomputeCount === 0) {
+            set((state) => {
+              state.isRecomputing = false;
+            });
+          }
         }
-      } catch (err) {
-        console.warn('cadStore.recomputeDocument error:', err);
-      } finally {
-        activeRecomputeCount = Math.max(0, activeRecomputeCount - 1);
-        if (activeRecomputeCount === 0) {
-          set((state) => {
-            state.isRecomputing = false;
-          });
-        }
+      })();
+
+      entry.promise = run;
+      if (!settled) {
+        inFlightRecompute = entry;
       }
+      return run;
     },
 
     reselectFeatureReference: (featureId, patch) => {
@@ -401,8 +498,9 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
         state.featureSelectionRevision[featureId] =
           (state.featureSelectionRevision[featureId] ?? 0) + 1;
         delete state.tnpDiagnostics[featureId];
+        state.documentRevision += 1;
       });
-      get().recomputeDocument().catch(() => {});
+      get().recomputeDocument({ source: 'AUTO' }).catch(() => {});
     },
 
     setGlobalVariable: (name, expression, unit = 'mm', description) => {
@@ -480,6 +578,7 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
             }
           }
         }
+        state.documentRevision += 1;
       });
 
       notifyGlobalVariablesChanged();
@@ -523,6 +622,7 @@ export const createCadDocumentSlice: CadSlice<CadDocumentSlice> = (set, get) => 
             }
           }
         }
+        state.documentRevision += 1;
       });
 
       notifyGlobalVariablesChanged();

@@ -204,6 +204,7 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
               cadState.rollbackIndex = rIdx + 1;
               cadState.document.rollbackIndex = rIdx + 1;
             }
+            cadState.documentRevision += 1;
           });
         } else {
           // 編輯既有草圖：寫入 History 快照並原地更新 PartBody.features
@@ -229,6 +230,7 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
                   sf.attachmentOffset = attachmentOffset;
                   sf.isPlaneReversed = isPlaneReversed;
                   isSketchVisible = Boolean(sf.isVisible);
+                  cadState.documentRevision += 1;
                 }
                 break;
               }
@@ -324,6 +326,7 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
             if (initialSnapshot.isPlaneReversed !== undefined) {
               sf.isPlaneReversed = initialSnapshot.isPlaneReversed;
             }
+            cadState.documentRevision += 1;
             break;
           }
         }
@@ -394,6 +397,7 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
               sf.attachmentOffset = offsetDistance;
               sf.isPlaneReversed = isReversed;
               sf.plane = newPlane;
+              cadState.documentRevision += 1;
               updatedFeatureInDoc = true;
               break;
             }
@@ -423,6 +427,7 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
               sf.isPlaneReversed = finalReversed;
               sf.plane = newPlane;
               updatedPlane = newPlane;
+              cadState.documentRevision += 1;
               updatedFeatureInDoc = true;
               break;
             }
@@ -488,6 +493,7 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
           sf.supportFaceRef = newSupportFaceRef;
           sf.attachmentOffset = finalOffset;
           sf.isPlaneReversed = finalReversed;
+          cadState.documentRevision += 1;
           break;
         }
       }
