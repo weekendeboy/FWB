@@ -112,6 +112,12 @@ export function attachCadErrorMonitor(page: Page): CadErrorMonitor {
         if (previewStats) {
           console.log('[E2E Preview Telemetry]', JSON.stringify(previewStats));
         }
+        const meshSyncStats = await page.evaluate(
+          () => window.__test_bridge__?.getMeshSyncStats?.() ?? null
+        );
+        if (meshSyncStats) {
+          console.log('[E2E MeshSync Telemetry]', JSON.stringify(meshSyncStats));
+        }
       }
     },
   };

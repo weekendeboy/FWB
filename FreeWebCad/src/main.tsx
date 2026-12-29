@@ -11,6 +11,7 @@ import { useSketchStore } from './store/useSketchStore';
 import { useUIStore } from './store/useUIStore';
 import { useHistoryStore } from './store/useHistoryStore';
 import { workerPool, type PreviewDispatchStats } from './workers/workerPool';
+import { getMeshSyncStats, type MeshSyncStats } from './viewport/hooks/useMeshSync';
 import type { BRepMassProperties } from './types/worker-rpc';
 import type { ViewportController } from './viewport/ViewportController';
 import type { DatumPlaneRenderer } from './viewport/DatumPlaneRenderer';
@@ -33,6 +34,7 @@ declare global {
       getBRepMassProperties?: (featureId?: string) => Promise<BRepMassProperties | null>;
       getRecomputeDispatchStats?: () => RecomputeDispatchStats;
       getPreviewDispatchStats?: () => PreviewDispatchStats;
+      getMeshSyncStats?: () => MeshSyncStats;
     };
   }
 }
@@ -50,6 +52,7 @@ if (typeof window !== 'undefined') {
     },
     getRecomputeDispatchStats,
     getPreviewDispatchStats: () => workerPool.getPreviewDispatchStats(),
+    getMeshSyncStats,
   };
 }
 

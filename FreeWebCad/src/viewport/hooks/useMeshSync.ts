@@ -15,6 +15,8 @@ import {
   disposeModelGroup,
   applyViewportStyleToGroup,
   applySelectionModeToGroup,
+  getBvhBuildCount,
+  resetBvhBuildCount,
   ModelMeshGroup,
 } from '../RenderPipeline';
 import { useCadStore } from '../../store/useCadStore';
@@ -36,6 +38,45 @@ import {
   computeSketchBoundingBox,
   computeSceneBoundingBox,
 } from '../utils/viewportBoundingBox';
+
+export interface MeshSyncStats {
+  meshSyncCount: number;
+  meshGroupsCreatedCount: number;
+  bvhBuildCount: number;
+  styleUpdateCount: number;
+  selectionModeUpdateCount: number;
+  zoomToFitCount: number;
+}
+
+const meshSyncCounters = {
+  meshSyncCount: 0,
+  meshGroupsCreatedCount: 0,
+  styleUpdateCount: 0,
+  selectionModeUpdateCount: 0,
+  zoomToFitCount: 0,
+};
+
+/**
+ * 讀取視埠網格同步、樣式/選取模式更新與 BVH 重建遙測統計（唯讀副本）
+ */
+export function getMeshSyncStats(): MeshSyncStats {
+  return {
+    ...meshSyncCounters,
+    bvhBuildCount: getBvhBuildCount(),
+  };
+}
+
+/**
+ * 重置視埠網格同步與 BVH 統計計數器
+ */
+export function resetMeshSyncStats(): void {
+  meshSyncCounters.meshSyncCount = 0;
+  meshSyncCounters.meshGroupsCreatedCount = 0;
+  meshSyncCounters.styleUpdateCount = 0;
+  meshSyncCounters.selectionModeUpdateCount = 0;
+  meshSyncCounters.zoomToFitCount = 0;
+  resetBvhBuildCount();
+}
 
 export interface SavedPreviewOpacityState {
   faceTransparent: boolean;
@@ -116,6 +157,7 @@ export function syncMeshGroupsInScene(params: SyncMeshGroupsParams): void {
   } = params;
 
   disposeAllMeshGroups(scene, modelGroups, savedPreviewOpacityMap);
+  meshSyncCounters.meshSyncCount += 1;
 
   if (!payloads || payloads.length === 0) {
     return;
@@ -158,6 +200,7 @@ export function syncMeshGroupsInScene(params: SyncMeshGroupsParams): void {
     }
 
     const group = createModelMeshGroup(effectivePayload);
+    meshSyncCounters.meshGroupsCreatedCount += 1;
     const isCurvePayload = effectivePayload.bodyKind === 'CURVE';
     if (sketchFeat) {
       group.userData.isSketchProfile = true;
@@ -242,7 +285,15 @@ export function useMeshSync({
     new WeakMap()
   );
 
-  // 模型資料熱替換連動：payload 集合變更時，先釋放舊群組資源再建立新群組，並於卸載或重建前清理
+  // 最新非同步讀取用 refs：讓重度幾何/BVH 同步 Effect 僅於 activePayloads 變更時重建
+  const documentRef = useRef(document);
+  documentRef.current = document;
+  const viewportStyleRef = useRef(viewportStyle);
+  viewportStyleRef.current = viewportStyle;
+  const selectionModeRef = useRef(selectionMode);
+  selectionModeRef.current = selectionMode;
+
+  // 模型資料熱替換連動：僅於 payload 集合變更時重建幾何、BVH 與自動 zoomToFit
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
@@ -255,20 +306,21 @@ export function useMeshSync({
       scene,
       modelGroups,
       payloads: activePayloads ?? [],
-      document,
-      viewportStyle,
-      selectionMode,
+      document: documentRef.current,
+      viewportStyle: viewportStyleRef.current,
+      selectionMode: selectionModeRef.current,
       savedPreviewOpacityMap,
     });
 
-    if (activePayloads && activePayloads.length > 0) {
-      controllerRef.current?.zoomToFit();
+    if (activePayloads && activePayloads.length > 0 && controllerRef.current) {
+      controllerRef.current.zoomToFit();
+      meshSyncCounters.zoomToFitCount += 1;
     }
 
     return () => {
       disposeAllMeshGroups(scene, modelGroups, savedPreviewOpacityMap);
     };
-  }, [activePayloads, document, sceneRef, controllerRef, modelGroupsRef, viewportStyle, selectionMode]);
+  }, [activePayloads, sceneRef, controllerRef, modelGroupsRef]);
 
   // 3D 參考曲線 (HELIX) 選取高亮顏色連動
   useEffect(() => {
@@ -335,7 +387,7 @@ export function useMeshSync({
           modelGroupsRef.current.delete(info.sketchId);
         } else {
           group.visible = info.prevVisible;
-          applyViewportStyleToGroup(group, viewportStyle);
+          applyViewportStyleToGroup(group, viewportStyleRef.current);
         }
       }
       tempAxisSketchRef.current = null;
@@ -394,7 +446,7 @@ export function useMeshSync({
     }
 
     return cleanupTempSketch;
-  }, [targetAxisSketch, activePayloads, viewportStyle, sceneRef, modelGroupsRef]);
+  }, [targetAxisSketch, activePayloads, sceneRef, modelGroupsRef]);
 
   // 即時預覽網格更新連動 (SolidWorks 黃色半透明特徵預覽)
   const isTransformPreviewActive =
@@ -622,16 +674,28 @@ export function useMeshSync({
     }
   }, [isSketching, raycasterRef]);
 
-  // 視埠樣式與選取模式更新連動
+  // 視埠顯示樣式輕量更新連動（不重建幾何、BVH，亦不觸發 zoomToFit）
   useEffect(() => {
+    meshSyncCounters.styleUpdateCount += 1;
+    const savedPreviewOpacityMap = savedPreviewOpacityRef.current;
     modelGroupsRef.current.forEach((group, featId) => {
+      if (savedPreviewOpacityMap.has(group)) {
+        return;
+      }
       applyViewportStyleToGroup(group, viewportStyle);
       if (tempAxisSketchRef.current?.sketchId === featId) {
         group.edgeLines.visible = true;
       }
+    });
+  }, [viewportStyle, modelGroupsRef]);
+
+  // 選取模式輕量更新連動（僅切換 vertexPoints 可見度，不重建幾何、BVH 或觸發 zoomToFit）
+  useEffect(() => {
+    meshSyncCounters.selectionModeUpdateCount += 1;
+    modelGroupsRef.current.forEach((group) => {
       applySelectionModeToGroup(group, selectionMode);
     });
-  }, [viewportStyle, selectionMode, modelGroupsRef]);
+  }, [selectionMode, modelGroupsRef]);
 
   // 視埠相機投影模式 (透視 / 正交) 連動
   useEffect(() => {

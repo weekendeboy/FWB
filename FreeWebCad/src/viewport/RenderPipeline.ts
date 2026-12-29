@@ -183,6 +183,22 @@ export function createDefaultVertexMaterial(): THREE.PointsMaterial {
   });
 }
 
+let bvhBuildCount = 0;
+
+/**
+ * 取得累計建立 three-mesh-bvh boundsTree 次數（供效能遙測與回歸測試讀取）
+ */
+export function getBvhBuildCount(): number {
+  return bvhBuildCount;
+}
+
+/**
+ * 重置 BVH 建立計數器
+ */
+export function resetBvhBuildCount(): void {
+  bvhBuildCount = 0;
+}
+
 /**
  * 依據 TransferableMeshPayload 建立三層獨立渲染群組 (Face Mesh + Edge Lines + Vertex Points)
  */
@@ -243,6 +259,7 @@ export function createModelMeshGroup(payload: TransferableMeshPayload): ModelMes
         }
         if (!hasInvalidCoord) {
           faceGeometry.computeBoundsTree({ indirect: true });
+          bvhBuildCount += 1;
         } else {
           console.warn('three-mesh-bvh computeBoundsTree skipped: non-finite vertex coordinate');
         }

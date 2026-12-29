@@ -949,6 +949,7 @@ test.describe('全 UI 考題驗收：301-1 水龍頭把手（Faucet Handle Stage
     const ySideTop = -54 + Math.sqrt(100 * 100 - 26 * 26);
     const ySideBot = -54 + Math.sqrt(94 * 94 - 26 * 26);
     const ySideMid = 0.5 * (ySideTop + ySideBot);
+    await zoomToFitUI(page);
     await enterSketchOnDatumPlaneUI(page, '基準面4' as '前基準面');
     await frameSketchBoxUI(page, -35, -4, 35, 52, 360);
     await drawThreePointArcUI(

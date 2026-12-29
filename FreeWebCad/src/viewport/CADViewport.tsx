@@ -72,8 +72,10 @@ export interface CADViewportProps {
 
 export { getEffectiveSelectionMode } from './interaction/viewportPointerUpHandler';
 
+const EMPTY_PAYLOADS: TransferableMeshPayload[] = [];
+
 export const CADViewport: React.FC<CADViewportProps> = ({
-  initialPayloads = [],
+  initialPayloads = EMPTY_PAYLOADS,
   payloads,
   previewPayload,
   onMeshSelect,
