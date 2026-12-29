@@ -72,6 +72,7 @@ import type {
   TopoDS_Shape,
   TopoDS_Solid,
 } from '../../types/occ';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 
 // ============================================================================
 // 型別安全幾何與量測輔助函式（嚴禁 any / @ts-ignore / @ts-expect-error）
@@ -115,13 +116,8 @@ function getWasmHeapByteLength(oc: OpenCascadeInstance): number {
   return heap ? heap.byteLength : 0;
 }
 
-function getNumericEnum(v: unknown): number {
-  if (typeof v === 'number') return v;
-  if (typeof v === 'object' && v !== null && 'value' in v) {
-    const val = (v as { value?: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return -1;
+function getNumericEnum(v: unknown): OcctEnumToken {
+  return getOcctEnumToken(v) ?? '';
 }
 
 function measureShapeProps(

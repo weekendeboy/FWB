@@ -1,3 +1,4 @@
+import { getOcctEnumToken, isSameOcctEnum } from '../occtCompat';
 /**
  * OpenCASCADE 3D 伸長特徵建模核心 (Pad / Pocket Extrusion Engine)
  * File: FreeWebCad/src/workers/cad/operations/makePrism.ts
@@ -270,10 +271,10 @@ export function makePrism(
       try {
         let isLateral = false;
         const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-        const surfType = surf.GetType()?.value;
+        const surfType = getOcctEnumToken(surf.GetType());
         if (
           oc.GeomAbs_SurfaceType?.GeomAbs_Plane &&
-          surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value
+          surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane)
         ) {
           const pln = scope.track(surf.Plane());
           const pos = scope.track(pln.Position());
@@ -461,12 +462,12 @@ function classifySeedPointInSolid(
     return 0;
   }
   const gpPt = scope.track(new oc.gp_Pnt_3(pt.x, pt.y, pt.z));
-  const inVal = oc.TopAbs_State.TopAbs_IN.value;
-  const onVal = oc.TopAbs_State.TopAbs_ON.value;
+  const inVal = getOcctEnumToken(oc.TopAbs_State.TopAbs_IN);
+  const onVal = getOcctEnumToken(oc.TopAbs_State.TopAbs_ON);
   try {
     const cls = scope.track(new oc.BRepClass3d_SolidClassifier_2(solid));
     cls.Perform(gpPt, tol);
-    const st = cls.State().value;
+    const st = getOcctEnumToken(cls.State());
     if (st === inVal) return 2;
     if (st === onVal) return 1;
   } catch {
@@ -531,8 +532,8 @@ function buildSinglePlaneNormalShift(
 ): TopoDS_Shape | null {
   try {
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-    const planeVal = oc.GeomAbs_SurfaceType?.GeomAbs_Plane?.value;
-    if (planeVal === undefined || surf.GetType()?.value !== planeVal) {
+    const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane);
+    if (planeVal === undefined || getOcctEnumToken(surf.GetType()) !== planeVal) {
       return null;
     }
     const pln = scope.track(surf.Plane());
@@ -540,10 +541,7 @@ function buildSinglePlaneNormalShift(
     const dir = scope.track(pos.Direction());
     const ori =
       typeof face.Orientation_1 === 'function' ? face.Orientation_1() : face.Orientation();
-    const oriVal = typeof ori === 'number' ? ori : ori.value;
-    const revRaw = oc.TopAbs_Orientation?.TopAbs_REVERSED;
-    const revEnum = (typeof revRaw === 'object' && revRaw !== null ? revRaw.value : revRaw) ?? 1;
-    const sign = oriVal === revEnum ? -1 : 1;
+    const sign = isSameOcctEnum(ori, oc.TopAbs_Orientation?.TopAbs_REVERSED) ? -1 : 1;
 
     const dx = dir.X() * sign * signedDist;
     const dy = dir.Y() * sign * signedDist;

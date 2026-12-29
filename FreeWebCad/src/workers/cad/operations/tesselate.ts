@@ -11,7 +11,7 @@
  */
 
 import type { OpenCascadeInstance, TopoDS_Shape, TopoDS_Face, TopoDS_Edge, TopoDS_Vertex, GProp_GProps } from '../../../types/occ';
-import { getFaceTriangulation, createProgressRange } from '../occtCompat';
+import { getFaceTriangulation, createProgressRange, getOcctEnumToken } from '../occtCompat';
 import type {
   MeshQualityDiagnostics,
   MeshSolidSubRange,
@@ -116,15 +116,9 @@ function copyShapeOrientation(
     typeof targetShape.Orientation_1 === 'function'
       ? targetShape.Orientation_1()
       : targetShape.Orientation();
-  const origVal =
-    typeof origOri === 'object' && origOri !== null && 'value' in origOri
-      ? (origOri as { value: number }).value
-      : Number(origOri);
-  const curVal =
-    typeof curOri === 'object' && curOri !== null && 'value' in curOri
-      ? (curOri as { value: number }).value
-      : Number(curOri);
-  if (origVal !== curVal && typeof targetShape.Orientation_2 === 'function') {
+  const origVal = getOcctEnumToken(origOri);
+  const curVal = getOcctEnumToken(curOri);
+  if (origVal !== undefined && curVal !== undefined && origVal !== curVal && typeof targetShape.Orientation_2 === 'function') {
     targetShape.Orientation_2(origOri);
   }
 }
@@ -370,15 +364,9 @@ function getIsFaceReversed(oc: OpenCascadeInstance, face: TopoDS_Shape): boolean
   const faceOrientation =
     typeof face.Orientation_1 === 'function' ? face.Orientation_1() : face.Orientation();
   const reversedRaw = oc.TopAbs_Orientation?.TopAbs_REVERSED;
-  const reversedVal =
-    typeof reversedRaw === 'object' && reversedRaw !== null && 'value' in reversedRaw
-      ? (reversedRaw as { value: number }).value
-      : Number(reversedRaw ?? 1);
-  const currentVal =
-    typeof faceOrientation === 'object' && faceOrientation !== null && 'value' in faceOrientation
-      ? (faceOrientation as { value: number }).value
-      : Number(faceOrientation);
-  return currentVal === reversedVal;
+  const reversedVal = getOcctEnumToken(reversedRaw) ?? 1;
+  const currentVal = getOcctEnumToken(faceOrientation);
+  return currentVal !== undefined && currentVal === reversedVal;
 }
 
 type SurfacePropertiesAdaptiveFn = (
@@ -447,7 +435,7 @@ function assessFaceTriangulationHealth(
   try {
     if (typeof oc.BRepAdaptor_Surface_2 === 'function' && oc.GeomAbs_SurfaceType?.GeomAbs_Plane) {
       const adapt = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      isPlane = adapt.GetType().value === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
+      isPlane = getOcctEnumToken(adapt.GetType()) === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
     }
   } catch {
     isPlane = false;
@@ -575,16 +563,13 @@ function isOffsetSurfaceFace(
   scope: OCCTScope
 ): boolean {
   const offsetRaw = oc.GeomAbs_SurfaceType?.GeomAbs_OffsetSurface;
-  const offsetEnum =
-    typeof offsetRaw === 'object' && offsetRaw !== null && 'value' in offsetRaw
-      ? (offsetRaw as { value: number }).value
-      : undefined;
+  const offsetEnum = getOcctEnumToken(offsetRaw);
   if (offsetEnum === undefined || typeof oc.BRepAdaptor_Surface_2 !== 'function') {
     return false;
   }
   try {
     const adapt = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-    return adapt.GetType().value === offsetEnum;
+    return getOcctEnumToken(adapt.GetType()) === offsetEnum;
   } catch {
     return false;
   }
@@ -954,6 +939,88 @@ function recoverNullFaceTriangulation(
     }
   }
 
+  // Tier 5: 針對 OCCT 8.0.2 中 Geom_OffsetSurface 多環面於記憶體內 BRepMesh 恆回傳 NULL 的情境，
+  // 對隔離拷貝之單面執行 STEP 記憶體暫存往返（重建 2D PCurve/Wire），並嚴格保留 Wire 數與面積覆蓋率守衛。
+  if (
+    typeof oc.STEPControl_Writer_1 === 'function' &&
+    typeof oc.STEPControl_Reader_1 === 'function' &&
+    oc.STEPControl_StepModelType &&
+    oc.FS &&
+    typeof oc.FS.unlink === 'function'
+  ) {
+    const tmpStepPath = `/recover-face-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.stp`;
+    try {
+      const copier = scope.track(new oc.BRepBuilderAPI_Copy_2(origFace, true, false));
+      if (copier.IsDone()) {
+        const copied = scope.track(copier.Shape());
+        if (copied && !copied.IsNull()) {
+          const writer = scope.track(new oc.STEPControl_Writer_1());
+          writer.Transfer(
+            copied,
+            oc.STEPControl_StepModelType.STEPControl_AsIs,
+            true,
+            createProgressRange(oc, scope)
+          );
+          writer.Write(tmpStepPath);
+          const reader = scope.track(new oc.STEPControl_Reader_1());
+          reader.ReadFile(tmpStepPath);
+          reader.TransferRoots(createProgressRange(oc, scope));
+          const stepShape = scope.track(reader.OneShape());
+          if (stepShape && !stepShape.IsNull()) {
+            const exp = scope.track(
+              new oc.TopExp_Explorer_2(
+                stepShape,
+                oc.TopAbs_ShapeEnum.TopAbs_FACE,
+                oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+              )
+            );
+            if (exp.More()) {
+              let stepFace = scope.track(oc.TopoDS.Face_1(scope.track(exp.Current())));
+              stepFace = alignRebuiltFaceOrientation(oc, origFace, stepFace, scope);
+              const res = tryMeshSingleFace(stepFace, baseLinDeflection, baseAngDeflection);
+              if (res) return res;
+              // STEP round-trip can legitimately merge redundant/degenerate wires (e.g. 3 -> 1)
+              // on Geom_OffsetSurface faces. Guard strictly on BRep area conservation & flip ratio
+              // so a genuinely dropped inner hole (coverage > 1.03) is still rejected.
+              const sWires = countFaceWires(oc, stepFace);
+              if (sWires > 0 && sWires < origWireCount && origBrepArea > 1e-4) {
+                scope.track(
+                  new oc.BRepMesh_IncrementalMesh_2(stepFace, baseLinDeflection, false, baseAngDeflection, false)
+                );
+                const sLoc = scope.track(new oc.TopLoc_Location_1());
+                const sTri = scope.track(getFaceTriangulation(oc, stepFace, sLoc));
+                if (!sTri.IsNull() && sTri.get().NbTriangles() > 0) {
+                  const sHealth = assessFaceTriangulationHealth(
+                    oc,
+                    stepFace,
+                    sTri,
+                    origBrepArea,
+                    scope
+                  );
+                  if (
+                    sHealth.coverage >= 0.95 &&
+                    sHealth.coverage <= 1.03 &&
+                    sHealth.flippedAreaRatio < 0.05
+                  ) {
+                    return { face: stepFace, loc: sLoc, triHandle: sTri, health: sHealth };
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // fall through to bestPartial
+    } finally {
+      try {
+        oc.FS.unlink(tmpStepPath);
+      } catch {
+        // ignore if write failed before file creation
+      }
+    }
+  }
+
   return bestPartial;
 }
 
@@ -1009,7 +1076,7 @@ function computeTightTrimmedDiagonal(
           oc.TopAbs_ShapeEnum.TopAbs_SHAPE
         )
       );
-      const lineType = oc.GeomAbs_CurveType?.GeomAbs_Line?.value;
+      const lineType = getOcctEnumToken(oc.GeomAbs_CurveType?.GeomAbs_Line);
       while (eExp.More()) {
         const e = scope.track(oc.TopoDS.Edge_1(scope.track(eExp.Current())));
         const isDegen =
@@ -1018,7 +1085,7 @@ function computeTightTrimmedDiagonal(
           const curveScope = new OCCTScope();
           try {
             const ac = curveScope.track(new oc.BRepAdaptor_Curve_2(e));
-            const isLine = lineType !== undefined && ac.GetType().value === lineType;
+            const isLine = lineType !== undefined && getOcctEnumToken(ac.GetType()) === lineType;
             if (!isLine) {
               const f = ac.FirstParameter();
               const l = ac.LastParameter();
@@ -1064,7 +1131,7 @@ function computeTightTrimmedDiagonal(
     let sampledFaceCount = 0;
     let faceSamplingComplete = true;
     try {
-      const planeType = oc.GeomAbs_SurfaceType?.GeomAbs_Plane?.value;
+      const planeType = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane);
       const samplePnt =
         typeof oc.gp_Pnt_1 === 'function' ? faceSampleScope.track(new oc.gp_Pnt_1()) : null;
       const fExp = faceSampleScope.track(
@@ -1080,7 +1147,7 @@ function computeTightTrimmedDiagonal(
         try {
           const face = faceScope.track(oc.TopoDS.Face_1(faceScope.track(fExp.Current())));
           const surf = faceScope.track(new oc.BRepAdaptor_Surface_2(face, true));
-          const isPlane = planeType !== undefined && surf.GetType().value === planeType;
+          const isPlane = planeType !== undefined && getOcctEnumToken(surf.GetType()) === planeType;
           if (!isPlane) {
             if (
               typeof surf.FirstUParameter !== 'function' ||
@@ -1859,6 +1926,15 @@ function extractFaceMeshFromTopoFace(params: {
         node.delete();
       }
 
+      // B. 取得 Face 朝向並判定繞序（含負變換反射修正）
+      const isReversed = getIsFaceReversed(oc, face);
+      const isNegTrsf =
+        trsf !== null &&
+        typeof (trsf as unknown as { IsNegative?: () => boolean }).IsNegative === 'function'
+          ? Boolean((trsf as unknown as { IsNegative: () => boolean }).IsNegative())
+          : false;
+      const shouldSwapWinding = isReversed !== isNegTrsf;
+
       // A.2 嘗試透過 FwcKernelFacade.ComputeFaceNormals（或舊版 StdPrs_ToolTriangulatedShape.Normal）求精確解析曲面光滑法線
       if (canUseAnalytical && nbNodes > 0) {
         try {
@@ -1874,6 +1950,9 @@ function extractFaceMeshFromTopoFace(params: {
           }
 
           if (validAll) {
+            // BRepLib_ToolTriangulatedShape::ComputeNormals writes unoriented surface normals;
+            // invert them on TopAbs_REVERSED faces to match outward triangle winding.
+            const normalSign = hasFacadeNormals && isReversed ? -1 : 1;
             for (let i = 1; i <= nbNodes; i++) {
               const dir = normalsArr.Value(i);
               let nx = 0;
@@ -1905,9 +1984,9 @@ function extractFaceMeshFromTopoFace(params: {
                 break;
               }
               const baseIdx = (i - 1) * 3;
-              normals[baseIdx] = nx / nLen;
-              normals[baseIdx + 1] = ny / nLen;
-              normals[baseIdx + 2] = nz / nLen;
+              normals[baseIdx] = (nx / nLen) * normalSign;
+              normals[baseIdx + 1] = (ny / nLen) * normalSign;
+              normals[baseIdx + 2] = (nz / nLen) * normalSign;
             }
           }
 
@@ -1931,14 +2010,7 @@ function extractFaceMeshFromTopoFace(params: {
         }
       }
 
-      // B. 提取 Face 三角面索引並判定朝向（含負變換反射修正）
-      const isReversed = getIsFaceReversed(oc, face);
-      const isNegTrsf =
-        trsf !== null &&
-        typeof (trsf as unknown as { IsNegative?: () => boolean }).IsNegative === 'function'
-          ? Boolean((trsf as unknown as { IsNegative: () => boolean }).IsNegative())
-          : false;
-      const shouldSwapWinding = isReversed !== isNegTrsf;
+      // B. 提取 Face 三角面索引
 
       for (let i = 1; i <= nbTriangles; i++) {
         const triangle = tri.Triangle(i);
@@ -2299,6 +2371,20 @@ function tesselateShapeImpl(
         const refinedAng = Math.max(0.08, effectiveAngDeflection * 0.5);
         const flippedFaceSet = new Set<number>(initialQuality.flippedFaceIndices);
 
+        // Snapshot pre-refinement state so we can roll back if localRefinement +
+        // alignSharedEdgesAcrossFaces degrades mesh quality (e.g. OCCT 8.0.2
+        // SurfaceOfRevolution polar/seam stitching).
+        const preRefineFaceMeshes: FaceMeshData[] = faceMeshes.map((fm) => ({
+          ...fm,
+          positions: fm.positions.slice(),
+          normals: fm.normals.slice(),
+          triangles: fm.triangles.slice(),
+          uvs: fm.uvs.slice(),
+        }));
+        const preRefineUsedAnalytical = faceUsedAnalyticalNormals.slice();
+        const preRefineUsedIdentity = faceUsedIdentityTransform.slice();
+        const preRefineBrepFlipped = faceBrepFlippedCounts.slice();
+
         const sortedTargets = Array.from(targetFacesToRefine).sort((a, b) => a - b);
         for (const fIdx of sortedTargets) {
           const origFm = faceMeshes[fIdx];
@@ -2376,16 +2462,44 @@ function tesselateShapeImpl(
           refinedFaceIndices,
         });
 
-        const refinedSet = new Set<number>([...refinedFaceIndices, ...defectiveFaceSet]);
-        sharedEdgeConsistencyVerified = verifyRefinedSharedEdgeConsistency(
-          oc,
-          subIndex,
-          adjacency,
-          faceMeshes,
-          refinedSet,
-          postRefinePreEdgeCheck.openEdgeCount,
-          effectiveAlignmentDeflection
-        );
+        const qualityPenalty = (q: MeshQualityDiagnostics): number =>
+          q.missingFaceIndices.length * 100000 +
+          q.nonFiniteCount * 1000 +
+          q.flippedTriangleCount * 100 +
+          q.openEdgeCount * 50 +
+          q.degenerateTriangleCount * 10;
+
+        const refinementDegraded =
+          refinedFaceIndices.length > 0 &&
+          (postRefinePreEdgeCheck.missingFaceIndices.length >
+            initialQuality.missingFaceIndices.length ||
+            postRefinePreEdgeCheck.nonFiniteCount > initialQuality.nonFiniteCount ||
+            postRefinePreEdgeCheck.flippedTriangleCount > initialQuality.flippedTriangleCount ||
+            (initialQuality.openEdgeCount === 0 && postRefinePreEdgeCheck.openEdgeCount > 0) ||
+            qualityPenalty(postRefinePreEdgeCheck) > qualityPenalty(initialQuality));
+
+        if (refinementDegraded) {
+          for (let i = 0; i < faceMeshes.length; i++) {
+            faceMeshes[i] = preRefineFaceMeshes[i];
+            faceUsedAnalyticalNormals[i] = preRefineUsedAnalytical[i];
+            faceUsedIdentityTransform[i] = preRefineUsedIdentity[i];
+            faceBrepFlippedCounts[i] = preRefineBrepFlipped[i];
+          }
+          refinedFaceIndices.length = 0;
+          effectiveAlignmentDeflection = effectiveLinDeflection;
+          sharedEdgeConsistencyVerified = initialQuality.openEdgeCount === 0;
+        } else {
+          const refinedSet = new Set<number>([...refinedFaceIndices, ...defectiveFaceSet]);
+          sharedEdgeConsistencyVerified = verifyRefinedSharedEdgeConsistency(
+            oc,
+            subIndex,
+            adjacency,
+            faceMeshes,
+            refinedSet,
+            postRefinePreEdgeCheck.openEdgeCount,
+            effectiveAlignmentDeflection
+          );
+        }
       }
     }
 
@@ -2454,10 +2568,11 @@ function tesselateShapeImpl(
 
         if (Number.isFinite(first) && Number.isFinite(last) && last > first) {
           const curveType = curve.GetType();
+          const curveTypeToken = getOcctEnumToken(curveType);
           const isLine =
             oc.GeomAbs_CurveType &&
-            typeof oc.GeomAbs_CurveType.GeomAbs_Line === 'object' &&
-            curveType.value === (oc.GeomAbs_CurveType.GeomAbs_Line as { value: number }).value;
+            curveTypeToken !== undefined &&
+            curveTypeToken === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line);
 
           let segments = 24;
           if (isLine) {
@@ -2466,8 +2581,8 @@ function tesselateShapeImpl(
             let radius = 0;
             const isCircle =
               oc.GeomAbs_CurveType &&
-              typeof oc.GeomAbs_CurveType.GeomAbs_Circle === 'object' &&
-              curveType.value === (oc.GeomAbs_CurveType.GeomAbs_Circle as { value: number }).value;
+              curveTypeToken !== undefined &&
+              curveTypeToken === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Circle);
 
             if (
               isCircle &&
@@ -2549,10 +2664,25 @@ function tesselateShapeImpl(
             }
           }
           const step = (last - first) / segments;
+          const reversedToken = getOcctEnumToken(oc.TopAbs_Orientation?.TopAbs_REVERSED);
+          const edgeOriRaw =
+            typeof (edge as unknown as { Orientation_1?: () => unknown }).Orientation_1 === 'function'
+              ? (edge as unknown as { Orientation_1: () => unknown }).Orientation_1()
+              : typeof (edge as unknown as { Orientation?: () => unknown }).Orientation === 'function'
+                ? (edge as unknown as { Orientation: () => unknown }).Orientation()
+                : undefined;
+          const edgeOriToken = edgeOriRaw !== undefined ? getOcctEnumToken(edgeOriRaw) : undefined;
+          const isEdgeReversed =
+            reversedToken !== undefined &&
+            edgeOriToken !== undefined &&
+            edgeOriToken === reversedToken;
+          // 依拓撲方向 (topoStart -> topoEnd) 輸出折線，與 alignFilletRadiusLawToEdge 及 VariableFilletOverlay V1/V2 標記對齊
+          const startParam = isEdgeReversed ? last : first;
+          const signedStep = isEdgeReversed ? -step : step;
 
-          let prevPnt = curve.Value(first);
+          let prevPnt = curve.Value(startParam);
           for (let s = 1; s <= segments; s++) {
-            const currentParam = first + s * step;
+            const currentParam = startParam + s * signedStep;
             const currentPnt = curve.Value(currentParam);
 
             edgePositionsList.push(

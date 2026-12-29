@@ -9,6 +9,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { inspectStepFileContent, StepInspectionReport } from './fullUiCadHelper';
 import { OCCTScope } from '../../src/workers/cad/OCCTScope';
@@ -60,14 +61,24 @@ async function getNodeOCCT(): Promise<OpenCascadeInstance> {
     if (typeof g.initOpenCascade !== 'function') {
       const gluePath = path.join(occDir, 'opencascade.wasm.js');
       const rawGlueScript = fs.readFileSync(gluePath, 'utf8');
-      const cjsCompatScript = rawGlueScript.replace(
-        /^\s*export\s+default\s+([A-Za-z0-9_$]+)\s*;?\s*$/m,
-        'self.initOpenCascade = $1;'
-      );
-      const localRequire =
-        typeof require === 'function' ? require : createRequire(path.join(process.cwd(), 'package.json'));
-      const runner = new Function('self', '__dirname', '__filename', 'require', cjsCompatScript);
-      runner.call(globalThis, globalThis, occDir, gluePath, localRequire);
+      if (/\bexport\s+default\b/.test(rawGlueScript) || /\bimport\.meta\b/.test(rawGlueScript)) {
+        const dynImport = new Function('u', 'return import(u)') as (
+          u: string
+        ) => Promise<{ default?: typeof g.initOpenCascade }>;
+        const mod = await dynImport(pathToFileURL(gluePath).href);
+        if (typeof mod?.default === 'function') {
+          g.initOpenCascade = mod.default;
+        }
+      } else {
+        const cjsCompatScript = rawGlueScript.replace(
+          /^\s*export\s+default\s+([A-Za-z0-9_$]+)\s*;?\s*$/m,
+          'self.initOpenCascade = $1;'
+        );
+        const localRequire =
+          typeof require === 'function' ? require : createRequire(path.join(process.cwd(), 'package.json'));
+        const runner = new Function('self', '__dirname', '__filename', 'require', cjsCompatScript);
+        runner.call(globalThis, globalThis, occDir, gluePath, localRequire);
+      }
     }
     if (typeof g.initOpenCascade !== 'function') {
       throw new Error('stepTruthNode: failed to load initOpenCascade');

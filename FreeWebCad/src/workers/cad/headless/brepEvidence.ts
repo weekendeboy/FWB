@@ -52,27 +52,17 @@ export interface EvidenceGateResult {
   failedChecks: string[];
 }
 
+import { getOcctEnumToken, OcctEnumToken } from '../occtCompat';
+
 function getEnumNumericValue(
   enumObj: Record<string, unknown> | undefined,
   key: string
-): number | undefined {
-  if (!enumObj) return undefined;
-  const entry = enumObj[key];
-  if (typeof entry === 'number') return entry;
-  if (typeof entry === 'object' && entry !== null && 'value' in entry) {
-    const val = (entry as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+): OcctEnumToken | undefined {
+  return enumObj ? getOcctEnumToken(enumObj[key]) : undefined;
 }
 
-function getRawEnumNumber(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+function getRawEnumNumber(raw: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(raw);
 }
 
 function sanitizeFiniteNumber(value: number, fallback = 0): { value: number; wasInvalid: boolean } {

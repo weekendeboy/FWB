@@ -27,6 +27,7 @@ import { DAGEngine } from '../cad/DAGEngine';
 import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { getShapeBoundingBox } from '../cad/operations/makeSurfaceOps';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 function makeRectEntities(prefix: string, x1: number, y1: number, x2: number, y2: number): Record<string, SketchEntity> {
   return {
@@ -208,7 +209,7 @@ describe('Task 3.69: Extrude (PAD/POCKET) Up To Surface & Offset From Surface', 
       for (let i = 0; i < idx.faceCount; i++) {
         const f = getSubShape(oc, idx, 'FACE', i);
         const surf = sc.track(new oc.BRepAdaptor_Surface_2(oc.TopoDS.Face_1(f), true));
-        if (surf.GetType()?.value === oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value) {
+        if (getOcctEnumToken(surf.GetType()) === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder)) {
           cylFaceRef = createTopoSubShapeRef(oc, baseSolid, 'FACE', i, 'pad-cyl', 'pad-cyl:Cyl', sc);
           break;
         }

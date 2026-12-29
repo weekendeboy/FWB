@@ -275,7 +275,7 @@ async function executePadUI(
   await leftDock.locator('input[placeholder*="20"]').first().fill(String(opts.depth));
 
   if (opts.draftAngle !== undefined && opts.draftAngle !== 0) {
-    await leftDock.getByLabel('拔模開/關 (Draft Angle)').check();
+    await leftDock.getByLabel('拔模開/關').check();
     await leftDock.locator('input[placeholder="0"]').first().fill(String(opts.draftAngle));
   }
 
@@ -303,7 +303,7 @@ async function executePocketUI(
   await leftDock.locator('input[placeholder*="10"]').first().fill(String(opts.depth));
 
   if (opts.draftAngle !== undefined && opts.draftAngle !== 0) {
-    await leftDock.getByLabel('拔模開/關 (Draft Angle)').check();
+    await leftDock.getByLabel('拔模開/關').check();
     await leftDock.locator('input[placeholder="0"]').first().fill(String(opts.draftAngle));
   }
 
@@ -316,6 +316,11 @@ async function resetViewIsoAndFitUI(page: Page): Promise<void> {
   await waitForCameraStable(page);
   await setStandardViewUI(page, '等角視圖');
   await waitForCameraStable(page);
+  await page.locator('button[title*="整頁模式 / 最適大小"]').click();
+  await waitForCameraStable(page);
+}
+
+async function fitViewUI(page: Page): Promise<void> {
   await page.locator('button[title*="整頁模式 / 最適大小"]').click();
   await waitForCameraStable(page);
 }
@@ -523,7 +528,7 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     await header.getByRole('button', { name: '圓角', exact: true }).click();
     await expect(leftDock).toContainText(/圓角|Fillet/);
     await resetViewIsoAndFitUI(page);
-    await leftDock.getByLabel('相切傳播 (Tangent Propagation)').uncheck();
+    await leftDock.getByLabel('相切傳播').uncheck();
 
     await orbitToDir(page, [-0.65, 0.72, 0.24]);
     await safeClickWorld3D(page, -128, 50, 18.5);
@@ -532,7 +537,36 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     await leftDock.getByRole('button', { name: '確認套用' }).click();
     await waitForCadAndSolverIdle(page, 60000);
 
-    // Step 6: 進料筒輪廓 (基準面4 Y=50) -> 圓心起訖弧 (跨過 X=10 至 X=5) + 智慧型尺寸 (R46/R18) + X=10 垂直交叉線 + 取消保留角隅後四角圓角 (R10/R5)
+    // Step 6a (方案 C2): 先對含 R10 的底座執行 3 個開口面 3 mm 薄殼（Y=0 底面、Y=15 階梯底面、R70 25° 錐面）
+    await header.getByRole('button', { name: '特徵 (Features)' }).click();
+    await header.getByRole('button', { name: '薄殼', exact: true }).click();
+    await expect(leftDock).toContainText(/薄殼|Shell/);
+    await leftDock.locator('input[placeholder*="1.0"]').fill('3');
+    await resetViewIsoAndFitUI(page);
+
+    await orbitToDir(page, [-0.25, -0.95, 0.1]);
+    await fitViewUI(page);
+    await safeClickWorld3D(page, -110, 0, 18.5);
+    await expect(leftDock).toContainText('1 個已選取');
+
+    await orbitToDir(page, [0.25, -0.95, 0.1]);
+    await fitViewUI(page);
+    await safeClickWorld3D(page, 0, 15, 0);
+    await expect(leftDock).toContainText('2 個已選取');
+
+    await orbitToDir(page, [0.75, -0.65, 0.0]);
+    await fitViewUI(page);
+    await safeClickWorld3D(page, -66.503, 7.5, 0);
+    await expect(leftDock).toContainText('3 個已選取');
+
+    await leftDock.getByRole('button', { name: '確認套用' }).click();
+    await waitForCadAndSolverIdle(page, 120000);
+
+    const afterShellHealth = await getSolidHealthSnapshot(page);
+    console.log('[After Shell Health]', { vol: afterShellHealth.volume, errors: afterShellHealth.featureErrors });
+    expect(afterShellHealth.featureErrors).toEqual({});
+
+    // Step 6b: 進料筒輪廓 (基準面4 Y=50) -> 圓心起訖弧 (跨過 X=10 至 X=5) + 智慧型尺寸 (R46/R18) + X=10 垂直交叉線 + 取消保留角隅後四角圓角 (R10/R5)
     const y46at5 = Math.sqrt(46 * 46 - 5 * 5); // 45.727453
     const y18at5 = Math.sqrt(18 * 18 - 5 * 5); // 17.291616
 
@@ -562,35 +596,125 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     await confirmSketchViaUI(page);
     await executePadUI(page, { depth: 100, draftAngle: 2 });
 
-    // Step 7: 3 mm 薄殼 (4 個開口面：Y=150 筒頂面、Y=0 底面、Y=15 階梯底面、R70 25° 錐面)
-    await header.getByRole('button', { name: '特徵 (Features)' }).click();
-    await header.getByRole('button', { name: '薄殼', exact: true }).click();
-    await expect(leftDock).toContainText(/薄殼|Shell/);
-    await resetViewIsoAndFitUI(page);
+    // Step 7 (方案 C2): 兩段式進料筒等壁厚內腔除料 (對齊 308-3-2.stp 2° 錐面方程式；內凹角 R2.0018 於 Y≈107.32 自然收斂)
+    const z10 = Math.sqrt(36 * 36 - 20 * 20);
+    const z5 = Math.sqrt(23 * 23 - 15 * 15);
+    const tx10 = (46 / 36) * 20;
+    const tz10 = (46 / 36) * z10;
+    const tx5 = (18 / 23) * 15;
+    const tz5 = (18 / 23) * z5;
+    const rad2 = (2 * Math.PI) / 180;
+    const cos2 = Math.cos(rad2);
+    const tan2 = Math.tan(rad2);
+    const d50 = 3 / cos2;
 
-    await orbitToDir(page, [0.15, 0.98, 0.1]);
-    await safeClickWorld3D(page, 32, 150, 0);
-    await expect(leftDock).toContainText('1 個已選取');
+    // Step 7a: 下段內腔 Y=46.5 -> 106.5 (穿破 Y=47 底座內頂板)
+    const d1 = d50 - (50 - 46.5) * tan2;
+    const r46_1 = 46 - d1;
+    const r10_1 = 10 - d1;
+    const r5_1 = 5 - d1;
+    const r18_1 = 18 + d1;
+    const xL_1 = 10 + d1;
+    const tx10_1 = 20 + (tx10 - 20) * (r10_1 / 10);
+    const tz10_1 = z10 + (tz10 - z10) * (r10_1 / 10);
+    const tx5_1 = 15 + (tx5 - 15) * (r5_1 / 5);
+    const tz5_1 = z5 + (tz5 - z5) * (r5_1 / 5);
+    const a10TopMid = 0.5 * (Math.atan2(tz10_1 - z10, tx10_1 - 20) + Math.PI);
+    const a10BotMid = 2 * Math.PI - a10TopMid;
+    const a5TopEnd = Math.atan2(tz5_1 - z5, tx5_1 - 15) + 2 * Math.PI;
+    const a5TopMid = 0.5 * (Math.PI + a5TopEnd);
+    const a5BotMid = 2 * Math.PI - a5TopMid;
 
-    await orbitToDir(page, [-0.25, -0.95, 0.1]);
-    await safeClickWorld3D(page, -110, 0, 18.5);
-    await expect(leftDock).toContainText('2 個已選取');
+    await enterSketchOnPlaneUI(page, '上基準面', 46.5);
+    await frameSketchBoxUI(page, 6, 48, -46, 46);
+    await drawThreePointArcUI(page, tx10_1, -tz10_1, tx10_1, tz10_1, r46_1, 0);
+    await drawThreePointArcUI(
+      page,
+      tx10_1,
+      tz10_1,
+      xL_1,
+      z10,
+      20 + r10_1 * Math.cos(a10TopMid),
+      z10 + r10_1 * Math.sin(a10TopMid)
+    );
+    await drawLineSegmentUI(page, xL_1, z10, xL_1, z5);
+    await drawThreePointArcUI(
+      page,
+      xL_1,
+      z5,
+      tx5_1,
+      tz5_1,
+      15 + r5_1 * Math.cos(a5TopMid),
+      z5 + r5_1 * Math.sin(a5TopMid)
+    );
+    await drawThreePointArcUI(page, tx5_1, tz5_1, tx5_1, -tz5_1, r18_1, 0);
+    await drawThreePointArcUI(
+      page,
+      tx5_1,
+      -tz5_1,
+      xL_1,
+      -z5,
+      15 + r5_1 * Math.cos(a5BotMid),
+      -z5 + r5_1 * Math.sin(a5BotMid)
+    );
+    await drawLineSegmentUI(page, xL_1, -z5, xL_1, -z10);
+    await drawThreePointArcUI(
+      page,
+      xL_1,
+      -z10,
+      tx10_1,
+      -tz10_1,
+      20 + r10_1 * Math.cos(a10BotMid),
+      -z10 + r10_1 * Math.sin(a10BotMid)
+    );
+    await confirmSketchViaUI(page);
+    await executePocketUI(page, { depth: 60, draftAngle: 2 });
 
-    await orbitToDir(page, [0.25, -0.95, 0.1]);
-    await safeClickWorld3D(page, 0, 15, 0);
-    await expect(leftDock).toContainText('3 個已選取');
+    // Step 7b & 7c: 上段與銜接段 Y=107.32
+    const d2 = d50 + (107.32 - 50) * tan2;
+    const r46_2 = 46 - d2;
+    const r10_2 = 10 - d2;
+    const r18_2 = 18 + d2;
+    const xL_2 = 10 + d2;
+    const tx10_2 = 20 + (tx10 - 20) * (r10_2 / 10);
+    const tz10_2 = z10 + (tz10 - z10) * (r10_2 / 10);
+    const zInt2 = Math.sqrt(r18_2 * r18_2 - xL_2 * xL_2);
+    const a10TopMid2 = 0.5 * (Math.atan2(tz10_2 - z10, tx10_2 - 20) + Math.PI);
+    const a10BotMid2 = 2 * Math.PI - a10TopMid2;
 
-    await orbitToDir(page, [0.75, -0.65, 0.0]);
-    await safeClickWorld3D(page, -66.503, 7.5, 0);
-    await expect(leftDock).toContainText('4 個已選取');
+    const drawUpperChuteCavitySketchUI = async (): Promise<void> => {
+      await enterSketchOnPlaneUI(page, '上基準面', 107.32);
+      await frameSketchBoxUI(page, 10, 46, -42, 42);
+      await drawThreePointArcUI(page, tx10_2, -tz10_2, tx10_2, tz10_2, r46_2, 0);
+      await drawThreePointArcUI(
+        page,
+        tx10_2,
+        tz10_2,
+        xL_2,
+        z10,
+        20 + r10_2 * Math.cos(a10TopMid2),
+        z10 + r10_2 * Math.sin(a10TopMid2)
+      );
+      await drawLineSegmentUI(page, xL_2, z10, xL_2, zInt2);
+      await drawThreePointArcUI(page, xL_2, zInt2, xL_2, -zInt2, r18_2, 0);
+      await drawLineSegmentUI(page, xL_2, -zInt2, xL_2, -z10);
+      await drawThreePointArcUI(
+        page,
+        xL_2,
+        -z10,
+        tx10_2,
+        -tz10_2,
+        20 + r10_2 * Math.cos(a10BotMid2),
+        -z10 + r10_2 * Math.sin(a10BotMid2)
+      );
+      await confirmSketchViaUI(page);
+    };
 
-    await leftDock.locator('input[placeholder*="1.0"]').fill('3');
-    await leftDock.getByRole('button', { name: '確認套用' }).click();
-    await waitForCadAndSolverIdle(page, 120000);
+    await drawUpperChuteCavitySketchUI();
+    await executePocketUI(page, { depth: 1.0, isReversed: true });
 
-    const afterShellHealth = await getSolidHealthSnapshot(page);
-    console.log('[After Shell Health]', { vol: afterShellHealth.volume, errors: afterShellHealth.featureErrors });
-    expect(afterShellHealth.featureErrors).toEqual({});
+    await drawUpperChuteCavitySketchUI();
+    await executePocketUI(page, { depth: 45, draftAngle: 2 });
 
     // Step 8: R57 弧形凸肋 (Y=50 -> Y=55, R4 端圓, 1.5° 拔模)
     const aRib1 = Math.atan2(9.898, -56.1341); // 170°
@@ -643,7 +767,7 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     await confirmSketchViaUI(page);
     await executePadUI(page, { depth: 5, draftAngle: 1.5 });
 
-    // Step 9: 3mm 貫穿弧槽除料 (Y=55 -> Y=47, depth=8, reversed, draftAngle=1.5°)
+    // Step 9: 3mm 貫穿弧槽除料 (Y=55 -> Y=46, depth=9, 穿破 Y=47 內頂板 1mm 避免共面擦邊, reversed, draftAngle=1.5°)
     await enterSketchOnPlaneUI(page, '上基準面', 55);
     await frameSketchBoxUI(page, -61, -30, -50, 14);
 
@@ -684,7 +808,7 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
       c1y + 1.5 * Math.sin(aRib1 - Math.PI / 2)
     );
     await confirmSketchViaUI(page);
-    await executePocketUI(page, { depth: 8, isReversed: true, draftAngle: 1.5 });
+    await executePocketUI(page, { depth: 9, isReversed: true, draftAngle: 1.5 });
 
     const s2Health = await getSolidHealthSnapshot(page);
     console.log('[Stage 2 Health]', { vol: s2Health.volume, errors: s2Health.featureErrors });
@@ -694,23 +818,24 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     // =========================================================================
     // Stage 3 (308-3-3): 內腔唇緣 + 兩次 R5 圓角 + 兩側 60° 卡扣陣列 + 中央長圓孔
     // =========================================================================
-    // Step 10: 內腔交界唇緣 (Y=47 -> Y=39, depth=8, reversed, draftAngle=1.5°)
+    // Step 10: 內腔交界唇緣 (Y=47.5 -> Y=39, depth=8.5, reversed, draftAngle=1.5°; 內埋 0.5 mm 消除 0° 尖點)
     const tan15 = Math.tan((1.5 * Math.PI) / 180);
     const cos15 = Math.cos((1.5 * Math.PI) / 180);
-    const vTop47 = 19 - 3 / cos15 - 47 * tan15; // +14.768257
-    const vBot47 = -56 + 3 / cos15 + 47 * tan15; // -51.768257
-    const rIn47 = Math.abs(vBot47); // 51.768257
-    const rOut47 = 55.5 - 8 * tan15; // 55.2905
-    const uInTop = -Math.sqrt(rIn47 * rIn47 - vTop47 * vTop47);
-    const uOutTop = -Math.sqrt(rOut47 * rOut47 - vTop47 * vTop47);
-    const uOutBot = -Math.sqrt(rOut47 * rOut47 - vBot47 * vBot47);
-    const xInBot = 0; // 正確相切交會點 X=0 (由 Task 3.65 healTangentCuspJunctions 核心穩定處理)
-    const vInBot = vBot47;
-    const aCrOutMid = 0.5 * (Math.atan2(vTop47, uOutTop) + (Math.atan2(vBot47, uOutBot) + 2 * Math.PI));
+    const yLipStart = 47.5;
+    const wallEmbed = 0.5;
+    const vTopLip = 19 - 3 / cos15 - yLipStart * tan15 + wallEmbed;
+    const vBotInner = -56 + 3 / cos15 + yLipStart * tan15;
+    const vBotLip = vBotInner - wallEmbed;
+    const rInLip = Math.abs(vBotInner);
+    const rOutLip = 55.5 - (55 - yLipStart) * tan15; // 55.3036 at Y=47.5 -> 55.2905 at Y=47.0
+    const uInTop = -Math.sqrt(rInLip * rInLip - vTopLip * vTopLip);
+    const uOutTop = -Math.sqrt(rOutLip * rOutLip - vTopLip * vTopLip);
+    const uOutBot = -Math.sqrt(rOutLip * rOutLip - vBotLip * vBotLip);
+    const aCrOutMid = 0.5 * (Math.atan2(vTopLip, uOutTop) + (Math.atan2(vBotLip, uOutBot) + 2 * Math.PI));
     const aCrInEnd = 1.5 * Math.PI;
-    const aCrInMid = 0.5 * (Math.atan2(vTop47, uInTop) + aCrInEnd);
+    const aCrInMid = 0.5 * (Math.atan2(vTopLip, uInTop) + aCrInEnd);
 
-    await enterSketchOnPlaneUI(page, '上基準面', 47);
+    await enterSketchOnPlaneUI(page, '上基準面', yLipStart);
     await frameSketchBoxUI(page, -62, 10, -56, 20);
 
     await drawCenterPointArcUI(
@@ -718,46 +843,47 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
       0,
       0,
       uOutTop,
-      vTop47,
+      vTopLip,
       uOutBot,
-      vBot47,
-      rOut47 * Math.cos(aCrOutMid),
-      rOut47 * Math.sin(aCrOutMid)
+      vBotLip,
+      rOutLip * Math.cos(aCrOutMid),
+      rOutLip * Math.sin(aCrOutMid)
     );
-    await drawLineSegmentUI(page, uOutBot, vBot47, xInBot, vInBot);
+    await drawLineSegmentUI(page, uOutBot, vBotLip, 0, vBotLip);
+    await drawLineSegmentUI(page, 0, vBotLip, 0, vBotInner);
     await drawCenterPointArcUI(
       page,
       0,
       0,
-      xInBot,
-      vInBot,
+      0,
+      vBotInner,
       uInTop,
-      vTop47,
-      rIn47 * Math.cos(aCrInMid),
-      rIn47 * Math.sin(aCrInMid)
+      vTopLip,
+      rInLip * Math.cos(aCrInMid),
+      rInLip * Math.sin(aCrInMid)
     );
-    await drawLineSegmentUI(page, uInTop, vTop47, uOutTop, vTop47);
+    await drawLineSegmentUI(page, uInTop, vTopLip, uOutTop, vTopLip);
     await placeSmartDimensionUI(
       page,
-      [{ x: rOut47 * Math.cos(aCrOutMid), y: rOut47 * Math.sin(aCrOutMid) }],
+      [{ x: rOutLip * Math.cos(aCrOutMid), y: rOutLip * Math.sin(aCrOutMid) }],
       { x: -64, y: -20 },
-      rOut47.toFixed(3)
+      rOutLip.toFixed(3)
     );
     await placeSmartDimensionUI(
       page,
-      [{ x: rIn47 * Math.cos(aCrInMid), y: rIn47 * Math.sin(aCrInMid) }],
+      [{ x: rInLip * Math.cos(aCrInMid), y: rInLip * Math.sin(aCrInMid) }],
       { x: -30, y: -15 },
-      rIn47.toFixed(3)
+      rInLip.toFixed(3)
     );
     await confirmSketchViaUI(page);
-    await executePadUI(page, { depth: 8, isReversed: true, draftAngle: 1.5 });
+    await executePadUI(page, { depth: 8.5, isReversed: true, draftAngle: 1.5 });
 
     // Step 11a: R5 圓角 (上緣 3 邊 + 左側 2 斜邊 = 5 條邊)
     await header.getByRole('button', { name: '特徵 (Features)' }).click();
     await header.getByRole('button', { name: '圓角', exact: true }).click();
     await expect(leftDock).toContainText(/圓角|Fillet/);
     await resetViewIsoAndFitUI(page);
-    await leftDock.getByLabel('相切傳播 (Tangent Propagation)').uncheck();
+    await leftDock.getByLabel('相切傳播').uncheck();
 
     const r50 = 56 - 50 * tan15; // 54.6907
     const zBack50 = -19 + 50 * tan15; // -17.6907
@@ -768,28 +894,23 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     const xFront25 = -22 - Math.sqrt(r25Cone * r25Cone - (zFront25 - 18.5) * (zFront25 - 18.5)); // -133.7397
     const xBack25 = -22 - Math.sqrt(r25Cone * r25Cone - (zBack25 - 18.5) * (zBack25 - 18.5)); // -133.7397
 
-    const fitViewUI = async () => {
-      await page.locator('button[title*="整頁模式 / 最適大小"]').click();
-      await waitForCameraStable(page);
-    };
-
     await orbitToDir(page, [0.65, 0.72, 0.24]);
-    await fitViewUI();
+    await fitViewUI(page);
     await safeClickWorld3D(page, r50, 50, 0);
     await expect(leftDock).toContainText('1 項已選取');
 
     await orbitToDir(page, [0.0, 0.72, -0.69]);
-    await fitViewUI();
+    await fitViewUI(page);
     await safeClickWorld3D(page, -85, 50, zBack50);
     await expect(leftDock).toContainText('2 項已選取');
 
     await orbitToDir(page, [0.0, 0.72, 0.69]);
-    await fitViewUI();
+    await fitViewUI(page);
     await safeClickWorld3D(page, -60, 50, zFront50);
     await expect(leftDock).toContainText('3 項已選取');
 
     await orbitToDir(page, [-0.65, 0.25, 0.72]);
-    await fitViewUI();
+    await fitViewUI(page);
     await safeClickWorld3D(page, xFront25, 25, zFront25);
     await expect(leftDock).toContainText('4 項已選取');
 
@@ -808,7 +929,7 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     await header.getByRole('button', { name: '圓角', exact: true }).click();
     await expect(leftDock).toContainText(/圓角|Fillet/);
     await resetViewIsoAndFitUI(page);
-    await leftDock.getByLabel('相切傳播 (Tangent Propagation)').uncheck();
+    await leftDock.getByLabel('相切傳播').uncheck();
 
     const r30Outer = 56 - 30 * tan15; // 55.2144
     const zBack30 = -19 + 30 * tan15; // -18.2144
@@ -863,7 +984,7 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     const pLL4 = ptRT(rLipIn, 10);
 
     await enterSketchOnPlaneUI(page, '上基準面', 17);
-    await frameSketchBoxUI(page, 18, 44, -64, -42);
+    await frameSketchBoxUI(page, 16, 44, -64, -40);
 
     await drawLineSegmentUI(page, pLL1[0], pLL1[1], pLB2[0], pLB2[1]);
     await drawThreePointArcUI(page, pLB2[0], pLB2[1], pLB3[0], pLB3[1], ...ptRT(62.5, 0));

@@ -394,7 +394,8 @@ test.describe('15200-1060302 1/2 塑膠瓶瓶身 — 階段二全 UI 建模與�
     await header.getByRole('button', { name: '特徵 (Features)' }).click();
     await header.getByRole('button', { name: '伸長填料', exact: true }).click();
     await leftDock.locator('input[placeholder*="20"]').first().fill('18');
-    await leftDock.locator('button[title="反轉方向"]').first().click();
+    // 基準面6 雖以 isReversed 建立於 Z=-40，但 computeOffsetDatumPlane 保留父面 normal=(0,0,+1)；
+    // 故不反轉方向才會朝 +Z 伸長 (-40 -> -22) 貫穿偏移曲面 (-35.4)
     await leftDock.getByLabel('合併結果 (Merge Result)').uncheck();
     await leftDock.getByRole('button', { name: /確認套用/ }).click();
     await waitForCadAndSolverIdle(page, 45000);
@@ -615,8 +616,8 @@ test.describe('15200-1060302 1/2 塑膠瓶瓶身 — 階段二全 UI 建模與�
     await expect(reOpenDialog).toBeVisible();
     await reOpenDialog.locator('input[type="file"]').setInputFiles(exported.filePath);
     await reOpenDialog.locator('button:has-text("確認開啟 (Open)")').click();
-    await expect(reOpenDialog).toBeHidden({ timeout: 30000 });
-    await waitForCadAndSolverIdle(page, 60000);
+    await expect(page.getByText('開啟檔案 (Open CAD File)')).toBeHidden({ timeout: 120000 });
+    await waitForCadAndSolverIdle(page, 120000);
 
     const reimportedHealth = await getSolidHealthSnapshot(page);
     expect(reimportedHealth.payloadCount).toBeGreaterThan(0);

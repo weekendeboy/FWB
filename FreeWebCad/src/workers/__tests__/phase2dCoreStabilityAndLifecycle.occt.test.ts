@@ -54,6 +54,7 @@ import {
 import { readBrepStream } from '../cad/io/brepReader';
 import { allocateShortMemfsPath } from '../cad/io/memfsTempPath';
 import { shapeRegistry } from '../cad/ShapeRegistry';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 
 function makeDoc(id: string, features: FeatureNode[]): DocumentTree {
   return {
@@ -146,7 +147,7 @@ function inspectEdgeMeta(oc: OpenCascadeInstance, shape: TopoDS_Shape, scope: OC
   const idx = buildSubShapeIndex(oc, shape, scope);
   const out: Array<{
     index: number;
-    curveType: number;
+    curveType: OcctEnumToken | undefined;
     length: number;
     pMid: { x: number; y: number; z: number };
   }> = [];
@@ -158,7 +159,7 @@ function inspectEdgeMeta(oc: OpenCascadeInstance, shape: TopoDS_Shape, scope: OC
     oc.BRepGProp.LinearProperties(edge, gp, false, false);
     out.push({
       index: i,
-      curveType: curve.GetType().value,
+      curveType: getOcctEnumToken(curve.GetType()),
       length: gp.Mass(),
       pMid: { x: mid.X(), y: mid.Y(), z: mid.Z() },
     });
@@ -170,7 +171,7 @@ function inspectFaceMeta(oc: OpenCascadeInstance, shape: TopoDS_Shape, scope: OC
   const idx = buildSubShapeIndex(oc, shape, scope);
   const out: Array<{
     index: number;
-    surfType: number;
+    surfType: OcctEnumToken | undefined;
     minorRadius?: number;
     centroid: { x: number; y: number; z: number };
     maxY: number;
@@ -178,9 +179,9 @@ function inspectFaceMeta(oc: OpenCascadeInstance, shape: TopoDS_Shape, scope: OC
   for (let i = 0; i < idx.faceCount; i++) {
     const face = scope.track(oc.TopoDS.Face_1(getSubShape(oc, idx, 'FACE', i)));
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-    const st = surf.GetType().value;
+    const st = getOcctEnumToken(surf.GetType());
     let minorRadius: number | undefined;
-    if (st === oc.GeomAbs_SurfaceType.GeomAbs_Torus?.value && typeof surf.Torus === 'function') {
+    if (st === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Torus) && typeof surf.Torus === 'function') {
       const tor = scope.track(surf.Torus());
       minorRadius = tor.MinorRadius();
     }
@@ -498,7 +499,7 @@ describe('Phase 2D OCCT Core Stability & Lifecycle Verification', () => {
         dag.recomputeDocument(makeDoc('d-301-parity', [...features]), oc);
         const sHub = reg.get('feat-pad-hub')!;
         const botHubPlane = inspectFaceMeta(oc, sHub, sc).find(
-          (f) => f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value && Math.abs(f.centroid.y) < 0.05
+          (f) => f.surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane) && Math.abs(f.centroid.y) < 0.05
         )!;
         features.push({
           id: 'feat-shell',
@@ -564,7 +565,7 @@ describe('Phase 2D OCCT Core Stability & Lifecycle Verification', () => {
         const sBoss = reg.get('feat-boss-20')!;
         const bossCylEdges = inspectEdgeMeta(oc, sBoss, sc).filter(
           (e) =>
-            e.curveType !== oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+            e.curveType !== getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
             e.pMid.y > 15 &&
             Math.hypot(e.pMid.x, e.pMid.z) > 9.5 &&
             Math.hypot(e.pMid.x, e.pMid.z) < 10.5
@@ -613,13 +614,13 @@ describe('Phase 2D OCCT Core Stability & Lifecycle Verification', () => {
         const sqEdges = inspectEdgeMeta(oc, sSq, sc);
         const neck = sqEdges.filter(
           (e) =>
-            e.curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+            e.curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
             Math.abs(e.pMid.x - X_NECK_TANGENT) < 0.2 &&
             Math.abs(Math.abs(e.pMid.z) - 20) < 0.2
         );
         const hubArm = sqEdges.filter(
           (e) =>
-            e.curveType !== oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+            e.curveType !== getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
             e.length > 10 &&
             e.pMid.y > 27 && e.pMid.y < 36 &&
             e.pMid.x > 13.5 && e.pMid.x <= 26.5 &&
@@ -640,7 +641,7 @@ describe('Phase 2D OCCT Core Stability & Lifecycle Verification', () => {
         const sR15 = reg.get('feat-fillet-r15')!;
         const tipEdges = inspectEdgeMeta(oc, sR15, sc).filter(
           (e) =>
-            e.curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+            e.curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
             Math.abs(e.pMid.x - X_TIP_CORNER) < 0.2 &&
             Math.abs(Math.abs(e.pMid.z) - 12.5) < 0.2
         );
@@ -659,7 +660,7 @@ describe('Phase 2D OCCT Core Stability & Lifecycle Verification', () => {
         const sR10 = reg.get('feat-fillet-r10')!;
         const armBot9Edges = inspectEdgeMeta(oc, sR10, sc)
           .filter((e) => {
-            if (e.curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value) return false;
+            if (e.curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line)) return false;
             const xm = e.pMid.x;
             const ym = e.pMid.y;
             const zm = Math.abs(e.pMid.z);

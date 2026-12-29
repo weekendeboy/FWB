@@ -22,6 +22,7 @@ import type {
 } from '../../types/tnp';
 import type { Vector3D } from '../../types/math';
 import { OCCTScope } from './OCCTScope';
+import { getOcctEnumToken, OcctEnumToken } from './occtCompat';
 import { buildSubShapeIndex, getSubShape, SubShapeKind } from './operations/tesselate';
 
 export type { TnpResolutionStatus };
@@ -59,7 +60,7 @@ function classifyCurveTypeFromAdaptor(
   oc: OpenCascadeInstance,
   curveAdaptor: BRepAdaptor_Curve
 ): CurveType | undefined {
-  const typeVal = curveAdaptor.GetType()?.value;
+  const typeVal = getOcctEnumToken(curveAdaptor.GetType());
   const curveEnum = oc.GeomAbs_CurveType as Record<string, unknown> | undefined;
   if (!curveEnum) return undefined;
 
@@ -134,7 +135,7 @@ function extractFaceSurfaceInfo(
 
   try {
     const surfAdaptor = scope.track(new oc.BRepAdaptor_Surface_2(topoFace, true));
-    const typeVal = surfAdaptor.GetType()?.value;
+    const typeVal = getOcctEnumToken(surfAdaptor.GetType());
     const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown> | undefined;
 
     if (surfEnum) {
@@ -173,10 +174,7 @@ function extractFaceSurfaceInfo(
           oc.TopAbs_Orientation as unknown as Record<string, unknown> | undefined,
           'TopAbs_REVERSED'
         );
-        const oriVal =
-          typeof ori === 'object' && ori !== null && 'value' in ori
-            ? (ori as { value: number }).value
-            : Number(ori);
+        const oriVal = getOcctEnumToken(ori);
         const isReversed = revEnumVal !== undefined ? oriVal === revEnumVal : oriVal === 1;
         if (isReversed) {
           nx = -nx;
@@ -462,15 +460,8 @@ function collectIncidentEdgeHintsForVertex(
   return { hints, meanDirection };
 }
 
-export function getEnumVal(enumObj: Record<string, unknown> | undefined, key: string): number | undefined {
-  if (!enumObj) return undefined;
-  const entry = enumObj[key];
-  if (typeof entry === 'number') return entry;
-  if (typeof entry === 'object' && entry !== null && 'value' in entry) {
-    const val = (entry as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+export function getEnumVal(enumObj: Record<string, unknown> | undefined, key: string): OcctEnumToken | undefined {
+  return enumObj ? getOcctEnumToken(enumObj[key]) : undefined;
 }
 
 export function toSubShapeKind(subType: TopoShapeType): SubShapeKind {

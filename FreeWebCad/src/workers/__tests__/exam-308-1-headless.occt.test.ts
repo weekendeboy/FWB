@@ -44,6 +44,7 @@ import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 interface StepMetrics {
   solids: number;
@@ -774,7 +775,7 @@ function buildMidCutDraftFeature(
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
       if (
         oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder &&
-        surf.GetType()?.value === oc.GeomAbs_SurfaceType.GeomAbs_Cylinder.value &&
+        getOcctEnumToken(surf.GetType()) === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) &&
         typeof surf.Cylinder === 'function'
       ) {
         const cyl = scope.track(surf.Cylinder());

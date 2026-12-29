@@ -44,7 +44,7 @@ import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
-import { getFaceTriangulation, createProgressRange } from '../cad/occtCompat';
+import { getFaceTriangulation, createProgressRange, getOcctEnumToken } from '../cad/occtCompat';
 
 interface StepMetrics {
   solids: number;
@@ -400,13 +400,13 @@ function findBsplineFaceIndices(oc: OpenCascadeInstance, shape: TopoDS_Shape): n
   try {
     const idx = buildSubShapeIndex(oc, shape, scope);
     const out: number[] = [];
-    const bsType = oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface?.value;
+    const bsType = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface);
     for (let i = 0; i < idx.faceCount; i++) {
       const raw = getSubShape(oc, idx, 'FACE', i);
       if (!raw) continue;
       const face = scope.track(oc.TopoDS.Face_1(raw));
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      if (surf.GetType().value === bsType) {
+      if (getOcctEnumToken(surf.GetType()) === bsType) {
         out.push(i);
       }
     }
@@ -674,8 +674,8 @@ function buildStage3Features(
   const r1Edges: ReturnType<typeof createTopoSubShapeRef>[] = [];
   const r3BossEdges: ReturnType<typeof createTopoSubShapeRef>[] = [];
   const r3CavityEdges: ReturnType<typeof createTopoSubShapeRef>[] = [];
-  const circleType = oc.GeomAbs_CurveType.GeomAbs_Circle.value;
-  const lineType = oc.GeomAbs_CurveType.GeomAbs_Line.value;
+  const circleType = getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Circle);
+  const lineType = getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line);
 
   const filletR3Cavity: FilletFeature = {
     id: 'feat-fillet-r3-cavity',
@@ -737,7 +737,7 @@ function buildStage3Features(
         if (!raw) continue;
         const edge = scope.track(oc.TopoDS.Edge_1(raw));
         const adapt = scope.track(new oc.BRepAdaptor_Curve_2(edge));
-        const cType = adapt.GetType().value;
+        const cType = getOcctEnumToken(adapt.GetType());
         if (cType === circleType || cType === lineType) continue;
         const allPts = [evalLocal(adapt, 0.15), evalLocal(adapt, 0.5), evalLocal(adapt, 0.85)];
         const match = kind === 'bossRoot'
@@ -805,7 +805,7 @@ function buildStage3Features(
           if (!raw) continue;
           const edge = scope.track(oc.TopoDS.Edge_1(raw));
           const adapt = scope.track(new oc.BRepAdaptor_Curve_2(edge));
-          if (adapt.GetType().value === circleType && adapt.Circle) {
+          if (getOcctEnumToken(adapt.GetType()) === circleType && adapt.Circle) {
             const circ = scope.track(adapt.Circle());
             const loc = scope.track(circ.Location());
             const r = circ.Radius();

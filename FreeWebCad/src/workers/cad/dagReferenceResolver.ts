@@ -116,18 +116,13 @@ export function resolveSubShapeIndices(
   return [result.resolvedIndex];
 }
 
+import { getOcctEnumToken, isSameOcctEnum, OcctEnumToken } from './occtCompat';
+
 export function getEnumNumericValue(
   enumObj: Record<string, unknown> | undefined,
   key: string
-): number | undefined {
-  if (!enumObj) return undefined;
-  const entry = enumObj[key];
-  if (typeof entry === 'number') return entry;
-  if (typeof entry === 'object' && entry !== null && 'value' in entry) {
-    const val = (entry as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+): OcctEnumToken | undefined {
+  return enumObj ? getOcctEnumToken(enumObj[key]) : undefined;
 }
 
 /**
@@ -188,7 +183,7 @@ export function extractPlaneFromSolidFace(
     const surfAdaptor = scope.track(new oc.BRepAdaptor_Surface_2(topoFace, true));
     const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown> | undefined;
     const planeVal = getEnumNumericValue(surfEnum, 'GeomAbs_Plane');
-    const surfTypeVal = typeof surfAdaptor.GetType === 'function' ? surfAdaptor.GetType()?.value : undefined;
+    const surfTypeVal = typeof surfAdaptor.GetType === 'function' ? getOcctEnumToken(surfAdaptor.GetType()) : undefined;
 
     if (planeVal !== undefined && surfTypeVal !== planeVal) {
       return null; // 非平坦面，拒絕產生平面
@@ -203,7 +198,7 @@ export function extractPlaneFromSolidFace(
 
     const isFaceReversed =
       typeof topoFace.Orientation_1 === 'function' &&
-      topoFace.Orientation_1() === oc.TopAbs_Orientation.TopAbs_REVERSED;
+      isSameOcctEnum(topoFace.Orientation_1(), oc.TopAbs_Orientation.TopAbs_REVERSED);
     const normalSign = isFaceReversed ? -1 : 1;
 
     const basePlane: SketchPlaneDefinition = {
@@ -259,7 +254,7 @@ export function extractEdgeAxisFromSolid(
   const curveEnum = oc.GeomAbs_CurveType as Record<string, unknown> | undefined;
   const circleVal = getEnumNumericValue(curveEnum, 'GeomAbs_Circle');
   const lineVal = getEnumNumericValue(curveEnum, 'GeomAbs_Line');
-  const curveTypeVal = typeof curveAdaptor.GetType === 'function' ? curveAdaptor.GetType()?.value : undefined;
+  const curveTypeVal = typeof curveAdaptor.GetType === 'function' ? getOcctEnumToken(curveAdaptor.GetType()) : undefined;
 
   if (circleVal !== undefined && curveTypeVal === circleVal && typeof curveAdaptor.Circle === 'function') {
     const circ = scope.track(curveAdaptor.Circle());
@@ -319,7 +314,7 @@ export function extractAxisFromSubShapeRef(
     const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown> | undefined;
     const cylVal = getEnumNumericValue(surfEnum, 'GeomAbs_Cylinder');
     const coneVal = getEnumNumericValue(surfEnum, 'GeomAbs_Cone');
-    const surfTypeVal = typeof surfAdaptor.GetType === 'function' ? surfAdaptor.GetType()?.value : undefined;
+    const surfTypeVal = typeof surfAdaptor.GetType === 'function' ? getOcctEnumToken(surfAdaptor.GetType()) : undefined;
 
     if (cylVal !== undefined && surfTypeVal === cylVal && typeof surfAdaptor.Cylinder === 'function') {
       const cyl = scope.track(surfAdaptor.Cylinder());

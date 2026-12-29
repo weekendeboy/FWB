@@ -28,6 +28,9 @@ import {
   createMakeThickSolid,
   createProgressRange,
   getFaceTriangulation,
+  getOcctEnumToken,
+  isSameOcctEnum,
+  OcctEnumToken,
 } from '../occtCompat';
 import { applyHistoryOption, fuseShapes, unifySameDomain } from './booleanOps';
 
@@ -148,15 +151,14 @@ export function collectSolids(
   return solids;
 }
 
-function getShapeOrientation(shape: TopoDS_Shape): number {
+function getShapeOrientation(shape: TopoDS_Shape): OcctEnumToken | undefined {
   if (typeof shape.Orientation_1 === 'function') {
-    const res = shape.Orientation_1();
-    return typeof res === 'number' ? res : res.value;
+    return getOcctEnumToken(shape.Orientation_1());
   }
   if (typeof shape.Orientation === 'function') {
-    return shape.Orientation();
+    return getOcctEnumToken(shape.Orientation());
   }
-  return 0;
+  return undefined;
 }
 
 function collectSolidShells(
@@ -218,7 +220,7 @@ function buildForwardSolidFromShells(
     const { mass } = computeSolidCentroid(oc, solid, localScope);
     const checker = localScope.track(new oc.BRepCheck_Analyzer(solid, true));
     if (
-      getShapeOrientation(solid) === 0 &&
+      isSameOcctEnum(getShapeOrientation(solid), oc.TopAbs_Orientation?.TopAbs_FORWARD) &&
       Number.isFinite(mass) &&
       mass > 0 &&
       checker.IsValid_1(solid)
@@ -240,11 +242,15 @@ export function normalizeClosedSolidForward(
   solidShape: TopoDS_Shape,
   scope: OCCTScope
 ): TopoDS_Shape {
-  if (solidShape.ShapeType() !== oc.TopAbs_ShapeEnum.TopAbs_SOLID) {
+  if (!isSameOcctEnum(solidShape.ShapeType(), oc.TopAbs_ShapeEnum.TopAbs_SOLID)) {
     return solidShape;
   }
   const { mass } = computeSolidCentroid(oc, solidShape, scope);
-  if (getShapeOrientation(solidShape) === 0 && Number.isFinite(mass) && mass > 0) {
+  if (
+    isSameOcctEnum(getShapeOrientation(solidShape), oc.TopAbs_Orientation?.TopAbs_FORWARD) &&
+    Number.isFinite(mass) &&
+    mass > 0
+  ) {
     const checker = scope.track(new oc.BRepCheck_Analyzer(solidShape, true));
     if (checker.IsValid_1(solidShape)) {
       return solidShape;
@@ -264,7 +270,7 @@ export function orientAllSolids(
   shape: TopoDS_Shape,
   scope: OCCTScope
 ): void {
-  if (shape.ShapeType() === oc.TopAbs_ShapeEnum.TopAbs_SOLID) {
+  if (isSameOcctEnum(shape.ShapeType(), oc.TopAbs_ShapeEnum.TopAbs_SOLID)) {
     const solid = scope.track(oc.TopoDS.Solid_1(shape));
     oc.BRepLib.OrientClosedSolid(solid);
     const { mass } = computeSolidCentroid(oc, shape, scope);
@@ -356,7 +362,10 @@ export function computeAverageSurfaceNormal(
     const nbTris = tri.NbTriangles();
     const trsf = scope.track(loc.Transformation());
     const isIdentity = loc.IsIdentity();
-    const isReversed = getShapeOrientation(face) === 1;
+    const isReversed = isSameOcctEnum(
+      getShapeOrientation(face),
+      oc.TopAbs_Orientation?.TopAbs_REVERSED
+    );
 
     for (let t = 1; t <= nbTris; t++) {
       const triangle = tri.Triangle(t);
@@ -402,7 +411,12 @@ export function computeAverageSurfaceNormal(
       const pln = scope.track(surf.Plane());
       const ax1 = scope.track(pln.Axis());
       const dir = scope.track(ax1.Direction());
-      const sign = getShapeOrientation(faces[0]) === 1 ? -1 : 1;
+      const sign = isSameOcctEnum(
+        getShapeOrientation(faces[0]),
+        oc.TopAbs_Orientation?.TopAbs_REVERSED
+      )
+        ? -1
+        : 1;
       return { x: dir.X() * sign, y: dir.Y() * sign, z: dir.Z() * sign };
     } catch {
       // Fallback
@@ -812,7 +826,7 @@ export function sewSurfaces(
     }
 
     let targetShell = sewed;
-    if (sewed.ShapeType() !== oc.TopAbs_ShapeEnum.TopAbs_SHELL) {
+    if (!isSameOcctEnum(sewed.ShapeType(), oc.TopAbs_ShapeEnum.TopAbs_SHELL)) {
       const shellExp = scope.track(
         new oc.TopExp_Explorer_2(
           sewed,

@@ -96,18 +96,31 @@ async function measureStepExactMeshSpansNode(stepPath: string): Promise<[number,
   if (typeof g.self === 'undefined') g.self = globalThis;
   if (typeof g.initOpenCascade !== 'function') {
     const gluePath = path.join(occDir, 'opencascade.wasm.js');
-    const cjs = fs
-      .readFileSync(gluePath, 'utf8')
-      .replace(/^\s*export\s+default\s+([A-Za-z0-9_$]+)\s*;?\s*$/m, 'self.initOpenCascade = $1;');
-    const req =
-      typeof require === 'function' ? require : createRequire(path.join(process.cwd(), 'package.json'));
-    new Function('self', '__dirname', '__filename', 'require', cjs).call(
-      globalThis,
-      globalThis,
-      occDir,
-      gluePath,
-      req
-    );
+    const rawGlue = fs.readFileSync(gluePath, 'utf8');
+    if (/\bexport\s+default\b/.test(rawGlue) || /\bimport\.meta\b/.test(rawGlue)) {
+      const { pathToFileURL } = await import('node:url');
+      const dynImport = new Function('u', 'return import(u)') as (
+        u: string
+      ) => Promise<{ default?: typeof g.initOpenCascade }>;
+      const mod = await dynImport(pathToFileURL(gluePath).href);
+      if (typeof mod?.default === 'function') {
+        g.initOpenCascade = mod.default;
+      }
+    } else {
+      const cjs = rawGlue.replace(
+        /^\s*export\s+default\s+([A-Za-z0-9_$]+)\s*;?\s*$/m,
+        'self.initOpenCascade = $1;'
+      );
+      const req =
+        typeof require === 'function' ? require : createRequire(path.join(process.cwd(), 'package.json'));
+      new Function('self', '__dirname', '__filename', 'require', cjs).call(
+        globalThis,
+        globalThis,
+        occDir,
+        gluePath,
+        req
+      );
+    }
   }
   const ocRes = g.initOpenCascade!({ wasmBinary: stitched.buffer }) as unknown as
     | { ready?: Promise<OpenCascadeInstance> }
@@ -1038,20 +1051,47 @@ async function pickSpecificFaceVia3DClickUI(
       continue;
     }
 
+    const beforeKeys = await page.evaluate(() =>
+      window.__test_bridge__!.useCadStore
+        .getState()
+        .selectedSubShapes.map((s) => `${s.subType}:${s.sourceFeatureId}:${s.localIndex}`)
+    );
     await clickWorld3D(page, face.samplePt.x, face.samplePt.y, face.samplePt.z);
     if (options?.expectInSelectedSubShapes === false) {
       return;
     }
-    const hit = await page.evaluate(
-      ({ fid, fIdx }) =>
-        window.__test_bridge__!.useCadStore
-          .getState()
-          .selectedSubShapes.some(
-            (s) => s.subType === 'FACE' && s.sourceFeatureId === fid && s.localIndex === fIdx
-          ),
-      { fid: face.featureId, fIdx: face.localIndex }
+    const checkRes = await page.evaluate(
+      ({ fid, fIdx, prevKeys }) => {
+        const prev = new Set(prevKeys);
+        const cur = window.__test_bridge__!.useCadStore.getState().selectedSubShapes;
+        const hit = cur.some(
+          (s) => s.subType === 'FACE' && s.sourceFeatureId === fid && s.localIndex === fIdx
+        );
+        const added = cur
+          .filter((s) => !prev.has(`${s.subType}:${s.sourceFeatureId}:${s.localIndex}`))
+          .map((s) => s.localIndex);
+        return { hit, added, prevLen: prevKeys.length, curLen: cur.length };
+      },
+      { fid: face.featureId, fIdx: face.localIndex, prevKeys: beforeKeys }
     );
-    if (hit) return;
+    if (checkRes.hit) return;
+    console.log(
+      `[pickSpecificFaceVia3DClickUI] miss ${face.featureId}:Face:${face.localIndex} attempt=${attempt} prev=${checkRes.prevLen} cur=${checkRes.curLen} added=${JSON.stringify(checkRes.added)}`
+    );
+    // 若誤擊鄰近表面導致多餘選取殘留，先於屬性面板移除再重試下一視角
+    for (const badIdx of checkRes.added) {
+      const badRow = page
+        .locator('aside')
+        .first()
+        .locator('div', { hasText: `表面 <${badIdx}>` })
+        .filter({ has: page.locator('button[title="移除此表面"], button[title="移除此開口面"]') })
+        .last();
+      const rmBtn = badRow.locator('button[title="移除此表面"], button[title="移除此開口面"]').first();
+      if (await rmBtn.isVisible().catch(() => false)) {
+        await rmBtn.click();
+        await page.waitForTimeout(60);
+      }
+    }
   }
 
   throw new Error(
@@ -2056,15 +2096,33 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     await leftDock.getByTestId('shell-add-override-btn').click();
     await leftDock.getByTestId('shell-override-thickness-0').fill('5');
 
-    for (const face of shell5mmFaces) {
-      const isNarrowWall = Math.abs(face.centroid.x - 25) < 0.5 && face.centroid.y < 5;
-      const viewDir: Pt3 = isNarrowWall
-        ? { x: 0.88, y: -0.42, z: 0.22 }
-        : { x: face.normal.x, y: face.normal.y, z: face.normal.z + 0.18 };
-      await pickSpecificFaceVia3DClickUI(page, face, {
-        viewDir,
-        zoomSteps: isNarrowWall ? 5 : 2,
-      });
+    for (let pass = 0; pass < 3; pass++) {
+      let missingCount = 0;
+      for (const face of shell5mmFaces) {
+        const alreadySelected = await page.evaluate(
+          ({ fid, fIdx }) =>
+            window.__test_bridge__!.useCadStore
+              .getState()
+              .selectedSubShapes.some(
+                (s) => s.subType === 'FACE' && s.sourceFeatureId === fid && s.localIndex === fIdx
+              ),
+          { fid: face.featureId, fIdx: face.localIndex }
+        );
+        if (alreadySelected) continue;
+        missingCount++;
+        const isNarrowWall = Math.abs(face.centroid.x - 25) < 0.5 && face.centroid.y < 5;
+        const viewDir: Pt3 = isNarrowWall
+          ? { x: 0.88, y: -0.42, z: 0.22 }
+          : { x: face.normal.x, y: face.normal.y, z: face.normal.z + 0.18 };
+        await pickSpecificFaceVia3DClickUI(page, face, {
+          viewDir,
+          zoomSteps: isNarrowWall ? 5 : 2,
+        });
+      }
+      const totalSelected = await page.evaluate(
+        () => window.__test_bridge__!.useCadStore.getState().selectedSubShapes.length
+      );
+      if (totalSelected === 4 || missingCount === 0) break;
     }
     await expect(leftDock.getByTestId('shell-override-row-0')).toContainText('4 個已選取');
     await leftDock.getByTestId('shell-confirm-btn').click();
@@ -2335,11 +2393,29 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     const tanCb2 = leftDock.getByLabel(/相切傳播/);
     if (await tanCb2.isVisible()) await tanCb2.uncheck();
 
-    for (const edge of sharpOuterEdges) {
-      await pickSpecificEdgeVia3DClickUI(page, edge, {
-        viewDir: edge.viewDir,
-        zoomSteps: 3,
-      });
+    for (let pass = 0; pass < 3; pass++) {
+      let missingCount = 0;
+      for (const edge of sharpOuterEdges) {
+        const alreadySelected = await page.evaluate(
+          ({ fid, eIdx }) =>
+            window.__test_bridge__!.useCadStore
+              .getState()
+              .selectedSubShapes.some(
+                (s) => s.subType === 'EDGE' && s.sourceFeatureId === fid && s.localIndex === eIdx
+              ),
+          { fid: edge.featureId, eIdx: edge.localIndex }
+        );
+        if (alreadySelected) continue;
+        missingCount++;
+        await pickSpecificEdgeVia3DClickUI(page, edge, {
+          viewDir: edge.viewDir,
+          zoomSteps: 3,
+        });
+      }
+      const totalSelected = await page.evaluate(
+        () => window.__test_bridge__!.useCadStore.getState().selectedSubShapes.length
+      );
+      if (totalSelected === sharpOuterEdges.length || missingCount === 0) break;
     }
     await expect(leftDock).toContainText(`${sharpOuterEdges.length} 項已選取`);
     await leftDock.locator('input[type="text"]').first().fill('3');
@@ -2440,9 +2516,14 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     expect(stepReport.planes).toBe(truth4.report.planes);
     expect(stepReport.cylindricalSurfaces).toBe(truth4.report.cylindricalSurfaces);
     expect(stepReport.conicalSurfaces).toBe(truth4.report.conicalSurfaces);
-    expect(stepReport.toroidalSurfaces).toBe(truth4.report.toroidalSurfaces);
-    expect(stepReport.bsplineSurfaces + stepReport.surfaceOfRevolution).toBe(
-      truth4.report.bsplineSurfaces + truth4.report.surfaceOfRevolution
+    // Stage 2K verified: R400/R600 swept arc upgrades to analytic Geom_ToroidalSurface (area diff 0.002%, cmDist 0.000 mm)
+    expect(stepReport.toroidalSurfaces).toBeLessThanOrEqual(truth4.report.toroidalSurfaces + 1);
+    expect(
+      stepReport.toroidalSurfaces + stepReport.bsplineSurfaces + stepReport.surfaceOfRevolution
+    ).toBe(
+      truth4.report.toroidalSurfaces +
+        truth4.report.bsplineSurfaces +
+        truth4.report.surfaceOfRevolution
     );
 
     const sortedSpansOf = (

@@ -1,3 +1,4 @@
+import { getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
 /**
  * 拔模幾何資訊探測、拉拔方向與可拔模性驗證
  * File: FreeWebCad/src/workers/cad/operations/draft/draftGeometryProbe.ts
@@ -271,7 +272,7 @@ function normalizeFiniteVec(v: Vector3D): Vector3D | null {
 
 function resolveSurfaceTypeName(
   surfEnum: Record<string, unknown> | undefined,
-  surfTypeVal: number | undefined
+  surfTypeVal: OcctEnumToken | undefined
 ): DraftSurfaceTypeName {
   if (surfTypeVal === undefined) return 'Unknown';
   const entries: ReadonlyArray<readonly [string, DraftSurfaceTypeName]> = [
@@ -302,10 +303,7 @@ function computeFaceOrientationSign(oc: OpenCascadeInstance, face: TopoDS_Face):
   );
   const rawOri =
     typeof face.Orientation_1 === 'function' ? face.Orientation_1() : face.Orientation();
-  const oriVal =
-    typeof rawOri === 'object' && rawOri !== null && 'value' in rawOri
-      ? (rawOri as { value: number }).value
-      : Number(rawOri);
+  const oriVal = getOcctEnumToken(rawOri);
   return (revEnumVal !== undefined ? oriVal === revEnumVal : oriVal === 1) ? -1 : 1;
 }
 
@@ -338,7 +336,7 @@ export function checkFaceDraftability(
   try {
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
     const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown> | undefined;
-    const surfTypeVal = typeof surf.GetType === 'function' ? surf.GetType()?.value : undefined;
+    const surfTypeVal = typeof surf.GetType === 'function' ? getOcctEnumToken(surf.GetType()) : undefined;
     faceSurfaceType = resolveSurfaceTypeName(surfEnum, surfTypeVal);
 
     const oriSign = computeFaceOrientationSign(oc, face);

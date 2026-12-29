@@ -241,18 +241,13 @@ function safeUpdateMatchedRef(
   };
 }
 
+import { createProgressRange, getOcctEnumToken, OcctEnumToken } from './occtCompat';
+
 function getEnumNumeric(
   enumObj: Record<string, unknown> | undefined,
   key: string
-): number | undefined {
-  if (!enumObj) return undefined;
-  const entry = enumObj[key];
-  if (typeof entry === 'number') return entry;
-  if (typeof entry === 'object' && entry !== null && 'value' in entry) {
-    const val = (entry as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+): OcctEnumToken | undefined {
+  return enumObj ? getOcctEnumToken(enumObj[key]) : undefined;
 }
 
 function buildKeyByIndexFromMap(
@@ -623,11 +618,16 @@ function computeSupportOverlap(
   }
 
   const candTokens = parseSupportTokens(candLabels);
+  const candHasGeometricFaces =
+    candTokens.faceNormalAreas.length > 0 ||
+    candTokens.curvedAreas.length > 0 ||
+    candTokens.normals.length > 0 ||
+    candTokens.types.size > 0;
 
   let checks = 0;
   let scoreSum = 0;
 
-  if (refTokens.faceNormalAreas.length > 0) {
+  if (refTokens.faceNormalAreas.length > 0 && candHasGeometricFaces) {
     checks += 1;
     if (candTokens.faceNormalAreas.length > 0) {
       const pairs: Array<{ ri: number; ci: number; sim: number }> = [];
@@ -671,7 +671,7 @@ function computeSupportOverlap(
     scoreSum += hits / refTokens.normals.length;
   }
 
-  if (refTokens.curvedAreas.length > 0) {
+  if (refTokens.curvedAreas.length > 0 && candHasGeometricFaces) {
     checks += 1;
     if (candTokens.curvedAreas.length > 0) {
       const pairs: Array<{ ri: number; ci: number; sim: number }> = [];
@@ -712,7 +712,7 @@ function computeSupportOverlap(
     scoreSum += hits / refTokens.dirs.length;
   }
 
-  if (refTokens.types.size > 0) {
+  if (refTokens.types.size > 0 && candHasGeometricFaces) {
     checks += 1;
     if (candTokens.types.size > 0) {
       let hits = 0;
@@ -732,12 +732,24 @@ function computeSupportOverlap(
 
   if (refTokens.exact.size > 0) {
     if (checks === 0) {
-      let exactHits = 0;
+      const nonGeomExact: string[] = [];
       for (const ex of refTokens.exact) {
-        if (candTokens.exact.has(ex)) exactHits += 1;
+        if (!isGeometricSummaryLabel(ex)) {
+          nonGeomExact.push(ex);
+        }
       }
-      checks += 1;
-      scoreSum += exactHits / refTokens.exact.size;
+      const targetExact =
+        refHasGeometricFaces && !candHasGeometricFaces
+          ? nonGeomExact
+          : Array.from(refTokens.exact);
+      if (targetExact.length > 0) {
+        let exactHits = 0;
+        for (const ex of targetExact) {
+          if (candTokens.exact.has(ex)) exactHits += 1;
+        }
+        checks += 1;
+        scoreSum += exactHits / targetExact.length;
+      }
     } else {
       const nonGeomExact: string[] = [];
       for (const ex of refTokens.exact) {
@@ -756,12 +768,21 @@ function computeSupportOverlap(
     }
   }
 
-  const overlap = checks > 0 ? Math.max(0, Math.min(1, scoreSum / checks)) : 0;
+  if (checks === 0) {
+    return {
+      overlap: 0,
+      hasRefInfo: true,
+      hasCandInfo: false,
+      hasGeometricFaceMatch: false,
+    };
+  }
+
+  const overlap = Math.max(0, Math.min(1, scoreSum / checks));
   return {
     overlap,
     hasRefInfo: true,
     hasCandInfo: true,
-    hasGeometricFaceMatch: refHasGeometricFaces,
+    hasGeometricFaceMatch: refHasGeometricFaces && candHasGeometricFaces,
   };
 }
 
@@ -849,7 +870,7 @@ function extractEdgeCurveMetrics(
     const lineVal = getEnumNumeric(curveEnum, 'GeomAbs_Line');
     const circleVal = getEnumNumeric(curveEnum, 'GeomAbs_Circle');
     const typeVal =
-      typeof curveAdaptor.GetType === 'function' ? curveAdaptor.GetType()?.value : undefined;
+      typeof curveAdaptor.GetType === 'function' ? getOcctEnumToken(curveAdaptor.GetType()) : undefined;
     const isLine = lineVal !== undefined && typeVal === lineVal;
     const isCircle = circleVal !== undefined && typeVal === circleVal;
 
@@ -977,6 +998,204 @@ function computeDistancePointToEdge(
   }
 
   return bestDist;
+}
+
+interface FaceDistVec {
+  X: () => number;
+  Y: () => number;
+  Z: () => number;
+  delete: () => void;
+}
+
+interface FaceDistSurfaceAdaptor {
+  GetType?: () => unknown;
+  Cylinder?: () => {
+    Position: () => {
+      Location: () => FaceDistVec;
+      Direction: () => FaceDistVec;
+      XDirection?: () => FaceDistVec;
+      YDirection?: () => FaceDistVec;
+      delete: () => void;
+    };
+    Radius: () => number;
+    delete: () => void;
+  };
+  Sphere?: () => {
+    Location: () => FaceDistVec;
+    Radius: () => number;
+    delete: () => void;
+  };
+  FirstUParameter?: () => number;
+  LastUParameter?: () => number;
+  FirstVParameter?: () => number;
+  LastVParameter?: () => number;
+  delete: () => void;
+}
+
+function computeDistancePointToFace(
+  oc: OpenCascadeInstance,
+  faceShape: TopoDS_Shape,
+  pickPoint: Vector3D,
+  fallbackCentroid: Vector3D,
+  skipHeavyExtrema = false
+): number {
+  const fallback = Math.hypot(
+    pickPoint.x - fallbackCentroid.x,
+    pickPoint.y - fallbackCentroid.y,
+    pickPoint.z - fallbackCentroid.z
+  );
+  if (
+    typeof oc.TopoDS?.Face_1 !== 'function' ||
+    typeof oc.BRepAdaptor_Surface_2 !== 'function'
+  ) {
+    return fallback;
+  }
+
+  const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown> | undefined;
+  const cylVal = getEnumNumeric(surfEnum, 'GeomAbs_Cylinder');
+  const sphereVal = getEnumNumeric(surfEnum, 'GeomAbs_Sphere');
+
+  const tmpScope = new OCCTScope();
+  try {
+    const topoFace = tmpScope.track(oc.TopoDS.Face_1(faceShape));
+    const surfAdaptor = tmpScope.track(
+      new oc.BRepAdaptor_Surface_2(topoFace, true)
+    ) as unknown as FaceDistSurfaceAdaptor;
+    const typeVal =
+      typeof surfAdaptor.GetType === 'function'
+        ? getOcctEnumToken(surfAdaptor.GetType())
+        : undefined;
+
+    if (
+      cylVal !== undefined &&
+      typeVal === cylVal &&
+      typeof surfAdaptor.Cylinder === 'function'
+    ) {
+      const cyl = tmpScope.track(surfAdaptor.Cylinder());
+      const pos = tmpScope.track(cyl.Position());
+      const loc = tmpScope.track(pos.Location());
+      const axisDir = tmpScope.track(pos.Direction());
+      const r = Math.abs(cyl.Radius());
+
+      const dx = pickPoint.x - loc.X();
+      const dy = pickPoint.y - loc.Y();
+      const dz = pickPoint.z - loc.Z();
+      const ax = axisDir.X();
+      const ay = axisDir.Y();
+      const az = axisDir.Z();
+      const v = dx * ax + dy * ay + dz * az;
+      const rx = dx - v * ax;
+      const ry = dy - v * ay;
+      const rz = dz - v * az;
+      const dAxis = Math.hypot(rx, ry, rz);
+      const dRad = Math.abs(dAxis - r);
+
+      let dAxial = 0;
+      if (
+        typeof surfAdaptor.FirstVParameter === 'function' &&
+        typeof surfAdaptor.LastVParameter === 'function'
+      ) {
+        const vMin = surfAdaptor.FirstVParameter();
+        const vMax = surfAdaptor.LastVParameter();
+        if (Number.isFinite(vMin) && Number.isFinite(vMax)) {
+          const lo = Math.min(vMin, vMax);
+          const hi = Math.max(vMin, vMax);
+          if (v < lo) dAxial = lo - v;
+          else if (v > hi) dAxial = v - hi;
+        }
+      }
+
+      let dArc = 0;
+      if (
+        typeof surfAdaptor.FirstUParameter === 'function' &&
+        typeof surfAdaptor.LastUParameter === 'function' &&
+        typeof pos.XDirection === 'function' &&
+        typeof pos.YDirection === 'function' &&
+        dAxis > 1e-9
+      ) {
+        const uMin = surfAdaptor.FirstUParameter();
+        const uMax = surfAdaptor.LastUParameter();
+        if (Number.isFinite(uMin) && Number.isFinite(uMax)) {
+          const uLo = Math.min(uMin, uMax);
+          const uHi = Math.max(uMin, uMax);
+          if (uHi - uLo < 2 * Math.PI - 1e-3) {
+            const xDir = tmpScope.track(pos.XDirection());
+            const yDir = tmpScope.track(pos.YDirection());
+            const ux = rx * xDir.X() + ry * xDir.Y() + rz * xDir.Z();
+            const uy = rx * yDir.X() + ry * yDir.Y() + rz * yDir.Z();
+            const theta = Math.atan2(uy, ux);
+            let minAngDist = Infinity;
+            for (let k = -2; k <= 2; k++) {
+              const t = theta + k * 2 * Math.PI;
+              if (t >= uLo && t <= uHi) {
+                minAngDist = 0;
+                break;
+              }
+              const distToLo = Math.abs(t - uLo);
+              const distToHi = Math.abs(t - uHi);
+              const dMin = Math.min(distToLo, distToHi);
+              if (dMin < minAngDist) minAngDist = dMin;
+            }
+            if (Number.isFinite(minAngDist) && minAngDist > 0) {
+              dArc = r * minAngDist;
+            }
+          }
+        }
+      }
+
+      const d = Math.hypot(dRad, dAxial, dArc);
+      return Number.isFinite(d) ? d : fallback;
+    }
+
+    if (
+      sphereVal !== undefined &&
+      typeVal === sphereVal &&
+      typeof surfAdaptor.Sphere === 'function'
+    ) {
+      const sph = tmpScope.track(surfAdaptor.Sphere());
+      const loc = tmpScope.track(sph.Location());
+      const r = Math.abs(sph.Radius());
+      const d = Math.abs(
+        Math.hypot(pickPoint.x - loc.X(), pickPoint.y - loc.Y(), pickPoint.z - loc.Z()) - r
+      );
+      return Number.isFinite(d) ? d : fallback;
+    }
+
+    if (
+      !skipHeavyExtrema &&
+      typeof oc.BRepExtrema_DistShapeShape_2 === 'function' &&
+      typeof oc.BRepBuilderAPI_MakeVertex === 'function' &&
+      typeof oc.gp_Pnt_3 === 'function'
+    ) {
+      const gpPnt = tmpScope.track(new oc.gp_Pnt_3(pickPoint.x, pickPoint.y, pickPoint.z));
+      const mkV = tmpScope.track(new oc.BRepBuilderAPI_MakeVertex(gpPnt));
+      const vShape = tmpScope.track(mkV.Shape());
+      const extFlag =
+        oc.Extrema_ExtFlag?.Extrema_ExtFlag_MIN ?? oc.Extrema_ExtFlag?.Extrema_ExtFlag_MINMAX;
+      const extAlgo = oc.Extrema_ExtAlgo?.Extrema_ExtAlgo_Grad;
+      const prog = createProgressRange(oc, tmpScope);
+      const extrema = tmpScope.track(
+        prog
+          ? new oc.BRepExtrema_DistShapeShape_2(vShape, faceShape, extFlag, extAlgo, prog)
+          : new oc.BRepExtrema_DistShapeShape_2(vShape, faceShape, extFlag, extAlgo)
+      );
+      if (extrema.IsDone()) {
+        const nbSol = (extrema as unknown as { NbSolution?: () => number }).NbSolution?.();
+        if (nbSol === undefined || nbSol > 0) {
+          const d = extrema.Value();
+          if (Number.isFinite(d) && d >= 0) {
+            return d;
+          }
+        }
+      }
+    }
+
+    return fallback;
+  } catch {
+    return fallback;
+  } finally {
+    tmpScope.dispose();
+  }
 }
 
 function computeSplitAxis(
@@ -1656,6 +1875,15 @@ export function resolveSubShapeRefDetailed(
             ref.pickPoint,
             candFp.centroid
           );
+        } else if (ref.subType === 'FACE') {
+          const skipHeavyExtrema = !isSplit && baseMetrics.score > MAX_TNP_MATCH_SCORE + 0.2;
+          pickDistance = computeDistancePointToFace(
+            oc,
+            candidateShape,
+            ref.pickPoint,
+            candFp.centroid,
+            skipHeavyExtrema
+          );
         } else {
           pickDistance = Math.hypot(
             ref.pickPoint.x - candFp.centroid.x,
@@ -1739,7 +1967,7 @@ export function resolveSubShapeRefDetailed(
 
   // 9. 計算 SPLIT/邊線參數距離並組裝最終候選分數
   const paramInfos =
-    ref.subType === 'EDGE' && (isSplit || ref.edgePickParam !== undefined)
+    ref.subType === 'EDGE' && isSplit && ref.edgePickParam !== undefined
       ? computeParamDistancesForSplitEdges(
           ref,
           targetFp,
@@ -1906,17 +2134,28 @@ export function resolveSubShapeRefDetailed(
       // 僅當第一名為精確幾何吻合且第二名在空間/尺寸/法向上有明確實體位移時放行。
       const exactGeometricMatchSeparated =
         !isSplit &&
-        best.centroidDist <= 0.01 &&
-        best.sizeDiff <= 0.01 &&
-        best.normalDiff <= 0.01 &&
-        best.score <= 0.01 &&
-        (second.centroidDist >= 1.0 || second.sizeDiff >= 0.05 || second.normalDiff >= 0.05);
+        best.centroidDist <= 0.25 &&
+        best.normalDiff <= 0.02 &&
+        best.score <= 0.06 &&
+        (second.centroidDist >= Math.max(1.0, best.centroidDist * 10) ||
+          (best.sizeDiff <= 0.02 && second.sizeDiff >= 0.05) ||
+          (best.normalDiff <= 0.01 && second.normalDiff >= 0.05));
+      const exactSurfacePickSeparated =
+        !isSplit &&
+        ref.subType === 'FACE' &&
+        ref.pickPoint !== undefined &&
+        best.pickDistance !== undefined &&
+        second.pickDistance !== undefined &&
+        best.score <= 0.06 &&
+        best.pickDistance <= 0.1 &&
+        second.pickDistance >= Math.max(0.5, best.pickDistance * 10);
 
       if (
         !pickClearlySeparated &&
         !paramClearlySeparated &&
         !supportClearlySeparated &&
-        !exactGeometricMatchSeparated
+        !exactGeometricMatchSeparated &&
+        !exactSurfacePickSeparated
       ) {
         return buildAmbiguousResult(
           ref,

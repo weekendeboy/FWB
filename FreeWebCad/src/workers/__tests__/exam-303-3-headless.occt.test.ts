@@ -55,6 +55,7 @@ import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { makeWireFaces } from '../cad/operations/makeWireFace';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 interface StepSummaryMetrics {
   solids: number;
@@ -283,7 +284,7 @@ function pickEdgeRefs(
       const l = curve.LastParameter();
       const pMid = scope.track(curve.Value((f + l) * 0.5));
       let radius: number | undefined;
-      if (curve.GetType().value === oc.GeomAbs_CurveType.GeomAbs_Circle?.value && curve.Circle) {
+      if (getOcctEnumToken(curve.GetType()) === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Circle) && curve.Circle) {
         radius = scope.track(curve.Circle()).Radius();
       }
       if (

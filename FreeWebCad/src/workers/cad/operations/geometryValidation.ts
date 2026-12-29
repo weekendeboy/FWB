@@ -152,13 +152,10 @@ interface VertexUsageRecord {
   incidentEdgeIds: Set<number>;
 }
 
-function getNumericEnum(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+import { getOcctEnumToken, isSameOcctEnum, OcctEnumToken } from '../occtCompat';
+
+function getNumericEnum(raw: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(raw);
 }
 
 function getShapeHash(shape: TopoDS_Shape): number {
@@ -173,16 +170,16 @@ function isSameShape(a: TopoDS_Shape, b: TopoDS_Shape): boolean {
   return false;
 }
 
-function getShapeOrientation(shape: TopoDS_Shape): number | undefined {
+function getShapeOrientation(shape: TopoDS_Shape): OcctEnumToken | undefined {
   if (typeof shape.Orientation_1 === 'function') {
     const raw = shape.Orientation_1();
-    const num = getNumericEnum(raw);
-    if (num !== undefined) return num;
+    const tok = getNumericEnum(raw);
+    if (tok !== undefined) return tok;
   }
   if (typeof shape.Orientation === 'function') {
     const raw: unknown = shape.Orientation();
-    const num = getNumericEnum(raw);
-    if (num !== undefined) return num;
+    const tok = getNumericEnum(raw);
+    if (tok !== undefined) return tok;
   }
   return undefined;
 }
@@ -312,7 +309,7 @@ function collectUniqueSubShapes(
     exp.Next();
   }
   const result = table.entries.map((entry) => entry.shape);
-  if (isKernelProfilerEnabled() && shapeType === oc.TopAbs_ShapeEnum.TopAbs_SOLID) {
+  if (isKernelProfilerEnabled() && isSameOcctEnum(shapeType, oc.TopAbs_ShapeEnum.TopAbs_SOLID)) {
     for (let i = 0; i < result.length; i++) {
       tagExtractedSubSolid(shape, result[i], i);
     }

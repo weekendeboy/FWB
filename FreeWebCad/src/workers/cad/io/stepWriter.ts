@@ -10,18 +10,13 @@
 import { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import { DocumentTree } from '../../../types/document';
 import { OCCTScope } from '../OCCTScope';
-import { createProgressRange } from '../occtCompat';
+import { createProgressRange, getOcctEnumToken, OcctEnumToken } from '../occtCompat';
 import { shapeRegistry } from '../ShapeRegistry';
 import { allocateShortMemfsPath } from './memfsTempPath';
 import { isKernelProfilerEnabled, profileProcedure } from '../profiler';
 
-function extractReturnCode(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+function extractReturnCode(raw: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(raw);
 }
 
 function isStepRetDone(oc: OpenCascadeInstance, status: unknown): boolean {

@@ -49,6 +49,7 @@ import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 
 interface StepMetrics {
   solids: number;
@@ -148,14 +149,14 @@ function measureStepBytes(oc: OpenCascadeInstance, stepData: string | Uint8Array
     let tori = 0;
     let bsplines = 0;
     let revolutions = 0;
-    const planeVal = oc.GeomAbs_SurfaceType.GeomAbs_Plane?.value;
-    const cylVal = oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value;
-    const coneVal = oc.GeomAbs_SurfaceType.GeomAbs_Cone?.value;
-    const torusVal = oc.GeomAbs_SurfaceType.GeomAbs_Torus?.value;
-    const bspVal = oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface?.value;
-    const bezVal = oc.GeomAbs_SurfaceType.GeomAbs_BezierSurface?.value;
-    const offVal = oc.GeomAbs_SurfaceType.GeomAbs_OffsetSurface?.value;
-    const revVal = oc.GeomAbs_SurfaceType.GeomAbs_SurfaceOfRevolution?.value;
+    const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
+    const cylVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder);
+    const coneVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cone);
+    const torusVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Torus);
+    const bspVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface);
+    const bezVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_BezierSurface);
+    const offVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_OffsetSurface);
+    const revVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_SurfaceOfRevolution);
     for (const f of faces) {
       if (f.surfType === planeVal) planes++;
       else if (f.surfType === cylVal) cylinders++;
@@ -263,7 +264,7 @@ function makeDoc(id: string, features: FeatureNode[]): DocumentTree {
 
 interface FaceDescriptor {
   index: number;
-  surfType: number;
+  surfType: OcctEnumToken | number;
   area: number;
   centroid: { x: number; y: number; z: number };
   min: { x: number; y: number; z: number };
@@ -276,7 +277,7 @@ interface FaceDescriptor {
 
 interface EdgeDescriptor {
   index: number;
-  curveType: number;
+  curveType: OcctEnumToken | number;
   length: number;
   pStart: { x: number; y: number; z: number };
   pMid: { x: number; y: number; z: number };
@@ -292,7 +293,7 @@ function inspectFaces(oc: OpenCascadeInstance, shape: TopoDS_Shape): FaceDescrip
     for (let i = 0; i < subIdx.faceCount; i++) {
       const f = scope.track(oc.TopoDS.Face_1(getSubShape(oc, subIdx, 'FACE', i)));
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(f, true));
-      const st = surf.GetType()?.value ?? -1;
+      const st = getOcctEnumToken(surf.GetType()) ?? -1;
       const gp = scope.track(new oc.GProp_GProps_1());
       oc.BRepGProp.SurfaceProperties_1(f, gp, false, false);
       const com = scope.track(gp.CentreOfMass());
@@ -324,14 +325,14 @@ function inspectFaces(oc: OpenCascadeInstance, shape: TopoDS_Shape): FaceDescrip
         min,
         max,
       };
-      if (st === oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value && surf.Cylinder) {
+      if (st === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) && surf.Cylinder) {
         const cyl = scope.track(surf.Cylinder());
         desc.radius = cyl.Radius();
-      } else if (st === oc.GeomAbs_SurfaceType.GeomAbs_Torus?.value && surf.Torus) {
+      } else if (st === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Torus) && surf.Torus) {
         const tor = scope.track(surf.Torus());
         desc.majorRadius = tor.MajorRadius();
         desc.minorRadius = tor.MinorRadius();
-      } else if (st === oc.GeomAbs_SurfaceType.GeomAbs_Plane?.value) {
+      } else if (st === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane)) {
         const pln = scope.track(surf.Plane());
         const pos = scope.track(pln.Position());
         const dir = scope.track(pos.Direction());
@@ -353,7 +354,7 @@ function inspectEdges(oc: OpenCascadeInstance, shape: TopoDS_Shape): EdgeDescrip
     for (let i = 0; i < subIdx.edgeCount; i++) {
       const e = scope.track(oc.TopoDS.Edge_1(getSubShape(oc, subIdx, 'EDGE', i)));
       const curve = scope.track(new oc.BRepAdaptor_Curve_2(e));
-      const ct = curve.GetType()?.value ?? -1;
+      const ct = getOcctEnumToken(curve.GetType()) ?? -1;
       const u1 = curve.FirstParameter();
       const u2 = curve.LastParameter();
       const p1 = scope.track(curve.Value(u1));
@@ -369,7 +370,7 @@ function inspectEdges(oc: OpenCascadeInstance, shape: TopoDS_Shape): EdgeDescrip
         pMid: { x: pm.X(), y: pm.Y(), z: pm.Z() },
         pEnd: { x: p2.X(), y: p2.Y(), z: p2.Z() },
       };
-      if (ct === oc.GeomAbs_CurveType.GeomAbs_Circle?.value && curve.Circle) {
+      if (ct === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Circle) && curve.Circle) {
         const circ = scope.track(curve.Circle());
         desc.radius = circ.Radius();
       }
@@ -645,7 +646,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
     const sHubShape = registry.get('feat-pad-hub')!;
     const hubFaces = inspectFaces(oc, sHubShape);
     const botHubPlane = hubFaces.find(
-      (f) => f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value && Math.abs(f.centroid.y) < 0.05
+      (f) => f.surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane) && Math.abs(f.centroid.y) < 0.05
     )!;
     expect(botHubPlane).toBeDefined();
 
@@ -737,7 +738,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
     // Step 8b: 圓角 R2-凸台根部 (在 Ø20 實心圓柱階段倒出 R2 根部圓角，避開方孔後端邊線退化)
     const bossCylEdges = inspectEdges(oc, sBossCylShape).filter(
       (e) =>
-        e.curveType !== oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+        e.curveType !== getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
         e.pMid.y > 15 &&
         Math.hypot(e.pMid.x, e.pMid.z) > 9.5 &&
         Math.hypot(e.pMid.x, e.pMid.z) < 10.5
@@ -797,13 +798,13 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
     const bossEdges = inspectEdges(oc, sBossShape);
     const neckEdges = bossEdges.filter(
       (e) =>
-        e.curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+        e.curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
         Math.abs(e.pMid.x - X_NECK_TANGENT) < 0.2 &&
         Math.abs(Math.abs(e.pMid.z) - 20) < 0.2
     );
     const hubArmEdges = bossEdges.filter(
       (e) =>
-        e.curveType !== oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+        e.curveType !== getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
         e.length > 10 &&
         e.pMid.y > 27 && e.pMid.y < 36 &&
         e.pMid.x > 13.5 && e.pMid.x <= 26.5 &&
@@ -831,7 +832,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
     // Step 9b: R10 tip fillets (2 vertical edges at x ≈ 89.216, z = ±12.5)
     const tipEdges = inspectEdges(oc, sR15Shape).filter(
       (e) =>
-        e.curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+        e.curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
         Math.abs(e.pMid.x - X_TIP_CORNER) < 0.2 &&
         Math.abs(Math.abs(e.pMid.z) - 12.5) < 0.2
     );
@@ -857,7 +858,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
     const r10Edges = inspectEdges(oc, sR10Shape);
     const armBot9Edges = r10Edges
       .filter((e) => {
-        if (e.curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value) return false;
+        if (e.curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line)) return false;
         const xm = e.pMid.x;
         const ym = e.pMid.y;
         const zm = Math.abs(e.pMid.z);
@@ -1005,7 +1006,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
             if (subIdx.edges[ei].IsSame?.(curE)) {
               const eDesc = vf1Edges[ei];
               if (
-                eDesc.curveType !== oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+                eDesc.curveType !== getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
                 eDesc.pMid.y > 10 &&
                 eDesc.pStart.y > 10 &&
                 eDesc.pEnd.y > 10 &&
@@ -1077,7 +1078,7 @@ describe('Exam 301-1 (水龍頭把手) Stage 1 Headless OCCT Alignment', () => {
     const vf2TopTorus = vf2Faces.find((f) => f.minorRadius && Math.abs(f.minorRadius - 100) < 0.1)!;
     const vf2DomeFillet = vf2Faces.find(
       (f) =>
-        f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface?.value &&
+        f.surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface) &&
         f.min.x < -24 &&
         f.max.y > 30
     )!;

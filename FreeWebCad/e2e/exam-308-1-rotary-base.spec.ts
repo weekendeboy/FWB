@@ -128,7 +128,7 @@ async function executePadUI(
   await leftDock.locator('input[placeholder*="20"]').first().fill(String(opts.depth));
 
   if (opts.draftAngle !== undefined && opts.draftAngle !== 0) {
-    await leftDock.getByLabel('拔模開/關 (Draft Angle)').check();
+    await leftDock.getByLabel('拔模開/關').check();
     await leftDock.locator('input[placeholder="0"]').first().fill(String(opts.draftAngle));
   }
 
@@ -379,11 +379,12 @@ test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙
     }
     await page.keyboard.press('Escape');
     await confirmSketchViaUI(page);
-    await executePadUI(page, { depth: 15, draftAngle: 1 });
+    await executePadUI(page, { depth: 15, isReversed: true, draftAngle: 1 });
 
     // Step 4: 中段單側鍵肋 (右基準面: Z±1.5, Y -15.5..-10, 40 mm, 1° 拔模)
     await enterSketchOnPlaneUI(page, '右基準面');
-    await zoomInDeepUI(page, 5);
+    await panSketch2DToCenterUI(page, 0, -12.75);
+    await zoomInDeepUI(page, 4);
     await drawRectUI(page, -1.5, -15.5, 1.5, -10);
     await confirmSketchViaUI(page);
     await executePadUI(page, { depth: 40, isReversed: true, draftAngle: 1 });
@@ -396,7 +397,8 @@ test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙
     await executePadUI(page, { depth: 1 });
 
     await enterSketchOnPlaneUI(page, '基準面5');
-    await zoomInDeepUI(page, 5);
+    await panSketch2DToCenterUI(page, 14, 0);
+    await zoomInDeepUI(page, 4);
     await drawCircleUI(page, 14, 0, 1.5);
     await confirmSketchViaUI(page);
     await executePadUI(page, { depth: 1 });
@@ -435,7 +437,7 @@ test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙
     await waitForCameraStable(page);
     await drawCircleUI(page, 0, 0, 4.75 + 0.5 * tan1);
     await confirmSketchViaUI(page);
-    await executePadUI(page, { depth: 20.5, isReversed: true, draftAngle: 1 });
+    await executePadUI(page, { depth: 20.5, draftAngle: 1 });
 
     // Step 8 & 9: 頂端 Ø6.5 (X=-55 -> -40) + 貫通 Ø3 (X=-40 -> -14) 階梯孔 via PAD(mergeSolids:false) + BOOLEAN(CUT)
     await createDatumPlaneOffsetXUI(page, 55.2, true);
@@ -443,14 +445,14 @@ test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙
     await zoomInDeepUI(page, 5);
     await drawCircleUI(page, 0, 0, 3.25 + 0.2 * tan1);
     await confirmSketchViaUI(page);
-    await executePadUI(page, { depth: 15.22, isReversed: true, draftAngle: 1, mergeSolids: false });
+    await executePadUI(page, { depth: 15.22, draftAngle: 1, mergeSolids: false });
     await executeBooleanCutAutoUI(page);
 
     await enterSketchOnPlaneUI(page, '基準面4');
     await zoomInDeepUI(page, 6);
     await drawCircleUI(page, 0, 0, 1.5);
     await confirmSketchViaUI(page);
-    await executePadUI(page, { depth: 26.2, isReversed: true, draftAngle: 1, mergeSolids: false });
+    await executePadUI(page, { depth: 26.2, draftAngle: 1, mergeSolids: false });
     await executeBooleanCutAutoUI(page);
     const after89 = await getSolidHealthSnapshot(page);
     console.log('[After Step 9 Cut]', { vol: after89.volume, errors: after89.featureErrors });
@@ -504,7 +506,7 @@ test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙
     await zoomInDeepUI(page, 6);
     await drawRectUI(page, 0, -0.5, 2.8, 0.5);
     await confirmSketchViaUI(page);
-    await executePocketUI(page, { depth: 3 });
+    await executePocketUI(page, { depth: 3, isReversed: true });
     await executeCircularPatternXUI(page, '伸長除料', 4);
 
     // Step 14: 3D 圓角 R2 (X=-40 外圈 5 段 R14 圓弧)
@@ -513,7 +515,7 @@ test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙
     await expect(leftDock).toContainText(/圓角|Fillet/);
     await page.locator('button[title*="整頁模式 / 最適大小"]').click();
     await waitForCameraStable(page);
-    await leftDock.getByLabel('相切傳播 (Tangent Propagation)').uncheck();
+    await leftDock.getByLabel('相切傳播').uncheck();
 
     const r14AtM40 = 14 - 40 * Math.tan((2 * Math.PI) / 180); // 12.603
     const filletAnglesDeg = [0, 90, 165, 195, 270];

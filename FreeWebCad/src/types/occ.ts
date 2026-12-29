@@ -1176,6 +1176,7 @@ export interface OpenCascadeInstance {
   BRepBuilderAPI_MakeEdge_2: new (v1: TopoDS_Shape, v2: TopoDS_Shape) => BRepBuilderAPI_MakeEdge;
   BRepBuilderAPI_MakeEdge_3: new (p1: gp_Pnt, p2: gp_Pnt) => BRepBuilderAPI_MakeEdge;
   BRepBuilderAPI_MakeEdge_8: new (circ: gp_Circ) => BRepBuilderAPI_MakeEdge;
+  BRepBuilderAPI_MakeEdge_9?: new (circ: gp_Circ, p1: number, p2: number) => BRepBuilderAPI_MakeEdge;
   BRepBuilderAPI_MakeEdge_12: new (elips: gp_Elips) => BRepBuilderAPI_MakeEdge;
   BRepBuilderAPI_MakeEdge_24: new (curve: Handle_Geom_Curve) => BRepBuilderAPI_MakeEdge;
   BRepBuilderAPI_MakeEdge_30?: new (

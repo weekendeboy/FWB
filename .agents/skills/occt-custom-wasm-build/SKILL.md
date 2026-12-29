@@ -3,7 +3,7 @@ name: occt-custom-wasm-build
 description: >-
   Runbook for building, verifying, and deploying FreeWebCAD's custom OCCT WASM
   bundle via GitHub Actions (tools/occt-custom-build/). Use when adding OCCT C++
-  bindings, updating FwcKernelFacade.hpp, regenerating custom-occt-7.8.yml, or
+  bindings, updating FwcKernelFacade.hpp, regenerating custom-occt-8.0.yml, or
   deploying new split WASM chunks into FreeWebCad/public/occ/.
 ---
 
@@ -14,7 +14,7 @@ rebuilds — do NOT attempt local WSL2/Docker installation on this workstation.
 
 ## Key YAML & Binding Invariants
 
-1. **Top-level `additionalCppCode`**: In `tools/occt-custom-build/custom-occt-7.8.yml`
+1. **Top-level `additionalCppCode`**: In `tools/occt-custom-build/custom-occt-8.0.yml`
    (rendered by `render-yaml.mjs`), `additionalCppCode:` MUST be a top-level YAML
    key (sibling of `mainBuild:`), never nested inside `mainBuild:`.
 2. **Never bind C++ `typedef`s or `TKV3d` symbols**:

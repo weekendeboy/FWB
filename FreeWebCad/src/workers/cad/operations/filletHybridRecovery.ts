@@ -1,3 +1,4 @@
+import { getOcctEnumToken, OcctEnumToken } from '../occtCompat';
 /**
  * OpenCASCADE 雙向自由曲面與消失角尖點混合圓角重建引擎
  * File: FreeWebCad/src/workers/cad/operations/filletHybridRecovery.ts
@@ -94,10 +95,10 @@ export function tryHybridFilletRecovery(
     return null;
   }
 
-  const bsplineVal = oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface?.value;
-  const bezierVal = oc.GeomAbs_SurfaceType.GeomAbs_BezierSurface?.value;
-  const offsetVal = oc.GeomAbs_SurfaceType.GeomAbs_OffsetSurface?.value;
-  const freeformSet = new Set<number>();
+  const bsplineVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface);
+  const bezierVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_BezierSurface);
+  const offsetVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_OffsetSurface);
+  const freeformSet = new Set<OcctEnumToken>();
   if (bsplineVal !== undefined) freeformSet.add(bsplineVal);
   if (bezierVal !== undefined) freeformSet.add(bezierVal);
   if (offsetVal !== undefined) freeformSet.add(offsetVal);
@@ -187,7 +188,7 @@ export function tryHybridFilletRecovery(
 
     for (const rf of regOutFaces) {
       const ad = internalScope.track(new oc.BRepAdaptor_Surface_2(rf, true));
-      const rt = ad.GetType().value;
+      const rt = getOcctEnumToken(ad.GetType());
       const { centroid } = measureFaceAreaAndCentroid(oc, rf, internalScope);
 
       let dToBridgeReg = Infinity;

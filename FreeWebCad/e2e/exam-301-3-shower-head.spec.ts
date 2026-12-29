@@ -68,11 +68,24 @@ async function measureStepExactMeshSpansNode(stepPath: string): Promise<[number,
   if (typeof g.self === 'undefined') g.self = globalThis;
   if (typeof g.initOpenCascade !== 'function') {
     const gluePath = path.join(occDir, 'opencascade.wasm.js');
-    const cjs = fs
-      .readFileSync(gluePath, 'utf8')
-      .replace(/^\s*export\s+default\s+([A-Za-z0-9_$]+)\s*;?\s*$/m, 'self.initOpenCascade = $1;');
-    const req = typeof require === 'function' ? require : createRequire(path.join(process.cwd(), 'package.json'));
-    new Function('self', '__dirname', '__filename', 'require', cjs).call(globalThis, globalThis, occDir, gluePath, req);
+    const rawGlue = fs.readFileSync(gluePath, 'utf8');
+    if (/\bexport\s+default\b/.test(rawGlue) || /\bimport\.meta\b/.test(rawGlue)) {
+      const { pathToFileURL } = await import('node:url');
+      const dynImport = new Function('u', 'return import(u)') as (
+        u: string
+      ) => Promise<{ default?: typeof g.initOpenCascade }>;
+      const mod = await dynImport(pathToFileURL(gluePath).href);
+      if (typeof mod?.default === 'function') {
+        g.initOpenCascade = mod.default;
+      }
+    } else {
+      const cjs = rawGlue.replace(
+        /^\s*export\s+default\s+([A-Za-z0-9_$]+)\s*;?\s*$/m,
+        'self.initOpenCascade = $1;'
+      );
+      const req = typeof require === 'function' ? require : createRequire(path.join(process.cwd(), 'package.json'));
+      new Function('self', '__dirname', '__filename', 'require', cjs).call(globalThis, globalThis, occDir, gluePath, req);
+    }
   }
   const ocRes = g.initOpenCascade!({ wasmBinary: stitched.buffer }) as unknown as
     | { ready?: Promise<OpenCascadeInstance> }
@@ -730,20 +743,34 @@ test.describe('15200-1060301 3/3 蓮蓬頭柄 — 階段二全 UI 建模與雙�
     await header.getByRole('button', { name: '特徵 (Features)' }).click();
     await header.getByRole('button', { name: '旋轉填料', exact: true }).click();
     const bossAxisSel = leftDock.locator('select').nth(1);
-    // 找通過 pt15(dBossBack, 0) 到 pt15(6, 0) 的軸線 (必須同時包含兩端點 X 座標！)
-    const bossOpts = await bossAxisSel.locator('option').all();
-    let pickedBossAxis: string | null = null;
-    for (const opt of bossOpts) {
-      const txt = (await opt.textContent()) ?? '';
-      if (
-        txt.includes('線段') &&
-        txt.includes(pt15(6, 0).x.toFixed(1)) &&
-        txt.includes(pt15(dBossBack, 0).x.toFixed(1))
-      ) {
-        pickedBossAxis = await opt.getAttribute('value');
-        break;
+    // 找通過 pt15(dBossBack, 0) 到 pt15(6, 0) 的軸線（解析座標並容許 0.5 mm 像素取整誤差）
+    const pickLineAxisByEndpoints = async (
+      sel: ReturnType<typeof leftDock.locator>,
+      pA: Pt2,
+      pB: Pt2,
+      tol = 0.5
+    ): Promise<string | null> => {
+      const opts = await sel.locator('option').all();
+      const coordRe = /線段:.*?\(([-\d.]+)\s*,\s*([-\d.]+)\s*[➔→]\s*([-\d.]+)\s*,\s*([-\d.]+)\)/;
+      let bestVal: string | null = null;
+      let bestErr = Infinity;
+      for (const opt of opts) {
+        const txt = (await opt.textContent()) ?? '';
+        const m = coordRe.exec(txt);
+        if (!m) continue;
+        const x1 = Number(m[1]), y1 = Number(m[2]);
+        const x2 = Number(m[3]), y2 = Number(m[4]);
+        const dDirect = Math.max(Math.hypot(x1 - pA.x, y1 - pA.y), Math.hypot(x2 - pB.x, y2 - pB.y));
+        const dSwap = Math.max(Math.hypot(x1 - pB.x, y1 - pB.y), Math.hypot(x2 - pA.x, y2 - pA.y));
+        const err = Math.min(dDirect, dSwap);
+        if (err <= tol && err < bestErr) {
+          bestErr = err;
+          bestVal = await opt.getAttribute('value');
+        }
       }
-    }
+      return bestVal;
+    };
+    const pickedBossAxis = await pickLineAxisByEndpoints(bossAxisSel, pt15(6, 0), pt15(dBossBack, 0));
     expect(pickedBossAxis).toBeTruthy();
     await bossAxisSel.selectOption(pickedBossAxis!);
     await leftDock.getByRole('button', { name: '確認套用' }).click();
@@ -767,19 +794,7 @@ test.describe('15200-1060301 3/3 蓮蓬頭柄 — 階段二全 UI 建模與雙�
     await header.getByRole('button', { name: '特徵 (Features)' }).click();
     await header.getByRole('button', { name: '旋轉切除', exact: true }).click();
     const holeAxisSel = leftDock.locator('select').nth(1);
-    const holeOpts = await holeAxisSel.locator('option').all();
-    let pickedHoleAxis: string | null = null;
-    for (const opt of holeOpts) {
-      const txt = (await opt.textContent()) ?? '';
-      if (
-        txt.includes('線段') &&
-        txt.includes(pt15(5.5, 0).x.toFixed(1)) &&
-        txt.includes(pt15(dTipEnd, 0).x.toFixed(1))
-      ) {
-        pickedHoleAxis = await opt.getAttribute('value');
-        break;
-      }
-    }
+    const pickedHoleAxis = await pickLineAxisByEndpoints(holeAxisSel, pt15(5.5, 0), pt15(dTipEnd, 0));
     expect(pickedHoleAxis).toBeTruthy();
     await holeAxisSel.selectOption(pickedHoleAxis!);
     await leftDock.getByRole('button', { name: '確認套用' }).click();
@@ -801,36 +816,147 @@ test.describe('15200-1060301 3/3 蓮蓬頭柄 — 階段二全 UI 建模與雙�
     await setDatumVisibilityUI(page, false);
 
     // 尋找 Ø58 內腔底緣 (r ~ 29 from axis, d ~ 8..60, 非直線接縫 pts.length >= 4)
-    const cavEdgeMids = await findMeshEdgesNearUI(
-      page,
-      `function(pts) {
-        if (pts.length < 4) return false;
-        var a15 = ${a15}, ux = Math.cos(a15), uy = Math.sin(a15);
-        var px = ${p15.x}, py = ${p15.y};
-        for (var i = 0; i < pts.length; i++) {
-          var dx = pts[i].x - px, dy = pts[i].y - py, dz = pts[i].z;
-          var d = dx * ux + dy * uy;
-          var r = Math.hypot(dx - d * ux, dy - d * uy, dz);
-          if (!(d > 8 && d < 60 && Math.abs(r - 29) < 0.8)) return false;
+    const cavEdges = await page.evaluate(
+      ({ a15Val, px, py }) => {
+        const bridge = window.__test_bridge__!;
+        const cadState = bridge.useCadStore.getState();
+        const doc = cadState.document;
+        const body = doc?.bodies.find((b) => b.id === doc.activeBodyId) ?? doc?.bodies[0];
+        const tipId = body?.tipFeatureId ?? null;
+        const p = cadState.meshPayloads.find(
+          (m) => m.featureId === tipId && m.edgePositions.length > 0
+        );
+        if (!p || !p.edgeRanges) return [];
+        const ux = Math.cos(a15Val);
+        const uy = Math.sin(a15Val);
+        const out: Array<{
+          featureId: string;
+          localIndex: number;
+          pts: Array<{ x: number; y: number; z: number }>;
+        }> = [];
+        for (const r of p.edgeRanges) {
+          const pts: Array<{ x: number; y: number; z: number }> = [];
+          for (let s = r.first; s < r.first + r.count; s++) {
+            const base = s * 6;
+            pts.push({
+              x: p.edgePositions[base],
+              y: p.edgePositions[base + 1],
+              z: p.edgePositions[base + 2],
+            });
+          }
+          if (r.count > 0) {
+            const lastBase = (r.first + r.count - 1) * 6 + 3;
+            pts.push({
+              x: p.edgePositions[lastBase],
+              y: p.edgePositions[lastBase + 1],
+              z: p.edgePositions[lastBase + 2],
+            });
+          }
+          if (pts.length < 4) continue;
+          const ok = pts.every((pt) => {
+            const dx = pt.x - px;
+            const dy = pt.y - py;
+            const d = dx * ux + dy * uy;
+            const rad = Math.hypot(dx - d * ux, dy - d * uy, pt.z);
+            return d > 8 && d < 60 && Math.abs(rad - 29) < 0.8;
+          });
+          if (!ok) continue;
+          const sampleIndices = [0.5, 0.35, 0.65, 0.25, 0.75, 0.18, 0.82].map((f) =>
+            Math.min(pts.length - 1, Math.floor(f * pts.length))
+          );
+          out.push({
+            featureId: p.featureId,
+            localIndex: r.id,
+            pts: sampleIndices.map((si) => pts[si]),
+          });
         }
-        return true;
-      }`
+        return out;
+      },
+      { a15Val: a15, px: p15.x, py: p15.y }
     );
-    expect(cavEdgeMids.length).toBeGreaterThanOrEqual(1);
+    expect(cavEdges.length).toBeGreaterThanOrEqual(1);
 
     // 依 Playbook §5.1：先開啟圓角面板再調整視角，避免 EDGE 模式重置鏡頭
     await header.getByRole('button', { name: '特徵 (Features)' }).click();
     await header.getByRole('button', { name: '圓角', exact: true }).click();
     const tanCb1 = leftDock.getByLabel(/相切傳播/);
     if (await tanCb1.isVisible()) await tanCb1.uncheck();
-    await orbitToTargetDirUI(page, { x: -Math.cos(a15), y: -Math.sin(a15), z: 0.06 });
-    await zoomToFitUI(page);
-    await panWorldToCenterUI(page, p15.x + 25, p15.y + 8, 0);
-    await zoomInDeepUI(page, 3);
-    for (const pt of cavEdgeMids) {
-      await clickWorld3D(page, pt.x, pt.y, pt.z);
+
+    const ux15 = Math.cos(a15);
+    const uy15 = Math.sin(a15);
+    for (const ce of cavEdges) {
+      const p0 = ce.pts[0];
+      const dx0 = p0.x - p15.x;
+      const dy0 = p0.y - p15.y;
+      const d0 = dx0 * ux15 + dy0 * uy15;
+      const rx0 = dx0 - d0 * ux15;
+      const ry0 = dy0 - d0 * uy15;
+      const rz0 = p0.z;
+      const rLen = Math.hypot(rx0, ry0, rz0) || 1;
+      const rUnit = { x: rx0 / rLen, y: ry0 / rLen, z: rz0 / rLen };
+      // tUnit = u × rUnit，沿切向微偏以繞過中央凸台遮擋
+      const tx0 = -uy15 * rUnit.z;
+      const ty0 = ux15 * rUnit.z;
+      const tz0 = ux15 * rUnit.y - uy15 * rUnit.x;
+      const tLen = Math.hypot(tx0, ty0, tz0) || 1;
+      const tUnit = { x: tx0 / tLen, y: ty0 / tLen, z: tz0 / tLen };
+      const cavViewDirs = [
+        { x: -0.95 * ux15 - 0.25 * rUnit.x + 0.20 * tUnit.x, y: -0.95 * uy15 - 0.25 * rUnit.y + 0.20 * tUnit.y, z: -0.25 * rUnit.z + 0.20 * tUnit.z },
+        { x: -0.95 * ux15 - 0.25 * rUnit.x - 0.20 * tUnit.x, y: -0.95 * uy15 - 0.25 * rUnit.y - 0.20 * tUnit.y, z: -0.25 * rUnit.z - 0.20 * tUnit.z },
+        { x: -0.96 * ux15 - 0.28 * rUnit.x, y: -0.96 * uy15 - 0.28 * rUnit.y, z: -0.28 * rUnit.z },
+        { x: -0.92 * ux15 - 0.20 * rUnit.x + 0.34 * tUnit.x, y: -0.92 * uy15 - 0.20 * rUnit.y + 0.34 * tUnit.y, z: -0.20 * rUnit.z + 0.34 * tUnit.z },
+        { x: -0.92 * ux15 - 0.20 * rUnit.x - 0.34 * tUnit.x, y: -0.92 * uy15 - 0.20 * rUnit.y - 0.34 * tUnit.y, z: -0.20 * rUnit.z - 0.34 * tUnit.z },
+        { x: -ux15, y: -uy15, z: 0.06 },
+      ];
+      let picked = false;
+      for (const vd of cavViewDirs) {
+        if (picked) break;
+        await orbitToTargetDirUI(page, vd);
+        await zoomToFitUI(page);
+        await panWorldToCenterUI(page, ce.pts[0].x, ce.pts[0].y, ce.pts[0].z);
+        await zoomInDeepUI(page, 2);
+        for (const pt of ce.pts) {
+          const before = await page.evaluate(() =>
+            window.__test_bridge__!.useCadStore
+              .getState()
+              .selectedSubShapes.map((s) => `${s.subType}:${s.sourceFeatureId}:${s.localIndex}`)
+          );
+          await clickWorld3D(page, pt.x, pt.y, pt.z);
+          const check = await page.evaluate(
+            ({ fid, idx, prev }) => {
+              const prevSet = new Set(prev);
+              const cur = window.__test_bridge__!.useCadStore.getState().selectedSubShapes;
+              const hit = cur.some(
+                (s) => s.subType === 'EDGE' && s.sourceFeatureId === fid && s.localIndex === idx
+              );
+              const added = cur
+                .filter((s) => !prevSet.has(`${s.subType}:${s.sourceFeatureId}:${s.localIndex}`))
+                .map((s) => s.localIndex);
+              return { hit, added };
+            },
+            { fid: ce.featureId, idx: ce.localIndex, prev: before }
+          );
+          if (check.hit) {
+            picked = true;
+            break;
+          }
+          // 若誤擊鄰近邊線（如 Ø58 外緣圓），先點擊清除該誤選邊線再試下一點
+          for (const badIdx of check.added) {
+            const rm = leftDock
+              .locator('div.group')
+              .filter({ hasText: `邊線 <${badIdx}>` })
+              .locator('button[title="移除此項目"]')
+              .first();
+            if (await rm.isVisible().catch(() => false)) {
+              await rm.click();
+              await page.waitForTimeout(40);
+            }
+          }
+        }
+      }
+      expect(picked, `無法精準選中內腔底緣邊線 <${ce.localIndex}>`).toBe(true);
     }
-    await expect(leftDock).not.toContainText('0 項已選取');
+    await expect(leftDock).toContainText(`${cavEdges.length} 項已選取`);
     await leftDock.locator('input[type="text"]').first().fill('3');
     await leftDock.getByRole('button', { name: /確認套用/ }).click();
     await waitForCadAndSolverIdle(page, 60000);
@@ -925,10 +1051,10 @@ test.describe('15200-1060301 3/3 蓮蓬頭柄 — 階段二全 UI 建模與雙�
     await waitForCadAndSolverIdle(page, 60000);
     expect((await getSolidHealthSnapshot(page)).featureErrors).toEqual({});
 
-    // 3.6 Ø12 切線掃掠除料 (SWEEP SUBTRACT; 基準面11 OFFSET reversed 後 xDir=(-1,0,0), 故 3D (45,-129,0) -> 2D (-45, 0))
+    // 3.6 Ø12 切線掃掠除料 (SWEEP SUBTRACT; computeOffsetDatumPlane 保留父面 xDir=(+1,0,0), 故 3D (45,-129,0) -> 2D (45, 0))
     await createDatumPlaneOffsetUI(page, 'plane-top', 129, true);
     await enterSketchOnPlaneUI(page, '基準面11');
-    await drawCircleWithDiameterUI(page, -45, 0, 6);
+    await drawCircleWithDiameterUI(page, 45, 0, 6);
     await confirmSketchViaUI(page);
 
     await enterSketchOnPlaneUI(page, '前基準面');

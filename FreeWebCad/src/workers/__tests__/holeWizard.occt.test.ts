@@ -32,6 +32,7 @@ import type {
   SketchFeature,
 } from '../../types/features';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 function makeRectEntities(
   id: string,
@@ -94,10 +95,10 @@ function countSurfaceTypes(
       oc.TopAbs_ShapeEnum.TopAbs_SHAPE
     )
   );
-  const surfEnum = oc.GeomAbs_SurfaceType as Record<string, { value: number }>;
-  const coneVal = surfEnum.GeomAbs_Cone?.value;
-  const cylVal = surfEnum.GeomAbs_Cylinder?.value;
-  const planeVal = surfEnum.GeomAbs_Plane?.value;
+  const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown>;
+  const coneVal = getOcctEnumToken(surfEnum.GeomAbs_Cone);
+  const cylVal = getOcctEnumToken(surfEnum.GeomAbs_Cylinder);
+  const planeVal = getOcctEnumToken(surfEnum.GeomAbs_Plane);
 
   const seen: TopoDS_Shape[] = [];
   let cones = 0;
@@ -110,7 +111,7 @@ function countSurfaceTypes(
       seen.push(cur);
       const face = scope.track(oc.TopoDS.Face_1(cur));
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      const t = surf.GetType()?.value;
+      const t = getOcctEnumToken(surf.GetType());
       if (t === coneVal) cones++;
       else if (t === cylVal) cylinders++;
       else if (t === planeVal) planes++;

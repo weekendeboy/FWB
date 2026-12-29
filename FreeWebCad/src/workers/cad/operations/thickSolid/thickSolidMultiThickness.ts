@@ -16,7 +16,7 @@ import {
 import { ThickSolidFaceOverride } from '../../../../types/features';
 import { OCCTScope } from '../../OCCTScope';
 import { requireResolvedSubShape } from '../../TNPEngine';
-import { createMakeOffsetShape, createProgressRange } from '../../occtCompat';
+import { createMakeOffsetShape, createProgressRange, getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
 import { createConfiguredBooleanOp, unifySameDomain } from '../booleanOps';
 import {
   collectFaces,
@@ -168,18 +168,9 @@ function logOffsetAttemptFailure(
 
 function resolveJoinTypeCode(oc: OpenCascadeInstance, joinType: unknown): number {
   const inter = oc.GeomAbs_JoinType?.GeomAbs_Intersection;
-  if (joinType === inter) return 1;
-  if (
-    joinType &&
-    inter &&
-    typeof joinType === 'object' &&
-    typeof inter === 'object' &&
-    'value' in joinType &&
-    'value' in inter &&
-    (joinType as { value: number }).value === (inter as { value: number }).value
-  ) {
-    return 1;
-  }
+  const jt = getOcctEnumToken(joinType);
+  const it = getOcctEnumToken(inter);
+  if (jt !== undefined && it !== undefined && jt === it) return 1;
   return 0;
 }
 
@@ -329,15 +320,15 @@ function isOffsetOnInwardSideOfSolid(
   const faces = collectFaces(oc, offsetShape, scope);
   if (faces.length === 0) return false;
   const cls = scope.track(new oc.BRepClass3d_SolidClassifier_2(solid));
-  const inVal = oc.TopAbs_State.TopAbs_IN.value;
-  const outVal = oc.TopAbs_State.TopAbs_OUT.value;
+  const inVal = getOcctEnumToken(oc.TopAbs_State.TopAbs_IN);
+  const outVal = getOcctEnumToken(oc.TopAbs_State.TopAbs_OUT);
   let inCount = 0;
   let outCount = 0;
   for (const f of faces) {
     const c = computeFaceCentroid(oc, f, scope);
     const p = scope.track(new oc.gp_Pnt_3(c.x, c.y, c.z));
     cls.Perform(p, 1e-3);
-    const st = cls.State().value;
+    const st = getOcctEnumToken(cls.State());
     if (st === inVal) inCount++;
     else if (st === outVal) outCount++;
   }
@@ -708,10 +699,10 @@ function collectInteriorSamplePoints(
 
   if (typeof ClsCtor === 'function' && topAbsState) {
     const cls = scope.track(new ClsCtor(chunk));
-    const inVal = topAbsState.TopAbs_IN.value;
+    const inVal = getOcctEnumToken(topAbsState.TopAbs_IN);
     const p = scope.track(new oc.gp_Pnt_3(centroid.x, centroid.y, centroid.z));
     cls.Perform(p, 1e-4);
-    if (cls.State().value === inVal) {
+    if (getOcctEnumToken(cls.State()) === inVal) {
       pts.push(centroid);
     }
 
@@ -762,7 +753,7 @@ function collectInteriorSamplePoints(
           const tz = pt.Z() + sign * step * nz;
           const tp = scope.track(new oc.gp_Pnt_3(tx, ty, tz));
           cls.Perform(tp, 1e-4);
-          if (cls.State().value === inVal) {
+          if (getOcctEnumToken(cls.State()) === inVal) {
             pts.push({ x: tx, y: ty, z: tz });
           }
         }
@@ -942,10 +933,10 @@ function buildFaceOffsetsCsvExact(
   return pairs.join(',');
 }
 
-function getShapeOrientValue(shape: TopoDS_Shape): number {
+function getShapeOrientValue(shape: TopoDS_Shape): OcctEnumToken {
   const anyS = shape as unknown as {
-    Orientation_1?: () => { value: number } | number;
-    Orientation?: () => { value: number } | number;
+    Orientation_1?: () => { value: number } | number | string;
+    Orientation?: () => { value: number } | number | string;
   };
   const raw =
     typeof anyS.Orientation_1 === 'function'
@@ -953,9 +944,7 @@ function getShapeOrientValue(shape: TopoDS_Shape): number {
       : typeof anyS.Orientation === 'function'
         ? anyS.Orientation()
         : -1;
-  if (typeof raw === 'number') return raw;
-  if (raw && typeof raw === 'object' && 'value' in raw) return raw.value;
-  return -1;
+  return getOcctEnumToken(raw) ?? -1;
 }
 
 function getSingleShellFromSolid(
@@ -994,7 +983,7 @@ function checkInnerShellStrictlyInsideOuter(
     return { ok: false, reason: 'SolidClassifier unavailable', gate1Ms: 0, gate2Ms: 0 };
   }
   const cls = scope.track(new oc.BRepClass3d_SolidClassifier_2(outerSolid));
-  const inVal = oc.TopAbs_State.TopAbs_IN.value;
+  const inVal = getOcctEnumToken(oc.TopAbs_State.TopAbs_IN);
   const innerFaces = collectFaces(oc, innerShell, scope);
   if (innerFaces.length === 0) {
     return { ok: false, reason: 'innerShell has 0 faces', gate1Ms: nowMs() - t1, gate2Ms: 0 };
@@ -1029,7 +1018,7 @@ function checkInnerShellStrictlyInsideOuter(
     for (const [u, v] of uvSamples) {
       const pt = scope.track(adapt.Value(u, v));
       cls.Perform(pt, 1e-3);
-      if (cls.State().value === inVal) {
+      if (getOcctEnumToken(cls.State()) === inVal) {
         faceIn = true;
         break;
       }
@@ -1146,12 +1135,7 @@ function assembleDirectHollowSolid(
   scope: OCCTScope
 ): TopoDS_Shape | null {
   const revRaw = oc.TopAbs_Orientation?.TopAbs_REVERSED;
-  const revVal =
-    typeof revRaw === 'number'
-      ? revRaw
-      : revRaw && typeof revRaw === 'object' && 'value' in revRaw
-        ? revRaw.value
-        : 1;
+  const revVal = getOcctEnumToken(revRaw) ?? 1;
   const shellCast = oc.TopoDS.Shell_1;
   if (
     typeof shellCast !== 'function' ||
@@ -1361,12 +1345,7 @@ function buildRevolSafeOffsetFacesCompound(
   const cylRaw = oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder;
   const coneRaw = oc.GeomAbs_SurfaceType?.GeomAbs_Cone;
   const extrRaw = oc.GeomAbs_SurfaceType?.GeomAbs_SurfaceOfExtrusion;
-  const getEnumVal = (raw: unknown): number | undefined =>
-    typeof raw === 'object' && raw !== null && 'value' in raw
-      ? (raw as { value: number }).value
-      : typeof raw === 'number'
-        ? raw
-        : undefined;
+  const getEnumVal = (raw: unknown): OcctEnumToken | undefined => getOcctEnumToken(raw);
   const revolVal = getEnumVal(revolRaw);
   const offVal = getEnumVal(offRaw);
   const planeVal = getEnumVal(planeRaw);
@@ -1419,7 +1398,7 @@ function buildRevolSafeOffsetFacesCompound(
     if (ent.faceIdx >= faceCount || Math.abs(ent.signedOffset) <= 1e-7) continue;
     const f = scope.track(oc.TopoDS.Face_1(faceMap.FindKey(ent.faceIdx + 1)));
     const ad = scope.track(new oc.BRepAdaptor_Surface_2(f, false));
-    if (ad.GetType().value === revolVal) {
+    if (getOcctEnumToken(ad.GetType()) === revolVal) {
       hasRevol = true;
       break;
     }
@@ -1438,7 +1417,7 @@ function buildRevolSafeOffsetFacesCompound(
     if (ent.faceIdx >= faceCount) continue;
     const srcFace = scope.track(oc.TopoDS.Face_1(faceMap.FindKey(ent.faceIdx + 1)));
     const srcAd = scope.track(new oc.BRepAdaptor_Surface_2(srcFace, false));
-    const srcSt = srcAd.GetType().value;
+    const srcSt = getOcctEnumToken(srcAd.GetType());
 
     let offFace: TopoDS_Face = srcFace;
     let valid = false;
@@ -1473,7 +1452,7 @@ function buildRevolSafeOffsetFacesCompound(
 
     let finalFace: TopoDS_Face = offFace;
     const offAd = scope.track(new oc.BRepAdaptor_Surface_2(offFace, false));
-    const offSt = offAd.GetType().value;
+    const offSt = getOcctEnumToken(offAd.GetType());
     const offClosed = offAd as unknown as { IsUClosed?: () => boolean; IsVClosed?: () => boolean };
 
     if (srcSt === revolVal && offSt === offVal) {

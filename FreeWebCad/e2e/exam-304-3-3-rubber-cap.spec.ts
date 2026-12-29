@@ -23,6 +23,7 @@ import {
   clickSketch2D,
   clickWorld3D,
   orbitViewportUI,
+  setStandardViewUI,
   zoomViewportByWheel,
   enterSketchOnDatumPlaneUI,
   selectSketchRibbonToolUI,
@@ -412,8 +413,7 @@ test.describe('15200-1060304 (3/3 橡膠上蓋) 全 UI 模擬 E2E 測試', () =>
     // =========================================================================
     // Step 4: 頂面外緣 3D 圓角 R10 (FILLET)
     // =========================================================================
-    await page.keyboard.press('Control+7');
-    await waitForCameraStable(page);
+    await setStandardViewUI(page, '等角視圖');
     await zoomViewportByWheel(page, -180);
     await waitForCameraStable(page);
 
@@ -442,16 +442,14 @@ test.describe('15200-1060304 (3/3 橡膠上蓋) 全 UI 模擬 E2E 測試', () =>
     await expect(leftDock).toContainText(/薄殼|Shell/);
     await leftDock.locator('input[placeholder*="1.0"]').first().fill('3');
 
-    // 5.1 選取第 1 個開口面：槽底面 Y=42 (於等角視角俯看孔底, 避開 X=0/Z=0)
-    await orbitViewportUI(page, 0, -90);
-    await waitForCameraStable(page);
+    // 5.1 選取第 1 個開口面：槽底面 Y=42 (於上視圖俯看孔底, 避開 X=0/Z=0)
+    await setStandardViewUI(page, '上視圖');
     await clickWorld3D(page, 14, 42, 14);
     await waitForCadAndSolverIdle(page);
     await expect(leftDock).toContainText('1 個已選取');
 
-    // 5.2 繼續朝同一俯仰方向翻轉至底部朝向鏡頭，選取第 2 個開口面：底面 Y=0 (避開 X=0/Z=0)
-    await orbitViewportUI(page, 0, -340);
-    await waitForCameraStable(page);
+    // 5.2 切換至下視圖選取第 2 個開口面：底面 Y=0 (避開 X=0/Z=0)
+    await setStandardViewUI(page, '下視圖');
     await clickWorld3D(page, 35, 0, 35);
     await waitForCadAndSolverIdle(page);
     await expect(leftDock).toContainText('2 個已選取');
@@ -693,8 +691,7 @@ test.describe('15200-1060304 (3/3 橡膠上蓋) 全 UI 模擬 E2E 測試', () =>
     await waitForCadAndSolverIdle(page, 30000);
 
     const reimportedHealth = await getSolidHealthSnapshot(page);
-    await page.keyboard.press('Control+7');
-    await waitForCameraStable(page);
+    await setStandardViewUI(page, '等角視圖');
     await saveStepScreenshot(page, '304-3-3-step7-reimported.png', SCREENSHOT_SUBDIR);
 
     expect(reimportedHealth.payloadCount).toBeGreaterThan(0);

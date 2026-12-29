@@ -1,0 +1,93 @@
+# FreeWebCAD Custom OCCT 8.0.2 WASM Builder Image
+# Toolchain pinned to Emscripten 6.0.1 + native WASM exnref exceptions.
+ARG EMSCRIPTEN_VERSION=6.0.1
+FROM emscripten/emsdk:${EMSCRIPTEN_VERSION}
+
+ARG OCCT_TAG=V8_0_2
+ARG OCJS_REPO=https://github.com/donalffons/opencascade.js.git
+ARG OCJS_REF=pull/301/head
+ARG BUILD_AF=OFF
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV OCCT_INCLUDE_DIR=/opt/occt/include/opencascade
+ENV OCCT_LIB_DIR=/opt/occt/lib
+
+# System build & Python bindgen dependencies (libclang / pyyaml / cerberus)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git \
+      cmake \
+      ninja-build \
+      python3 \
+      python3-pip \
+      python3-dev \
+      pkg-config \
+      clang \
+      libclang-dev \
+      llvm-dev \
+      rapidjson-dev \
+      ca-certificates \
+      curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m pip install --no-cache-dir --break-system-packages \
+      libclang \
+      pyyaml \
+      cerberus
+
+# Fail-fast toolchain & Python bindgen sanity check
+RUN emcc --version \
+    && cmake --version \
+    && ninja --version \
+    && python3 -c "import clang.cindex, yaml, cerberus; print('PYTHON_BINDGEN_DEPS_OK')"
+
+# Clone upstream OCCT at pinned tag (default V8_0_2) and compile static libraries with C++17 + exnref
+RUN git clone --depth 1 --branch "${OCCT_TAG}" https://github.com/Open-Cascade-SAS/OCCT.git /opt/occt-src \
+    && mkdir -p /build/occt \
+    && cd /build/occt \
+    && emcmake cmake /opt/occt-src -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_CXX_STANDARD=17 \
+      -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+      -DBUILD_LIBRARY_TYPE=Static \
+      -DCMAKE_INSTALL_PREFIX=/opt/occt \
+      -DBUILD_MODULE_Draw=OFF \
+      -DBUILD_MODULE_Visualization=OFF \
+      -DBUILD_MODULE_ApplicationFramework="${BUILD_AF}" \
+      -DUSE_TK=OFF \
+      -DUSE_XLIB=OFF \
+      -DUSE_OPENGL=OFF \
+      -DUSE_GLES2=OFF \
+      -DUSE_FREEIMAGE=OFF \
+      -DUSE_FFMPEG=OFF \
+      -DUSE_OPENVR=OFF \
+      -DUSE_VTK=OFF \
+      -DUSE_TBB=OFF \
+      -DUSE_FREETYPE=OFF \
+      -DUSE_RAPIDJSON=OFF \
+      -DCMAKE_CXX_FLAGS="-O3 -flto -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -DIGNORE_NO_ATOMICS=1 -DOCCT_NO_PLUGINS -frtti" \
+      -DCMAKE_C_FLAGS="-O3 -flto -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0" \
+    && cmake --build /build/occt --parallel "$(nproc)" \
+    && cmake --install /build/occt \
+    && rm -rf /build/occt /opt/occt-src
+
+# Clone opencascade.js binding generator and check out target ref (supports pull/N/head, branch, tag, SHA)
+RUN git clone "${OCJS_REPO}" /opencascade.js \
+    && cd /opencascade.js \
+    && case "${OCJS_REF}" in \
+         pull/*/head) git fetch origin "${OCJS_REF}:refs/remotes/origin/fwc-ocjs-ref" && git checkout FETCH_HEAD ;; \
+         *) git fetch --depth 1 origin "${OCJS_REF}" && git checkout FETCH_HEAD ;; \
+       esac \
+    && git rev-parse --short HEAD > /opt/occt/fwc-ocjs-commit.txt
+
+# Persist pinned toolchain metadata inside image for CI inspection
+RUN { \
+      echo "EMSCRIPTEN_VERSION=${EMSCRIPTEN_VERSION}"; \
+      echo "OCCT_TAG=${OCCT_TAG}"; \
+      echo "OCJS_REPO=${OCJS_REPO}"; \
+      echo "OCJS_REF=${OCJS_REF}"; \
+      echo "OCJS_COMMIT=$(cat /opt/occt/fwc-ocjs-commit.txt)"; \
+      echo "BUILD_AF=${BUILD_AF}"; \
+      echo "EXCEPTION_MODE=exnref"; \
+    } > /opt/occt/fwc-toolchain-meta.env \
+    && cat /opt/occt/fwc-toolchain-meta.env
+
+WORKDIR /src

@@ -1,3 +1,4 @@
+import { getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
 /**
  * 混合圓角修復 Stage A & B：規則子殼層圓角與對稱橫向切割奇異區段擷取
  * File: FreeWebCad/src/workers/cad/operations/filletRecovery/filletHybridStageAB.ts
@@ -33,7 +34,7 @@ import {
 
 export interface HybridStageABResult {
   baseFaces: TopoDS_Face[];
-  faceSurfTypes: number[];
+  faceSurfTypes: Array<OcctEnumToken | undefined>;
   edgeOnBaseFace: (edge: TopoDS_Edge, faceIdx: number) => boolean;
   exclFaceIdx: Set<number>;
   bridgeFaceIdx: number[];
@@ -48,7 +49,7 @@ export function runHybridFilletStageAB(
   workShape: TopoDS_Shape,
   workEdges: TopoDS_Edge[],
   radius: number,
-  freeformSet: Set<number>,
+  freeformSet: Set<OcctEnumToken>,
   internalScope: OCCTScope
 ): HybridStageABResult | null {
     if (
@@ -60,9 +61,9 @@ export function runHybridFilletStageAB(
     }
     // ---- Stage A: 分類目標邊與面，對開放規則子殼層建立原生圓角 ----
     const baseFaces = collectFaces(oc, workShape, internalScope);
-    const faceSurfTypes: number[] = baseFaces.map((f) => {
+    const faceSurfTypes: Array<OcctEnumToken | undefined> = baseFaces.map((f) => {
       const ad = internalScope.track(new oc.BRepAdaptor_Surface_2(f, true));
-      return ad.GetType().value;
+      return getOcctEnumToken(ad.GetType());
     });
     const faceEdgeSets: TopoDS_Edge[][] = baseFaces.map((f) =>
       collectUniqueEdges(oc, f, internalScope)
@@ -77,7 +78,8 @@ export function runHybridFilletStageAB(
       const summary = summarizeEdge(oc, te, internalScope);
       let touchesFreeform = false;
       for (let fi = 0; fi < baseFaces.length; fi++) {
-        if (edgeOnBaseFace(te, fi) && freeformSet.has(faceSurfTypes[fi])) {
+        const fst = faceSurfTypes[fi];
+        if (edgeOnBaseFace(te, fi) && fst !== undefined && freeformSet.has(fst)) {
           touchesFreeform = true;
           break;
         }

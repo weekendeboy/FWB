@@ -18,7 +18,7 @@
 import { OpenCascadeInstance, TopoDS_Shape, gp_Trsf } from '../../../types/occ';
 import { Vector3D } from '../../../types/math';
 import { OCCTScope } from '../OCCTScope';
-import { createBRepBuilder, createTopoDSCompound } from '../occtCompat';
+import { createBRepBuilder, createTopoDSCompound, getOcctEnumToken, OcctEnumToken } from '../occtCompat';
 import {
   fuseShapes,
   cutShapes,
@@ -107,25 +107,13 @@ export function ensureCompoundConstructors(oc: OpenCascadeInstance): void {
   }
 }
 
-function getShapeTypeNumeric(shape: TopoDS_Shape): number | undefined {
+function getShapeTypeNumeric(shape: TopoDS_Shape): OcctEnumToken | undefined {
   if (!shape || typeof shape.ShapeType !== 'function') return undefined;
-  const raw = shape.ShapeType() as unknown;
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+  return getOcctEnumToken(shape.ShapeType() as unknown);
 }
 
-function getCompoundEnumNumeric(oc: OpenCascadeInstance): number | undefined {
-  const raw = oc.TopAbs_ShapeEnum?.TopAbs_COMPOUND as unknown;
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+function getCompoundEnumNumeric(oc: OpenCascadeInstance): OcctEnumToken | undefined {
+  return getOcctEnumToken(oc.TopAbs_ShapeEnum?.TopAbs_COMPOUND as unknown);
 }
 
 /**

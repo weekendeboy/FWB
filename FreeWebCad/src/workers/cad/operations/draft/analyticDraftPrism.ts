@@ -1,3 +1,4 @@
+import { getOcctEnumToken, isSameOcctEnum, OcctEnumToken } from '../../occtCompat';
 /**
  * 解析幾何拔模柱體建構器 (Analytic Drafted Prism Builder)
  * File: FreeWebCad/src/workers/cad/operations/draft/analyticDraftPrism.ts
@@ -23,6 +24,7 @@ import {
 } from '../../../../types/occ';
 import { OCCTScope } from '../../OCCTScope';
 import { getFaceTriangulation } from '../../occtCompat';
+import { measureMaxVertexEdgeTolerance } from '../booleanOps/booleanToleranceAndCutHealing';
 import { applyHistoryOption, cutShapes, fuseShapes, unifySameDomain } from '../booleanOps';
 import {
   buildPlaneEnvelopeFace,
@@ -76,15 +78,14 @@ function buildOrthonormalFrame(normal: Vector3D): { uAxis: Vector3D; vAxis: Vect
   return { uAxis, vAxis };
 }
 
-function getOrientationValue(shape: TopoDS_Shape): number {
+function getOrientationValue(shape: TopoDS_Shape): OcctEnumToken | undefined {
   if (typeof shape.Orientation_1 === 'function') {
-    const o = shape.Orientation_1();
-    return typeof o === 'number' ? o : o.value;
+    return getOcctEnumToken(shape.Orientation_1());
   }
   if (typeof shape.Orientation === 'function') {
-    return shape.Orientation();
+    return getOcctEnumToken(shape.Orientation());
   }
-  return 0;
+  return undefined;
 }
 
 function quantizePointKey(p: Vector3D): string {
@@ -103,8 +104,8 @@ export function probePrismLateralFacesForAnalyticDraft(
   const scope = new OCCTScope();
   try {
     void callerScope;
-    const planeVal = oc.GeomAbs_SurfaceType?.GeomAbs_Plane?.value;
-    const cylVal = oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder?.value;
+    const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane);
+    const cylVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder);
     const faces = collectFaces(oc, prismSolid, scope);
 
     let allSupportedAnalytic = true;
@@ -113,7 +114,7 @@ export function probePrismLateralFacesForAnalyticDraft(
 
     for (const face of faces) {
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      const surfType = surf.GetType()?.value;
+      const surfType = getOcctEnumToken(surf.GetType());
 
       if (planeVal !== undefined && surfType === planeVal) {
         continue;
@@ -290,6 +291,7 @@ export function buildAnalyticDraftedPrism(
 
   const scope = new OCCTScope();
   try {
+    orientAllSolids(oc, undraftedPrism, scope);
     const bbox = getShapeBoundingBox(oc, undraftedPrism, scope);
     if (!bbox) {
       throw new Error('analyticDraftPrism: 無法計算柱體包圍盒');
@@ -344,13 +346,13 @@ export function buildAnalyticDraftedPrism(
       typeof oc.BRepBuilderAPI_MakeFace_15 === 'function' &&
       typeof oc.BRepPrimAPI_MakePrism_1 === 'function'
     ) {
-      const planeTypeVal = oc.GeomAbs_SurfaceType?.GeomAbs_Plane?.value;
+      const planeTypeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane);
       const capFaces = collectFaces(oc, undraftedPrism, scope);
       let baseCapFace: TopoDS_Face | null = null;
       let bestCapDist = Number.POSITIVE_INFINITY;
       for (const cf of capFaces) {
         const ad = scope.track(new oc.BRepAdaptor_Surface_2(cf, true));
-        if (planeTypeVal !== undefined && ad.GetType()?.value === planeTypeVal) {
+        if (planeTypeVal !== undefined && getOcctEnumToken(ad.GetType()) === planeTypeVal) {
           const pln = scope.track(ad.Plane());
           const ax = scope.track(pln.Axis());
           const dir = scope.track(ax.Direction());
@@ -524,8 +526,8 @@ export function buildAnalyticDraftedPrism(
     const slabSolid = scope.track(mkSlab.Shape());
 
     // 2. 掃描原柱體所有側面並建構對應之解析拔模曲面（傾斜平面 / 解析圓錐面）
-    const planeVal = oc.GeomAbs_SurfaceType?.GeomAbs_Plane?.value;
-    const cylVal = oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder?.value;
+    const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane);
+    const cylVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder);
     const origFaces = collectFaces(oc, undraftedPrism, scope);
     const toolFaces: TopoDS_Shape[] = [];
     const tMid = 0.5 * (tMin + tMax);
@@ -544,8 +546,8 @@ export function buildAnalyticDraftedPrism(
 
     for (const face of origFaces) {
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      const surfType = surf.GetType()?.value;
-      const isReversed = getOrientationValue(face) === 1;
+      const surfType = getOcctEnumToken(surf.GetType());
+      const isReversed = isSameOcctEnum(getOrientationValue(face), oc.TopAbs_Orientation?.TopAbs_REVERSED);
 
       if (planeVal !== undefined && surfType === planeVal) {
         const pln = scope.track(surf.Plane());
@@ -710,99 +712,108 @@ export function buildAnalyticDraftedPrism(
       }
     }
 
-    // 依群組建立唯一不重複之解析拔模圓錐面
     const twoPi = Math.PI * 2;
-    for (const grp of cylGroups) {
-      const { locNeutral, r, drDt, tLow, tHigh } = grp;
-      const rLow = r + tLow * drDt;
-      const rHigh = r + tHigh * drDt;
-      let startAng = 0;
-      let sweepRad = twoPi;
+    const baseToolFaces = [...toolFaces];
+    const buildConeToolFaces = (forceFullCones: boolean): TopoDS_Shape[] => {
+      const cones: TopoDS_Shape[] = [];
+      for (const grp of cylGroups) {
+        const { locNeutral, r, drDt, tLow, tHigh } = grp;
+        const rLow = r + tLow * drDt;
+        const rHigh = r + tHigh * drDt;
+        let startAng = 0;
+        let sweepRad = twoPi;
 
-      if (!grp.isFullCircle && grp.arcs.length === 1) {
-        const arc = grp.arcs[0];
-        const padU = Math.min(
-          Math.PI * 0.25,
-          Math.max(0.12, (maxShift * 2.2 + 1.0) / Math.max(r, 0.5))
-        );
-        if (arc.sweep + 2 * padU >= twoPi - 1e-3) {
-          startAng = arc.start + arc.sweep + 0.5 * (twoPi - arc.sweep);
+        if (forceFullCones && !grp.isFullCircle && grp.arcs.length === 1) {
+          const arc = grp.arcs[0];
+          startAng = (arc.start + arc.sweep * 0.5 + Math.PI) % twoPi;
           sweepRad = twoPi;
-        } else {
-          startAng = arc.start - padU;
-          sweepRad = arc.sweep + 2 * padU;
-        }
-      } else if (!grp.isFullCircle && grp.arcs.length > 1) {
-        // 多段同圓錐弧：找出最大空白角度區間，將單一完整圓錐的接縫放在空白區中央
-        const intervals: Array<{ s: number; e: number }> = [];
-        for (const a of grp.arcs) {
-          let s = a.start % twoPi;
-          if (s < 0) s += twoPi;
-          const e = s + a.sweep;
-          if (e <= twoPi) {
-            intervals.push({ s, e });
+        } else if (!grp.isFullCircle && grp.arcs.length === 1) {
+          const arc = grp.arcs[0];
+          const padU = Math.min(
+            Math.PI * 0.25,
+            Math.max(0.12, (maxShift * 2.2 + 1.0) / Math.max(r, 0.5))
+          );
+          if (arc.sweep + 2 * padU >= twoPi - 1e-3) {
+            startAng = arc.start + arc.sweep + 0.5 * (twoPi - arc.sweep);
+            sweepRad = twoPi;
           } else {
-            intervals.push({ s, e: twoPi });
-            intervals.push({ s: 0, e: e - twoPi });
+            startAng = arc.start - padU;
+            sweepRad = arc.sweep + 2 * padU;
           }
-        }
-        intervals.sort((a, b) => a.s - b.s);
-        const merged: Array<{ s: number; e: number }> = [];
-        for (const iv of intervals) {
-          if (merged.length === 0 || iv.s > merged[merged.length - 1].e) {
-            merged.push({ ...iv });
-          } else {
-            merged[merged.length - 1].e = Math.max(merged[merged.length - 1].e, iv.e);
+        } else if (!grp.isFullCircle && grp.arcs.length > 1) {
+          // 多段同圓錐弧：找出最大空白角度區間，將單一完整圓錐的接縫放在空白區中央
+          const intervals: Array<{ s: number; e: number }> = [];
+          for (const a of grp.arcs) {
+            let sv = a.start % twoPi;
+            if (sv < 0) sv += twoPi;
+            const ev = sv + a.sweep;
+            if (ev <= twoPi) {
+              intervals.push({ s: sv, e: ev });
+            } else {
+              intervals.push({ s: sv, e: twoPi });
+              intervals.push({ s: 0, e: ev - twoPi });
+            }
           }
-        }
-        let bestGap = -1;
-        let bestMid = 0;
-        for (let i = 0; i < merged.length; i++) {
-          const cur = merged[i];
-          const next = merged[(i + 1) % merged.length];
-          const gap = i + 1 < merged.length ? next.s - cur.e : twoPi - cur.e + next.s;
-          if (gap > bestGap) {
-            bestGap = gap;
-            bestMid = (cur.e + gap * 0.5) % twoPi;
+          intervals.sort((a, b) => a.s - b.s);
+          const merged: Array<{ s: number; e: number }> = [];
+          for (const iv of intervals) {
+            if (merged.length === 0 || iv.s > merged[merged.length - 1].e) {
+              merged.push({ ...iv });
+            } else {
+              merged[merged.length - 1].e = Math.max(merged[merged.length - 1].e, iv.e);
+            }
           }
+          let bestGap = -1;
+          let bestMid = 0;
+          for (let i = 0; i < merged.length; i++) {
+            const cur = merged[i];
+            const next = merged[(i + 1) % merged.length];
+            const gap = i + 1 < merged.length ? next.s - cur.e : twoPi - cur.e + next.s;
+            if (gap > bestGap) {
+              bestGap = gap;
+              bestMid = (cur.e + gap * 0.5) % twoPi;
+            }
+          }
+          startAng = bestMid;
+          sweepRad = twoPi;
         }
-        startAng = bestMid;
-        sweepRad = twoPi;
+
+        const startRadDir = add3(
+          scale3(uAxis, Math.cos(startAng)),
+          scale3(vAxis, Math.sin(startAng))
+        );
+        const pGen1 = add3(add3(locNeutral, scale3(pullDir, tLow)), scale3(startRadDir, rLow));
+        const pGen2 = add3(add3(locNeutral, scale3(pullDir, tHigh)), scale3(startRadDir, rHigh));
+
+        const gp1 = scope.track(new oc.gp_Pnt_3(pGen1.x, pGen1.y, pGen1.z));
+        const gp2 = scope.track(new oc.gp_Pnt_3(pGen2.x, pGen2.y, pGen2.z));
+        const mkGenEdge = scope.track(new oc.BRepBuilderAPI_MakeEdge_3(gp1, gp2));
+        const genEdge = scope.track(mkGenEdge.Edge());
+
+        const axPnt = scope.track(new oc.gp_Pnt_3(locNeutral.x, locNeutral.y, locNeutral.z));
+        const axDir = scope.track(new oc.gp_Dir_4(pullDir.x, pullDir.y, pullDir.z));
+        const ax1 = scope.track(new oc.gp_Ax1_2(axPnt, axDir));
+
+        const mkRevol =
+          sweepRad >= twoPi - 1e-4
+            ? scope.track(new oc.BRepPrimAPI_MakeRevol_2(genEdge, ax1, false))
+            : scope.track(new oc.BRepPrimAPI_MakeRevol_1(genEdge, ax1, sweepRad, false));
+        mkRevol.Build();
+        if (!mkRevol.IsDone()) {
+          throw new Error('analyticDraftPrism: 建立解析拔模圓錐面失敗');
+        }
+        cones.push(scope.track(mkRevol.Shape()));
       }
+      return cones;
+    };
 
-      const startRadDir = add3(
-        scale3(uAxis, Math.cos(startAng)),
-        scale3(vAxis, Math.sin(startAng))
-      );
-      const pGen1 = add3(add3(locNeutral, scale3(pullDir, tLow)), scale3(startRadDir, rLow));
-      const pGen2 = add3(add3(locNeutral, scale3(pullDir, tHigh)), scale3(startRadDir, rHigh));
-
-      const gp1 = scope.track(new oc.gp_Pnt_3(pGen1.x, pGen1.y, pGen1.z));
-      const gp2 = scope.track(new oc.gp_Pnt_3(pGen2.x, pGen2.y, pGen2.z));
-      const mkGenEdge = scope.track(new oc.BRepBuilderAPI_MakeEdge_3(gp1, gp2));
-      const genEdge = scope.track(mkGenEdge.Edge());
-
-      const axPnt = scope.track(new oc.gp_Pnt_3(locNeutral.x, locNeutral.y, locNeutral.z));
-      const axDir = scope.track(new oc.gp_Dir_4(pullDir.x, pullDir.y, pullDir.z));
-      const ax1 = scope.track(new oc.gp_Ax1_2(axPnt, axDir));
-
-      const mkRevol =
-        sweepRad >= twoPi - 1e-4
-          ? scope.track(new oc.BRepPrimAPI_MakeRevol_2(genEdge, ax1, false))
-          : scope.track(new oc.BRepPrimAPI_MakeRevol_1(genEdge, ax1, sweepRad, false));
-      mkRevol.Build();
-      if (!mkRevol.IsDone()) {
-        throw new Error('analyticDraftPrism: 建立解析拔模圓錐面失敗');
-      }
-      const coneShape = scope.track(mkRevol.Shape());
-      toolFaces.push(coneShape);
-    }
-
-    if (toolFaces.length === 0) {
+    const baseCones = buildConeToolFaces(false);
+    if (baseToolFaces.length + baseCones.length === 0) {
       throw new Error(`makePrism: 找不到可套用拔模角 (${draftAngleDeg}°) 的有效側面`);
     }
 
     // 若板塊跨越中性平面 t=0（對稱、雙向或含 startClearance），加入 t=0 中性切面以保證精準內點分類
+    const extraNeutralFaces: TopoDS_Shape[] = [];
     const splitsNeutral = tMin < -1e-4 && tMax > 1e-4;
     if (splitsNeutral) {
       const neutralCenter = add3(
@@ -822,91 +833,330 @@ export function buildAnalyticDraftedPrism(
         faceHalfSize,
         scope
       );
-      toolFaces.push(neutralSplitFace);
+      extraNeutralFaces.push(neutralSplitFace);
     }
 
-    // 3. 以全部解析拔模面分割定向包圍板塊
-    const splitter = scope.track(new oc.BRepAlgoAPI_Splitter_1());
-    const args = scope.track(new oc.TopTools_ListOfShape_1());
-    args.Append_1(slabSolid);
-    const tools = scope.track(new oc.TopTools_ListOfShape_1());
-    for (const tf of toolFaces) {
-      tools.Append_1(tf);
-    }
-    splitter.SetArguments(args);
-    splitter.SetTools(tools);
-    applyHistoryOption(splitter, undefined);
-    splitter.Build();
-    if (!splitter.IsDone()) {
-      throw new Error(`makePrism: 解析拔模分割運算失敗 (${draftAngleDeg}°)`);
-    }
-    const splitCompound = scope.track(splitter.Shape());
-    const candidateSolids = collectSolids(oc, splitCompound, scope);
-
-    // 4. 於基準平面 tRef（中性面 t=0 或 tMin）挑出屬於原草圖輪廓內部之胞體
     const tRef = tMin <= 1e-4 && tMax >= -1e-4 ? 0 : tMin;
-    const origClassifier = scope.track(new oc.BRepClass3d_SolidClassifier_2(undraftedPrism));
+    const SplitterCtor = oc.BRepAlgoAPI_Splitter_1;
+    const ClassifierCtor = oc.BRepClass3d_SolidClassifier_2;
+    const topAbsIn = oc.TopAbs_State.TopAbs_IN;
+    const origClassifier = scope.track(new ClassifierCtor(undraftedPrism));
     const epsProbe = Math.min(0.05, totalHeight * 0.02);
-    const keptEntries: Array<{ sol: TopoDS_Shape; mass: number }> = [];
 
-    for (const sol of candidateSolids) {
-      const { mass, centroid } = computeSolidCentroid(oc, sol, scope);
-      if (!Number.isFinite(mass) || mass <= 1e-6) continue;
-      const centroidT = projectOntoPull(centroid, neutralOrigin, pullDir);
-      const dirSign = centroidT >= tRef ? 1 : -1;
+    const runSplitAndClassify = (
+      toolFacesForRun: TopoDS_Shape[],
+      fuzzyValue?: number
+    ): { kept: Array<{ sol: TopoDS_Shape; mass: number }>; candidateCount: number } => {
+      const splitter = scope.track(new SplitterCtor());
+      const args = scope.track(new oc.TopTools_ListOfShape_1());
+      args.Append_1(slabSolid);
+      const tools = scope.track(new oc.TopTools_ListOfShape_1());
+      for (const tf of toolFacesForRun) {
+        tools.Append_1(tf);
+      }
+      splitter.SetArguments(args);
+      splitter.SetTools(tools);
+      if (fuzzyValue !== undefined) {
+        (splitter as unknown as { SetFuzzyValue?: (v: number) => void }).SetFuzzyValue?.(
+          fuzzyValue
+        );
+      }
+      applyHistoryOption(splitter, undefined);
+      splitter.Build();
+      if (!splitter.IsDone()) {
+        return { kept: [], candidateCount: 0 };
+      }
+      const splitCompound = scope.track(splitter.Shape());
+      const candidateSolids = collectSolids(oc, splitCompound, scope);
+      const kept: Array<{ sol: TopoDS_Shape; mass: number }> = [];
 
-      // 尋找位於 t = tRef 平面上的底/中性端面
-      const solFaces = collectFaces(oc, sol, scope);
-      let refFace: TopoDS_Face | null = null;
-      for (const sf of solFaces) {
-        const sAdaptor = scope.track(new oc.BRepAdaptor_Surface_2(sf, true));
-        if (planeVal !== undefined && sAdaptor.GetType()?.value === planeVal) {
-          const pln = scope.track(sAdaptor.Plane());
-          const ax = scope.track(pln.Axis());
-          const dir = scope.track(ax.Direction());
-          const align = Math.abs(dir.X() * pullDir.x + dir.Y() * pullDir.y + dir.Z() * pullDir.z);
-          if (align > 0.99) {
-            const locP = scope.track(pln.Location());
-            const faceT = projectOntoPull(
-              { x: locP.X(), y: locP.Y(), z: locP.Z() },
-              neutralOrigin,
-              pullDir
-            );
-            if (Math.abs(faceT - tRef) < 1e-2) {
-              refFace = sf;
-              break;
+      for (const sol of candidateSolids) {
+        orientAllSolids(oc, sol, scope);
+        const { mass, centroid } = computeSolidCentroid(oc, sol, scope);
+        if (!Number.isFinite(mass) || mass <= 1e-6) continue;
+        const centroidT = projectOntoPull(centroid, neutralOrigin, pullDir);
+        const dirSign = centroidT >= tRef ? 1 : -1;
+
+        // 尋找位於 t = tRef 平面上的底/中性端面
+        const solFaces = collectFaces(oc, sol, scope);
+        let refFace: TopoDS_Face | null = null;
+        for (const sf of solFaces) {
+          const sAdaptor = scope.track(new oc.BRepAdaptor_Surface_2(sf, true));
+          if (planeVal !== undefined && getOcctEnumToken(sAdaptor.GetType()) === planeVal) {
+            const pln = scope.track(sAdaptor.Plane());
+            const ax = scope.track(pln.Axis());
+            const dir = scope.track(ax.Direction());
+            const align = Math.abs(dir.X() * pullDir.x + dir.Y() * pullDir.y + dir.Z() * pullDir.z);
+            if (align > 0.99) {
+              const locP = scope.track(pln.Location());
+              const faceT = projectOntoPull(
+                { x: locP.X(), y: locP.Y(), z: locP.Z() },
+                neutralOrigin,
+                pullDir
+              );
+              if (Math.abs(faceT - tRef) < 1e-2) {
+                refFace = sf;
+                break;
+              }
             }
           }
         }
+        if (!refFace) continue;
+
+        const samplePts = collectSampleInteriorPointsOnFace(oc, refFace, scope);
+        const solClassifier = scope.track(new ClassifierCtor(sol));
+        let matched = false;
+
+        for (const pt of samplePts) {
+          const probePt = add3(pt, scale3(pullDir, dirSign * epsProbe));
+          const gpProbe = scope.track(new oc.gp_Pnt_3(probePt.x, probePt.y, probePt.z));
+          solClassifier.Perform(gpProbe, 1e-4);
+          if (!isSameOcctEnum(solClassifier.State(), topAbsIn)) {
+            continue;
+          }
+          origClassifier.Perform(gpProbe, 1e-4);
+          if (isSameOcctEnum(origClassifier.State(), topAbsIn)) {
+            matched = true;
+          }
+          break;
+        }
+
+        if (matched) {
+          kept.push({ sol, mass });
+        }
       }
-      if (!refFace) continue;
 
-      const samplePts = collectSampleInteriorPointsOnFace(oc, refFace, scope);
-      const solClassifier = scope.track(new oc.BRepClass3d_SolidClassifier_2(sol));
-      let matched = false;
+      return { kept, candidateCount: candidateSolids.length };
+    };
 
-      for (const pt of samplePts) {
-        const probePt = add3(pt, scale3(pullDir, dirSign * epsProbe));
-        const gpProbe = scope.track(new oc.gp_Pnt_3(probePt.x, probePt.y, probePt.z));
-        solClassifier.Perform(gpProbe, 1e-4);
-        if (solClassifier.State() !== oc.TopAbs_State.TopAbs_IN) {
-          continue;
-        }
-        origClassifier.Perform(gpProbe, 1e-4);
-        if (origClassifier.State() === oc.TopAbs_State.TopAbs_IN) {
-          matched = true;
-        }
+    const partialTools = [...baseToolFaces, ...baseCones, ...extraNeutralFaces];
+    let fullTools: TopoDS_Shape[] | null = null;
+    const attempts: Array<{ fullCones: boolean; fuzzy?: number }> = [
+      { fullCones: false, fuzzy: undefined },
+      { fullCones: false, fuzzy: 1e-3 },
+      { fullCones: false, fuzzy: 1e-2 },
+      { fullCones: true, fuzzy: 1e-3 },
+      { fullCones: true, fuzzy: 1e-2 },
+    ];
+
+    let keptEntries: Array<{ sol: TopoDS_Shape; mass: number }> = [];
+    let lastCandidateCount = 0;
+    let lastToolCount = partialTools.length;
+
+    for (const att of attempts) {
+      if (att.fullCones && cylGroups.length === 0) continue;
+      const toolsForRun = att.fullCones
+        ? (fullTools ??= [...baseToolFaces, ...buildConeToolFaces(true), ...extraNeutralFaces])
+        : partialTools;
+      lastToolCount = toolsForRun.length;
+      const res = runSplitAndClassify(toolsForRun, att.fuzzy);
+      lastCandidateCount = res.candidateCount;
+      if (res.kept.length > 0) {
+        keptEntries = res.kept;
         break;
-      }
-
-      if (matched) {
-        keptEntries.push({ sol, mass });
       }
     }
 
     if (keptEntries.length === 0) {
+      // 退路：當 4+ 解析圓錐擦邊造成 BRepAlgoAPI_Splitter_1 無法切開板塊時，
+      // 改用底面 2D 偏移 (BRepOffsetAPI_MakeOffset_2) + 直紋放樣 (BRepOffsetAPI_ThruSections)。
+      if (
+        typeof oc.BRepOffsetAPI_MakeOffset_2 === 'function' &&
+        typeof oc.BRepOffsetAPI_ThruSections === 'function' &&
+        typeof oc.BRepBuilderAPI_MakeFace_15 === 'function' &&
+        oc.BRepTools &&
+        typeof oc.BRepTools.OuterWire === 'function'
+      ) {
+        let baseCapFace: TopoDS_Face | null = null;
+        let bestCapDist = Number.POSITIVE_INFINITY;
+        for (const cf of origFaces) {
+          const ad = scope.track(new oc.BRepAdaptor_Surface_2(cf, true));
+          if (planeVal !== undefined && getOcctEnumToken(ad.GetType()) === planeVal) {
+            const pln = scope.track(ad.Plane());
+            const ax = scope.track(pln.Axis());
+            const dir = scope.track(ax.Direction());
+            const align = Math.abs(dir.X() * pullDir.x + dir.Y() * pullDir.y + dir.Z() * pullDir.z);
+            if (align > 0.99) {
+              const locP = scope.track(pln.Location());
+              const faceT = projectOntoPull(
+                { x: locP.X(), y: locP.Y(), z: locP.Z() },
+                neutralOrigin,
+                pullDir
+              );
+              const dist = Math.abs(faceT - tMin);
+              if (dist < 1e-2 && dist < bestCapDist) {
+                bestCapDist = dist;
+                baseCapFace = cf;
+              }
+            }
+          }
+        }
+        if (baseCapFace) {
+          const outerWire = scope.track(oc.BRepTools.OuterWire(baseCapFace));
+          const baseProps = scope.track(new oc.GProp_GProps_1());
+          oc.BRepGProp.SurfaceProperties_1(baseCapFace, baseProps, false, false);
+          const baseArea = Math.abs(baseProps.Mass());
+          const MakeOffset2 = oc.BRepOffsetAPI_MakeOffset_2;
+          const MakeFace15 = oc.BRepBuilderAPI_MakeFace_15;
+          const ThruSec = oc.BRepOffsetAPI_ThruSections;
+          const normalizeWireWinding = (w: TopoDS_Wire): TopoDS_Wire => {
+            try {
+              const mkTestF = scope.track(new MakeFace15(w, true));
+              if (mkTestF.IsDone()) {
+                const testF = scope.track(mkTestF.Face());
+                const adF = scope.track(new oc.BRepAdaptor_Surface_2(testF, true));
+                if (planeVal !== undefined && getOcctEnumToken(adF.GetType()) === planeVal) {
+                  const plnF = scope.track(adF.Plane());
+                  const axF = scope.track(plnF.Axis());
+                  const dirF = scope.track(axF.Direction());
+                  const rev = isSameOcctEnum(getOrientationValue(testF), oc.TopAbs_Orientation?.TopAbs_REVERSED);
+                  const sgn = rev ? -1 : 1;
+                  const align = sgn * (dirF.X() * pullDir.x + dirF.Y() * pullDir.y + dirF.Z() * pullDir.z);
+                  if (align < 0) {
+                    w.Reverse?.();
+                  }
+                }
+              }
+            } catch {
+              // ignore winding probe error
+            }
+            return w;
+          };
+          const buildOffsetWireAtT = (targetT: number): TopoDS_Wire | null => {
+            const signedDelta = -targetT * tanAngle;
+            let sectionWire: TopoDS_Wire | null = null;
+            if (Math.abs(signedDelta) <= 1e-6) {
+              sectionWire = outerWire;
+            } else {
+              const absDelta = Math.abs(signedDelta);
+              let bestArea = -1;
+              let bestWire: TopoDS_Wire | null = null;
+              for (const sign of [-1, 1]) {
+                try {
+                  const mkOff = scope.track(
+                    new MakeOffset2(baseCapFace!, oc.GeomAbs_JoinType.GeomAbs_Arc, false)
+                  );
+                  mkOff.Perform(sign * absDelta, 0.0);
+                  if (!mkOff.IsDone()) continue;
+                  const offShape = scope.track(mkOff.Shape());
+                  const wExp = scope.track(
+                    new oc.TopExp_Explorer_2(
+                      offShape,
+                      oc.TopAbs_ShapeEnum.TopAbs_WIRE,
+                      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+                    )
+                  );
+                  while (wExp.More()) {
+                    const w = scope.track(oc.TopoDS.Wire_1(scope.track(wExp.Current())));
+                    const mkF = scope.track(new MakeFace15(w, true));
+                    if (mkF.IsDone()) {
+                      const fOff = scope.track(mkF.Face());
+                      const props = scope.track(new oc.GProp_GProps_1());
+                      oc.BRepGProp.SurfaceProperties_1(fOff, props, false, false);
+                      const area = Math.abs(props.Mass());
+                      const ok =
+                        signedDelta < 0
+                          ? area > 1e-4 && area < baseArea - 1e-4
+                          : area > baseArea + 1e-4;
+                      if (ok && area > bestArea) {
+                        bestArea = area;
+                        const com = scope.track(props.CentreOfMass());
+                        const curT = projectOntoPull(
+                          { x: com.X(), y: com.Y(), z: com.Z() },
+                          neutralOrigin,
+                          pullDir
+                        );
+                        let candWire: TopoDS_Wire = w;
+                        const fixShift = tMin - curT;
+                        if (Math.abs(fixShift) > 1e-4 && typeof oc.BRepBuilderAPI_Transform_2 === 'function') {
+                          const tr = scope.track(new oc.gp_Trsf_1());
+                          const sv = scope.track(
+                            new oc.gp_Vec_4(
+                              pullDir.x * fixShift,
+                              pullDir.y * fixShift,
+                              pullDir.z * fixShift
+                            )
+                          );
+                          tr.SetTranslation_1(sv);
+                          const mkTr = scope.track(new oc.BRepBuilderAPI_Transform_2(candWire, tr, true));
+                          const shifted = scope.track(mkTr.Shape());
+                          if (shifted && !shifted.IsNull()) {
+                            candWire = scope.track(oc.TopoDS.Wire_1(shifted));
+                          }
+                        }
+                        bestWire = candWire;
+                      }
+                    }
+                    wExp.Next();
+                  }
+                } catch {
+                  // ignore failed offset direction
+                }
+              }
+              sectionWire = bestWire;
+            }
+            if (!sectionWire) return null;
+            const dz = targetT - tMin;
+            if (Math.abs(dz) > 1e-6 && typeof oc.BRepBuilderAPI_Transform_2 === 'function') {
+              const tr = scope.track(new oc.gp_Trsf_1());
+              const sv = scope.track(
+                new oc.gp_Vec_4(pullDir.x * dz, pullDir.y * dz, pullDir.z * dz)
+              );
+              tr.SetTranslation_1(sv);
+              const mkTr = scope.track(new oc.BRepBuilderAPI_Transform_2(sectionWire, tr, true));
+              const shifted = scope.track(mkTr.Shape());
+              if (!shifted || shifted.IsNull()) return null;
+              return normalizeWireWinding(scope.track(oc.TopoDS.Wire_1(shifted)));
+            }
+            return normalizeWireWinding(sectionWire);
+          };
+          const sectionTs = splitsNeutral ? [tMin, 0, tMax] : [tMin, tMax];
+          const sectionWires: TopoDS_Wire[] = [];
+          for (const st of sectionTs) {
+            const sw = buildOffsetWireAtT(st);
+            if (!sw) {
+              sectionWires.length = 0;
+              break;
+            }
+            sectionWires.push(sw);
+          }
+          if (sectionWires.length === sectionTs.length) {
+            try {
+              for (const checkCompat of [true, false]) {
+                const loft = scope.track(new ThruSec(true, true, 1e-4));
+                loft.CheckCompatibility(checkCompat);
+                for (const sw of sectionWires) {
+                  loft.AddWire(sw);
+                }
+                loft.Build();
+                if (loft.IsDone()) {
+                  const rawLoft = scope.track(loft.Shape());
+                  if (rawLoft && !rawLoft.IsNull()) {
+                    orientAllSolids(oc, rawLoft, scope);
+                    const unified = scope.track(unifySameDomain(oc, rawLoft, scope));
+                    orientAllSolids(oc, unified, scope);
+                    const checkOk =
+                      typeof oc.BRepCheck_Analyzer !== 'function' ||
+                      scope.track(new oc.BRepCheck_Analyzer(unified, true)).IsValid_1(unified);
+                    const loftMaxTol = measureMaxVertexEdgeTolerance(oc, unified);
+                    const tolOk = Number.isFinite(loftMaxTol) && loftMaxTol <= 0.1;
+                    const { mass: loftMass } = computeSolidCentroid(oc, unified, scope);
+                    if (checkOk && tolOk && Number.isFinite(loftMass) && loftMass > 1e-6) {
+                      scope.untrack(unified);
+                      void callerScope;
+                      return unified;
+                    }
+                  }
+                }
+              }
+            } catch {
+              // fall through to diagnostic throw
+            }
+          }
+        }
+      }
       throw new Error(
-        `makePrism: 拔模角 (${draftAngleDeg}°) 解析重構未找到有效實體 (可能角度過大導致塌陷)`
+        `makePrism: 拔模角 (${draftAngleDeg}°) 解析重構未找到有效實體 (可能角度過大導致塌陷) [candidates=${lastCandidateCount}, cylGroups=${cylGroups.length}, tools=${lastToolCount}]`
       );
     }
 

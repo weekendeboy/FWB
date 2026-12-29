@@ -52,6 +52,7 @@ import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 
 interface StepSummaryMetrics {
   solids: number;
@@ -168,7 +169,7 @@ interface FaceProbeInfo {
   nx: number;
   ny: number;
   nz: number;
-  surfType: number;
+  surfType: OcctEnumToken | undefined;
 }
 
 function probeFaces(oc: OpenCascadeInstance, shape: TopoDS_Shape): FaceProbeInfo[] {
@@ -185,11 +186,11 @@ function probeFaces(oc: OpenCascadeInstance, shape: TopoDS_Shape): FaceProbeInfo
       const area = Math.abs(props.Mass());
       const cm = scope.track(props.CentreOfMass());
       const adaptor = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      const surfType = adaptor.GetType().value;
+      const surfType = getOcctEnumToken(adaptor.GetType());
       let nx = 0;
       let ny = 0;
       let nz = 0;
-      if (surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value) {
+      if (surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane)) {
         const pln = scope.track(adaptor.Plane());
         const dir = scope.track(pln.Axis().Direction());
         const rawOrient = face.Orientation_1?.();
@@ -225,7 +226,7 @@ interface EdgeProbeInfo {
   my: number;
   mz: number;
   len: number;
-  curveType: number;
+  curveType: OcctEnumToken | undefined;
   p0: [number, number, number];
   p1: [number, number, number];
 }
@@ -245,7 +246,7 @@ function probeEdges(oc: OpenCascadeInstance, shape: TopoDS_Shape): EdgeProbeInfo
       if (len < 1e-5) continue;
       const cm = scope.track(props.CentreOfMass());
       const adaptor = scope.track(new oc.BRepAdaptor_Curve_2(edge));
-      const curveType = adaptor.GetType().value;
+      const curveType = getOcctEnumToken(adaptor.GetType());
       const u0 = adaptor.FirstParameter();
       const u1 = adaptor.LastParameter();
       const pt0 = scope.track(adaptor.Value(u0));
@@ -1155,7 +1156,7 @@ function buildStage3Features(
     const exExpected = (38 * sx) / SQRT2;
     const ezExpected = (38 * sz) / SQRT2;
     const edgeRefs = findMatchingEdges(oc, cur.shape, cur.tipId, (e) => {
-      if (e.curveType !== oc.GeomAbs_CurveType.GeomAbs_Line.value) return false;
+      if (e.curveType !== getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line)) return false;
       return (
         Math.abs(e.my - -10) < 0.2 &&
         Math.abs(e.len - 5) < 0.2 &&
@@ -1165,7 +1166,7 @@ function buildStage3Features(
     expect(edgeRefs.length).toBe(1);
 
     const refFaceRefs = findMatchingFaces(oc, cur.shape, cur.tipId, (f) => {
-      if (f.surfType !== oc.GeomAbs_SurfaceType.GeomAbs_Plane.value) return false;
+      if (f.surfType !== getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane)) return false;
       // 垂直內面：中心位於 Y ≈ -5, 徑向距離 ≈ 38, 法向朝向圓心 (-sx/√2, 0, -sz/√2)
       const dotIn = f.nx * (-sx / SQRT2) + f.nz * (-sz / SQRT2);
       return (
@@ -1276,7 +1277,7 @@ function buildStage3Features(
 
   // Step 17: 底座頂部外緣 8 條邊 R3 圓角 (Y = +10，含 4 段 R155 與 4 段 R12，形成 8 個 Torus)
   const baseTopRimEdges = findMatchingEdges(oc, cur.shape, cur.tipId, (e) => {
-    if (e.curveType !== oc.GeomAbs_CurveType.GeomAbs_Circle.value) return false;
+    if (e.curveType !== getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Circle)) return false;
     const r = Math.hypot(e.mx, e.mz);
     // 外緣 R155 中點半徑 ≈ 53.64，R12 頂點半徑 ≈ 64.07；內杯交圓半徑為 49.14
     return Math.abs(e.my - 10) < 0.2 && r > 51.5;
@@ -1300,7 +1301,7 @@ function buildStage3Features(
   // - 頂翼緣 Y∈[143.5, 146.5] 與 Ø36 凸耳交線：(X ≈ 84.97, Y = 145, Z = ±10, len = 3)
   // - 下臂翼緣 Y∈[133.5, 136.5] 與 Ø140 杯身交線：(X ≈ 69.28, Y = 135, Z = ±10, len = 3)
   const handleR15Edges = findMatchingEdges(oc, cur.shape, cur.tipId, (e) => {
-    if (e.curveType !== oc.GeomAbs_CurveType.GeomAbs_Line.value) return false;
+    if (e.curveType !== getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line)) return false;
     if (Math.abs(e.len - 3) > 0.3) return false;
     if (Math.abs(Math.abs(e.mz) - 10) > 0.3) return false;
     const isTopBossEdge = Math.abs(e.my - 145) < 0.3 && Math.abs(e.mx - 84.967) < 0.5;
@@ -1324,7 +1325,7 @@ function buildStage3Features(
 
   // Step 19: 把手底端四角 R5 圓角 (Y = 43.5, Z = ±10，左右翼緣共 4 條 X 向水平邊)
   const handleR5Edges = findMatchingEdges(oc, cur.shape, cur.tipId, (e) => {
-    if (e.curveType !== oc.GeomAbs_CurveType.GeomAbs_Line.value) return false;
+    if (e.curveType !== getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line)) return false;
     return (
       Math.abs(e.my - 43.5) < 0.2 &&
       Math.abs(Math.abs(e.mz) - 10) < 0.2 &&

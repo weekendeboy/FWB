@@ -42,6 +42,7 @@ import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 
 interface StepMetrics {
   solids: number;
@@ -228,7 +229,7 @@ function getFaceDetails(
   scope: OCCTScope
 ): Array<{
   index: number;
-  surfType: number;
+  surfType: OcctEnumToken | undefined;
   centroid: [number, number, number];
   area: number;
   normalY?: number;
@@ -237,7 +238,7 @@ function getFaceDetails(
   const idx = buildSubShapeIndex(oc, shape, scope);
   const results: Array<{
     index: number;
-    surfType: number;
+    surfType: OcctEnumToken | undefined;
     centroid: [number, number, number];
     area: number;
     normalY?: number;
@@ -255,13 +256,13 @@ function getFaceDetails(
     const centroid: [number, number, number] = [cm.X(), cm.Y(), cm.Z()];
 
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-    const surfType = surf.GetType().value;
+    const surfType = getOcctEnumToken(surf.GetType());
     let normalY: number | undefined;
     let radius: number | undefined;
 
-    const cylType = oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value;
-    const coneType = oc.GeomAbs_SurfaceType.GeomAbs_Cone?.value;
-    if (surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value) {
+    const cylType = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder);
+    const coneType = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cone);
+    if (surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane)) {
       const pln = scope.track(surf.Plane());
       const ax = scope.track(pln.Axis());
       const dir = scope.track(ax.Direction());
@@ -326,7 +327,7 @@ function buildStage1Features(oc: OpenCascadeInstance): FeatureNode[] {
       const faces = getFaceDetails(oc, sBase, scope);
       for (const f of faces) {
         if (
-          f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value &&
+          f.surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane) &&
           f.centroid[1] > 49.9
         ) {
           topFaceRef = createTopoSubShapeRef(oc, sBase, 'FACE', f.index, 'pad-base', 'pad-base:Top', scope);
@@ -335,7 +336,7 @@ function buildStage1Features(oc: OpenCascadeInstance): FeatureNode[] {
             createTopoSubShapeRef(oc, sBase, 'FACE', f.index, 'pad-base', 'pad-base:LeftR106', scope)
           );
         } else if (
-          f.surfType !== oc.GeomAbs_SurfaceType.GeomAbs_Plane.value ||
+          f.surfType !== getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane) ||
           Math.abs(f.normalY ?? 0) < 0.1
         ) {
           outer15FaceRefs.push(
@@ -375,7 +376,7 @@ function buildStage1Features(oc: OpenCascadeInstance): FeatureNode[] {
       for (const f of faces) {
         if (
           f.centroid[0] > -120 &&
-          (f.surfType !== oc.GeomAbs_SurfaceType.GeomAbs_Plane.value || Math.abs(f.normalY ?? 0) < 0.1)
+          (f.surfType !== getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane) || Math.abs(f.normalY ?? 0) < 0.1)
         ) {
           outer15After25Refs.push(
             createTopoSubShapeRef(
@@ -438,7 +439,7 @@ function buildStage1Features(oc: OpenCascadeInstance): FeatureNode[] {
       const faces = getFaceDetails(oc, sPocketBot, scope);
       for (const f of faces) {
         if (
-          f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value &&
+          f.surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) &&
           Math.abs((f.radius ?? 0) - 70) < 0.1
         ) {
           r70FaceRefs.push(
@@ -530,8 +531,8 @@ function buildStage2Features(oc: OpenCascadeInstance): FeatureNode[] {
     try {
       const faces = getFaceDetails(oc, sBaseR10, scope);
       for (const f of faces) {
-        const isPlane = f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
-        const isCone = f.surfType === oc.GeomAbs_SurfaceType.GeomAbs_Cone?.value;
+        const isPlane = f.surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
+        const isCone = f.surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cone);
         const isY0 = isPlane && Math.abs(f.centroid[1]) < 0.05;
         const isY15 = isPlane && Math.abs(f.centroid[1] - 15) < 0.05;
         const isR70Cone =

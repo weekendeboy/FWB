@@ -1,4 +1,4 @@
-// FreeWebCAD Custom C++17 Kernel Facade for OCCT 7.6.2 / 7.7.x / 7.8.x WASM
+// FreeWebCAD Custom C++17 Kernel Facade for OCCT 8.0.2 (backward-compatible with 7.6.2+) WASM
 // Keep pure class/struct declarations so opencascade.js Embind generator exports cleanly.
 #ifndef FWC_KERNEL_FACADE_HPP
 #define FWC_KERNEL_FACADE_HPP
@@ -13,8 +13,11 @@
 #include <string>
 #include <vector>
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && __has_include(<emscripten.h>)
 #include <emscripten.h>
+#define FWC_HAS_EMSCRIPTEN_H 1
+#else
+#define FWC_HAS_EMSCRIPTEN_H 0
 #endif
 
 #include <Standard_Failure.hxx>
@@ -50,7 +53,6 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Analyzer.hxx>
-#include <BRepCheck_ListIteratorOfListOfStatus.hxx>
 #include <BRepCheck_ListOfStatus.hxx>
 #include <BRepCheck_Result.hxx>
 #include <BRepCheck_Status.hxx>
@@ -67,6 +69,7 @@
 #include <BRepOffsetAPI_MakeFilling.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_Modification.hxx>
 #include <BRepTools_Modifier.hxx>
@@ -119,7 +122,6 @@
 #include <TopTools_HSequenceOfShape.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
-#include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
@@ -158,7 +160,7 @@
 namespace fwc_detail {
 
 inline double NowMs() {
-#ifdef __EMSCRIPTEN__
+#if FWC_HAS_EMSCRIPTEN_H
   return emscripten_get_now();
 #else
   using clock = std::chrono::steady_clock;
@@ -897,6 +899,12 @@ inline std::string BRepCheckStatusName(BRepCheck_Status st) {
 }
 
 inline std::string FormatFailureMessage(const Standard_Failure& ex, const char* fallback) {
+#if defined(OCC_VERSION_HEX) && (OCC_VERSION_HEX >= 0x080000)
+  const char* msg = ex.what();
+  if (msg && msg[0] != '\0') {
+    return std::string(msg);
+  }
+#else
   const char* msg = ex.GetMessageString();
   if (msg && msg[0] != '\0') {
     return std::string(msg);
@@ -904,6 +912,7 @@ inline std::string FormatFailureMessage(const Standard_Failure& ex, const char* 
   if (!ex.DynamicType().IsNull() && ex.DynamicType()->Name()) {
     return std::string(ex.DynamicType()->Name());
   }
+#endif
   return std::string(fallback ? fallback : "OCCT Standard_Failure");
 }
 
@@ -1014,7 +1023,7 @@ inline std::string BuildShapeDiagnosticsJson(
       const TopoDS_Shape& sub = mp.FindKey(idx);
       const opencascade::handle<BRepCheck_Result>& res = chk.Result(sub);
       if (res.IsNull()) continue;
-      for (BRepCheck_ListIteratorOfListOfStatus it(res->Status()); it.More(); it.Next()) {
+      for (BRepCheck_ListOfStatus::Iterator it(res->Status()); it.More(); it.Next()) {
         if (it.Value() == BRepCheck_NoError) continue;
         ++totalIssueCount;
         if (emittedIssues < 50) {
@@ -1072,7 +1081,7 @@ inline std::string BuildShapeDiagnosticsJson(
         if (adj.Extent() <= 1) {
           hasFree = true;
         }
-        for (TopTools_ListIteratorOfListOfShape it(adj); it.More(); it.Next()) {
+        for (TopTools_ListOfShape::Iterator it(adj); it.More(); it.Next()) {
           const Standard_Integer nxt = faceMap.FindIndex(it.Value());
           if (nxt > 0 && !visited[static_cast<size_t>(nxt)]) {
             visited[static_cast<size_t>(nxt)] = true;
@@ -1216,12 +1225,11 @@ public:
       }
       return FwcBooleanResult(true, true, res, "");
     } catch (const Standard_Failure& ex) {
-      const char* msg = ex.GetMessageString();
       return FwcBooleanResult(
         false,
         false,
         TopoDS_Shape(),
-        msg ? std::string(msg) : "OCCT Standard_Failure"
+        fwc_detail::FormatFailureMessage(ex, "OCCT Standard_Failure")
       );
     }
   }
@@ -1259,7 +1267,7 @@ public:
       Standard_True,
       Standard_False
     );
-    for (TopTools_ListIteratorOfListOfShape it(shapes); it.More(); it.Next()) {
+    for (TopTools_ListOfShape::Iterator it(shapes); it.More(); it.Next()) {
       sewer.Add(it.Value());
     }
     Message_ProgressRange prog;
@@ -1539,7 +1547,7 @@ public:
       for (Standard_Integer ei = 1; ei <= edge2Faces.Extent(); ++ei) {
         const TopTools_ListOfShape& adjFaces = edge2Faces.FindFromIndex(ei);
         if (adjFaces.Extent() < 2) continue;
-        TopTools_ListIteratorOfListOfShape it(adjFaces);
+        TopTools_ListOfShape::Iterator it(adjFaces);
         const TopoDS_Face f1 = TopoDS::Face(it.Value());
         it.Next();
         const TopoDS_Face f2 = TopoDS::Face(it.Value());
@@ -1631,10 +1639,9 @@ public:
         canProceed ? "" : "Preflight blocked invalid or multi-shell solid"
       );
     } catch (const Standard_Failure& ex) {
-      const char* msg = ex.GetMessageString();
       return FwcShellPreflightReport(
         false, 0, 0, 0, 0, 32, fwc_detail::NowMs() - t0, "", "{}",
-        msg ? std::string(msg) : "Preflight Standard_Failure"
+        fwc_detail::FormatFailureMessage(ex, "Preflight Standard_Failure")
       );
     }
   }
@@ -1928,7 +1935,7 @@ public:
         Standard_True,
         Standard_False
       );
-      for (TopTools_ListIteratorOfListOfShape it(closingFaces); it.More(); it.Next()) {
+      for (TopTools_ListOfShape::Iterator it(closingFaces); it.More(); it.Next()) {
         mkOff.AddFace(TopoDS::Face(it.Value()));
       }
       mkOff.MakeThickSolid(solveProg->Start());
@@ -1999,7 +2006,6 @@ public:
         res, packed, pre.SummaryJson(), tm.str(), ""
       );
     } catch (const Standard_Failure& ex) {
-      const char* msg = ex.GetMessageString();
       std::ostringstream tm;
       tm << std::fixed << std::setprecision(2)
          << "{\"preflightMs\":" << pre.PreflightMs()
@@ -2010,7 +2016,8 @@ public:
       return FwcShellResult(
         false, solveProg->HasTimedOut(), -6, pre.RiskFlags(),
         fwc_detail::NowMs() - tStart, TopoDS_Shape(), FwcBinaryBuffer(),
-        pre.SummaryJson(), tm.str(), msg ? std::string(msg) : "OCCT Standard_Failure"
+        pre.SummaryJson(), tm.str(),
+        fwc_detail::FormatFailureMessage(ex, "OCCT Standard_Failure")
       );
     }
   }
@@ -2235,10 +2242,9 @@ public:
         "All non-planar cap tiers failed or exceeded 16-edge Tier 3 limit"
       );
     } catch (const Standard_Failure& ex) {
-      const char* msg = ex.GetMessageString();
       return FwcCapResult(
         false, -1, fwc_detail::NowMs() - t0, outFaces,
-        msg ? std::string(msg) : "BuildNonPlanarCapFaces Standard_Failure"
+        fwc_detail::FormatFailureMessage(ex, "BuildNonPlanarCapFaces Standard_Failure")
       );
     }
   }
@@ -2908,6 +2914,33 @@ private:
       );
     }
   }
+};
+
+class FwcPrismBuilder {
+public:
+  FwcPrismBuilder(const TopoDS_Shape& S, const gp_Vec& V, bool copy, bool canonize)
+    : myOp(
+        S,
+        V,
+        copy ? Standard_True : Standard_False,
+        canonize ? Standard_True : Standard_False
+      ) {}
+  FwcPrismBuilder(const FwcPrismBuilder&) = delete;
+  FwcPrismBuilder& operator=(const FwcPrismBuilder&) = delete;
+
+  bool IsDone() const { return myOp.IsDone() == Standard_True; }
+  void Build() { myOp.Build(); }
+  TopoDS_Shape Shape() { return myOp.Shape(); }
+  TopoDS_Shape FirstShape() { return myOp.FirstShape(); }
+  TopoDS_Shape FirstShapeOf(const TopoDS_Shape& S) { return myOp.FirstShape(S); }
+  TopoDS_Shape LastShape() { return myOp.LastShape(); }
+  TopoDS_Shape LastShapeOf(const TopoDS_Shape& S) { return myOp.LastShape(S); }
+  TopTools_ListOfShape Generated(const TopoDS_Shape& S) { return myOp.Generated(S); }
+  TopTools_ListOfShape Modified(const TopoDS_Shape& S) { return myOp.Modified(S); }
+  bool IsDeleted(const TopoDS_Shape& S) { return myOp.IsDeleted(S) == Standard_True; }
+
+private:
+  BRepPrimAPI_MakePrism myOp;
 };
 
 #endif

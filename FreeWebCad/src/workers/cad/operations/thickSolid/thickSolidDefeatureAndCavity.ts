@@ -1,3 +1,4 @@
+import { getOcctEnumToken } from '../../occtCompat';
 /**
  * 退化圓角去特徵退路與解析曲面重合識別輔助
  * File: FreeWebCad/src/workers/cad/operations/thickSolid/thickSolidDefeatureAndCavity.ts
@@ -53,10 +54,10 @@ export function findCollapsingFilletFaces(
   scope: OCCTScope
 ): TopoDS_Face[] {
   const faceInfos = collectFacesWithTopology(oc, solidShape, scope);
-  const cylVal = oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder?.value;
-  const coneVal = oc.GeomAbs_SurfaceType?.GeomAbs_Cone?.value;
-  const torusVal = oc.GeomAbs_SurfaceType?.GeomAbs_Torus?.value;
-  const circleVal = oc.GeomAbs_CurveType?.GeomAbs_Circle?.value;
+  const cylVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder);
+  const coneVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Cone);
+  const torusVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Torus);
+  const circleVal = getOcctEnumToken(oc.GeomAbs_CurveType?.GeomAbs_Circle);
   if (circleVal === undefined) {
     return [];
   }
@@ -66,7 +67,7 @@ export function findCollapsingFilletFaces(
     if (openFaces.some((of) => of.IsSame?.(fi.face))) continue;
 
     const surf = scope.track(new oc.BRepAdaptor_Surface_2(fi.face, true));
-    const sType = surf.GetType().value;
+    const sType = getOcctEnumToken(surf.GetType());
     const isRoundFilletType =
       (cylVal !== undefined && sType === cylVal) ||
       (coneVal !== undefined && sType === coneVal) ||
@@ -80,7 +81,7 @@ export function findCollapsingFilletFaces(
     for (const edge of fi.edges) {
       if (typeof oc.BRepAdaptor_Curve_2 !== 'function') continue;
       const curve = scope.track(new oc.BRepAdaptor_Curve_2(edge));
-      if (curve.GetType().value !== circleVal || typeof curve.Circle !== 'function') continue;
+      if (getOcctEnumToken(curve.GetType()) !== circleVal || typeof curve.Circle !== 'function') continue;
 
       const circ = scope.track(curve.Circle());
       const r = circ.Radius();
@@ -171,7 +172,7 @@ export function matchFilletFacesOnIntermediateSolid(
 
     const rProps = computeFaceAreaAndCentroid(oc, rf, scope);
     const rSurf = scope.track(new oc.BRepAdaptor_Surface_2(rf, true));
-    const rType = rSurf.GetType().value;
+    const rType = getOcctEnumToken(rSurf.GetType());
 
     let best: TopoDS_Face | null = null;
     let bestDist = Infinity;
@@ -179,7 +180,7 @@ export function matchFilletFacesOnIntermediateSolid(
       if (excludedFaces.some((ef) => ef.IsSame?.(c.face))) continue;
       if (matched.some((m) => m.IsSame?.(c.face))) continue;
       const cSurf = scope.track(new oc.BRepAdaptor_Surface_2(c.face, true));
-      if (cSurf.GetType().value !== rType) continue;
+      if (getOcctEnumToken(cSurf.GetType()) !== rType) continue;
       const dist = Math.hypot(
         c.centroid[0] - rProps.centroid[0],
         c.centroid[1] - rProps.centroid[1],

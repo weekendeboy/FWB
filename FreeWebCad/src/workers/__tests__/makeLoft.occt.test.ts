@@ -25,6 +25,7 @@ import type {
   LoftFeature,
 } from '../../types/features';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 function makeZPlane(id: string, z: number): SketchPlaneDefinition {
   return {
@@ -437,11 +438,11 @@ describe('Task 3.47 Real OCCT WASM: Multi-Section Loft (AdditiveLoft / Subtracti
       const sc = scope.track(new oc.BRepClass3d_SolidClassifier_2!(hollowSolid!));
       const pAxisCenter = scope.track(new oc.gp_Pnt_3(0, 0, 15));
       sc.Perform(pAxisCenter, 1e-6);
-      expect(sc.State().value).toBe(oc.TopAbs_State!.TopAbs_OUT.value);
+      expect(getOcctEnumToken(sc.State())).toBe(getOcctEnumToken(oc.TopAbs_State!.TopAbs_OUT));
 
       const pWall = scope.track(new oc.gp_Pnt_3(12, 0, 15));
       sc.Perform(pWall, 1e-6);
-      expect(sc.State().value).toBe(oc.TopAbs_State!.TopAbs_IN.value);
+      expect(getOcctEnumToken(sc.State())).toBe(getOcctEnumToken(oc.TopAbs_State!.TopAbs_IN));
 
       // 驗證內孔數量不匹配時明確拋出中文錯誤
       expect(() =>
@@ -902,11 +903,11 @@ describe('Task 3.47 Real OCCT WASM: Multi-Section Loft (AdditiveLoft / Subtracti
       const sc = scope.track(new oc.BRepClass3d_SolidClassifier_2!(cutResult!));
       const pVoid = scope.track(new oc.gp_Pnt_3(0, 0, 15));
       sc.Perform(pVoid, 1e-6);
-      expect(sc.State().value).toBe(oc.TopAbs_State!.TopAbs_OUT.value);
+      expect(getOcctEnumToken(sc.State())).toBe(getOcctEnumToken(oc.TopAbs_State!.TopAbs_OUT));
 
       const pSolidWall = scope.track(new oc.gp_Pnt_3(25, 0, 15));
       sc.Perform(pSolidWall, 1e-6);
-      expect(sc.State().value).toBe(oc.TopAbs_State!.TopAbs_IN.value);
+      expect(getOcctEnumToken(sc.State())).toBe(getOcctEnumToken(oc.TopAbs_State!.TopAbs_IN));
     } finally {
       scope.dispose();
     }

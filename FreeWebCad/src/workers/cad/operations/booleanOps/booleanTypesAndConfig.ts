@@ -11,7 +11,7 @@ import {
 } from '../../../../types/occ';
 import { BooleanOperationType } from '../../../../types/features';
 import { OCCTScope, isDeletableDeleted } from '../../OCCTScope';
-import { createBRepBuilder, createTopoDSCompound } from '../../occtCompat';
+import { createBRepBuilder, createTopoDSCompound, createUnifySameDomain } from '../../occtCompat';
 import type { TopoHistoryProvider } from '../../TNPEngine';
 import {
   validateSolidTopology,
@@ -315,6 +315,88 @@ export function createConfiguredBooleanOp(
         ? oc.BRepAlgoAPI_Cut_1
         : oc.BRepAlgoAPI_Common_1;
 
+  if (
+    options?.fuzzyValue !== undefined &&
+    Number.isFinite(options.fuzzyValue) &&
+    options.fuzzyValue > 0 &&
+    typeof EmptyCtor?.prototype?.SetFuzzyValue !== 'function' &&
+    typeof oc.FwcKernelFacade?.FuzzyBoolean === 'function'
+  ) {
+    const opKind = operation === 'FUSE' ? 0 : operation === 'CUT' ? 1 : 2;
+    const fbRes = scope.track(
+      oc.FwcKernelFacade.FuzzyBoolean(
+        opKind,
+        left,
+        right,
+        options.fuzzyValue,
+        true,
+        options.nonDestructive ?? true,
+        false
+      )
+    );
+    let currentShape: TopoDS_Shape | null = null;
+    const ensureShape = (): TopoDS_Shape => {
+      if (!currentShape) {
+        currentShape = scope.track(fbRes.Shape());
+      }
+      return currentShape;
+    };
+    const adapter: BRepAlgoAPI_BooleanOperation & {
+      HasWarnings: () => boolean;
+      SimplifyResult: (
+        unifyEdges?: boolean,
+        unifyFaces?: boolean,
+        angularTol?: number
+      ) => void;
+    } = {
+      IsDone: () => fbRes.IsOk() && fbRes.IsDone(),
+      Shape: () => ensureShape(),
+      HasWarnings: () => false,
+      SimplifyResult: (
+        unifyEdges = true,
+        unifyFaces = true,
+        angularTol?: number
+      ) => {
+        if (!fbRes.IsOk() || !fbRes.IsDone()) return;
+        const base = ensureShape();
+        if (!base || base.IsNull()) return;
+        try {
+          const usd = createUnifySameDomain(
+            oc,
+            base,
+            unifyEdges,
+            unifyFaces,
+            false,
+            scope
+          );
+          if (typeof usd.SetSafeInputMode === 'function') {
+            usd.SetSafeInputMode(true);
+          }
+          if (
+            angularTol !== undefined &&
+            Number.isFinite(angularTol) &&
+            angularTol > 0 &&
+            typeof usd.SetAngularTolerance === 'function'
+          ) {
+            usd.SetAngularTolerance(angularTol);
+          }
+          if (typeof usd.Build === 'function' && typeof usd.Shape === 'function') {
+            usd.Build();
+            const unified = scope.track(usd.Shape());
+            if (unified && !unified.IsNull()) {
+              currentShape = unified;
+            }
+          }
+        } catch {
+          // 保留原始未簡化形體，交由呼叫端後續修復/化簡流程處理
+        }
+      },
+      Build: () => {},
+      delete: () => {},
+    };
+    return adapter;
+  }
+
   if (typeof EmptyCtor === 'function' && typeof oc.TopTools_ListOfShape_1 === 'function') {
     const mkOp = scope.track(new EmptyCtor());
     if (typeof mkOp.SetArguments === 'function' && typeof mkOp.SetTools === 'function') {
@@ -414,13 +496,10 @@ export function isHealthyCutShape(
  * 量測形體所有頂點與邊線的最大幾何容差 (BRep_Tool.Tolerance_3 / Tolerance_2)。
  */
 
-export function getNumericEnum(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+import { getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
+
+export function getNumericEnum(raw: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(raw);
 }
 
 export function ensureLocalCompoundCtors(oc: OpenCascadeInstance): void {
@@ -1120,8 +1199,50 @@ function measureMinProtectedFeatureSize(
           }
           oc.BRepGProp.LinearProperties(edge, props, false, false);
           const len = Math.abs(props.Mass());
-          if (Number.isFinite(len) && len > 1e-7 && len < minFeature) {
-            minFeature = len;
+          if (Number.isFinite(len) && len > 1e-5 && len < minFeature) {
+            let isCollapsedSliver = false;
+            if (len < 1e-2 && oc.BRep_Tool) {
+              const eTol =
+                typeof oc.BRep_Tool.Tolerance_2 === 'function'
+                  ? oc.BRep_Tool.Tolerance_2(edge)
+                  : 0;
+              let vTolSum = 0;
+              if (typeof oc.BRep_Tool.Tolerance_3 === 'function') {
+                const vScope = new OCCTScope();
+                try {
+                  const ev = vScope.track(
+                    new oc.TopExp_Explorer_2(
+                      edge,
+                      oc.TopAbs_ShapeEnum.TopAbs_VERTEX,
+                      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+                    )
+                  );
+                  let vCount = 0;
+                  while (ev.More() && vCount < 2) {
+                    const v = vScope.track(oc.TopoDS.Vertex_1(vScope.track(ev.Current())));
+                    const vt = oc.BRep_Tool.Tolerance_3(v);
+                    if (typeof vt === 'number' && Number.isFinite(vt)) {
+                      vTolSum += vt;
+                    }
+                    vCount++;
+                    ev.Next();
+                  }
+                } finally {
+                  vScope.dispose();
+                }
+              }
+              const collapseFloor = Math.max(
+                1e-5,
+                (Number.isFinite(eTol) ? eTol : 0) * 2,
+                vTolSum
+              );
+              if (len <= collapseFloor) {
+                isCollapsedSliver = true;
+              }
+            }
+            if (!isCollapsedSliver) {
+              minFeature = len;
+            }
           }
         } catch {
           // 忽略異常邊線長度量測

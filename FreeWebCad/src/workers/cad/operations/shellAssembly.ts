@@ -29,13 +29,10 @@ interface ShellAnalysis {
   interiorPoint: gp_Pnt | null;
 }
 
-function getNumericEnum(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+import { getOcctEnumToken, OcctEnumToken } from '../occtCompat';
+
+function getNumericEnum(raw: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(raw);
 }
 
 function computeSignedSolidMass(

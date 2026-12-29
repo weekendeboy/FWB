@@ -40,6 +40,7 @@ import type {
   SweepFeature,
 } from '../../types/features';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 interface TopologyStats {
   solids: number;
@@ -87,13 +88,9 @@ function inspectTopologyStats(oc: OpenCascadeInstance, shape: TopoDS_Shape): Top
     }
 
     const internalVal =
-      typeof oc.TopAbs_Orientation.TopAbs_INTERNAL === 'number'
-        ? oc.TopAbs_Orientation.TopAbs_INTERNAL
-        : oc.TopAbs_Orientation.TopAbs_INTERNAL.value;
+      getOcctEnumToken(oc.TopAbs_Orientation.TopAbs_INTERNAL);
     const externalVal =
-      typeof oc.TopAbs_Orientation.TopAbs_EXTERNAL === 'number'
-        ? oc.TopAbs_Orientation.TopAbs_EXTERNAL
-        : oc.TopAbs_Orientation.TopAbs_EXTERNAL.value;
+      getOcctEnumToken(oc.TopAbs_Orientation.TopAbs_EXTERNAL);
 
     let internalOrExternalFaces = 0;
     const edgeFaceMap = new Map<number, Array<{ edge: TopoDS_Shape; count: number }>>();
@@ -101,7 +98,7 @@ function inspectTopologyStats(oc: OpenCascadeInstance, shape: TopoDS_Shape): Top
     for (const fShape of faces) {
       const f = scope.track(oc.TopoDS.Face_1(fShape));
       const oriVal = f.Orientation_1?.();
-      const oriNum = typeof oriVal === 'number' ? oriVal : oriVal?.value;
+      const oriNum = getOcctEnumToken(oriVal);
       if (oriNum === internalVal || oriNum === externalVal) {
         internalOrExternalFaces++;
       }
@@ -434,11 +431,11 @@ function buildCapturedUI301HubDoc(oc: OpenCascadeInstance): {
     const subIdx = buildSubShapeIndex(oc, s1Shape, sc);
     let topTorusIdx = -1;
     const torusEnum = oc.GeomAbs_SurfaceType.GeomAbs_Torus;
-    const torusVal = typeof torusEnum === 'number' ? torusEnum : torusEnum?.value;
+    const torusVal = getOcctEnumToken(torusEnum);
     for (let i = 0; i < subIdx.faceCount; i++) {
       const f = sc.track(oc.TopoDS.Face_1(getSubShape(oc, subIdx, 'FACE', i)));
       const surf = sc.track(new oc.BRepAdaptor_Surface_2(f, true));
-      if (surf.GetType().value === torusVal && typeof surf.Torus === 'function') {
+      if (getOcctEnumToken(surf.GetType()) === torusVal && typeof surf.Torus === 'function') {
         const tor = sc.track(surf.Torus());
         if (Math.abs(tor.MinorRadius() - 100) < 0.1) {
           topTorusIdx = i;

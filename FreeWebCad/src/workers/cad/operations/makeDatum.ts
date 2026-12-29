@@ -1,3 +1,4 @@
+import { getOcctEnumToken } from '../occtCompat';
 /**
  * OpenCASCADE 參考基準幾何求值引擎 (DatumLine, DatumPoint, CoordinateSystem)
  * File: FreeWebCad/src/workers/cad/operations/makeDatum.ts
@@ -311,7 +312,7 @@ function extractSubShapePoint(
     const curve = scope.track(new oc.BRepAdaptor_Curve_2(topoEdge));
     const curveEnum = oc.GeomAbs_CurveType as Record<string, unknown> | undefined;
     const circleVal = getEnumNumericValue(curveEnum, 'GeomAbs_Circle');
-    const curveTypeVal = typeof curve.GetType === 'function' ? curve.GetType()?.value : undefined;
+    const curveTypeVal = typeof curve.GetType === 'function' ? getOcctEnumToken(curve.GetType()) : undefined;
 
     if (circleVal !== undefined && curveTypeVal === circleVal && typeof curve.Circle === 'function') {
       const circ = scope.track(curve.Circle());
@@ -411,7 +412,7 @@ function extractCylinderOrConeAxis(
     const curve = scope.track(new oc.BRepAdaptor_Curve_2(topoEdge));
     const curveEnum = oc.GeomAbs_CurveType as Record<string, unknown> | undefined;
     const circleVal = getEnumNumericValue(curveEnum, 'GeomAbs_Circle');
-    const curveTypeVal = typeof curve.GetType === 'function' ? curve.GetType()?.value : undefined;
+    const curveTypeVal = typeof curve.GetType === 'function' ? getOcctEnumToken(curve.GetType()) : undefined;
     if (circleVal !== undefined && curveTypeVal === circleVal && typeof curve.Circle === 'function') {
       const circ = scope.track(curve.Circle());
       const ax = scope.track(circ.Axis());
@@ -439,7 +440,7 @@ function extractCylinderOrConeAxis(
   const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown> | undefined;
   const cylVal = getEnumNumericValue(surfEnum, 'GeomAbs_Cylinder');
   const coneVal = getEnumNumericValue(surfEnum, 'GeomAbs_Cone');
-  const surfTypeVal = typeof surfAdaptor.GetType === 'function' ? surfAdaptor.GetType()?.value : undefined;
+  const surfTypeVal = typeof surfAdaptor.GetType === 'function' ? getOcctEnumToken(surfAdaptor.GetType()) : undefined;
 
   if (cylVal !== undefined && surfTypeVal === cylVal && typeof surfAdaptor.Cylinder === 'function') {
     const cyl = scope.track(surfAdaptor.Cylinder());

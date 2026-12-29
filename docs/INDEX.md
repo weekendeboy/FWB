@@ -2,7 +2,7 @@
 
 > **目的**：取代每次開工整份讀入 `250 KB` 的 `ARCHITECTURE_MAPPING.md`（2,074 行）與 `freecad_vs_freewebcad_module_comparison_catalog.md`（331 行 / 超長表格行），改採 **「先讀本索引 ➔ 依任務類型只點讀目標行號區間」**，開局最高可節省 4～6 萬 Input Tokens。
 >
-> **現行基線（2026-12-27）**：客製 **`occt-7.6.2-2947da0`**（2 分塊 / 17.7 MB + `occtCompat.ts`）、生產碼 **458 檔 / 233,857 LOC**、單元/OCCT 測試 **220 檔 / 121,915 LOC**（含 110 支 `.occt.test.*`）、E2E **63 支 `.spec.ts` / 35,476 LOC**、**Headless Phase 1–5** 與 **9/9 OCCT 歷史債清零**已完工，準備進入 **Phase 4（組合圖 / Assembly）**。
+> **現行基線（2026-12-29）**：客製 **`occt-8.0.2-bce8225`**（`V8_0_2`、Emscripten `6.0.1`、純 `exnref`、2 分塊 / `24.05 MiB` raw / `7.31 MiB` gzip vs `17.7 MiB` 基線、`custom-occt-8.0.yml` + `FwcPrismBuilder` + `occtCompat.ts`）、單元測試 **118 檔（971/971 通過）**、真實 OCCT 測試 **112 支 `.occt.test.*`（全數通過）**、E2E **65 支 `.spec.ts`（65/65 通過）**、**Headless Phase 1–5**、**9/9 OCCT 歷史債清零**與 **Phase 4A/4B 組合件核心**已完工，準備進入 **Phase 4C XCAF**。
 
 ---
 

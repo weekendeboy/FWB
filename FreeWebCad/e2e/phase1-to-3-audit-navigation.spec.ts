@@ -463,7 +463,7 @@ test.describe('維度三：互動導航全鏈路 Playwright E2E 深度審計', (
         expect(tool).toBe('CIRCLE');
       }
 
-      const arcBtn = header.getByRole('button', { name: /圓弧|三點弧/ });
+      const arcBtn = header.getByRole('button', { name: '三點弧', exact: true });
       if (await arcBtn.isVisible()) {
         await arcBtn.click();
         tool = await page.evaluate(() => window.__test_bridge__?.useSketchStore.getState().activeTool);
@@ -765,7 +765,7 @@ test.describe('維度三：互動導航全鏈路 Playwright E2E 深度審計', (
 
       // 驗證特徵樹節點新增
       await leftDock.getByRole('button', { name: '特徵樹' }).click();
-      const padNode = leftDock.locator('text=伸長填料1');
+      const padNode = leftDock.locator('span.text-xs', { hasText: '伸長填料1' }).first();
       await expect(padNode).toBeVisible();
 
       // 路徑 B：透過 ConfirmationCorner 綠勾 ✓ 提交基準面

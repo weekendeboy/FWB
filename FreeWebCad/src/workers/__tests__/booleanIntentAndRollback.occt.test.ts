@@ -49,7 +49,7 @@ import {
   canBypassScopedBooleanForSingleSolid,
   executeMultiBodyBooleanFeature,
 } from '../cad/executors/scopedBooleanExecutor';
-import { createBRepBuilder, createTopoDSCompound } from '../cad/occtCompat';
+import { createBRepBuilder, createTopoDSCompound, getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 import type { DocumentTree } from '../../types/document';
 import type { BooleanFeature, FeatureNode, HoleFeature, SketchFeature } from '../../types/features';
 import type { SketchEntity, SketchPlaneDefinition } from '../../types/sketch';
@@ -73,13 +73,8 @@ const FRONT_PLANE: SketchPlaneDefinition = {
   yDir: { x: 0, y: 1, z: 0 },
 };
 
-function getNumericEnum(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+function getNumericEnum(raw: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(raw);
 }
 
 function makeBox(
@@ -2137,7 +2132,7 @@ describe('Sprint 1 S1-0: Boolean Intent Classification & Rollback Benchmarks (B0
         });
 
         // 統計柱面、錐面、平面數量（透過 HashCode + IsSame 去重，零 TopExp.MapShapes_*）
-        const surfEnum = oc.GeomAbs_SurfaceType as Record<string, { value?: number }>;
+        const surfEnum = oc.GeomAbs_SurfaceType as Record<string, unknown>;
         const cylVal = getNumericEnum(surfEnum.GeomAbs_Cylinder);
         const coneVal = getNumericEnum(surfEnum.GeomAbs_Cone);
         const planeVal = getNumericEnum(surfEnum.GeomAbs_Plane);

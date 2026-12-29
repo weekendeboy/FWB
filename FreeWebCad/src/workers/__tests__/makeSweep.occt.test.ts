@@ -27,6 +27,7 @@ import type {
 } from '../../types/features';
 import type { TopoSubShapeRef } from '../../types/tnp';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../types/occ';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 const XZ_PLANE: SketchPlaneDefinition = {
   id: 'plane-xz',
@@ -319,17 +320,17 @@ describe('Task 3.46 Real OCCT WASM: Path Sweep (AdditivePipe / SubtractivePipe, 
       const sc = scope.track(new oc.BRepClass3d_SolidClassifier_2!(solid!));
       const pCenter = scope.track(new oc.gp_Pnt_3(0, 0, 20));
       sc.Perform(pCenter, 1e-6);
-      expect(sc.State().value).toBe(oc.TopAbs_State!.TopAbs_OUT.value);
+      expect(getOcctEnumToken(sc.State())).toBe(getOcctEnumToken(oc.TopAbs_State!.TopAbs_OUT));
 
       const pBendCenter = scope.track(
         new oc.gp_Pnt_3(20 - 20 * Math.SQRT1_2, 0, 40 + 20 * Math.SQRT1_2)
       );
       sc.Perform(pBendCenter, 1e-6);
-      expect(sc.State().value).toBe(oc.TopAbs_State!.TopAbs_OUT.value);
+      expect(getOcctEnumToken(sc.State())).toBe(getOcctEnumToken(oc.TopAbs_State!.TopAbs_OUT));
 
       const pWall = scope.track(new oc.gp_Pnt_3(5, 0, 20));
       sc.Perform(pWall, 1e-6);
-      expect(sc.State().value).toBe(oc.TopAbs_State!.TopAbs_IN.value);
+      expect(getOcctEnumToken(sc.State())).toBe(getOcctEnumToken(oc.TopAbs_State!.TopAbs_IN));
 
       // 測試 FRENET / FIXED / BINORMAL 標架模式與鋭角轉角 RIGHT_CORNER / ROUND_CORNER
       const evaluatedPlanes = new Map<string, SketchPlaneDefinition>([

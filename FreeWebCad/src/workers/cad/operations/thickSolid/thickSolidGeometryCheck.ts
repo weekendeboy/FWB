@@ -508,12 +508,10 @@ export function collectFacesWithTopology(
   return result;
 }
 
-export function getPlaneEnumValue(oc: OpenCascadeInstance): number {
-  const raw = oc.GeomAbs_SurfaceType?.GeomAbs_Plane;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    return (raw as { value: number }).value;
-  }
-  return typeof raw === 'number' ? raw : 0;
+import { getOcctEnumToken, OcctEnumToken } from '../../occtCompat';
+
+export function getPlaneEnumValue(oc: OpenCascadeInstance): OcctEnumToken {
+  return getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane) ?? 0;
 }
 
 export function matchFacesOnShape(
@@ -529,7 +527,7 @@ export function matchFacesOnShape(
   for (const rf of refFaces) {
     const rProps = computeFaceAreaAndCentroid(oc, rf, scope);
     const rSurf = scope.track(new oc.BRepAdaptor_Surface_2(rf, true));
-    const rIsPlane = rSurf.GetType().value === planeEnumVal;
+    const rIsPlane = getOcctEnumToken(rSurf.GetType()) === planeEnumVal;
     let rDir: [number, number, number] | null = null;
     if (rIsPlane) {
       const rPln = scope.track(rSurf.Plane());
@@ -543,7 +541,7 @@ export function matchFacesOnShape(
     for (const c of candidates) {
       if (rIsPlane && rDir) {
         const cSurf = scope.track(new oc.BRepAdaptor_Surface_2(c.face, true));
-        if (cSurf.GetType().value !== planeEnumVal) continue;
+        if (getOcctEnumToken(cSurf.GetType()) !== planeEnumVal) continue;
         const cPln = scope.track(cSurf.Plane());
         const cAx = scope.track(cPln.Axis());
         const d = scope.track(cAx.Direction());
@@ -624,11 +622,11 @@ export function passesThickSolidSanityChecks(
   const resFaces = collectFacesWithTopology(oc, result, scope);
   for (const openFace of solidOpeningFaces) {
     const openSurf = scope.track(new oc.BRepAdaptor_Surface_2(openFace, true));
-    if (openSurf.GetType().value !== planeEnumVal) continue;
+    if (getOcctEnumToken(openSurf.GetType()) !== planeEnumVal) continue;
     const openProps = computeFaceAreaAndCentroid(oc, openFace, scope);
     for (const rf of resFaces) {
       const rfSurf = scope.track(new oc.BRepAdaptor_Surface_2(rf.face, true));
-      if (rfSurf.GetType().value !== planeEnumVal) continue;
+      if (getOcctEnumToken(rfSurf.GetType()) !== planeEnumVal) continue;
       const dist = Math.hypot(
         rf.centroid[0] - openProps.centroid[0],
         rf.centroid[1] - openProps.centroid[1],
@@ -879,7 +877,7 @@ export function inspectSolidTopologyDiagnostics(
 
 export interface Inc1FreeEdgeDetail {
   faceIdx: number;
-  orient: number;
+  orient: OcctEnumToken;
   degenerated: boolean;
   maxWireOcc: number;
   len?: number;
@@ -892,7 +890,7 @@ export interface Inc1FreeEdgeAudit {
   realFreeDetails: Inc1FreeEdgeDetail[];
 }
 
-function getTopoOrientValue(edge: TopoDS_Shape): number {
+function getTopoOrientValue(edge: TopoDS_Shape): OcctEnumToken {
   try {
     const anyE = edge as unknown as {
       Orientation_1?: () => { value: number } | number;
@@ -904,9 +902,7 @@ function getTopoOrientValue(edge: TopoDS_Shape): number {
         : typeof anyE.Orientation === 'function'
           ? anyE.Orientation()
           : -1;
-    if (typeof raw === 'number') return raw;
-    if (raw && typeof raw === 'object' && 'value' in raw) return raw.value;
-    return -1;
+    return getOcctEnumToken(raw) ?? -1;
   } catch {
     return -1;
   }
@@ -924,12 +920,7 @@ export function inspectInc1FreeEdgesBenign(
   const scope = new OCCTScope();
   try {
     const internalRaw = oc.TopAbs_Orientation?.TopAbs_INTERNAL;
-    const internalVal =
-      typeof internalRaw === 'number'
-        ? internalRaw
-        : internalRaw && typeof internalRaw === 'object' && 'value' in internalRaw
-          ? internalRaw.value
-          : 2;
+    const internalVal = getOcctEnumToken(internalRaw) ?? 2;
 
     const faceEnum = oc.TopAbs_ShapeEnum.TopAbs_FACE;
     const wireEnum = oc.TopAbs_ShapeEnum.TopAbs_WIRE;
@@ -1124,12 +1115,12 @@ export function readAnalyticSurfaceSignature(
   scope: OCCTScope
 ): AnalyticSurfaceSignature {
   const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-  const st = surf.GetType().value;
+  const st = getOcctEnumToken(surf.GetType());
   const planeVal = getPlaneEnumValue(oc);
-  const cylVal = oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder?.value;
-  const torVal = oc.GeomAbs_SurfaceType?.GeomAbs_Torus?.value;
-  const coneVal = oc.GeomAbs_SurfaceType?.GeomAbs_Cone?.value;
-  const sphVal = oc.GeomAbs_SurfaceType?.GeomAbs_Sphere?.value;
+  const cylVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Cylinder);
+  const torVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Torus);
+  const coneVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Cone);
+  const sphVal = getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Sphere);
 
   if (st === planeVal) {
     const pln = scope.track(surf.Plane());
@@ -1257,22 +1248,12 @@ export function areAnalyticSurfacesCoincident(
   return false;
 }
 
-function getOrientationValue(face: TopoDS_Face): number {
-  const oriRaw = face.Orientation_1?.() as unknown;
-  if (typeof oriRaw === 'number') return oriRaw;
-  if (typeof oriRaw === 'object' && oriRaw !== null && 'value' in oriRaw) {
-    return (oriRaw as { value: number }).value;
-  }
-  return 0;
+function getOrientationValue(face: TopoDS_Face): OcctEnumToken {
+  return getOcctEnumToken(face.Orientation_1?.() as unknown) ?? 0;
 }
 
-function getReversedOrientationValue(oc: OpenCascadeInstance): number {
-  const revRaw = oc.TopAbs_Orientation?.TopAbs_REVERSED as unknown;
-  if (typeof revRaw === 'number') return revRaw;
-  if (typeof revRaw === 'object' && revRaw !== null && 'value' in revRaw) {
-    return (revRaw as { value: number }).value;
-  }
-  return 1;
+function getReversedOrientationValue(oc: OpenCascadeInstance): OcctEnumToken {
+  return getOcctEnumToken(oc.TopAbs_Orientation?.TopAbs_REVERSED as unknown) ?? 1;
 }
 
 function computePlanarOutwardNormal(

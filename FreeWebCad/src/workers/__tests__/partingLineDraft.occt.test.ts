@@ -47,6 +47,7 @@ import type {
 } from '../../types/features';
 import type { TopoSubShapeRef } from '../../types/tnp';
 import type { OpenCascadeInstance, TopoDS_Shape, TopoDS_Face } from '../../types/occ';
+import { getOcctEnumToken, isSameOcctEnum } from '../cad/occtCompat';
 
 const PLANE_XY: SketchPlaneDefinition = {
   id: 'plane-front',
@@ -137,15 +138,7 @@ function measureFaceProps(
   const pos = scope.track(pln.Position());
   const dir = scope.track(pos.Direction());
   const rawOri = typeof face.Orientation_1 === 'function' ? face.Orientation_1() : face.Orientation();
-  const revVal =
-    typeof oc.TopAbs_Orientation.TopAbs_REVERSED === 'object'
-      ? oc.TopAbs_Orientation.TopAbs_REVERSED.value
-      : oc.TopAbs_Orientation.TopAbs_REVERSED;
-  const oriNum =
-    typeof rawOri === 'object' && rawOri !== null && 'value' in (rawOri as Record<string, unknown>)
-      ? Number((rawOri as { value: number }).value)
-      : Number(rawOri);
-  const sign = oriNum === revVal ? -1 : 1;
+  const sign = isSameOcctEnum(rawOri, oc.TopAbs_Orientation?.TopAbs_REVERSED) ? -1 : 1;
 
   return {
     area: props.Mass(),
@@ -1094,9 +1087,9 @@ describe('Task 3.58: Parting Line Draft & Step Draft Real OCCT WASM Tests', () =
       let filletMaxErr = 0;
       for (const f of filletOutFaces) {
         const surf = scope.track(new oc.BRepAdaptor_Surface_2(f, true));
-        const typeVal = surf.GetType()?.value;
-        const planeVal = oc.GeomAbs_SurfaceType.GeomAbs_Plane.value;
-        const coneVal = oc.GeomAbs_SurfaceType.GeomAbs_Cone?.value;
+        const typeVal = getOcctEnumToken(surf.GetType());
+        const planeVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Plane);
+        const coneVal = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cone);
         const props = scope.track(new oc.GProp_GProps_1());
         oc.BRepGProp.SurfaceProperties_1(f, props, false, false);
         const com = scope.track(props.CentreOfMass());

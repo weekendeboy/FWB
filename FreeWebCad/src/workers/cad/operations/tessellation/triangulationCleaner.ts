@@ -1,3 +1,4 @@
+import { getOcctEnumToken } from '../../occtCompat';
 /**
  * 自適應網格細分參數計算與歷史 Poly_Triangulation 安全回收
  * File: FreeWebCad/src/workers/cad/operations/tessellation/triangulationCleaner.ts
@@ -557,8 +558,8 @@ function sampleEdgeCurve(
       return null;
     }
 
-    const lineTypeVal = (oc.GeomAbs_CurveType?.GeomAbs_Line as { value?: number } | undefined)?.value;
-    const isLine = lineTypeVal !== undefined && curve.GetType().value === lineTypeVal;
+    const lineTypeVal = getOcctEnumToken(oc.GeomAbs_CurveType?.GeomAbs_Line);
+    const isLine = lineTypeVal !== undefined && getOcctEnumToken(curve.GetType()) === lineTypeVal;
 
     const bToolAny = oc.BRep_Tool as unknown as {
       Tolerance_2?: (e: TopoDS_Edge) => number;

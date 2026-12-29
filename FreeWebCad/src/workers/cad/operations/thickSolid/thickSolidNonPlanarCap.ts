@@ -1,3 +1,4 @@
+import { getOcctEnumToken, isSameOcctEnum } from '../../occtCompat';
 /**
  * 非平面開口分級封蓋模組 (Tier 0 ~ Tier 3)
  * File: FreeWebCad/src/workers/cad/operations/thickSolid/thickSolidNonPlanarCap.ts
@@ -111,9 +112,7 @@ function sampleWireEdgesOrdered(
   scope: OCCTScope
 ): SampledEdge[] {
   if (edges.length === 0) return [];
-  const lineTypeVal = oc.GeomAbs_CurveType?.GeomAbs_Line?.value;
-  const rawRev = oc.TopAbs_Orientation?.TopAbs_REVERSED;
-  const isReversedVal = typeof rawRev === 'number' ? rawRev : rawRev?.value;
+  const lineTypeVal = getOcctEnumToken(oc.GeomAbs_CurveType?.GeomAbs_Line);
 
   // 先提取各邊的端點與幾何取樣（尚未排鏈）
   const raw: SampledEdge[] = [];
@@ -124,15 +123,13 @@ function sampleWireEdgesOrdered(
     if (!Number.isFinite(u0) || !Number.isFinite(u1) || Math.abs(u1 - u0) < 1e-12) {
       continue;
     }
-    const isLine = lineTypeVal !== undefined && adaptor.GetType().value === lineTypeVal;
+    const isLine = lineTypeVal !== undefined && getOcctEnumToken(adaptor.GetType()) === lineTypeVal;
     const pStart = scope.track(adaptor.Value(u0));
     const pEnd = scope.track(adaptor.Value(u1));
     const closedLoop =
       Math.hypot(pStart.X() - pEnd.X(), pStart.Y() - pEnd.Y(), pStart.Z() - pEnd.Z()) < 1e-4;
     const nSeg = isLine ? 2 : closedLoop ? 32 : 12;
-    const rawEdgeOri = edge.Orientation_1?.();
-    const edgeOriVal = typeof rawEdgeOri === 'number' ? rawEdgeOri : rawEdgeOri?.value;
-    const reversed = isReversedVal !== undefined && edgeOriVal === isReversedVal;
+    const reversed = isSameOcctEnum(edge.Orientation_1?.(), oc.TopAbs_Orientation?.TopAbs_REVERSED);
 
     const pts: Vec3[] = [];
     for (let k = 0; k <= nSeg; k++) {

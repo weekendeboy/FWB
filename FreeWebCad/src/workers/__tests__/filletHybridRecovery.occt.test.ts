@@ -32,6 +32,7 @@ import type {
   BooleanFeature,
 } from '../../types/features';
 import type { SketchEntity, SketchPlaneDefinition } from '../../types/sketch';
+import { getOcctEnumToken } from '../cad/occtCompat';
 
 function collectEdges(oc: OpenCascadeInstance, shape: TopoDS_Shape, scope: OCCTScope): TopoDS_Edge[] {
   const out: TopoDS_Edge[] = [];
@@ -164,12 +165,12 @@ function buildHubAndCurvedArmFixture(oc: OpenCascadeInstance, scope: OCCTScope):
 
     const s1Shape = registry.get('feat-common')!;
     const s1Idx = buildSubShapeIndex(oc, s1Shape, scope);
-    const torusEnum = oc.GeomAbs_SurfaceType.GeomAbs_Torus?.value;
+    const torusEnum = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Torus);
     let topTorusIdx = -1;
     for (let fi = 0; fi < s1Idx.faceCount; fi++) {
       const f = scope.track(oc.TopoDS.Face_1(getSubShape(oc, s1Idx, 'FACE', fi)));
       const ad = scope.track(new oc.BRepAdaptor_Surface_2(f, true));
-      if (torusEnum === undefined || ad.GetType().value !== torusEnum || typeof ad.Torus !== 'function') continue;
+      if (torusEnum === undefined || getOcctEnumToken(ad.GetType()) !== torusEnum || typeof ad.Torus !== 'function') continue;
       if (Math.abs(scope.track(ad.Torus()).MinorRadius() - 100) < 0.2) {
         topTorusIdx = fi;
         break;
@@ -254,8 +255,8 @@ describe('Task 3.70: OCCT WASM Exception Bridge, G1 Saddle Consolidation & Hybri
       const sHub = buildHubAndCurvedArmFixture(oc, scope);
       const xNT = Math.sqrt(26 * 26 - 20 * 20);
       const xTC = -10 + Math.sqrt(100 * 100 - 12.5 * 12.5);
-      const lineEnum = oc.GeomAbs_CurveType.GeomAbs_Line.value;
-      const bsplineSurfEnum = oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface?.value;
+      const lineEnum = getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line);
+      const bsplineSurfEnum = getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_BSplineSurface);
 
       const hubIdx = buildSubShapeIndex(oc, sHub, scope);
 
@@ -268,8 +269,8 @@ describe('Task 3.70: OCCT WASM Exception Bridge, G1 Saddle Consolidation & Hybri
         oc.BRepGProp.LinearProperties(e, gp, false, false);
         const len = gp.Mass();
         if (
-          (c.GetType().value === lineEnum && Math.abs(pm.X() - xNT) < 0.3 && Math.abs(Math.abs(pm.Z()) - 20) < 0.3) ||
-          (c.GetType().value !== lineEnum && len > 10 && pm.Y() > 27 && pm.Y() < 36 && pm.X() > 13.5 && Math.abs(Math.hypot(pm.X(), pm.Z()) - 26) < 0.5)
+          (getOcctEnumToken(c.GetType()) === lineEnum && Math.abs(pm.X() - xNT) < 0.3 && Math.abs(Math.abs(pm.Z()) - 20) < 0.3) ||
+          (getOcctEnumToken(c.GetType()) !== lineEnum && len > 10 && pm.Y() > 27 && pm.Y() < 36 && pm.X() > 13.5 && Math.abs(Math.hypot(pm.X(), pm.Z()) - 26) < 0.5)
         ) {
           r15Refs.push(createTopoSubShapeRef(oc, sHub, 'EDGE', ei, 'sHub', 'Edge', scope));
         }
@@ -288,7 +289,7 @@ describe('Task 3.70: OCCT WASM Exception Bridge, G1 Saddle Consolidation & Hybri
         const e = scope.track(oc.TopoDS.Edge_1(getSubShape(oc, r15Idx, 'EDGE', ei)));
         const c = scope.track(new oc.BRepAdaptor_Curve_2(e));
         const pm = scope.track(c.Value(0.5 * (c.FirstParameter() + c.LastParameter())));
-        if (c.GetType().value === lineEnum && Math.abs(pm.X() - xTC) < 0.3 && Math.abs(Math.abs(pm.Z()) - 12.5) < 0.3) {
+        if (getOcctEnumToken(c.GetType()) === lineEnum && Math.abs(pm.X() - xTC) < 0.3 && Math.abs(Math.abs(pm.Z()) - 12.5) < 0.3) {
           tipRefs.push(createTopoSubShapeRef(oc, sR15, 'EDGE', ei, 'sR15', 'Edge', scope));
         }
       }
@@ -309,7 +310,7 @@ describe('Task 3.70: OCCT WASM Exception Bridge, G1 Saddle Consolidation & Hybri
       for (let fi = 0; fi < r10Idx.faceCount; fi++) {
         const f = scope.track(oc.TopoDS.Face_1(getSubShape(oc, r10Idx, 'FACE', fi)));
         const ad = scope.track(new oc.BRepAdaptor_Surface_2(f, true));
-        if (ad.GetType().value === bsplineSurfEnum) sR10BsplineCount++;
+        if (getOcctEnumToken(ad.GetType()) === bsplineSurfEnum) sR10BsplineCount++;
       }
       expect(sR10BsplineCount).toBeGreaterThan(0);
 
@@ -318,7 +319,7 @@ describe('Task 3.70: OCCT WASM Exception Bridge, G1 Saddle Consolidation & Hybri
       for (let ei = 0; ei < r10Idx.edgeCount; ei++) {
         const e = scope.track(oc.TopoDS.Edge_1(getSubShape(oc, r10Idx, 'EDGE', ei)));
         const c = scope.track(new oc.BRepAdaptor_Curve_2(e));
-        const ct = c.GetType().value;
+        const ct = getOcctEnumToken(c.GetType());
         if (ct === lineEnum) continue;
         const pm = scope.track(c.Value(0.5 * (c.FirstParameter() + c.LastParameter())));
         const gp = scope.track(new oc.GProp_GProps_1());

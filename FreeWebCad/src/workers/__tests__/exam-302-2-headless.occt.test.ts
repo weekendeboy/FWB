@@ -47,6 +47,7 @@ import { createTopoSubShapeRef } from '../cad/TNPEngine';
 import { buildSubShapeIndex, getSubShape } from '../cad/operations/tesselate';
 import { readStepStream } from '../cad/io/stepReader';
 import { exportStepFromShapes } from '../cad/io/stepWriter';
+import { getOcctEnumToken, OcctEnumToken } from '../cad/occtCompat';
 
 interface StepSummaryMetrics {
   solids: number;
@@ -223,7 +224,7 @@ function pickFaceRef(
   sourceFeatureId: string,
   predicate: (info: {
     index: number;
-    surfType: number;
+    surfType: OcctEnumToken | undefined;
     centroid: { x: number; y: number; z: number };
     radius?: number;
   }) => boolean
@@ -235,7 +236,7 @@ function pickFaceRef(
       const fShape = getSubShape(oc, idx, 'FACE', i);
       const face = scope.track(oc.TopoDS.Face_1(fShape));
       const surf = scope.track(new oc.BRepAdaptor_Surface_2(face, true));
-      const surfType = surf.GetType().value;
+      const surfType = getOcctEnumToken(surf.GetType());
 
       const props = scope.track(new oc.GProp_GProps_1());
       oc.BRepGProp.SurfaceProperties_1(face, props, false, false);
@@ -243,11 +244,11 @@ function pickFaceRef(
       const centroid = { x: cm.X(), y: cm.Y(), z: cm.Z() };
 
       let radius: number | undefined;
-      if (surfType === oc.GeomAbs_SurfaceType.GeomAbs_Sphere?.value && surf.Sphere) {
+      if (surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Sphere) && surf.Sphere) {
         radius = scope.track(surf.Sphere()).Radius();
-      } else if (surfType === oc.GeomAbs_SurfaceType.GeomAbs_Cylinder?.value && surf.Cylinder) {
+      } else if (surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) && surf.Cylinder) {
         radius = scope.track(surf.Cylinder()).Radius();
-      } else if (surfType === oc.GeomAbs_SurfaceType.GeomAbs_Cone?.value && surf.Cone) {
+      } else if (surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cone) && surf.Cone) {
         radius = scope.track(surf.Cone()).RefRadius();
       }
 
@@ -268,7 +269,7 @@ function pickEdgeRefs(
   sourceFeatureId: string,
   predicate: (info: {
     index: number;
-    curveType: number;
+    curveType: OcctEnumToken | undefined;
     mid: { x: number; y: number; z: number };
     start: { x: number; y: number; z: number };
     end: { x: number; y: number; z: number };
@@ -285,7 +286,7 @@ function pickEdgeRefs(
       const edge = scope.track(oc.TopoDS.Edge_1(eShape));
       if (oc.BRep_Tool.Degenerated?.(edge)) continue;
       const adaptor = scope.track(new oc.BRepAdaptor_Curve_2(edge));
-      const curveType = adaptor.GetType().value;
+      const curveType = getOcctEnumToken(adaptor.GetType());
       const u1 = adaptor.FirstParameter();
       const u2 = adaptor.LastParameter();
       const pStart = scope.track(adaptor.Value(u1));
@@ -296,7 +297,7 @@ function pickEdgeRefs(
       const length = props.Mass();
 
       let radius: number | undefined;
-      if (curveType === oc.GeomAbs_CurveType.GeomAbs_Circle.value && adaptor.Circle) {
+      if (curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Circle) && adaptor.Circle) {
         radius = scope.track(adaptor.Circle()).Radius();
       }
 
@@ -365,7 +366,7 @@ function buildStage1Cap(
     baseShape,
     'rev-base',
     ({ surfType, radius }) =>
-      surfType === oc.GeomAbs_SurfaceType.GeomAbs_Sphere?.value &&
+      surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Sphere) &&
       radius !== undefined &&
       Math.abs(radius - 65) < 0.2
   );
@@ -419,7 +420,7 @@ function buildStage1Cap(
     bandShape,
     'pad-band',
     ({ surfType, centroid, radius }) =>
-      surfType === oc.GeomAbs_SurfaceType.GeomAbs_Cone?.value &&
+      surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType.GeomAbs_Cone) &&
       centroid.z < -20 &&
       radius !== undefined &&
       radius > 28 &&
@@ -486,7 +487,7 @@ function buildStage2Cap(
     s1Shape,
     s1TipId,
     ({ curveType, start, end }) =>
-      curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+      curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
       Math.abs(Math.abs(start.x) - 16) < 0.2 &&
       Math.abs(Math.abs(end.x) - 16) < 0.2 &&
       start.z < -20 &&
@@ -530,7 +531,7 @@ function buildStage2Cap(
     mirroredShape,
     'mirror-recess',
     ({ curveType, start, end }) =>
-      curveType === oc.GeomAbs_CurveType.GeomAbs_Line.value &&
+      curveType === getOcctEnumToken(oc.GeomAbs_CurveType.GeomAbs_Line) &&
       Math.abs(Math.abs(start.x) - 16) < 0.2 &&
       Math.abs(Math.abs(end.x) - 16) < 0.2 &&
       start.z > 20 &&

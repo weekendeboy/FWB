@@ -36,7 +36,10 @@ interface InitOpenCascadeModule {
 }
 
 interface GlobalWithOC {
-  initOpenCascade?: (options: { wasmBinary: ArrayBuffer }) => InitOpenCascadeModule;
+  initOpenCascade?: (options: {
+    wasmBinary?: ArrayBuffer;
+    locateFile?: (file: string) => string;
+  }) => InitOpenCascadeModule;
   ___cxa_is_pointer_type?: (typeInfoPtr: number) => number;
   __cxa_is_pointer_type?: (typeInfoPtr: number) => number;
   ___cxa_can_catch?: (thrownTypePtr: number, catchTypePtr: number, adjustedPtrAddr: number) => number;
@@ -388,7 +391,22 @@ export async function ensureGlueScriptLoaded(
     }
   }
 
-  // 策略 B: Fetch 膠水腳本文字內容，透過標準合規的 Blob URL / Data URL 動態模組載入 (符合嚴格 CSP 規範)
+  // 策略 B: 優先嘗試原生 ESM 動態載入（避開 Vite dev 禁止 import public/ 目錄的報錯；生產環境避免 blob: URL 影響 import.meta.url 解析）
+  if (!import.meta.env?.DEV) {
+    try {
+      const mod = (await import(/* @vite-ignore */ scriptUrl)) as { default?: GlobalWithOC['initOpenCascade'] };
+      if (typeof mod?.default === 'function' && typeof globalObj.initOpenCascade !== 'function') {
+        globalObj.initOpenCascade = mod.default;
+      }
+      if (typeof globalObj.initOpenCascade === 'function') {
+        return;
+      }
+    } catch {
+      // 若環境禁止直接 import 靜態腳本，轉向策略 C (Blob / Data URI)
+    }
+  }
+
+  // 策略 C: Fetch 膠水腳本文字內容，透過標準合規的 Blob URL / Data URL 動態模組載入 (符合嚴格 CSP 規範)
   const res = await fetchImpl(scriptUrl);
   if (!res.ok) {
     throw new Error(`Failed to fetch glue script from "${scriptUrl}": ${res.status} ${res.statusText}`);
@@ -495,8 +513,10 @@ export async function initOCCT(
       throw new Error('self.initOpenCascade is not available');
     }
 
+    const normalizedBasePath = basePath.replace(/\/$/, '');
     const ocResult = globalObj.initOpenCascade({
       wasmBinary: binaryBuffer,
+      locateFile: (file: string) => `${normalizedBasePath}/${file}`,
     }) as unknown as { ready?: Promise<OpenCascadeInstance> } | Promise<OpenCascadeInstance>;
 
     const oc =
@@ -559,6 +579,7 @@ export async function initOCCTFromModule(
 
     const globalObj = globalThis as unknown as {
       initOpenCascade?: (opts: {
+        locateFile?: (file: string) => string;
         instantiateWasm?: (
           imports: WebAssembly.Imports,
           receiveInstance: (instance: WebAssembly.Instance, mod?: WebAssembly.Module) => void
@@ -570,7 +591,9 @@ export async function initOCCTFromModule(
       throw new Error('initOCCTFromModule: self.initOpenCascade is not available');
     }
 
+    const normalizedBasePath = basePath.replace(/\/$/, '');
     const ocResult = globalObj.initOpenCascade({
+      locateFile: (file: string) => `${normalizedBasePath}/${file}`,
       instantiateWasm(imports, receiveInstance) {
         WebAssembly.instantiate(wasmModule, imports)
           .then((instance) => {

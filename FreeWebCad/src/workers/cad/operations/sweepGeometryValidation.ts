@@ -187,13 +187,10 @@ interface SelfIntersectionOutcome {
   incompleteReason?: string;
 }
 
-function getNumericEnumValue(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return raw;
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    const val = (raw as { value: unknown }).value;
-    if (typeof val === 'number') return val;
-  }
-  return undefined;
+import { getOcctEnumToken, OcctEnumToken } from '../occtCompat';
+
+function getNumericEnumValue(raw: unknown): OcctEnumToken | undefined {
+  return getOcctEnumToken(raw);
 }
 
 function getShapeHash(shape: TopoDS_Shape): number {
@@ -538,15 +535,15 @@ function ensureFaceEdgeCurves(
   }
 }
 
-function isAnalyticSurfaceType(oc: OpenCascadeInstance, typeVal: number): boolean {
+function isAnalyticSurfaceType(oc: OpenCascadeInstance, typeVal: OcctEnumToken): boolean {
   const st = oc.GeomAbs_SurfaceType;
   if (!st) return false;
   const analyticValues = [
-    st.GeomAbs_Plane?.value,
-    st.GeomAbs_Cylinder?.value,
-    st.GeomAbs_Cone?.value,
-    st.GeomAbs_Sphere?.value,
-    st.GeomAbs_Torus?.value,
+    getOcctEnumToken(st.GeomAbs_Plane),
+    getOcctEnumToken(st.GeomAbs_Cylinder),
+    getOcctEnumToken(st.GeomAbs_Cone),
+    getOcctEnumToken(st.GeomAbs_Sphere),
+    getOcctEnumToken(st.GeomAbs_Torus),
   ];
   return analyticValues.includes(typeVal);
 }
@@ -708,7 +705,7 @@ function checkSingleFaceInternalFolds(
       }
 
       const surfType = getNumericEnumValue(surf.GetType());
-      if (surfType !== undefined && surfType === oc.GeomAbs_SurfaceType?.GeomAbs_Plane?.value) {
+      if (surfType !== undefined && surfType === getOcctEnumToken(oc.GeomAbs_SurfaceType?.GeomAbs_Plane)) {
         // 平面無法產生內部幾何反摺，仍採樣中心點驗證數值有效
         const uMinP = surf.FirstUParameter?.();
         const uMaxP = surf.LastUParameter?.();
