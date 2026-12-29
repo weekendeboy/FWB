@@ -6,7 +6,7 @@ import { SurfaceOffsetFeature } from '../../../types/features';
 import { TopoSubShapeRef } from '../../../types/tnp';
 import type { SelectionMode } from '../../../types/viewport';
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
-import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 
 export const SurfaceOffsetPropertyManager: React.FC = () => {
   const {
@@ -84,38 +84,33 @@ export const SurfaceOffsetPropertyManager: React.FC = () => {
 
   const isCopyMode = Math.abs(evaluatedOffset) <= 1e-6;
 
+  const previewSession = useFeaturePreviewSession();
+
   useEffect(() => {
-    let cancelled = false;
     if (!document || targetFaces.length === 0) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
-    const previewFeat: SurfaceOffsetFeature = {
-      id: editingFeatureId ?? 'preview-surf-offset',
-      name: 'Surface Offset Preview',
-      type: 'SURFACE_OFFSET',
-      isVisible: true,
-      isSuppressed: false,
-      targetFaces,
-      offsetDistance: evaluatedOffset,
-      isReversed,
-    };
 
-    const timer = setTimeout(async () => {
-      try {
-        const payload = await workerPool.scheduleFeaturePreview(document, previewFeat);
-        if (!cancelled) setPreviewMeshPayload(payload);
-      } catch {
-        if (!cancelled) setPreviewMeshPayload(null);
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? 'preview-surf-offset',
+        name: 'Surface Offset Preview',
+        type: 'SURFACE_OFFSET',
+        isVisible: true,
+        isSuppressed: false,
+        targetFaces,
+        offsetDistance: evaluatedOffset,
+        isReversed,
+      }),
+      {
+        debounceMs: 150,
+        onResult: (payload) => setPreviewMeshPayload(payload),
+        onError: () => setPreviewMeshPayload(null),
       }
-    }, 150);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      workerPool.cancelPendingPreviews();
-    };
-  }, [document, targetFaces, evaluatedOffset, isReversed, editingFeatureId, setPreviewMeshPayload]);
+    );
+  }, [document, targetFaces, evaluatedOffset, isReversed, editingFeatureId, previewSession, setPreviewMeshPayload]);
 
   const handleCaptureSelectedFaces = () => {
     const faces = selectedSubShapes.filter((s) => s.subType === 'FACE');
@@ -159,14 +154,14 @@ export const SurfaceOffsetPropertyManager: React.FC = () => {
       };
       addFeature(newFeat);
     }
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     closePropertyManager();
     setSelectedSubShapes([]);
     await recomputeDocument();
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
     setSelectedSubShapes([]);
   };

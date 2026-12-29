@@ -243,12 +243,17 @@ export const ShellPropertyManager: React.FC = () => {
     }
   }, [editingFeature, switchActiveSlot]);
 
+  const mountedRef = useRef(true);
+  const inFlightCountRef = useRef(0);
+
   // 1. 切換至表面選取模式，卸載時安全復原（僅當已無活躍 PropertyManager 時復原，消除面板切換競態 P3-06）
   useEffect(() => {
+    mountedRef.current = true;
     const currentMode = useCadStore.getState().selectionMode;
     const prevMode = currentMode === 'EDGE' ? 'FACE' : currentMode;
     setSelectionMode('FACE');
     return () => {
+      mountedRef.current = false;
       previewTokenRef.current += 1;
       workerPool.cancelPendingPreviews();
       if (useUIStore.getState().activePropertyManager === null) {
@@ -434,33 +439,39 @@ export const ShellPropertyManager: React.FC = () => {
     };
 
     const timer = window.setTimeout(() => {
-      if (previewTokenRef.current !== currentToken) return;
-      workerPool
-        .scheduleFeaturePreview(document, tempShell)
-        .then((payload: TransferableMeshPayload | null) => {
-          if (previewTokenRef.current === currentToken) {
-            if (payload) {
-              setPreviewMeshPayload(payload);
-              setShellError(null);
-            } else {
-              setPreviewMeshPayload(null);
-              setShellError((prev) => (prev?.category === 'CANCELLED' ? prev : null));
-            }
-          }
-        })
-        .catch((err: unknown) => {
-          if (previewTokenRef.current === currentToken) {
-            const classified = classifyShellError(err);
+      if (!mountedRef.current || previewTokenRef.current !== currentToken) return;
+      inFlightCountRef.current += 1;
+      const promise = workerPool.scheduleFeaturePreview(document, tempShell);
+      const dispatchedSeq = workerPool.getLatestPreviewSeq();
+      promise.then(
+        (payload: TransferableMeshPayload | null) => {
+          inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+          if (!mountedRef.current || previewTokenRef.current !== currentToken) return;
+          if (payload === null && workerPool.getLatestPreviewSeq() !== dispatchedSeq) return;
+          if (payload) {
+            setPreviewMeshPayload(payload);
+            setShellError(null);
+          } else {
             setPreviewMeshPayload(null);
-            setShellError(classified);
+            setShellError((prev) => (prev?.category === 'CANCELLED' ? prev : null));
           }
-        });
+        },
+        (err: unknown) => {
+          inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+          if (!mountedRef.current || previewTokenRef.current !== currentToken) return;
+          const classified = classifyShellError(err);
+          setPreviewMeshPayload(null);
+          setShellError(classified);
+        }
+      );
     }, 150);
 
     return () => {
       window.clearTimeout(timer);
       previewTokenRef.current += 1;
-      workerPool.cancelPendingPreviews();
+      if (inFlightCountRef.current > 0) {
+        workerPool.cancelPendingPreviews();
+      }
     };
   }, [
     document,

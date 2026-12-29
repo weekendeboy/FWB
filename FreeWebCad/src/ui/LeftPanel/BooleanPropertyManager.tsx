@@ -29,7 +29,7 @@ import {
   isSolidFeature,
 } from '../../types/features';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 
 const NON_SUPERSEDING_PATTERN_TYPES = new Set([
   'LINEAR_PATTERN',
@@ -263,56 +263,45 @@ export const BooleanPropertyManager: React.FC = () => {
     return toolBodyFeatureIds.filter((id) => id !== targetBodyFeatureId);
   }, [toolBodyFeatureIds, targetBodyFeatureId]);
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
   useEffect(() => {
     if (!document || effectiveTools.length === 0) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-
-    const tempBoolean: BooleanFeature = {
-      id: editingFeatureId ?? `boolean-preview-${Date.now()}`,
-      name: editingFeature ? editingFeature.name : '布林預覽',
-      type: 'BOOLEAN',
-      isVisible: true,
-      isSuppressed: false,
-      operation,
-      targetBodyFeatureId: targetBodyFeatureId || undefined,
-      toolBodyFeatureIds: effectiveTools,
-      simplifyResult,
-    };
-
-    const timer = window.setTimeout(() => {
-      if (previewTokenRef.current !== currentToken) return;
-      workerPool
-        .scheduleFeaturePreview(document, tempBoolean)
-        .then((payload: TransferableMeshPayload | null) => {
-          if (previewTokenRef.current === currentToken) {
-            if (payload) {
-              setPreviewMeshPayload(payload);
-              setErrorMessage(null);
-            } else {
-              setPreviewMeshPayload(null);
-              setErrorMessage('布林組合結果為空（請確認目標實體與工具實體之間是否具有重疊區域）');
-            }
-          }
-        })
-        .catch((err: unknown) => {
-          if (previewTokenRef.current === currentToken) {
-            const msg = err instanceof Error ? err.message : String(err);
-            setErrorMessage(msg);
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? `boolean-preview-${Date.now()}`,
+        name: editingFeature ? editingFeature.name : '布林預覽',
+        type: 'BOOLEAN',
+        isVisible: true,
+        isSuppressed: false,
+        operation,
+        targetBodyFeatureId: targetBodyFeatureId || undefined,
+        toolBodyFeatureIds: effectiveTools,
+        simplifyResult,
+      }),
+      {
+        debounceMs: 150,
+        onResult: (payload: TransferableMeshPayload | null) => {
+          if (payload) {
+            setPreviewMeshPayload(payload);
+            setErrorMessage(null);
+          } else {
             setPreviewMeshPayload(null);
+            setErrorMessage('布林組合結果為空（請確認目標實體與工具實體之間是否具有重疊區域）');
           }
-        });
-    }, 200);
-
-    return () => {
-      window.clearTimeout(timer);
-      workerPool.cancelPendingPreviews();
-    };
+        },
+        onError: (err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          setErrorMessage(msg);
+          setPreviewMeshPayload(null);
+        },
+      }
+    );
   }, [
     document,
     operation,
@@ -321,6 +310,7 @@ export const BooleanPropertyManager: React.FC = () => {
     simplifyResult,
     editingFeatureId,
     editingFeature,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -334,7 +324,7 @@ export const BooleanPropertyManager: React.FC = () => {
       return;
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     if (editingFeatureId && editingFeature) {
       updateFeature(editingFeatureId, {
@@ -382,7 +372,7 @@ export const BooleanPropertyManager: React.FC = () => {
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

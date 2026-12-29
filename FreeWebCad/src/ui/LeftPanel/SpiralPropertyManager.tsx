@@ -30,7 +30,7 @@ import type {
 import type { TopoSubShapeRef } from '../../types/tnp';
 import type { SelectionMode } from '../../types/viewport';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 import { PropertyManagerHeader } from './components/PropertyManagerHeader';
 
 const DEFAULT_PLANES = [
@@ -247,59 +247,53 @@ export const SpiralPropertyManager: React.FC = () => {
     direction,
   ]);
 
-  // 即時產生線框預覽
+  const previewSession = useFeaturePreviewSession();
+
+  // 即時產生線框預覽（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     if (!document || parsedParams.validationError) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       if (parsedParams.validationError) {
         setErrorMessage(parsedParams.validationError);
       }
       return;
     }
 
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      try {
-        const candidate: SpiralCurveFeature = {
-          id: editingFeature?.id ?? 'spiral-preview',
-          name: editingFeature?.name ?? 'SpiralPreview',
-          type: 'SPIRAL',
-          isVisible: true,
-          isSuppressed: false,
-          lawType,
-          basePlaneOrFaceRef,
-          centerOffset:
-            Math.abs(parsedParams.u) > 1e-6 || Math.abs(parsedParams.v) > 1e-6
-              ? { u: parsedParams.u, v: parsedParams.v }
-              : undefined,
-          startRadius: parsedParams.startRadius,
-          pitch: lawType === 'ARCHIMEDEAN' ? parsedParams.pitch : 0,
-          growthRate: lawType === 'LOGARITHMIC' ? parsedParams.growthRate : undefined,
-          revolutions: parsedParams.revolutions,
-          startAngleDeg: parsedParams.startAngleDeg,
-          direction,
-          handedness,
-          isReversed,
-        };
-        const preview = await workerPool
-          .getCADWorker()
-          .generateFeaturePreview(document, candidate);
-        if (!cancelled) {
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeature?.id ?? 'spiral-preview',
+        name: editingFeature?.name ?? 'SpiralPreview',
+        type: 'SPIRAL',
+        isVisible: true,
+        isSuppressed: false,
+        lawType,
+        basePlaneOrFaceRef,
+        centerOffset:
+          Math.abs(parsedParams.u) > 1e-6 || Math.abs(parsedParams.v) > 1e-6
+            ? { u: parsedParams.u, v: parsedParams.v }
+            : undefined,
+        startRadius: parsedParams.startRadius,
+        pitch: lawType === 'ARCHIMEDEAN' ? parsedParams.pitch : 0,
+        growthRate: lawType === 'LOGARITHMIC' ? parsedParams.growthRate : undefined,
+        revolutions: parsedParams.revolutions,
+        startAngleDeg: parsedParams.startAngleDeg,
+        direction,
+        handedness,
+        isReversed,
+      }),
+      {
+        debounceMs: 120,
+        onResult: (preview) => {
           setPreviewMeshPayload(preview);
           setErrorMessage(null);
-        }
-      } catch (err) {
-        if (!cancelled) {
+        },
+        onError: (err) => {
           setPreviewMeshPayload(null);
           setErrorMessage(err instanceof Error ? err.message : String(err));
-        }
+        },
       }
-    }, 120);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    );
   }, [
     document,
     editingFeature?.id,
@@ -310,6 +304,7 @@ export const SpiralPropertyManager: React.FC = () => {
     direction,
     handedness,
     isReversed,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -358,7 +353,7 @@ export const SpiralPropertyManager: React.FC = () => {
       });
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     closePropertyManager();
     await recomputeDocument();
     setStatusMessage(
@@ -369,7 +364,7 @@ export const SpiralPropertyManager: React.FC = () => {
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

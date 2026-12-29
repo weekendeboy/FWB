@@ -106,6 +106,12 @@ export function attachCadErrorMonitor(page: Page): CadErrorMonitor {
         if (stats) {
           console.log('[E2E Recompute Telemetry]', JSON.stringify(stats));
         }
+        const previewStats = await page.evaluate(
+          () => window.__test_bridge__?.getPreviewDispatchStats?.() ?? null
+        );
+        if (previewStats) {
+          console.log('[E2E Preview Telemetry]', JSON.stringify(previewStats));
+        }
       }
     },
   };

@@ -46,6 +46,7 @@ import type {
   TransferableMeshPayload,
 } from '../../types/worker-rpc';
 import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 import { PropertyManagerHeader } from './components/PropertyManagerHeader';
 import {
   FeatureScopeSection,
@@ -1002,19 +1003,19 @@ export const LoftPropertyManager: React.FC = () => {
     ),
   });
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
-  // 即時產生黃色半透明放樣預覽網格與三態診斷
+  // 即時產生黃色半透明放樣預覽網格與三態診斷（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     if (!document || sections.length < 2) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       setLocalErrorMessage(null);
       setRuntimeDiagnostic(null);
       return;
     }
 
     if (middleDatumPointError) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       setLocalErrorMessage(middleDatumPointError);
       setRuntimeDiagnostic({
         featureId: editingFeatureId,
@@ -1027,17 +1028,16 @@ export const LoftPropertyManager: React.FC = () => {
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-    const tempLoft = buildLoftPayload(
-      editingFeatureId ?? `loft-preview-${Date.now()}`,
-      editingFeature ? editingFeature.name : '放樣預覽'
-    );
-
-    workerPool
-      .getCADWorker()
-      .generateFeaturePreview(document, tempLoft)
-      .then((payload: TransferableMeshPayload | null) => {
-        if (previewTokenRef.current === currentToken) {
+    return previewSession.schedule(
+      document,
+      () =>
+        buildLoftPayload(
+          editingFeatureId ?? `loft-preview-${Date.now()}`,
+          editingFeature ? editingFeature.name : '放樣預覽'
+        ),
+      {
+        debounceMs: 150,
+        onResult: (payload: TransferableMeshPayload | null) => {
           if (payload) {
             setPreviewMeshPayload(payload);
             setLocalErrorMessage(null);
@@ -1056,10 +1056,8 @@ export const LoftPropertyManager: React.FC = () => {
               extractLoftValidationDiagnostic(msg, 'LOFT', editingFeatureId, 'PREVIEW')
             );
           }
-        }
-      })
-      .catch((err: unknown) => {
-        if (previewTokenRef.current === currentToken) {
+        },
+        onError: (err: unknown) => {
           const diag = extractLoftValidationDiagnostic(
             err,
             'LOFT',
@@ -1071,8 +1069,9 @@ export const LoftPropertyManager: React.FC = () => {
             diag?.reason ?? (err instanceof Error ? err.message : String(err))
           );
           setPreviewMeshPayload(null);
-        }
-      });
+        },
+      }
+    );
   }, [
     document,
     editingFeatureId,
@@ -1092,6 +1091,7 @@ export const LoftPropertyManager: React.FC = () => {
     scopeMode,
     targetSolidKeys,
     middleDatumPointError,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -1128,7 +1128,7 @@ export const LoftPropertyManager: React.FC = () => {
       return;
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     const activeBody =
       document.bodies.find((b) => b.id === document.activeBodyId) ?? document.bodies[0];
@@ -1207,6 +1207,7 @@ export const LoftPropertyManager: React.FC = () => {
         });
         setStatusMessage(formatted?.summary ?? resolvedDiag.reason ?? '放樣驗證未通過');
         // 保留面板開啟與原有截面／導引欄位供使用者修正
+        previewSession.endCommit();
         return;
       }
 
@@ -1230,6 +1231,7 @@ export const LoftPropertyManager: React.FC = () => {
       setRuntimeDiagnostic(diag);
       setLocalErrorMessage(diag?.reason ?? (err instanceof Error ? err.message : String(err)));
       setStatusMessage(diag?.reason ?? '放樣驗證失敗，已保留原欄位');
+      previewSession.endCommit();
     }
   };
 
@@ -1239,7 +1241,7 @@ export const LoftPropertyManager: React.FC = () => {
       pendingCommitFeatureIdRef.current = null;
       void recomputeDocument();
     }
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     setHoveredSubShape(null);
     closePropertyManager();
   };

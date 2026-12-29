@@ -10,7 +10,7 @@ import {
 } from '../../../types/features';
 import { Vector3D } from '../../../types/math';
 import type { SelectionMode } from '../../../types/viewport';
-import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 
 export const SurfaceFillPropertyManager: React.FC = () => {
   const {
@@ -149,37 +149,32 @@ export const SurfaceFillPropertyManager: React.FC = () => {
     setPassingPoints((prev) => [...prev, { x, y, z }]);
   };
 
+  const previewSession = useFeaturePreviewSession();
+
   useEffect(() => {
-    let cancelled = false;
     if (!document || boundaries.length === 0) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
-    const previewFeat: SurfaceFillFeature = {
-      id: editingFeatureId ?? 'preview-surf-fill',
-      name: 'Surface Fill Preview',
-      type: 'SURFACE_FILL',
-      isVisible: true,
-      isSuppressed: false,
-      boundaries,
-      passingPoints: passingPoints.map((coords) => ({ coords })),
-    };
 
-    const timer = setTimeout(async () => {
-      try {
-        const payload = await workerPool.scheduleFeaturePreview(document, previewFeat);
-        if (!cancelled) setPreviewMeshPayload(payload);
-      } catch {
-        if (!cancelled) setPreviewMeshPayload(null);
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? 'preview-surf-fill',
+        name: 'Surface Fill Preview',
+        type: 'SURFACE_FILL',
+        isVisible: true,
+        isSuppressed: false,
+        boundaries,
+        passingPoints: passingPoints.map((coords) => ({ coords })),
+      }),
+      {
+        debounceMs: 150,
+        onResult: (payload) => setPreviewMeshPayload(payload),
+        onError: () => setPreviewMeshPayload(null),
       }
-    }, 200);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      workerPool.cancelPendingPreviews();
-    };
-  }, [document, boundaries, passingPoints, editingFeatureId, setPreviewMeshPayload]);
+    );
+  }, [document, boundaries, passingPoints, editingFeatureId, previewSession, setPreviewMeshPayload]);
 
   const handleConfirm = async () => {
     if (boundaries.length === 0) {
@@ -206,14 +201,14 @@ export const SurfaceFillPropertyManager: React.FC = () => {
       };
       addFeature(newFeat);
     }
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     setSelectedSubShapes([]);
     closePropertyManager();
     await recomputeDocument();
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     setSelectedSubShapes([]);
     closePropertyManager();
   };

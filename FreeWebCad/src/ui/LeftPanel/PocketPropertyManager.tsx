@@ -25,7 +25,7 @@ import { TopoSubShapeRef } from '../../types/tnp';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
 import { resolveSketchContours2D } from '../../utils/contourResolver2D';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 import {
   publishTransformGizmoState,
   subscribeSingleAxisGizmoChange,
@@ -189,63 +189,54 @@ export const PocketPropertyManager: React.FC = () => {
     return res.success ? Math.max(0, res.value) : 0;
   }, [surfaceOffsetExpr, variableMap]);
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
-  // 5. 即時更新黃色半透明預覽 (含 150ms 防抖避免拖曳高階曲面頻繁送件阻塞 Worker)
+  // 5. 即時更新黃色半透明預覽（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     if (!document || !selectedSketchId) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
     if (isSurfaceMode && !targetSurfaceFeatureId && !targetSurfaceRef) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-
-    const tempPocket: PocketFeature = {
-      id: editingFeatureId ?? `pocket-preview-${Date.now()}`,
-      name: editingFeature ? editingFeature.name : '除料預覽',
-      type: 'POCKET',
-      isVisible: true,
-      isSuppressed: false,
-      sketchId: selectedSketchId,
-      depth: parsedDepth,
-      isThroughAll: endCondition === 'THROUGH_ALL',
-      isSymmetric: endCondition === 'MID_PLANE',
-      isReversed,
-      draftAngle: hasDraft ? parsedDraftAngle : undefined,
-      ...contourFields,
-      ...buildFeatureScopeFields(false, undefined, scopeMode, targetSolidKeys),
-      endCondition,
-      targetSurfaceFeatureId: isSurfaceMode && targetSurfaceFeatureId ? targetSurfaceFeatureId : undefined,
-      targetSurfaceRef: isSurfaceMode && targetSurfaceRef ? targetSurfaceRef : undefined,
-      surfaceOffset: endCondition === 'OFFSET_FROM_SURFACE' ? parsedSurfaceOffset : 0,
-      surfaceOffsetMode: endCondition === 'OFFSET_FROM_SURFACE' ? surfaceOffsetMode : undefined,
-      reverseSurfaceOffset:
-        endCondition === 'OFFSET_FROM_SURFACE' ? reverseSurfaceOffset : undefined,
-      autoExtendSurface: isSurfaceMode ? autoExtendSurface : undefined,
-    };
-
-    const timer = window.setTimeout(() => {
-      if (previewTokenRef.current !== currentToken) return;
-      workerPool
-        .getCADWorker()
-        .generateFeaturePreview(document, tempPocket)
-        .then((payload: TransferableMeshPayload | null) => {
-          if (previewTokenRef.current === currentToken) {
-            setPreviewMeshPayload(payload);
-          }
-        })
-        .catch((err: unknown) => {
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? `pocket-preview-${Date.now()}`,
+        name: editingFeature ? editingFeature.name : '除料預覽',
+        type: 'POCKET',
+        isVisible: true,
+        isSuppressed: false,
+        sketchId: selectedSketchId,
+        depth: parsedDepth,
+        isThroughAll: endCondition === 'THROUGH_ALL',
+        isSymmetric: endCondition === 'MID_PLANE',
+        isReversed,
+        draftAngle: hasDraft ? parsedDraftAngle : undefined,
+        ...contourFields,
+        ...buildFeatureScopeFields(false, undefined, scopeMode, targetSolidKeys),
+        endCondition,
+        targetSurfaceFeatureId: isSurfaceMode && targetSurfaceFeatureId ? targetSurfaceFeatureId : undefined,
+        targetSurfaceRef: isSurfaceMode && targetSurfaceRef ? targetSurfaceRef : undefined,
+        surfaceOffset: endCondition === 'OFFSET_FROM_SURFACE' ? parsedSurfaceOffset : 0,
+        surfaceOffsetMode: endCondition === 'OFFSET_FROM_SURFACE' ? surfaceOffsetMode : undefined,
+        reverseSurfaceOffset:
+          endCondition === 'OFFSET_FROM_SURFACE' ? reverseSurfaceOffset : undefined,
+        autoExtendSurface: isSurfaceMode ? autoExtendSurface : undefined,
+      }),
+      {
+        debounceMs: 120,
+        onResult: (payload: TransferableMeshPayload | null) => {
+          setPreviewMeshPayload(payload);
+        },
+        onError: (err: unknown) => {
           console.warn('PocketPropertyManager: preview failed', err);
-        });
-    }, 150);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
+        },
+      }
+    );
   }, [
     document,
     selectedSketchId,
@@ -266,16 +257,16 @@ export const PocketPropertyManager: React.FC = () => {
     contourFields,
     editingFeatureId,
     editingFeature,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
-  // 卸載時清除預覽與單軸 Gizmo
+  // 卸載時清除單軸 Gizmo（預覽網格與排程由 previewSession 負責清理）
   useEffect(() => {
     return () => {
       publishTransformGizmoState(null);
-      setPreviewMeshPayload(null);
     };
-  }, [setPreviewMeshPayload]);
+  }, []);
 
   // 同步單軸除料深度拖曳手柄 (Single-Axis Gizmo)
   useEffect(() => {
@@ -323,7 +314,7 @@ export const PocketPropertyManager: React.FC = () => {
       return;
     }
     setErrorMessage(null);
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     const surfaceFields: Partial<PocketFeature> = {
       endCondition,
@@ -393,7 +384,7 @@ export const PocketPropertyManager: React.FC = () => {
 
   // 7. 放棄取消 (✗ / Esc)
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
     setSelectedSubShapes([]);
   };

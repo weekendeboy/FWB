@@ -42,6 +42,15 @@ export type WorkerErrorListener = (event: ErrorEvent) => void;
 
 export const DEFAULT_CAD_MEMORY_HIGH_WATERMARK_BYTES = 512 * 1024 * 1024;
 
+export interface PreviewDispatchStats {
+  requestedCount: number;
+  cancelledPendingCount: number;
+  workerDispatchedCount: number;
+  staleDiscardedCount: number;
+  failedCount: number;
+  cancelCallsCount: number;
+}
+
 export interface WorkerFactoryOptions {
   createCADWorker?: () => Worker;
   createSketchWorker?: () => Worker;
@@ -139,6 +148,14 @@ export class WorkerPool {
   private activePreviewAbortController: AbortController | null = null;
   private activePreviewSandboxJobSeq: number | null = null;
   private nextPreviewSandboxJobSeq = 1_000_000;
+  private previewStats: PreviewDispatchStats = {
+    requestedCount: 0,
+    cancelledPendingCount: 0,
+    workerDispatchedCount: 0,
+    staleDiscardedCount: 0,
+    failedCount: 0,
+    cancelCallsCount: 0,
+  };
 
   private shellSandboxPool: ShellSandboxPool | null = null;
   private cachedWasmModule: WebAssembly.Module | null = null;
@@ -783,9 +800,38 @@ export class WorkerPool {
   }
 
   /**
+   * 讀取即時預覽排程遙測數據（只讀副本）
+   */
+  public getPreviewDispatchStats(): PreviewDispatchStats {
+    return { ...this.previewStats };
+  }
+
+  /**
+   * 重置即時預覽排程遙測計數器
+   */
+  public resetPreviewDispatchStats(): void {
+    this.previewStats = {
+      requestedCount: 0,
+      cancelledPendingCount: 0,
+      workerDispatchedCount: 0,
+      staleDiscardedCount: 0,
+      failedCount: 0,
+      cancelCallsCount: 0,
+    };
+  }
+
+  /**
+   * 取得目前最新預覽世代序號（供 UI Session 區分外部取消與幾何回傳 null）
+   */
+  public getLatestPreviewSeq(): number {
+    return this.latestPreviewSeq;
+  }
+
+  /**
    * 主動取消所有尚未執行的佇列中特徵預覽，並立即中止執行中的抽殼沙盒預覽，防止連續編輯造成阻塞
    */
   public cancelPendingPreviews(): void {
+    this.previewStats.cancelCallsCount += 1;
     this.latestPreviewSeq += 1;
     this.abortActiveSandboxPreview();
   }
@@ -857,6 +903,7 @@ export class WorkerPool {
     doc: DocumentTree,
     activeFeature: FeatureNode
   ): Promise<TransferableMeshPayload | null> {
+    this.previewStats.requestedCount += 1;
     const mySeq = ++this.latestPreviewSeq;
     this.abortActiveSandboxPreview();
     const previewAbortController = new AbortController();
@@ -867,132 +914,146 @@ export class WorkerPool {
       if (this.activePreviewAbortController === previewAbortController) {
         this.activePreviewAbortController = null;
       }
+      this.previewStats.cancelledPendingCount += 1;
       return null;
     }
 
     const executePreview = async (): Promise<TransferableMeshPayload | null> => {
       if (mySeq !== this.latestPreviewSeq || previewAbortController.signal.aborted) {
+        this.previewStats.cancelledPendingCount += 1;
         return null;
       }
 
-      // Sprint 2: 若為任意未抑制 THICK_SOLID 預覽且雙槽沙盒已就緒，一律走 3s 硬上限隔離沙盒（含多厚度覆寫與連續薄殼），
-      // 嚴禁任何繞道退回主 CAD Worker 執行 makeThickSolid。
-      const sandboxActive =
-        this.shellSandboxEnabled && Boolean(this.shellSandboxPool?.isConfigured());
-      if (this.isEligibleForShellSandbox(activeFeature) && sandboxActive && this.shellSandboxPool) {
-        const worker = this.getCADWorker();
-        if (typeof worker.prepareShellSandboxInput === 'function') {
-          await this.runCADTask((w) => this.invokeSetShellSandboxEnforced(w, true));
-          if (mySeq !== this.latestPreviewSeq || previewAbortController.signal.aborted) {
-            return null;
-          }
-
-          // 若上游尚有更早的未抑制薄殼，先依序透過沙盒預計算並注入
-          const upstreamPrecompute = await this.precomputeShellFeaturesInSandbox(doc, {
-            stopBeforeFeatureId: activeFeature.id,
-            isPreview: true,
-            signal: previewAbortController.signal,
-          });
-          if (
-            upstreamPrecompute.cancelled ||
-            mySeq !== this.latestPreviewSeq ||
-            previewAbortController.signal.aborted
-          ) {
-            return null;
-          }
-          if (upstreamPrecompute.failedShellError) {
-            throw upstreamPrecompute.failedShellError;
-          }
-          if (upstreamPrecompute.failedFeatureError) {
-            throw new ShellSandboxError(upstreamPrecompute.failedFeatureError, {
-              failureReason: 'UNSUPPORTED_GEOMETRY',
-              timedOut: false,
-              cancelled: false,
-              riskFlags: 0,
-            });
-          }
-
-          const input = await this.runCADTask((w) =>
-            this.invokePrepareShellInput(w, doc, activeFeature)
-          );
-          if (mySeq !== this.latestPreviewSeq || previewAbortController.signal.aborted) {
-            return null;
-          }
-          if (!input) {
-            return null;
-          }
-
-          const previewJobSeq = this.nextPreviewSandboxJobSeq++;
-          this.activePreviewSandboxJobSeq = previewJobSeq;
-          let resp: ShellSandboxRunResponse;
-          try {
-            resp = await this.shellSandboxPool.executeShell(
-              {
-                featureId: input.featureId,
-                shapeBuffer: input.shapeBuffer,
-                format: input.format,
-                openingFaceIndices: input.openingFaceIndices,
-                ...(input.openingFaceAnchors
-                  ? { openingFaceAnchors: input.openingFaceAnchors }
-                  : {}),
-                ...(input.targetSolidAnchor
-                  ? { targetSolidAnchor: input.targetSolidAnchor }
-                  : {}),
-                ...(input.faceThicknessOverrides
-                  ? { faceThicknessOverrides: input.faceThicknessOverrides }
-                  : {}),
-                signedOffset: input.signedOffset,
-                closingTolerance: input.closingTolerance,
-                softDeadlineMs: SHELL_PREVIEW_SOFT_DEADLINE_MS,
-                optionsBitmask: SHELL_V2_OPTIONS.NORMALIZE_ANALYTIC,
-                wantPreviewMesh: true,
-              },
-              {
-                hardTimeoutMs: this.shellNormalTimeoutMs,
-                degradedMode: false,
-                signal: previewAbortController.signal,
-                jobSeq: previewJobSeq,
-              }
-            );
-          } finally {
-            if (this.activePreviewSandboxJobSeq === previewJobSeq) {
-              this.activePreviewSandboxJobSeq = null;
+      try {
+        // Sprint 2: 若為任意未抑制 THICK_SOLID 預覽且雙槽沙盒已就緒，一律走 3s 硬上限隔離沙盒（含多厚度覆寫與連續薄殼），
+        // 嚴禁任何繞道退回主 CAD Worker 執行 makeThickSolid。
+        const sandboxActive =
+          this.shellSandboxEnabled && Boolean(this.shellSandboxPool?.isConfigured());
+        if (this.isEligibleForShellSandbox(activeFeature) && sandboxActive && this.shellSandboxPool) {
+          const worker = this.getCADWorker();
+          if (typeof worker.prepareShellSandboxInput === 'function') {
+            await this.runCADTask((w) => this.invokeSetShellSandboxEnforced(w, true));
+            if (mySeq !== this.latestPreviewSeq || previewAbortController.signal.aborted) {
+              this.previewStats.cancelledPendingCount += 1;
+              return null;
             }
-          }
 
-          if (
-            resp.cancelled ||
-            resp.failureReason === 'CANCELLED' ||
-            mySeq !== this.latestPreviewSeq ||
-            previewAbortController.signal.aborted
-          ) {
-            return null;
-          }
-          if (!resp.ok) {
-            const failureReason = resolveShellFailureReason(resp);
-            throw new ShellSandboxError(
-              resp.errorMessage ?? '薄殼壁厚過大、逾時或造成幾何內部自相交潰縮',
-              {
-                failureReason,
-                timedOut: resp.timedOut,
-                cancelled: Boolean(resp.cancelled),
-                riskFlags: resp.riskFlags ?? 0,
-                phaseTimings: resp.phaseTimings,
-                statusCode: resp.statusCode,
-              }
+            // 若上游尚有更早的未抑制薄殼，先依序透過沙盒預計算並注入
+            const upstreamPrecompute = await this.precomputeShellFeaturesInSandbox(doc, {
+              stopBeforeFeatureId: activeFeature.id,
+              isPreview: true,
+              signal: previewAbortController.signal,
+            });
+            if (
+              upstreamPrecompute.cancelled ||
+              mySeq !== this.latestPreviewSeq ||
+              previewAbortController.signal.aborted
+            ) {
+              this.previewStats.cancelledPendingCount += 1;
+              return null;
+            }
+            if (upstreamPrecompute.failedShellError) {
+              throw upstreamPrecompute.failedShellError;
+            }
+            if (upstreamPrecompute.failedFeatureError) {
+              throw new ShellSandboxError(upstreamPrecompute.failedFeatureError, {
+                failureReason: 'UNSUPPORTED_GEOMETRY',
+                timedOut: false,
+                cancelled: false,
+                riskFlags: 0,
+              });
+            }
+
+            const input = await this.runCADTask((w) =>
+              this.invokePrepareShellInput(w, doc, activeFeature)
             );
-          }
-          return resp.previewMesh ?? null;
-        }
-      }
+            if (mySeq !== this.latestPreviewSeq || previewAbortController.signal.aborted) {
+              this.previewStats.cancelledPendingCount += 1;
+              return null;
+            }
+            if (!input) {
+              return null;
+            }
 
-      const result = await this.runCADTask((worker) =>
-        worker.generateFeaturePreview(doc, activeFeature, mySeq)
-      );
-      if (mySeq !== this.latestPreviewSeq || previewAbortController.signal.aborted) {
-        return null;
+            const previewJobSeq = this.nextPreviewSandboxJobSeq++;
+            this.activePreviewSandboxJobSeq = previewJobSeq;
+            this.previewStats.workerDispatchedCount += 1;
+            let resp: ShellSandboxRunResponse;
+            try {
+              resp = await this.shellSandboxPool.executeShell(
+                {
+                  featureId: input.featureId,
+                  shapeBuffer: input.shapeBuffer,
+                  format: input.format,
+                  openingFaceIndices: input.openingFaceIndices,
+                  ...(input.openingFaceAnchors
+                    ? { openingFaceAnchors: input.openingFaceAnchors }
+                    : {}),
+                  ...(input.targetSolidAnchor
+                    ? { targetSolidAnchor: input.targetSolidAnchor }
+                    : {}),
+                  ...(input.faceThicknessOverrides
+                    ? { faceThicknessOverrides: input.faceThicknessOverrides }
+                    : {}),
+                  signedOffset: input.signedOffset,
+                  closingTolerance: input.closingTolerance,
+                  softDeadlineMs: SHELL_PREVIEW_SOFT_DEADLINE_MS,
+                  optionsBitmask: SHELL_V2_OPTIONS.NORMALIZE_ANALYTIC,
+                  wantPreviewMesh: true,
+                },
+                {
+                  hardTimeoutMs: this.shellNormalTimeoutMs,
+                  degradedMode: false,
+                  signal: previewAbortController.signal,
+                  jobSeq: previewJobSeq,
+                }
+              );
+            } finally {
+              if (this.activePreviewSandboxJobSeq === previewJobSeq) {
+                this.activePreviewSandboxJobSeq = null;
+              }
+            }
+
+            if (
+              resp.cancelled ||
+              resp.failureReason === 'CANCELLED' ||
+              mySeq !== this.latestPreviewSeq ||
+              previewAbortController.signal.aborted
+            ) {
+              this.previewStats.staleDiscardedCount += 1;
+              return null;
+            }
+            if (!resp.ok) {
+              const failureReason = resolveShellFailureReason(resp);
+              throw new ShellSandboxError(
+                resp.errorMessage ?? '薄殼壁厚過大、逾時或造成幾何內部自相交潰縮',
+                {
+                  failureReason,
+                  timedOut: resp.timedOut,
+                  cancelled: Boolean(resp.cancelled),
+                  riskFlags: resp.riskFlags ?? 0,
+                  phaseTimings: resp.phaseTimings,
+                  statusCode: resp.statusCode,
+                }
+              );
+            }
+            return resp.previewMesh ?? null;
+          }
+        }
+
+        this.previewStats.workerDispatchedCount += 1;
+        const result = await this.runCADTask((worker) =>
+          worker.generateFeaturePreview(doc, activeFeature, mySeq)
+        );
+        if (mySeq !== this.latestPreviewSeq || previewAbortController.signal.aborted) {
+          this.previewStats.staleDiscardedCount += 1;
+          return null;
+        }
+        return result;
+      } catch (err) {
+        this.previewStats.failedCount += 1;
+        throw err;
       }
-      return result;
     };
 
     const nextTask = this.previewChain

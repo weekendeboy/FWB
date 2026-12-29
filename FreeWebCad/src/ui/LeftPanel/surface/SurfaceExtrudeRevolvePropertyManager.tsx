@@ -9,7 +9,7 @@ import {
   DatumLineFeature,
 } from '../../../types/features';
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
-import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 
 export const SurfaceExtrudeRevolvePropertyManager: React.FC = () => {
   const {
@@ -108,10 +108,11 @@ export const SurfaceExtrudeRevolvePropertyManager: React.FC = () => {
     return res.success && res.value > 0 ? Math.min(360, res.value) : 360;
   }, [angleExpr, variableMap]);
 
+  const previewSession = useFeaturePreviewSession();
+
   useEffect(() => {
-    let cancelled = false;
     if (!document || !selectedSketchId) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
     const previewFeat: SurfaceExtrudeFeature | SurfaceRevolveFeature = isRevolve
@@ -139,21 +140,19 @@ export const SurfaceExtrudeRevolvePropertyManager: React.FC = () => {
           isReversed,
         };
 
-    const timer = setTimeout(async () => {
-      try {
-        const payload = await workerPool.getCADWorker().generateFeaturePreview(document, previewFeat);
-        if (!cancelled) {
+    return previewSession.schedule(
+      document,
+      () => previewFeat,
+      {
+        debounceMs: 100,
+        onResult: (payload) => {
           setPreviewMeshPayload(payload);
-        }
-      } catch {
-        if (!cancelled) setPreviewMeshPayload(null);
+        },
+        onError: () => {
+          setPreviewMeshPayload(null);
+        },
       }
-    }, 80);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
+    );
   }, [
     document,
     selectedSketchId,
@@ -165,6 +164,7 @@ export const SurfaceExtrudeRevolvePropertyManager: React.FC = () => {
     isReversed,
     axisRef,
     evaluatedAngle,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -222,13 +222,13 @@ export const SurfaceExtrudeRevolvePropertyManager: React.FC = () => {
       addFeature(newFeat);
       consumeSketchFeature(selectedSketchId);
     }
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     closePropertyManager();
     await recomputeDocument();
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

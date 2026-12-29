@@ -25,7 +25,7 @@ import { SketchLineEntity } from '../../types/sketch';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
 import { resolveSketchContours2D } from '../../utils/contourResolver2D';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 import { resolveAxisRefFromSelectedEdge } from '../../workers/cad/operations/tesselate';
 import { inferDefaultRevolveAxis } from './revolveAxisInference';
 import {
@@ -249,43 +249,41 @@ export const RevolvePropertyManager: React.FC = () => {
     return 360;
   }, [angleExpr, variableMap]);
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
-  // 6. 即時更新黃色半透明預覽
+  // 6. 即時更新黃色半透明預覽（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     if (!document || !selectedSketchId || !axisRef) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-
-    const tempRevolve: RevolveFeature = {
-      id: editingFeatureId ?? `revolve-preview-${Date.now()}`,
-      name: editingFeature ? editingFeature.name : '旋轉預覽',
-      type: 'REVOLVE',
-      isVisible: true,
-      isSuppressed: false,
-      sketchId: selectedSketchId,
-      axisRef,
-      angle: parsedAngle,
-      isReversed,
-      mergeSolids,
-      ...contourFields,
-      ...buildFeatureScopeFields(true, mergeSolids, scopeMode, targetSolidKeys),
-    };
-
-    workerPool
-      .getCADWorker()
-      .generateFeaturePreview(document, tempRevolve)
-      .then((payload: TransferableMeshPayload | null) => {
-        if (previewTokenRef.current === currentToken) {
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? `revolve-preview-${Date.now()}`,
+        name: editingFeature ? editingFeature.name : '旋轉預覽',
+        type: 'REVOLVE',
+        isVisible: true,
+        isSuppressed: false,
+        sketchId: selectedSketchId,
+        axisRef,
+        angle: parsedAngle,
+        isReversed,
+        mergeSolids,
+        ...contourFields,
+        ...buildFeatureScopeFields(true, mergeSolids, scopeMode, targetSolidKeys),
+      }),
+      {
+        debounceMs: 120,
+        onResult: (payload: TransferableMeshPayload | null) => {
           setPreviewMeshPayload(payload);
-        }
-      })
-      .catch((err: unknown) => {
-        console.warn('RevolvePropertyManager: preview failed', err);
-      });
+        },
+        onError: (err: unknown) => {
+          console.warn('RevolvePropertyManager: preview failed', err);
+        },
+      }
+    );
   }, [
     document,
     selectedSketchId,
@@ -296,6 +294,9 @@ export const RevolvePropertyManager: React.FC = () => {
     scopeMode,
     targetSolidKeys,
     contourFields,
+    editingFeatureId,
+    editingFeature,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -310,7 +311,7 @@ export const RevolvePropertyManager: React.FC = () => {
       return;
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     if (editingFeatureId && editingFeature) {
       updateFeature(editingFeatureId, {
@@ -356,7 +357,7 @@ export const RevolvePropertyManager: React.FC = () => {
 
   // 8. 取消放棄 (✗ / Esc)
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
     setSelectedSubShapes([]);
   };

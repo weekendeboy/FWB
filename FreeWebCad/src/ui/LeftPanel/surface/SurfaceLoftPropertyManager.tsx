@@ -35,6 +35,7 @@ import type {
   TransferableMeshPayload,
 } from '../../../types/worker-rpc';
 import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 import { PropertyManagerHeader } from '../components/PropertyManagerHeader';
 import {
   LoftGuideAndConstraintSection,
@@ -321,9 +322,11 @@ export const SurfaceLoftPropertyManager: React.FC = () => {
     useSmoothing,
   });
 
+  const previewSession = useFeaturePreviewSession();
+
   useEffect(() => {
     if (!document || sections.length < 2 || middleDatumPointError) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       if (middleDatumPointError) {
         setLocalErrorMessage(middleDatumPointError);
         setRuntimeDiagnostic(
@@ -341,17 +344,16 @@ export const SurfaceLoftPropertyManager: React.FC = () => {
       return;
     }
 
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      try {
-        const candidate = buildPayload(
+    return previewSession.schedule(
+      document,
+      () =>
+        buildPayload(
           editingFeature?.id ?? 'surf-loft-preview',
           editingFeature?.name ?? 'SurfaceLoftPreview'
-        );
-        const preview: TransferableMeshPayload | null = await workerPool
-          .getCADWorker()
-          .generateFeaturePreview(document, candidate);
-        if (!cancelled) {
+        ),
+      {
+        debounceMs: 150,
+        onResult: (preview: TransferableMeshPayload | null) => {
           if (preview) {
             setPreviewMeshPayload(preview);
             setLocalErrorMessage(null);
@@ -370,9 +372,8 @@ export const SurfaceLoftPropertyManager: React.FC = () => {
               extractLoftValidationDiagnostic(msg, 'SURFACE_LOFT', editingFeatureId, 'PREVIEW')
             );
           }
-        }
-      } catch (err) {
-        if (!cancelled) {
+        },
+        onError: (err: unknown) => {
           const diag = extractLoftValidationDiagnostic(
             err,
             'SURFACE_LOFT',
@@ -384,14 +385,9 @@ export const SurfaceLoftPropertyManager: React.FC = () => {
           setLocalErrorMessage(
             diag?.reason ?? (err instanceof Error ? err.message : String(err))
           );
-        }
+        },
       }
-    }, 150);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    );
   }, [
     document,
     editingFeature,
@@ -406,6 +402,7 @@ export const SurfaceLoftPropertyManager: React.FC = () => {
     seamlessClosed,
     useSmoothing,
     middleDatumPointError,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -456,7 +453,7 @@ export const SurfaceLoftPropertyManager: React.FC = () => {
       return;
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     let targetFeatureId: string;
     let targetFeatureName: string;
@@ -538,6 +535,7 @@ export const SurfaceLoftPropertyManager: React.FC = () => {
         });
         setStatusMessage(formatted?.summary ?? resolvedDiag.reason ?? '放樣曲面驗證未通過');
         // 保留面板開啟與原有截面／導引欄位供使用者修正
+        previewSession.endCommit();
         return;
       }
 
@@ -560,6 +558,7 @@ export const SurfaceLoftPropertyManager: React.FC = () => {
       setRuntimeDiagnostic(diag);
       setLocalErrorMessage(diag?.reason ?? (err instanceof Error ? err.message : String(err)));
       setStatusMessage(diag?.reason ?? '放樣曲面驗證失敗，已保留原欄位');
+      previewSession.endCommit();
     }
   };
 
@@ -569,7 +568,7 @@ export const SurfaceLoftPropertyManager: React.FC = () => {
       pendingCommitFeatureIdRef.current = null;
       void recomputeDocument();
     }
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     setHoveredSubShape(null);
     closePropertyManager();
   };

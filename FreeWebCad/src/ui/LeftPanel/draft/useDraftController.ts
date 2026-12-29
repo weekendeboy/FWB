@@ -32,6 +32,7 @@ import {
 } from '../../../types/worker-rpc';
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
 import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 
 export type DraftPickMode = 'TARGET_FACES' | 'NEUTRAL_FACE' | 'PULL_REF' | 'PARTING_EDGES';
 
@@ -695,20 +696,23 @@ export function useDraftController(options?: {
     }
   };
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
   const localPreviewTimerRef = useRef<number | null>(null);
   const previewTimerRef = options?.previewTimerRef ?? localPreviewTimerRef;
   const isPartingOrStep = draftMode === 'PARTING_LINE' || draftMode === 'STEP_DRAFT';
   const hasPartingSource = Boolean(partingSketchId) || partingEdges.length > 0;
 
-  const clearPendingPreview = options?.clearPendingPreview ?? (() => {
-    if (previewTimerRef.current !== null) {
+  const clearPendingPreview = () => {
+    if (options?.clearPendingPreview) {
+      options.clearPendingPreview();
+    } else if (previewTimerRef.current !== null) {
       window.clearTimeout(previewTimerRef.current);
       previewTimerRef.current = null;
     }
-  });
+    previewSession.cancel({ clearMesh: false, cancelWorker: true });
+  };
 
-  // 即時更新黃色半透明預覽與三態診斷回饋
+  // 即時更新黃色半透明預覽與三態診斷回饋（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     const ready =
       draftMode === 'NEUTRAL_PLANE' ? targetFaces.length > 0 : hasPartingSource;
@@ -747,14 +751,12 @@ export function useDraftController(options?: {
       window.clearTimeout(previewTimerRef.current);
       previewTimerRef.current = null;
     }
-    let cancelled = false;
-    const currentToken = ++previewTokenRef.current;
 
-    const timer = window.setTimeout(() => {
-      previewTimerRef.current = null;
-      if (cancelled) return;
-      const tempDraft: DraftFeature = {
-        id: editingFeatureId ?? `draft-preview-${Date.now()}`,
+    const previewId = editingFeatureId ?? `draft-preview-${Date.now()}`;
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: previewId,
         name: editingFeature ? editingFeature.name : '拔模預覽',
         type: 'DRAFT',
         isVisible: true,
@@ -772,19 +774,16 @@ export function useDraftController(options?: {
         angle2: isPartingOrStep && bothSidesMode === 'ASYMMETRIC' ? parsedAngle2 : undefined,
         reversePull: isPartingOrStep ? reversePull : undefined,
         stepTransition: draftMode === 'STEP_DRAFT' ? stepTransition : undefined,
-      };
-
-      workerPool
-        .getCADWorker()
-        .generateFeaturePreview(document, tempDraft)
-        .then((payload: TransferableMeshPayload | null) => {
-          if (cancelled || previewTokenRef.current !== currentToken) return;
+      }),
+      {
+        debounceMs: 150,
+        onResult: (payload: TransferableMeshPayload | null) => {
           if (payload) {
             const payloadDiag =
               payload.previewDiagnostic?.featureType === 'DRAFT'
                 ? payload.previewDiagnostic
                 : {
-                    featureId: tempDraft.id,
+                    featureId: previewId,
                     featureType: 'DRAFT' as const,
                     mode: 'PREVIEW' as const,
                     checkStatus: 'PASSED' as const,
@@ -798,7 +797,7 @@ export function useDraftController(options?: {
           } else {
             setPreviewMeshPayload(null);
             const fallbackDiag: FeatureValidationDiagnostic = {
-              featureId: tempDraft.id,
+              featureId: previewId,
               featureType: 'DRAFT',
               mode: 'PREVIEW',
               checkStatus: 'FAILED',
@@ -810,13 +809,12 @@ export function useDraftController(options?: {
             };
             setRuntimeDiagnostic(fallbackDiag);
           }
-        })
-        .catch((err: unknown) => {
-          if (cancelled || previewTokenRef.current !== currentToken) return;
-          const diag = extractDraftValidationDiagnostic(err, tempDraft.id, 'PREVIEW');
+        },
+        onError: (err: unknown) => {
+          const diag = extractDraftValidationDiagnostic(err, previewId, 'PREVIEW');
           setRuntimeDiagnostic(
             diag ?? {
-              featureId: tempDraft.id,
+              featureId: previewId,
               featureType: 'DRAFT',
               mode: 'PREVIEW',
               checkStatus: 'FAILED',
@@ -825,17 +823,9 @@ export function useDraftController(options?: {
             }
           );
           setPreviewMeshPayload(null);
-        });
-    }, 150);
-    previewTimerRef.current = timer;
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      if (previewTimerRef.current === timer) {
-        previewTimerRef.current = null;
+        },
       }
-    };
+    );
   }, [
     document,
     draftMode,
@@ -855,6 +845,7 @@ export function useDraftController(options?: {
     isReversed,
     editingFeatureId,
     editingFeature,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -893,7 +884,7 @@ export function useDraftController(options?: {
     }
 
     clearPendingPreview();
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     setValidationErrorMessage(null);
 
     const draftPayload: Partial<DraftFeature> = {
@@ -1001,6 +992,7 @@ export function useDraftController(options?: {
           feedback?.displayMessage ?? `3D 拔模「${targetFeatureName}」建立失敗`
         );
         // 保留面板與所有原角度／選取欄位供使用者修正
+        previewSession.endCommit();
         return;
       }
 
@@ -1029,12 +1021,13 @@ export function useDraftController(options?: {
         feedback?.displayMessage ??
           `3D 拔模建立失敗: ${err instanceof Error ? err.message : String(err)}`
       );
+      previewSession.endCommit();
     }
   };
 
   const handleCancel = () => {
     clearPendingPreview();
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     setHoveredSubShape(null);
     if (pendingCommitFeatureIdRef.current) {
       removeFeature(pendingCommitFeatureIdRef.current);

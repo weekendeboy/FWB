@@ -22,7 +22,7 @@ import {
 import { Vector3D } from '../../types/math';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 import { PropertyManagerHeader } from './components/PropertyManagerHeader';
 import {
   publishTransformGizmoState,
@@ -255,47 +255,45 @@ export const TransformBodyPropertyManager: React.FC = () => {
     });
   }, []);
 
-  // 卸載時關閉 Gizmo 與預覽網格
+  const previewSession = useFeaturePreviewSession();
+
+  // 卸載時關閉 Gizmo
   useEffect(() => {
     return () => {
       publishTransformGizmoState(null);
-      setPreviewMeshPayload(null);
     };
-  }, [setPreviewMeshPayload]);
+  }, []);
 
   // 觸發 Worker 即時預覽（拖曳過程中暫緩 Worker 呼叫以維持 60 FPS 矩陣預覽，pointerup 後自動重算 B-Rep 預覽）
-  const previewTokenRef = useRef(0);
   useEffect(() => {
     if (!document || suppressPreviewRef.current) {
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-
-    const tempMove: MoveCopyBodyFeature = {
-      id: editingFeatureId ?? `move-preview-${Date.now()}`,
-      name: editingFeature ? editingFeature.name : '移動預覽',
-      type: 'MOVE_BODY',
-      isVisible: true,
-      isSuppressed: false,
-      sourceFeatureIds: sourceFeatureIds.length > 0 ? sourceFeatureIds : undefined,
-      translation,
-      rotationEulerDeg,
-      pivot,
-      copyBody,
-    };
-
-    workerPool
-      .getCADWorker()
-      .generateFeaturePreview(document, tempMove)
-      .then((payload: TransferableMeshPayload | null) => {
-        if (previewTokenRef.current === currentToken) {
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? `move-preview-${Date.now()}`,
+        name: editingFeature ? editingFeature.name : '移動預覽',
+        type: 'MOVE_BODY',
+        isVisible: true,
+        isSuppressed: false,
+        sourceFeatureIds: sourceFeatureIds.length > 0 ? sourceFeatureIds : undefined,
+        translation,
+        rotationEulerDeg,
+        pivot,
+        copyBody,
+      }),
+      {
+        debounceMs: 120,
+        onResult: (payload: TransferableMeshPayload | null) => {
           setPreviewMeshPayload(payload);
-        }
-      })
-      .catch((err: unknown) => {
-        console.warn('TransformBodyPropertyManager: preview failed', err);
-      });
+        },
+        onError: (err: unknown) => {
+          console.warn('TransformBodyPropertyManager: preview failed', err);
+        },
+      }
+    );
   }, [
     document,
     sourceFeatureIds,
@@ -306,6 +304,7 @@ export const TransformBodyPropertyManager: React.FC = () => {
     previewCommitTick,
     editingFeatureId,
     editingFeature,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -340,7 +339,7 @@ export const TransformBodyPropertyManager: React.FC = () => {
     }
 
     publishTransformGizmoState(null);
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     if (editingFeatureId && editingFeature) {
       updateFeature(editingFeatureId, {
@@ -382,7 +381,7 @@ export const TransformBodyPropertyManager: React.FC = () => {
 
   const handleCancel = () => {
     publishTransformGizmoState(null);
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

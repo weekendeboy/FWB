@@ -31,7 +31,7 @@ import { Vector3D } from '../../../types/math';
 import { TopoSubShapeRef } from '../../../types/tnp';
 import { TransferableMeshPayload } from '../../../types/worker-rpc';
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
-import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 import {
   Pattern3DType,
   AxisPreset,
@@ -507,52 +507,42 @@ export function usePattern3DController() {
     targetSolidKeys,
   ]);
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
-  // 即時預覽管線 (防抖 150ms 避免快速切換軸向/特徵時連續排入重度 OCCT 布林預覽阻塞 Worker)
+  // 即時預覽管線 (統一走防抖 150ms + 搶佔取消 + 過期結果防護)
   useEffect(() => {
     if (!document) return;
     if (scopeMode === 'FEATURES' && selectedSourceFeatureIds.length === 0) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       setErrorMessage(null);
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-    const tempFeature = buildPatternFeature(featureOptions);
-
-    const timer = window.setTimeout(() => {
-      if (currentToken !== previewTokenRef.current) return;
-      workerPool
-        .getCADWorker()
-        .generateFeaturePreview(document, tempFeature)
-        .then((payload: TransferableMeshPayload | null) => {
-          if (currentToken === previewTokenRef.current) {
-            setPreviewMeshPayload(payload);
-            setErrorMessage(null);
-          }
-        })
-        .catch((err: unknown) => {
-          if (currentToken === previewTokenRef.current) {
-            setPreviewMeshPayload(null);
-            const msg = err instanceof Error ? err.message : String(err);
-            setErrorMessage(msg);
-          }
-        });
-    }, 300);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [document, featureOptions, scopeMode, selectedSourceFeatureIds.length, setPreviewMeshPayload]);
+    return previewSession.schedule(
+      document,
+      () => buildPatternFeature(featureOptions),
+      {
+        debounceMs: 150,
+        onResult: (payload: TransferableMeshPayload | null) => {
+          setPreviewMeshPayload(payload);
+          setErrorMessage(null);
+        },
+        onError: (err: unknown) => {
+          setPreviewMeshPayload(null);
+          const msg = err instanceof Error ? err.message : String(err);
+          setErrorMessage(msg);
+        },
+      }
+    );
+  }, [document, featureOptions, scopeMode, selectedSourceFeatureIds.length, previewSession, setPreviewMeshPayload]);
 
   // 確認套用
   const handleConfirm = async () => {
     try {
       if (editingFeatureId && editingFeature) {
         const feature = buildPatternFeature(featureOptions);
+        previewSession.beginCommit();
         updateFeature(editingFeatureId, feature);
-        setPreviewMeshPayload(null);
         setSelectedSubShapes([]);
         closePropertyManager();
         setStatusMessage(`已成功更新 3D 變換特徵「${editingFeature.name}」`);
@@ -580,19 +570,20 @@ export function usePattern3DController() {
         name: autoName,
       });
 
+      previewSession.beginCommit();
       addFeature(feature);
-      setPreviewMeshPayload(null);
       setSelectedSubShapes([]);
       closePropertyManager();
       setStatusMessage('3D 變換特徵建立完成');
     } catch (err) {
       console.error('Failed to create pattern feature:', err);
       setErrorMessage(err instanceof Error ? err.message : String(err));
+      previewSession.endCommit();
     }
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     setSelectedSubShapes([]);
     closePropertyManager();
   };

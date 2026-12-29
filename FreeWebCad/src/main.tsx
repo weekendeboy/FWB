@@ -10,7 +10,7 @@ import {
 import { useSketchStore } from './store/useSketchStore';
 import { useUIStore } from './store/useUIStore';
 import { useHistoryStore } from './store/useHistoryStore';
-import { workerPool } from './workers/workerPool';
+import { workerPool, type PreviewDispatchStats } from './workers/workerPool';
 import type { BRepMassProperties } from './types/worker-rpc';
 import type { ViewportController } from './viewport/ViewportController';
 import type { DatumPlaneRenderer } from './viewport/DatumPlaneRenderer';
@@ -32,6 +32,7 @@ declare global {
       selectionRaycaster?: SelectionRaycaster | null;
       getBRepMassProperties?: (featureId?: string) => Promise<BRepMassProperties | null>;
       getRecomputeDispatchStats?: () => RecomputeDispatchStats;
+      getPreviewDispatchStats?: () => PreviewDispatchStats;
     };
   }
 }
@@ -48,6 +49,7 @@ if (typeof window !== 'undefined') {
       return cadWorker.getBRepMassProperties(featureId);
     },
     getRecomputeDispatchStats,
+    getPreviewDispatchStats: () => workerPool.getPreviewDispatchStats(),
   };
 }
 

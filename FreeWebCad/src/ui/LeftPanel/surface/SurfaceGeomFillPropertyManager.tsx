@@ -7,7 +7,7 @@ import {
   SurfaceGeomFillStyle,
 } from '../../../types/features';
 import { TopoSubShapeRef } from '../../../types/tnp';
-import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 
 export const SurfaceGeomFillPropertyManager: React.FC = () => {
   const {
@@ -66,36 +66,32 @@ export const SurfaceGeomFillPropertyManager: React.FC = () => {
     });
   };
 
+  const previewSession = useFeaturePreviewSession();
+
   useEffect(() => {
-    let cancelled = false;
     if (!document || boundaryRefs.length < 2 || boundaryRefs.length > 4) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
-    const previewFeat: SurfaceGeomFillFeature = {
-      id: editingFeatureId ?? 'preview-surf-geomfill',
-      name: 'Surface GeomFill Preview',
-      type: 'SURFACE_GEOMFILL',
-      isVisible: true,
-      isSuppressed: false,
-      boundaryRefs,
-      fillingStyle,
-    };
 
-    const timer = setTimeout(async () => {
-      try {
-        const payload = await workerPool.getCADWorker().generateFeaturePreview(document, previewFeat);
-        if (!cancelled) setPreviewMeshPayload(payload);
-      } catch {
-        if (!cancelled) setPreviewMeshPayload(null);
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? 'preview-surf-geomfill',
+        name: 'Surface GeomFill Preview',
+        type: 'SURFACE_GEOMFILL',
+        isVisible: true,
+        isSuppressed: false,
+        boundaryRefs,
+        fillingStyle,
+      }),
+      {
+        debounceMs: 100,
+        onResult: (payload) => setPreviewMeshPayload(payload),
+        onError: () => setPreviewMeshPayload(null),
       }
-    }, 100);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [document, boundaryRefs, fillingStyle, editingFeatureId, setPreviewMeshPayload]);
+    );
+  }, [document, boundaryRefs, fillingStyle, editingFeatureId, previewSession, setPreviewMeshPayload]);
 
   const handleConfirm = async () => {
     if (boundaryRefs.length < 2 || boundaryRefs.length > 4) {
@@ -121,13 +117,13 @@ export const SurfaceGeomFillPropertyManager: React.FC = () => {
       };
       addFeature(newFeat);
     }
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     closePropertyManager();
     await recomputeDocument();
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

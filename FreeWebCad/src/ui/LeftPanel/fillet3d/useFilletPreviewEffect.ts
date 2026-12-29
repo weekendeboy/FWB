@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useCadStore } from '../../../store/useCadStore';
 import {
   VARIABLE_SETBACK_UNLOCKED,
@@ -48,15 +48,32 @@ export function useFilletPreviewEffect({
   setErrorMessage,
   previewTokenRef,
 }: UseFilletPreviewEffectParams): void {
-  // 5. 即時更新黃色半透明預覽
+  const mountedRef = useRef(true);
+  const inFlightCountRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      previewTokenRef.current += 1;
+      workerPool.cancelPendingPreviews();
+      useCadStore.getState().setPreviewMeshPayload(null);
+    };
+  }, [previewTokenRef]);
+
+  // 5. 即時更新黃色半透明預覽（統一防抖 + 搶佔取消 + in-flight 過期防護）
   useEffect(() => {
     if (!document || targetEdges.length === 0) {
+      previewTokenRef.current += 1;
+      workerPool.cancelPendingPreviews();
       setPreviewMeshPayload(null);
       setErrorMessage(null);
       return;
     }
 
     if (filletMode === 'CONSTANT' && parsedRadius <= 0) {
+      previewTokenRef.current += 1;
+      workerPool.cancelPendingPreviews();
       setPreviewMeshPayload(null);
       setErrorMessage(null);
       return;
@@ -64,11 +81,15 @@ export function useFilletPreviewEffect({
 
     if (filletMode === 'VARIABLE') {
       if (parsedVariableSpecs.validationError) {
+        previewTokenRef.current += 1;
+        workerPool.cancelPendingPreviews();
         setPreviewMeshPayload(null);
         setErrorMessage(parsedVariableSpecs.validationError);
         return;
       }
       if (parsedVariableSpecs.specs.length === 0) {
+        previewTokenRef.current += 1;
+        workerPool.cancelPendingPreviews();
         setPreviewMeshPayload(null);
         setErrorMessage(null);
         return;
@@ -81,6 +102,8 @@ export function useFilletPreviewEffect({
       hasSetbackDrafts &&
       hasTrueAlongEdgeVariableSpecs(parsedVariableSpecs.specs)
     ) {
+      previewTokenRef.current += 1;
+      workerPool.cancelPendingPreviews();
       setPreviewMeshPayload(null);
       setErrorMessage(
         '同邊變半徑與退縮接角組合尚未啟用（F01 驗收通過前已停用；每邊固定常數半徑仍可搭配退縮接角）。'
@@ -100,12 +123,16 @@ export function useFilletPreviewEffect({
       variableSetbackUnlocked: VARIABLE_SETBACK_UNLOCKED,
     });
     if (!guardResult.valid) {
+      previewTokenRef.current += 1;
+      workerPool.cancelPendingPreviews();
       setPreviewMeshPayload(null);
       setErrorMessage(guardResult.message ?? '圓角參數不合法或包含尚未支援的組合。');
       return;
     }
 
     if (parsedSetbackSpecs.validationError) {
+      previewTokenRef.current += 1;
+      workerPool.cancelPendingPreviews();
       setPreviewMeshPayload(null);
       setErrorMessage(parsedSetbackSpecs.validationError);
       return;
@@ -145,32 +172,39 @@ export function useFilletPreviewEffect({
           };
 
     const timer = window.setTimeout(() => {
-      if (previewTokenRef.current !== currentToken) return;
-      workerPool
-        .scheduleFeaturePreview(document, tempFillet)
-        .then((payload: TransferableMeshPayload | null) => {
-          if (previewTokenRef.current === currentToken) {
-            if (payload) {
-              setPreviewMeshPayload(payload);
-              setErrorMessage(null);
-            } else {
-              setPreviewMeshPayload(null);
-              setErrorMessage('圓角半徑可能超出相鄰表面邊界或產生拓撲交疊');
-            }
-          }
-        })
-        .catch((err: unknown) => {
-          if (previewTokenRef.current === currentToken) {
-            const msg = err instanceof Error ? err.message : String(err);
-            setErrorMessage(msg);
+      if (!mountedRef.current || previewTokenRef.current !== currentToken) return;
+      inFlightCountRef.current += 1;
+      const promise = workerPool.scheduleFeaturePreview(document, tempFillet);
+      const dispatchedSeq = workerPool.getLatestPreviewSeq();
+      promise.then(
+        (payload: TransferableMeshPayload | null) => {
+          inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+          if (!mountedRef.current || previewTokenRef.current !== currentToken) return;
+          if (payload === null && workerPool.getLatestPreviewSeq() !== dispatchedSeq) return;
+          if (payload) {
+            setPreviewMeshPayload(payload);
+            setErrorMessage(null);
+          } else {
             setPreviewMeshPayload(null);
+            setErrorMessage('圓角半徑可能超出相鄰表面邊界或產生拓撲交疊');
           }
-        });
-    }, 250);
+        },
+        (err: unknown) => {
+          inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+          if (!mountedRef.current || previewTokenRef.current !== currentToken) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          setErrorMessage(msg);
+          setPreviewMeshPayload(null);
+        }
+      );
+    }, 200);
 
     return () => {
       window.clearTimeout(timer);
-      workerPool.cancelPendingPreviews();
+      previewTokenRef.current += 1;
+      if (inFlightCountRef.current > 0) {
+        workerPool.cancelPendingPreviews();
+      }
     };
   }, [
     document,

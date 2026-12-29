@@ -20,7 +20,7 @@ import { ChamferFeature } from '../../types/features';
 import { TopoSubShapeRef } from '../../types/tnp';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 
 export const Chamfer3DPropertyManager: React.FC = () => {
   const { activePropertyManager, closePropertyManager, registerPropertyManagerCallbacks, setStatusMessage } = useUIStore();
@@ -150,58 +150,47 @@ export const Chamfer3DPropertyManager: React.FC = () => {
     setDistance2Expr(prev1);
   };
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
-  // 5. 即時更新黃色半透明預覽
+  // 5. 即時更新黃色半透明預覽（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     if (!document || targetEdges.length === 0 || parsedDistance <= 0) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       setErrorMessage(null);
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-
-    const tempChamfer: ChamferFeature = {
-      id: editingFeatureId ?? `chamfer-preview-${Date.now()}`,
-      name: editingFeature ? editingFeature.name : '倒角預覽',
-      type: 'CHAMFER',
-      isVisible: true,
-      isSuppressed: false,
-      distance: parsedDistance,
-      distance2: parsedDistance2,
-      targetEdges,
-      refFaceSubShapeRef: hasTwoDistances ? refFaceSubShapeRef : undefined,
-    };
-
-    const timer = window.setTimeout(() => {
-      if (previewTokenRef.current !== currentToken) return;
-      workerPool
-        .scheduleFeaturePreview(document, tempChamfer)
-        .then((payload: TransferableMeshPayload | null) => {
-          if (previewTokenRef.current === currentToken) {
-            if (payload) {
-              setPreviewMeshPayload(payload);
-              setErrorMessage(null);
-            } else {
-              setPreviewMeshPayload(null);
-              setErrorMessage('倒角距離可能超出邊線鄰域或相鄰表面邊界');
-            }
-          }
-        })
-        .catch((err: unknown) => {
-          if (previewTokenRef.current === currentToken) {
-            const msg = err instanceof Error ? err.message : String(err);
-            setErrorMessage(msg);
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? `chamfer-preview-${Date.now()}`,
+        name: editingFeature ? editingFeature.name : '倒角預覽',
+        type: 'CHAMFER',
+        isVisible: true,
+        isSuppressed: false,
+        distance: parsedDistance,
+        distance2: parsedDistance2,
+        targetEdges,
+        refFaceSubShapeRef: hasTwoDistances ? refFaceSubShapeRef : undefined,
+      }),
+      {
+        debounceMs: 150,
+        onResult: (payload: TransferableMeshPayload | null) => {
+          if (payload) {
+            setPreviewMeshPayload(payload);
+            setErrorMessage(null);
+          } else {
             setPreviewMeshPayload(null);
+            setErrorMessage('倒角距離可能超出邊線鄰域或相鄰表面邊界');
           }
-        });
-    }, 200);
-
-    return () => {
-      window.clearTimeout(timer);
-      workerPool.cancelPendingPreviews();
-    };
+        },
+        onError: (err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          setErrorMessage(msg);
+          setPreviewMeshPayload(null);
+        },
+      }
+    );
   }, [
     document,
     targetEdges,
@@ -211,6 +200,7 @@ export const Chamfer3DPropertyManager: React.FC = () => {
     refFaceSubShapeRef,
     editingFeatureId,
     editingFeature,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -228,7 +218,7 @@ export const Chamfer3DPropertyManager: React.FC = () => {
       return;
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     if (editingFeatureId && editingFeature) {
       updateFeature(editingFeatureId, {
@@ -273,7 +263,7 @@ export const Chamfer3DPropertyManager: React.FC = () => {
 
   // 7. 取消放棄 (✗ / Esc)
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
     setSelectedSubShapes([]);
   };

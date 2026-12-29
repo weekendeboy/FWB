@@ -19,7 +19,7 @@ export type Vec3 = NonNullable<SurfaceBoundaryEdgeSpec['tangentDirection']>;
 import type { TopoSubShapeRef } from '../../../../types/tnp';
 import type { SelectionMode } from '../../../../types/viewport';
 import { parseMathExpression } from '../../../../utils/mathExpressionParser';
-import { workerPool } from '../../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../../useFeaturePreviewSession';
 
 export type DirectionBucket = 'DIR1' | 'DIR2';
 export type PickTarget =
@@ -341,28 +341,25 @@ export function useSurfaceBoundaryController() {
     tolerance: parsedTolerance,
   });
 
+  const previewSession = useFeaturePreviewSession();
+
   useEffect(() => {
     if (!document || direction1Curves.length < 2) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      try {
-        const candidate = buildPayload(
-          editingFeature?.name ?? 'SurfaceBoundaryPreview'
-        );
-        const preview = await workerPool
-          .getCADWorker()
-          .generateFeaturePreview(document, candidate);
-        if (!cancelled) {
+    return previewSession.schedule(
+      document,
+      () => buildPayload(editingFeature?.name ?? 'SurfaceBoundaryPreview'),
+      {
+        debounceMs: 150,
+        onResult: (preview) => {
           setPreviewMeshPayload(preview);
           setErrorMessage(null);
           setPreviewDiagnostics([]);
-        }
-      } catch (err) {
-        if (!cancelled) {
+        },
+        onError: (err) => {
           const msg = err instanceof Error ? err.message : String(err);
           setPreviewMeshPayload(null);
           if (msg.includes('降級') || msg.includes('角點') || msg.includes('連續')) {
@@ -370,14 +367,9 @@ export function useSurfaceBoundaryController() {
           } else {
             setErrorMessage(msg);
           }
-        }
+        },
       }
-    }, 150);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    );
   }, [
     document,
     editingFeature,
@@ -388,6 +380,7 @@ export function useSurfaceBoundaryController() {
     tryFormSolid,
     mergeSolids,
     parsedTolerance,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -494,7 +487,7 @@ export function useSurfaceBoundaryController() {
       addFeature({ id: `surf-boundary-${Date.now()}`, ...rest });
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     closePropertyManager();
     await recomputeDocument();
     setStatusMessage(
@@ -505,7 +498,7 @@ export function useSurfaceBoundaryController() {
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
     setStatusMessage('已取消邊界曲面編輯');
   };

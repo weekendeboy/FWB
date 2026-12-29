@@ -31,7 +31,7 @@ import {
   resolveHoleStandardValues,
   validateHoleParameters,
 } from '../../../utils/holeStandards';
-import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 import {
   buildFeatureScopeFields,
   getDefaultScopeMode,
@@ -356,11 +356,11 @@ export function useHoleController() {
     ...buildFeatureScopeFields(false, undefined, scopeMode, targetSolidKeys),
   });
 
-  // 即時產生黃色半透明預覽
-  const previewTokenRef = useRef(0);
+  // 即時產生黃色半透明預覽（統一走防抖 + 搶佔取消 + 過期結果防護）
+  const previewSession = useFeaturePreviewSession();
   useEffect(() => {
     if (!document) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
@@ -377,7 +377,7 @@ export function useHoleController() {
     });
     if (!check.valid) {
       setValidationError(check.error ?? '無效的孔參數');
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
     setValidationError(null);
@@ -386,27 +386,27 @@ export function useHoleController() {
       (placementMode === 'SKETCH' && Boolean(selectedSketchId) && sketchPointCount > 0) ||
       (placementMode === 'SURFACE_POINTS' && placementPoints.length > 0);
     if (!hasLocations) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-    const tempHole = buildFeaturePayload(
-      editingFeatureId ?? `hole-preview-${Date.now()}`,
-      editingFeature ? editingFeature.name : '螺紋孔預覽'
-    );
-
-    workerPool
-      .getCADWorker()
-      .generateFeaturePreview(document, tempHole)
-      .then((payload: TransferableMeshPayload | null) => {
-        if (previewTokenRef.current === currentToken) {
+    return previewSession.schedule(
+      document,
+      () =>
+        buildFeaturePayload(
+          editingFeatureId ?? `hole-preview-${Date.now()}`,
+          editingFeature ? editingFeature.name : '螺紋孔預覽'
+        ),
+      {
+        debounceMs: 120,
+        onResult: (payload: TransferableMeshPayload | null) => {
           setPreviewMeshPayload(payload);
-        }
-      })
-      .catch((err: unknown) => {
-        console.warn('HolePropertyManager: preview failed', err);
-      });
+        },
+        onError: (err: unknown) => {
+          console.warn('HolePropertyManager: preview failed', err);
+        },
+      }
+    );
   }, [
     document,
     editingFeature,
@@ -434,14 +434,9 @@ export function useHoleController() {
     isReversed,
     scopeMode,
     targetSolidKeys,
+    previewSession,
     setPreviewMeshPayload,
   ]);
-
-  useEffect(() => {
-    return () => {
-      setPreviewMeshPayload(null);
-    };
-  }, [setPreviewMeshPayload]);
 
   const confirmRef = useRef<() => void>(() => {});
   const cancelRef = useRef<() => void>(() => {});
@@ -482,7 +477,7 @@ export function useHoleController() {
       return;
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     if (editingFeatureId && editingFeature) {
       const updated = buildFeaturePayload(editingFeatureId, editingFeature.name);
@@ -519,7 +514,7 @@ export function useHoleController() {
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

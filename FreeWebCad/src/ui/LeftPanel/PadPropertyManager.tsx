@@ -26,7 +26,7 @@ import { TopoSubShapeRef } from '../../types/tnp';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
 import { resolveSketchContours2D } from '../../utils/contourResolver2D';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 import {
   publishTransformGizmoState,
   subscribeSingleAxisGizmoChange,
@@ -202,64 +202,55 @@ export const PadPropertyManager: React.FC = () => {
     return res.success ? Math.max(0, res.value) : 0;
   }, [surfaceOffsetExpr, variableMap]);
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
-  // 5. 即時更新黃色半透明預覽
+  // 5. 即時更新黃色半透明預覽（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     if (!document || !selectedSketchId) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
     if (isSurfaceMode && !targetSurfaceFeatureId && !targetSurfaceRef) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-
-    const tempPad: PadFeature = {
-      id: editingFeatureId ?? `pad-preview-${Date.now()}`,
-      name: editingFeature ? editingFeature.name : '伸長預覽',
-      type: 'PAD',
-      isVisible: true,
-      isSuppressed: false,
-      sketchId: selectedSketchId,
-      depth: parsedDepth,
-      depth2: !isSymmetric && hasDirection2 ? parsedDepth2 : undefined,
-      isSymmetric,
-      isReversed,
-      draftAngle: hasDraft ? parsedDraftAngle : 0,
-      mergeSolids,
-      ...contourFields,
-      ...buildFeatureScopeFields(true, mergeSolids, scopeMode, targetSolidKeys),
-      endCondition,
-      targetSurfaceFeatureId: isSurfaceMode && targetSurfaceFeatureId ? targetSurfaceFeatureId : undefined,
-      targetSurfaceRef: isSurfaceMode && targetSurfaceRef ? targetSurfaceRef : undefined,
-      surfaceOffset: endCondition === 'OFFSET_FROM_SURFACE' ? parsedSurfaceOffset : 0,
-      surfaceOffsetMode: endCondition === 'OFFSET_FROM_SURFACE' ? surfaceOffsetMode : undefined,
-      reverseSurfaceOffset:
-        endCondition === 'OFFSET_FROM_SURFACE' ? reverseSurfaceOffset : undefined,
-      autoExtendSurface: isSurfaceMode ? autoExtendSurface : undefined,
-    };
-
-    const timer = window.setTimeout(() => {
-      if (previewTokenRef.current !== currentToken) return;
-      workerPool
-        .getCADWorker()
-        .generateFeaturePreview(document, tempPad)
-        .then((payload: TransferableMeshPayload | null) => {
-          if (previewTokenRef.current === currentToken) {
-            setPreviewMeshPayload(payload);
-          }
-        })
-        .catch((err: unknown) => {
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? `pad-preview-${Date.now()}`,
+        name: editingFeature ? editingFeature.name : '伸長預覽',
+        type: 'PAD',
+        isVisible: true,
+        isSuppressed: false,
+        sketchId: selectedSketchId,
+        depth: parsedDepth,
+        depth2: !isSymmetric && hasDirection2 ? parsedDepth2 : undefined,
+        isSymmetric,
+        isReversed,
+        draftAngle: hasDraft ? parsedDraftAngle : 0,
+        mergeSolids,
+        ...contourFields,
+        ...buildFeatureScopeFields(true, mergeSolids, scopeMode, targetSolidKeys),
+        endCondition,
+        targetSurfaceFeatureId: isSurfaceMode && targetSurfaceFeatureId ? targetSurfaceFeatureId : undefined,
+        targetSurfaceRef: isSurfaceMode && targetSurfaceRef ? targetSurfaceRef : undefined,
+        surfaceOffset: endCondition === 'OFFSET_FROM_SURFACE' ? parsedSurfaceOffset : 0,
+        surfaceOffsetMode: endCondition === 'OFFSET_FROM_SURFACE' ? surfaceOffsetMode : undefined,
+        reverseSurfaceOffset:
+          endCondition === 'OFFSET_FROM_SURFACE' ? reverseSurfaceOffset : undefined,
+        autoExtendSurface: isSurfaceMode ? autoExtendSurface : undefined,
+      }),
+      {
+        debounceMs: 120,
+        onResult: (payload: TransferableMeshPayload | null) => {
+          setPreviewMeshPayload(payload);
+        },
+        onError: (err: unknown) => {
           console.warn('PadPropertyManager: preview failed', err);
-        });
-    }, 150);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
+        },
+      }
+    );
   }, [
     document,
     selectedSketchId,
@@ -284,16 +275,16 @@ export const PadPropertyManager: React.FC = () => {
     contourFields,
     editingFeatureId,
     editingFeature,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
-  // 元件卸載時清除預覽與單軸 Gizmo
+  // 元件卸載時清除單軸 Gizmo（預覽網格與排程由 previewSession 負責清理）
   useEffect(() => {
     return () => {
       publishTransformGizmoState(null);
-      setPreviewMeshPayload(null);
     };
-  }, [setPreviewMeshPayload]);
+  }, []);
 
   // 同步單軸伸長深度拖曳手柄 (Single-Axis Gizmo)
   useEffect(() => {
@@ -341,7 +332,7 @@ export const PadPropertyManager: React.FC = () => {
       return;
     }
     setErrorMessage(null);
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     const surfaceFields: Partial<PadFeature> = {
       endCondition,
@@ -411,7 +402,7 @@ export const PadPropertyManager: React.FC = () => {
 
   // 7. 取消放棄 (✗ / Esc)
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
     setSelectedSubShapes([]);
   };

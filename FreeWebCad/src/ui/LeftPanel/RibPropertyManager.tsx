@@ -31,7 +31,7 @@ import {
 } from '../../types/features';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 import {
   FeatureScopeSection,
   buildFeatureScopeFields,
@@ -142,36 +142,33 @@ export const RibPropertyManager: React.FC = () => {
     return res.success ? Math.max(0, Math.min(45, res.value)) : 0;
   }, [hasDraft, draftAngleExpr, variableMap]);
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
   useEffect(() => {
     if (!document || !selectedSketchId || parsedThickness <= 0) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-
-    const tempRib: RibFeature = {
-      id: editingFeatureId ?? `rib-preview-${Date.now()}`,
-      name: editingFeature ? editingFeature.name : '加強肋預覽',
-      type: 'RIB',
-      isVisible: true,
-      isSuppressed: false,
-      sketchId: selectedSketchId,
-      thickness: parsedThickness,
-      thicknessMode,
-      extrudeMode,
-      draftAngle: hasDraft && parsedDraftAngle > 0 ? parsedDraftAngle : undefined,
-      isReversed,
-      ...buildFeatureScopeFields(false, undefined, scopeMode, targetSolidKeys),
-    };
-
-    workerPool
-      .getCADWorker()
-      .generateFeaturePreview(document, tempRib)
-      .then((payload: TransferableMeshPayload | null) => {
-        if (previewTokenRef.current === currentToken) {
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? `rib-preview-${Date.now()}`,
+        name: editingFeature ? editingFeature.name : '加強肋預覽',
+        type: 'RIB',
+        isVisible: true,
+        isSuppressed: false,
+        sketchId: selectedSketchId,
+        thickness: parsedThickness,
+        thicknessMode,
+        extrudeMode,
+        draftAngle: hasDraft && parsedDraftAngle > 0 ? parsedDraftAngle : undefined,
+        isReversed,
+        ...buildFeatureScopeFields(false, undefined, scopeMode, targetSolidKeys),
+      }),
+      {
+        debounceMs: 120,
+        onResult: (payload: TransferableMeshPayload | null) => {
           if (payload) {
             setPreviewMeshPayload(payload);
             setErrorMessage(null);
@@ -179,15 +176,14 @@ export const RibPropertyManager: React.FC = () => {
             setPreviewMeshPayload(null);
             setErrorMessage('加強肋未能與基底實體交會，請嘗試切換「反轉延伸方向」或延伸模式');
           }
-        }
-      })
-      .catch((err: unknown) => {
-        if (previewTokenRef.current === currentToken) {
+        },
+        onError: (err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
           setErrorMessage(msg);
           setPreviewMeshPayload(null);
-        }
-      });
+        },
+      }
+    );
   }, [
     document,
     selectedSketchId,
@@ -201,6 +197,7 @@ export const RibPropertyManager: React.FC = () => {
     targetSolidKeys,
     editingFeatureId,
     editingFeature,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -218,7 +215,7 @@ export const RibPropertyManager: React.FC = () => {
       return;
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     const scopeFields = buildFeatureScopeFields(
       false,
@@ -278,7 +275,7 @@ export const RibPropertyManager: React.FC = () => {
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

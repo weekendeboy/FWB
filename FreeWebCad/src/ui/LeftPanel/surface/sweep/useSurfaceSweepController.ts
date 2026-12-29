@@ -27,6 +27,7 @@ import type {
 } from '../../../../types/worker-rpc';
 import { parseMathExpression } from '../../../../utils/mathExpressionParser';
 import { workerPool } from '../../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../../useFeaturePreviewSession';
 import {
   extractSweepValidationDiagnostic,
   formatSweepDiagnosticFeedback,
@@ -496,6 +497,8 @@ export function useSurfaceSweepController() {
     };
   };
 
+  const previewSession = useFeaturePreviewSession();
+
   useEffect(() => {
     const hasPath =
       (pathMode === 'SKETCH' && Boolean(pathSketchId)) ||
@@ -504,77 +507,76 @@ export function useSurfaceSweepController() {
       (pathMode === 'EDGES' && pathEdgeRefs.length > 0);
 
     if (!document || profiles.length === 0 || !hasPath) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
     setValidationErrorMessage(null);
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      const candidate = buildPayload(editingFeature?.name ?? 'SurfaceSweepPreview');
-      try {
-        const preview: TransferableMeshPayload | null = await workerPool
-          .getCADWorker()
-          .generateFeaturePreview(document, candidate);
-        if (cancelled) return;
-        if (preview) {
-          // 預覽模式若略過高成本全域自交／單面反摺檢查，顯式標記 INCOMPLETE（提交前會補做）
-          const diag: FeatureValidationDiagnostic =
-            preview.previewDiagnostic?.featureType === 'SURFACE_SWEEP'
-              ? preview.previewDiagnostic
-              : {
-                  featureId: candidate.id,
-                  featureType: 'SURFACE_SWEEP',
-                  mode: 'PREVIEW',
-                  checkStatus: 'INCOMPLETE',
-                  failureType: 'PREVIEW_SKIPPED_GLOBAL_CHECK',
-                  incompleteReason:
-                    '預覽快速模式略過非鄰接區段自交與單面反摺高成本檢查，正式提交前將補做完整驗證。',
-                };
-          setRuntimeDiagnostic(diag);
-          if (diag.checkStatus === 'FAILED') {
-            setPreviewMeshPayload(null);
+    let candidateId = editingFeature?.id ?? 'surf-sweep-preview';
+    return previewSession.schedule(
+      document,
+      () => {
+        const candidate = buildPayload(editingFeature?.name ?? 'SurfaceSweepPreview');
+        candidateId = candidate.id;
+        return candidate;
+      },
+      {
+        debounceMs: 150,
+        onResult: (preview: TransferableMeshPayload | null) => {
+          if (preview) {
+            // 預覽模式若略過高成本全域自交／單面反摺檢查，顯式標記 INCOMPLETE（提交前會補做）
+            const diag: FeatureValidationDiagnostic =
+              preview.previewDiagnostic?.featureType === 'SURFACE_SWEEP'
+                ? preview.previewDiagnostic
+                : {
+                    featureId: candidateId,
+                    featureType: 'SURFACE_SWEEP',
+                    mode: 'PREVIEW',
+                    checkStatus: 'INCOMPLETE',
+                    failureType: 'PREVIEW_SKIPPED_GLOBAL_CHECK',
+                    incompleteReason:
+                      '預覽快速模式略過非鄰接區段自交與單面反摺高成本檢查，正式提交前將補做完整驗證。',
+                  };
+            setRuntimeDiagnostic(diag);
+            if (diag.checkStatus === 'FAILED') {
+              setPreviewMeshPayload(null);
+            } else {
+              setPreviewMeshPayload(preview);
+            }
           } else {
-            setPreviewMeshPayload(preview);
+            setPreviewMeshPayload(null);
+            setRuntimeDiagnostic({
+              featureId: candidateId,
+              featureType: 'SURFACE_SWEEP',
+              mode: 'PREVIEW',
+              checkStatus: 'FAILED',
+              failureType: 'SWEEP_EXECUTION_FAILED',
+              reason:
+                '無法建構掃出曲面預覽：脊線曲率過急、發生單面反摺／非鄰接自交或輪廓與路徑不相容。',
+            });
           }
-        } else {
+        },
+        onError: (err: unknown) => {
           setPreviewMeshPayload(null);
-          setRuntimeDiagnostic({
-            featureId: candidate.id,
-            featureType: 'SURFACE_SWEEP',
-            mode: 'PREVIEW',
-            checkStatus: 'FAILED',
-            failureType: 'SWEEP_EXECUTION_FAILED',
-            reason:
-              '無法建構掃出曲面預覽：脊線曲率過急、發生單面反摺／非鄰接自交或輪廓與路徑不相容。',
-          });
-        }
-      } catch (err) {
-        if (cancelled) return;
-        setPreviewMeshPayload(null);
-        const diag = extractSweepValidationDiagnostic(
-          err,
-          'SURFACE_SWEEP',
-          candidate.id,
-          'PREVIEW'
-        );
-        setRuntimeDiagnostic(
-          diag ?? {
-            featureId: candidate.id,
-            featureType: 'SURFACE_SWEEP',
-            mode: 'PREVIEW',
-            checkStatus: 'FAILED',
-            failureType: 'SWEEP_EXECUTION_FAILED',
-            reason: err instanceof Error ? err.message : String(err),
-          }
-        );
+          const diag = extractSweepValidationDiagnostic(
+            err,
+            'SURFACE_SWEEP',
+            candidateId,
+            'PREVIEW'
+          );
+          setRuntimeDiagnostic(
+            diag ?? {
+              featureId: candidateId,
+              featureType: 'SURFACE_SWEEP',
+              mode: 'PREVIEW',
+              checkStatus: 'FAILED',
+              failureType: 'SWEEP_EXECUTION_FAILED',
+              reason: err instanceof Error ? err.message : String(err),
+            }
+          );
+        },
       }
-    }, 150);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    );
   }, [
     document,
     editingFeature,
@@ -651,7 +653,7 @@ export function useSurfaceSweepController() {
     }
 
     setValidationErrorMessage(null);
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     const count =
       activeBody.features.filter((f) => f.type === 'SURFACE_SWEEP').length + 1;
@@ -715,6 +717,7 @@ export function useSurfaceSweepController() {
           feedback?.displayMessage ?? `掃出曲面「${built.name}」建立失敗`
         );
         // 保留面板與輪廓／脊線／引導線欄位供使用者修正
+        previewSession.endCommit();
         return;
       }
 
@@ -743,11 +746,12 @@ export function useSurfaceSweepController() {
         feedback?.displayMessage ??
           `掃出曲面建立失敗: ${err instanceof Error ? err.message : String(err)}`
       );
+      previewSession.endCommit();
     }
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     setHoveredSubShape(null);
     if (pendingCommitFeatureIdRef.current) {
       removeFeature(pendingCommitFeatureIdRef.current);

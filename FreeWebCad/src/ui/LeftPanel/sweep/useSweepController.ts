@@ -37,6 +37,7 @@ import type {
 } from '../../../types/worker-rpc';
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
 import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 import {
   buildFeatureScopeFields,
   getDefaultScopeMode,
@@ -882,12 +883,12 @@ export function useSweepController() {
     ),
   });
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
-  // 即時產生黃色半透明掃掠預覽網格與三態診斷回饋
+  // 即時產生黃色半透明掃掠預覽網格與三態診斷回饋（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     if (!document || !profileSketchId || !hasValidPath || !isBinormalValid) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       if (!isBinormalValid) {
         setValidationErrorMessage('BINORMAL 模式之副法線向量不可為零向量');
       } else {
@@ -898,65 +899,62 @@ export function useSweepController() {
 
     setValidationErrorMessage(null);
 
-    const currentToken = ++previewTokenRef.current;
-    const tempSweep = buildSweepPayload(
-      editingFeatureId ?? `sweep-preview-${Date.now()}`,
-      editingFeature ? editingFeature.name : '掃掠預覽'
-    );
-
-    workerPool
-      .getCADWorker()
-      .generateFeaturePreview(document, tempSweep)
-      .then((payload: TransferableMeshPayload | null) => {
-        if (previewTokenRef.current !== currentToken) return;
-        if (payload) {
-          // 預覽模式未明確回報 PASSED 時，不得假裝安全通過，顯式標記 INCOMPLETE（提交前補做）
-          const diag: FeatureValidationDiagnostic =
-            payload.previewDiagnostic?.featureType === 'SWEEP'
-              ? payload.previewDiagnostic
-              : {
-                  featureId: tempSweep.id,
-                  featureType: 'SWEEP',
-                  mode: 'PREVIEW',
-                  checkStatus: 'INCOMPLETE',
-                  failureType: 'PREVIEW_SKIPPED_GLOBAL_CHECK',
-                  incompleteReason:
-                    '預覽快速模式略過非鄰接區段自交與單面反摺高成本檢查，正式提交前將補做完整驗證。',
-                };
-          setRuntimeDiagnostic(diag);
-          if (diag.checkStatus === 'FAILED') {
-            setPreviewMeshPayload(null);
+    const previewId = editingFeatureId ?? `sweep-preview-${Date.now()}`;
+    return previewSession.schedule(
+      document,
+      () => buildSweepPayload(previewId, editingFeature ? editingFeature.name : '掃掠預覽'),
+      {
+        debounceMs: 150,
+        onResult: (payload: TransferableMeshPayload | null) => {
+          if (payload) {
+            // 預覽模式未明確回報 PASSED 時，不得假裝安全通過，顯式標記 INCOMPLETE（提交前補做）
+            const diag: FeatureValidationDiagnostic =
+              payload.previewDiagnostic?.featureType === 'SWEEP'
+                ? payload.previewDiagnostic
+                : {
+                    featureId: previewId,
+                    featureType: 'SWEEP',
+                    mode: 'PREVIEW',
+                    checkStatus: 'INCOMPLETE',
+                    failureType: 'PREVIEW_SKIPPED_GLOBAL_CHECK',
+                    incompleteReason:
+                      '預覽快速模式略過非鄰接區段自交與單面反摺高成本檢查，正式提交前將補做完整驗證。',
+                  };
+            setRuntimeDiagnostic(diag);
+            if (diag.checkStatus === 'FAILED') {
+              setPreviewMeshPayload(null);
+            } else {
+              setPreviewMeshPayload(payload);
+            }
           } else {
-            setPreviewMeshPayload(payload);
+            setPreviewMeshPayload(null);
+            setRuntimeDiagnostic({
+              featureId: previewId,
+              featureType: 'SWEEP',
+              mode: 'PREVIEW',
+              checkStatus: 'FAILED',
+              failureType: 'SWEEP_EXECUTION_FAILED',
+              reason:
+                '無法建構掃掠預覽：路徑可能存在彎曲過急（曲率半徑過小導致自交反摺）、非鄰接自交或截面／路徑不連續。',
+            });
           }
-        } else {
+        },
+        onError: (err: unknown) => {
+          const diag = extractSweepValidationDiagnostic(err, 'SWEEP', previewId, 'PREVIEW');
+          setRuntimeDiagnostic(
+            diag ?? {
+              featureId: previewId,
+              featureType: 'SWEEP',
+              mode: 'PREVIEW',
+              checkStatus: 'FAILED',
+              failureType: 'SWEEP_EXECUTION_FAILED',
+              reason: err instanceof Error ? err.message : String(err),
+            }
+          );
           setPreviewMeshPayload(null);
-          setRuntimeDiagnostic({
-            featureId: tempSweep.id,
-            featureType: 'SWEEP',
-            mode: 'PREVIEW',
-            checkStatus: 'FAILED',
-            failureType: 'SWEEP_EXECUTION_FAILED',
-            reason:
-              '無法建構掃掠預覽：路徑可能存在彎曲過急（曲率半徑過小導致自交反摺）、非鄰接自交或截面／路徑不連續。',
-          });
-        }
-      })
-      .catch((err: unknown) => {
-        if (previewTokenRef.current !== currentToken) return;
-        const diag = extractSweepValidationDiagnostic(err, 'SWEEP', tempSweep.id, 'PREVIEW');
-        setRuntimeDiagnostic(
-          diag ?? {
-            featureId: tempSweep.id,
-            featureType: 'SWEEP',
-            mode: 'PREVIEW',
-            checkStatus: 'FAILED',
-            failureType: 'SWEEP_EXECUTION_FAILED',
-            reason: err instanceof Error ? err.message : String(err),
-          }
-        );
-        setPreviewMeshPayload(null);
-      });
+        },
+      }
+    );
   }, [
     document,
     editingFeatureId,
@@ -977,6 +975,7 @@ export function useSweepController() {
     targetSolidKeys,
     hasValidPath,
     isBinormalValid,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -1035,7 +1034,7 @@ export function useSweepController() {
       return;
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     setValidationErrorMessage(null);
 
     const prefix = operation === 'SUBTRACT' ? '掃掠除料' : '掃掠填料';
@@ -1107,6 +1106,7 @@ export function useSweepController() {
           feedback?.displayMessage ?? `掃掠「${targetFeatureName}」建立失敗`
         );
         // 保留面板與截面／路徑欄位供使用者調整
+        previewSession.endCommit();
         return;
       }
 
@@ -1140,11 +1140,12 @@ export function useSweepController() {
         feedback?.displayMessage ??
           `掃掠建立失敗: ${err instanceof Error ? err.message : String(err)}`
       );
+      previewSession.endCommit();
     }
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     setHoveredSubShape(null);
     if (pendingCommitFeatureIdRef.current) {
       removeFeature(pendingCommitFeatureIdRef.current);

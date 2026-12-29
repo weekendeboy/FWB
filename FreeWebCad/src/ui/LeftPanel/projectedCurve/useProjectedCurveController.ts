@@ -26,7 +26,7 @@ import type { TopoSubShapeRef } from '../../../types/tnp';
 import type { SelectionMode } from '../../../types/viewport';
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
 import { getDefaultDatumPlanes } from '../../../utils/datumPlanes';
-import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 
 export type SourceKind = 'SKETCH' | 'CURVE' | 'EDGES';
 export type PickSlot = 'SOURCE_CURVE' | 'SOURCE_EDGES' | 'TARGET_FACES' | 'APEX_VERTEX';
@@ -532,39 +532,33 @@ export function useProjectedCurveController() {
     };
   };
 
-  // 即時產生線框預覽
+  const previewSession = useFeaturePreviewSession();
+
+  // 即時產生線框預覽（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     if (!document || validationError) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      try {
-        const candidate: ProjectedCurveFeature = {
-          id: editingFeature?.id ?? 'projected-curve-preview',
-          ...buildFeatureData(editingFeature?.name ?? 'ProjectedCurvePreview'),
-        };
-        const preview = await workerPool
-          .getCADWorker()
-          .generateFeaturePreview(document, candidate);
-        if (!cancelled) {
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeature?.id ?? 'projected-curve-preview',
+        ...buildFeatureData(editingFeature?.name ?? 'ProjectedCurvePreview'),
+      }),
+      {
+        debounceMs: 140,
+        onResult: (preview) => {
           setPreviewMeshPayload(preview);
           setErrorMessage(null);
-        }
-      } catch (err) {
-        if (!cancelled) {
+        },
+        onError: (err) => {
           setPreviewMeshPayload(null);
           setErrorMessage(err instanceof Error ? err.message : String(err));
-        }
+        },
       }
-    }, 140);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    );
   }, [
     document,
     editingFeature,
@@ -588,6 +582,7 @@ export function useProjectedCurveController() {
     apexPointRefId,
     splitAtDiscontinuity,
     validationError,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -615,7 +610,7 @@ export function useProjectedCurveController() {
       });
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     closePropertyManager();
     await recomputeDocument();
     setStatusMessage(
@@ -626,7 +621,7 @@ export function useProjectedCurveController() {
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

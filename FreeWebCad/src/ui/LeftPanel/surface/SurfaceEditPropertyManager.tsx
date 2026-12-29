@@ -12,7 +12,7 @@ import {
 } from '../../../types/features';
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
 import { getDefaultDatumPlanes } from '../../../utils/datumPlanes';
-import { workerPool } from '../../../workers/workerPool';
+import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
 
 export const SurfaceEditPropertyManager: React.FC = () => {
   const {
@@ -244,28 +244,24 @@ export const SurfaceEditPropertyManager: React.FC = () => {
     };
   };
 
+  const previewSession = useFeaturePreviewSession();
+
   useEffect(() => {
-    let cancelled = false;
     const previewFeat = buildFeatureNode();
     if (!document || !previewFeat) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
-    const timer = setTimeout(async () => {
-      try {
-        const payload = await workerPool.scheduleFeaturePreview(document, previewFeat);
-        if (!cancelled) setPreviewMeshPayload(payload);
-      } catch {
-        if (!cancelled) setPreviewMeshPayload(null);
+    return previewSession.schedule(
+      document,
+      () => previewFeat,
+      {
+        debounceMs: 150,
+        onResult: (payload) => setPreviewMeshPayload(payload),
+        onError: () => setPreviewMeshPayload(null),
       }
-    }, 150);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      workerPool.cancelPendingPreviews();
-    };
+    );
   }, [
     document,
     featureType,
@@ -288,6 +284,7 @@ export const SurfaceEditPropertyManager: React.FC = () => {
     evaluatedThickness,
     thicknessSide,
     thickenMergeSolids,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -302,13 +299,13 @@ export const SurfaceEditPropertyManager: React.FC = () => {
     } else {
       addFeature(feat);
     }
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     closePropertyManager();
     await recomputeDocument();
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

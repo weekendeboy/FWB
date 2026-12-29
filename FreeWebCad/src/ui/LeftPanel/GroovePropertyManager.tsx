@@ -25,7 +25,7 @@ import { SketchLineEntity } from '../../types/sketch';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
 import { resolveSketchContours2D } from '../../utils/contourResolver2D';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 import { resolveAxisRefFromSelectedEdge } from '../../workers/cad/operations/tesselate';
 import { inferDefaultRevolveAxis } from './revolveAxisInference';
 import {
@@ -247,42 +247,40 @@ export const GroovePropertyManager: React.FC = () => {
     return 360;
   }, [angleExpr, variableMap]);
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
-  // 6. 即時更新黃色半透明除料切槽預覽
+  // 6. 即時更新黃色半透明除料切槽預覽（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     if (!document || !selectedSketchId || !axisRef) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
 
-    const currentToken = ++previewTokenRef.current;
-
-    const tempGroove: GrooveFeature = {
-      id: editingFeatureId ?? `groove-preview-${Date.now()}`,
-      name: editingFeature ? editingFeature.name : '切槽預覽',
-      type: 'GROOVE',
-      isVisible: true,
-      isSuppressed: false,
-      sketchId: selectedSketchId,
-      axisRef,
-      angle: parsedAngle,
-      isReversed,
-      ...contourFields,
-      ...buildFeatureScopeFields(false, undefined, scopeMode, targetSolidKeys),
-    };
-
-    workerPool
-      .getCADWorker()
-      .generateFeaturePreview(document, tempGroove)
-      .then((payload: TransferableMeshPayload | null) => {
-        if (previewTokenRef.current === currentToken) {
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? `groove-preview-${Date.now()}`,
+        name: editingFeature ? editingFeature.name : '切槽預覽',
+        type: 'GROOVE',
+        isVisible: true,
+        isSuppressed: false,
+        sketchId: selectedSketchId,
+        axisRef,
+        angle: parsedAngle,
+        isReversed,
+        ...contourFields,
+        ...buildFeatureScopeFields(false, undefined, scopeMode, targetSolidKeys),
+      }),
+      {
+        debounceMs: 120,
+        onResult: (payload: TransferableMeshPayload | null) => {
           setPreviewMeshPayload(payload);
-        }
-      })
-      .catch((err: unknown) => {
-        console.warn('GroovePropertyManager: preview failed', err);
-      });
+        },
+        onError: (err: unknown) => {
+          console.warn('GroovePropertyManager: preview failed', err);
+        },
+      }
+    );
   }, [
     document,
     selectedSketchId,
@@ -292,6 +290,9 @@ export const GroovePropertyManager: React.FC = () => {
     scopeMode,
     targetSolidKeys,
     contourFields,
+    editingFeatureId,
+    editingFeature,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -306,7 +307,7 @@ export const GroovePropertyManager: React.FC = () => {
       return;
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     if (editingFeatureId && editingFeature) {
       updateFeature(editingFeatureId, {
@@ -350,7 +351,7 @@ export const GroovePropertyManager: React.FC = () => {
 
   // 8. 取消放棄 (✗ / Esc)
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
     setSelectedSubShapes([]);
   };

@@ -36,7 +36,7 @@ import {
 import type { TopoSubShapeRef } from '../../types/tnp';
 import type { TransferableMeshPayload } from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 
 export const EmbossWrapPropertyManager: React.FC = () => {
   const {
@@ -207,56 +207,49 @@ export const EmbossWrapPropertyManager: React.FC = () => {
     return res.success && res.value > 0 ? res.value : 1.0;
   }, [scaleUExpr, variableMap]);
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
-  // 即時產生黃色半透明浮雕／蝕刻預覽
+  // 即時產生黃色半透明浮雕／蝕刻預覽（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
     if (!document || !sourceSketchId || targetFaces.length === 0) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       setPreviewError(null);
       return;
     }
 
-    const token = ++previewTokenRef.current;
-    const draftFeature: EmbossWrapFeature = {
-      id: editingFeatureId ?? `emboss-preview-${Date.now()}`,
-      name: editingFeature ? editingFeature.name : '包覆預覽',
-      type: 'EMBOSS_WRAP',
-      isVisible: true,
-      isSuppressed: false,
-      sourceSketchId,
-      targetSolidFeatureId: targetSolidFeatureId || undefined,
-      targetFaces,
-      wrapType,
-      wrapMethod,
-      depth: parsedDepth,
-      isReversed,
-      originOffsetX: parsedOffsetX,
-      originOffsetY: parsedOffsetY,
-      rotationDeg: parsedRotation,
-      scaleU: parsedScaleU !== 1.0 ? parsedScaleU : undefined,
-    };
-
-    const timer = setTimeout(() => {
-      workerPool
-        .getCADWorker()
-        .generateFeaturePreview(document, draftFeature)
-        .then((payload: TransferableMeshPayload | null) => {
-          if (previewTokenRef.current !== token) return;
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? `emboss-preview-${Date.now()}`,
+        name: editingFeature ? editingFeature.name : '包覆預覽',
+        type: 'EMBOSS_WRAP',
+        isVisible: true,
+        isSuppressed: false,
+        sourceSketchId,
+        targetSolidFeatureId: targetSolidFeatureId || undefined,
+        targetFaces,
+        wrapType,
+        wrapMethod,
+        depth: parsedDepth,
+        isReversed,
+        originOffsetX: parsedOffsetX,
+        originOffsetY: parsedOffsetY,
+        rotationDeg: parsedRotation,
+        scaleU: parsedScaleU !== 1.0 ? parsedScaleU : undefined,
+      }),
+      {
+        debounceMs: 100,
+        onResult: (payload: TransferableMeshPayload | null) => {
           setPreviewMeshPayload(payload);
           setPreviewError(null);
-        })
-        .catch((err: unknown) => {
-          if (previewTokenRef.current !== token) return;
+        },
+        onError: (err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
           setPreviewError(msg);
           setPreviewMeshPayload(null);
-        });
-    }, 90);
-
-    return () => {
-      clearTimeout(timer);
-    };
+        },
+      }
+    );
   }, [
     document,
     sourceSketchId,
@@ -272,6 +265,7 @@ export const EmbossWrapPropertyManager: React.FC = () => {
     parsedScaleU,
     editingFeatureId,
     editingFeature,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -290,7 +284,7 @@ export const EmbossWrapPropertyManager: React.FC = () => {
       return;
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     if (editingFeatureId && editingFeature) {
       updateFeature(editingFeatureId, {
@@ -355,7 +349,7 @@ export const EmbossWrapPropertyManager: React.FC = () => {
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

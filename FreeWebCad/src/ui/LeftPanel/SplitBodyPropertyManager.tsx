@@ -33,7 +33,7 @@ import {
 } from '../../types/features';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 import { getDefaultDatumPlanes } from '../../utils/datumPlanes';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 
 interface SplitPreviewMeshPayload extends TransferableMeshPayload {
   splitChunks?: SplitBodyChunkMetadata[];
@@ -257,24 +257,23 @@ export const SplitBodyPropertyManager: React.FC = () => {
     });
   };
 
-  const previewTokenRef = useRef(0);
+  const previewSession = useFeaturePreviewSession();
 
   useEffect(() => {
     if (!document) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       return;
     }
     const hasTools = tools.length > 0;
     const canPreviewFragments =
       mode === 'BOOLEAN_FRAGMENTS' && (targetSolidFeatureIds.length >= 2 || hasTools || upstreamSolids.length >= 2);
     if (!hasTools && !canPreviewFragments) {
-      setPreviewMeshPayload(null);
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
       setChunks([]);
       setErrorMessage(null);
       return;
     }
 
-    const token = ++previewTokenRef.current;
     const isHoverPreview = hoveredChunkIndex !== null;
     const previewMode: SplitBodyMode =
       isHoverPreview && mode === 'SLICE_APART' ? 'SPLIT' : mode;
@@ -286,27 +285,25 @@ export const SplitBodyPropertyManager: React.FC = () => {
       ? keptBodyIndices
       : undefined;
 
-    const tempFeature: SplitBodyFeature = {
-      id: editingFeatureId ?? `split-preview-${Date.now()}`,
-      name: editingFeature ? editingFeature.name : '分割預覽',
-      type: 'SPLIT_BODY',
-      isVisible: true,
-      isSuppressed: false,
-      mode: previewMode,
-      targetSolidFeatureIds: targetSolidFeatureIds.length > 0 ? targetSolidFeatureIds : undefined,
-      tools,
-      keptBodyIndices: previewKeptIndices,
-      consumeCuttingSurfaces,
-      autoExtendTools,
-      mergeCoincidentInterfaces,
-    };
-
-    const timer = setTimeout(() => {
-      workerPool
-        .getCADWorker()
-        .generateFeaturePreview(document, tempFeature)
-        .then((payload: TransferableMeshPayload | null) => {
-          if (previewTokenRef.current !== token) return;
+    return previewSession.schedule(
+      document,
+      () => ({
+        id: editingFeatureId ?? `split-preview-${Date.now()}`,
+        name: editingFeature ? editingFeature.name : '分割預覽',
+        type: 'SPLIT_BODY',
+        isVisible: true,
+        isSuppressed: false,
+        mode: previewMode,
+        targetSolidFeatureIds: targetSolidFeatureIds.length > 0 ? targetSolidFeatureIds : undefined,
+        tools,
+        keptBodyIndices: previewKeptIndices,
+        consumeCuttingSurfaces,
+        autoExtendTools,
+        mergeCoincidentInterfaces,
+      }),
+      {
+        debounceMs: 100,
+        onResult: (payload: TransferableMeshPayload | null) => {
           if (payload) {
             setPreviewMeshPayload(payload);
             const splitPayload = payload as SplitPreviewMeshPayload;
@@ -318,18 +315,14 @@ export const SplitBodyPropertyManager: React.FC = () => {
             setPreviewMeshPayload(null);
             setErrorMessage('無法產生分割預覽（請確認切割工具是否完全貫穿目標實體）');
           }
-        })
-        .catch((err: unknown) => {
-          if (previewTokenRef.current !== token) return;
+        },
+        onError: (err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
           setErrorMessage(msg);
           setPreviewMeshPayload(null);
-        });
-    }, 80);
-
-    return () => {
-      clearTimeout(timer);
-    };
+        },
+      }
+    );
   }, [
     document,
     mode,
@@ -343,6 +336,7 @@ export const SplitBodyPropertyManager: React.FC = () => {
     editingFeatureId,
     editingFeature,
     upstreamSolids.length,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -375,7 +369,7 @@ export const SplitBodyPropertyManager: React.FC = () => {
         ? chunks.length
         : undefined;
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
 
     if (editingFeatureId && editingFeature) {
       updateFeature(editingFeatureId, {
@@ -435,7 +429,7 @@ export const SplitBodyPropertyManager: React.FC = () => {
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 

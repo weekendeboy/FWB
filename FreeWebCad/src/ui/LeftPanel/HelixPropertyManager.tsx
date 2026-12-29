@@ -35,7 +35,7 @@ import type { TopoSubShapeRef } from '../../types/tnp';
 import type { SelectionMode } from '../../types/viewport';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
 import { ISO_METRIC_COARSE_TABLE } from '../../utils/holeStandards';
-import { workerPool } from '../../workers/workerPool';
+import { useFeaturePreviewSession } from './useFeaturePreviewSession';
 import { PropertyManagerHeader } from './components/PropertyManagerHeader';
 
 const DEFAULT_PLANES = [
@@ -246,12 +246,18 @@ export const HelixPropertyManager: React.FC = () => {
     variableMap,
   ]);
 
-  // 即時產生預覽曲線
+  const previewSession = useFeaturePreviewSession();
+
+  // 即時產生預覽曲線（統一走防抖 + 搶佔取消 + 過期結果防護）
   useEffect(() => {
-    if (!document) return;
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      const candidate: HelixCurveFeature = {
+    if (!document) {
+      previewSession.cancel({ clearMesh: true, cancelWorker: true });
+      return;
+    }
+
+    return previewSession.schedule(
+      document,
+      () => ({
         id: editingFeature?.id ?? 'preview-helix',
         name: editingFeature?.name ?? '螺旋曲線預覽',
         type: 'HELIX',
@@ -270,23 +276,17 @@ export const HelixPropertyManager: React.FC = () => {
         isVariablePitch,
         variablePitchRegions: isVariablePitch ? variablePitchRegions : undefined,
         isReversed,
-      };
-      try {
-        const preview = await workerPool.getCADWorker().generateFeaturePreview(document, candidate);
-        if (!cancelled) {
+      }),
+      {
+        debounceMs: 120,
+        onResult: (preview) => {
           setPreviewMeshPayload(preview);
-        }
-      } catch {
-        if (!cancelled) {
+        },
+        onError: () => {
           setPreviewMeshPayload(null);
-        }
+        },
       }
-    }, 120);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
+    );
   }, [
     document,
     editingFeature?.id,
@@ -299,6 +299,7 @@ export const HelixPropertyManager: React.FC = () => {
     isVariablePitch,
     variablePitchRegions,
     isReversed,
+    previewSession,
     setPreviewMeshPayload,
   ]);
 
@@ -357,7 +358,7 @@ export const HelixPropertyManager: React.FC = () => {
       });
     }
 
-    setPreviewMeshPayload(null);
+    previewSession.beginCommit();
     closePropertyManager();
     await recomputeDocument();
     setStatusMessage(
@@ -368,7 +369,7 @@ export const HelixPropertyManager: React.FC = () => {
   };
 
   const handleCancel = () => {
-    setPreviewMeshPayload(null);
+    previewSession.cancel({ clearMesh: true, cancelWorker: true });
     closePropertyManager();
   };
 
