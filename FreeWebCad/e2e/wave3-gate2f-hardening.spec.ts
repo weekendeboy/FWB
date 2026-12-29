@@ -381,10 +381,9 @@ test.describe('Gate 2.F Hardening: 9 大核心幾何與交互硬斷言回歸測�
           value: 64.03,
           isDriving: true,
         } as any);
-        const res = await store.solveSketch();
-        return { created: true, status: res.status };
       }
-      return { created: true, status: store.solverStatus };
+      const res = await store.solveSketch();
+      return { created: true, status: res.status };
     });
 
     expect(storeOriginCheck.created).toBe(true);
