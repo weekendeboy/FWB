@@ -129,12 +129,14 @@ export interface DAGExecutionStats {
   skippedSuppressedCount: number;
   meshCacheHitCount?: number;
   auxMeshCacheHitCount?: number;
+  solidMeshCacheHitCount?: number;
   cleanedHistoryShapesCount?: number;
 }
 
 import {
   type TipMeshCacheEntry,
   type AuxMeshCacheEntry,
+  type SolidMeshCacheEntry,
   datumPlaneFeatureToSketchPlane,
   replayCachedSolidBloodline,
   tesselateBodyOutputs,
@@ -449,6 +451,7 @@ export class DAGEngine {
     skippedSuppressedCount: 0,
     meshCacheHitCount: 0,
     auxMeshCacheHitCount: 0,
+    solidMeshCacheHitCount: 0,
     cleanedHistoryShapesCount: 0,
   };
 
@@ -457,6 +460,7 @@ export class DAGEngine {
   private lastDocument: DocumentTree | null = null;
   private tipMeshCache = new Map<string, TipMeshCacheEntry>();
   private auxMeshCache = new Map<string, AuxMeshCacheEntry>();
+  private solidMeshCache = new Map<string, Map<string, SolidMeshCacheEntry>>();
   private lastEvolutionSteps: FeatureTopoEvolution[] = [];
   private precomputedShellResults = new Map<
     string,
@@ -495,6 +499,7 @@ export class DAGEngine {
       skippedSuppressedCount: 0,
       meshCacheHitCount: 0,
       auxMeshCacheHitCount: 0,
+      solidMeshCacheHitCount: 0,
       cleanedHistoryShapesCount: 0,
     };
     this.recomputedThisRun.clear();
@@ -508,6 +513,7 @@ export class DAGEngine {
     this.bodyEffectiveSignatures.clear();
     this.tipMeshCache.clear();
     this.auxMeshCache.clear();
+    this.solidMeshCache.clear();
     this.lastEvolutionSteps = [];
     if (!options?.preservePrecomputedShells) {
       this.clearPrecomputedShellResults();
@@ -537,6 +543,7 @@ export class DAGEngine {
       this.auxMeshCache.delete(featureId);
       if (affectedBodyId) {
         this.tipMeshCache.delete(affectedBodyId);
+        this.solidMeshCache.delete(affectedBodyId);
       }
       return [featureId];
     }
@@ -554,6 +561,17 @@ export class DAGEngine {
       const cachedTip = this.tipMeshCache.get(affectedBodyId);
       if (cachedTip && affectedSet.has(cachedTip.tipFeatureId)) {
         this.tipMeshCache.delete(affectedBodyId);
+      }
+      const bodySolidCache = this.solidMeshCache.get(affectedBodyId);
+      if (bodySolidCache) {
+        for (const [sKey, entry] of Array.from(bodySolidCache.entries())) {
+          if (affectedSet.has(entry.sourceFeatureId)) {
+            bodySolidCache.delete(sKey);
+          }
+        }
+        if (bodySolidCache.size === 0) {
+          this.solidMeshCache.delete(affectedBodyId);
+        }
       }
     }
     return invalidated;
@@ -1079,6 +1097,11 @@ export class DAGEngine {
     for (const bId of Array.from(this.tipMeshCache.keys())) {
       if (!validBodyIds.has(bId)) {
         this.tipMeshCache.delete(bId);
+      }
+    }
+    for (const bId of Array.from(this.solidMeshCache.keys())) {
+      if (!validBodyIds.has(bId)) {
+        this.solidMeshCache.delete(bId);
       }
     }
     for (const [featId, entry] of Array.from(this.auxMeshCache.entries())) {
@@ -1665,6 +1688,7 @@ export class DAGEngine {
           }
           this.tipMeshCache.delete(body.id);
           this.auxMeshCache.delete(feat.id);
+          this.solidMeshCache.delete(body.id);
 
           const errMsg = featErr instanceof Error ? featErr.message : String(featErr);
           console.warn(`DAGEngine: feature ${feat.id} (${feat.name}) computation failed:`, errMsg);
@@ -1718,6 +1742,7 @@ export class DAGEngine {
       if (options?.skipTessellation) {
         if (!lastSolidId || bodyHasFailedFeature) {
           this.tipMeshCache.delete(body.id);
+          this.solidMeshCache.delete(body.id);
         } else {
           const cachedTip = this.tipMeshCache.get(body.id);
           if (cachedTip) {
@@ -1729,6 +1754,20 @@ export class DAGEngine {
               cachedTip.tipFingerprint !== tipFp
             ) {
               this.tipMeshCache.delete(body.id);
+            }
+          }
+          const bodySolidCache = this.solidMeshCache.get(body.id);
+          if (bodySolidCache) {
+            const liveSolids = this.solidRegistry.getBodySolids(body.id);
+            const liveByKey = new Map(liveSolids.map((r) => [r.solidKey, r]));
+            for (const [sKey, entry] of Array.from(bodySolidCache.entries())) {
+              const liveRec = liveByKey.get(sKey);
+              if (!liveRec || liveRec.solid !== entry.solidRef) {
+                bodySolidCache.delete(sKey);
+              }
+            }
+            if (bodySolidCache.size === 0) {
+              this.solidMeshCache.delete(body.id);
             }
           }
         }
@@ -1757,12 +1796,17 @@ export class DAGEngine {
           featureFingerprints: this.featureFingerprints,
           tipMeshCache: this.tipMeshCache,
           auxMeshCache: this.auxMeshCache,
+          solidMeshCache: this.solidMeshCache,
+          recomputedFeatureIds: this.recomputedThisRun,
           payloads,
           onMeshCacheHit: () => {
             this.stats.meshCacheHitCount = (this.stats.meshCacheHitCount ?? 0) + 1;
           },
           onAuxMeshCacheHit: () => {
             this.stats.auxMeshCacheHitCount = (this.stats.auxMeshCacheHitCount ?? 0) + 1;
+          },
+          onSolidMeshCacheHit: () => {
+            this.stats.solidMeshCacheHitCount = (this.stats.solidMeshCacheHitCount ?? 0) + 1;
           },
         });
       }

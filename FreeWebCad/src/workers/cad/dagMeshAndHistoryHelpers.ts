@@ -51,6 +51,13 @@ import {
 import { SolidIdentityRegistry, registerStandaloneSolids, syncRegistryFromCompoundFallback } from './solidScopeEngine';
 import type { FeatureToolItem } from './operations/makeTransform';
 import { isKernelProfilerEnabled, profileProcedure, recordCacheEvent } from './profiler';
+import {
+  type SolidMeshCacheEntry,
+  seedSingleSolidMeshCache,
+  tryTesselateMultiSolidWithCache,
+} from './multiSolidMeshCache';
+
+export type { SolidMeshCacheEntry };
 
 export interface TipMeshCacheEntry {
   tipFeatureId: string;
@@ -294,9 +301,12 @@ export function tesselateBodyOutputs(params: {
   featureFingerprints: Map<string, string>;
   tipMeshCache: Map<string, TipMeshCacheEntry>;
   auxMeshCache?: Map<string, AuxMeshCacheEntry>;
+  solidMeshCache?: Map<string, Map<string, SolidMeshCacheEntry>>;
+  recomputedFeatureIds?: ReadonlySet<string>;
   payloads: TransferableMeshPayload[];
   onMeshCacheHit: () => void;
   onAuxMeshCacheHit?: (kind: AuxMeshCacheKind) => void;
+  onSolidMeshCacheHit?: () => void;
 }): void {
   if (isKernelProfilerEnabled()) {
     profileProcedure('tesselateBodyOutputs', 'TESSELLATION', 'dagMeshAndHistoryHelpers', () => {
@@ -319,14 +329,17 @@ function tesselateBodyOutputsInner(params: {
   featureFingerprints: Map<string, string>;
   tipMeshCache: Map<string, TipMeshCacheEntry>;
   auxMeshCache?: Map<string, AuxMeshCacheEntry>;
+  solidMeshCache?: Map<string, Map<string, SolidMeshCacheEntry>>;
+  recomputedFeatureIds?: ReadonlySet<string>;
   payloads: TransferableMeshPayload[];
   onMeshCacheHit: () => void;
   onAuxMeshCacheHit?: (kind: AuxMeshCacheKind) => void;
+  onSolidMeshCacheHit?: () => void;
 }): void {
   const {
     oc, bodyId, lastSolidId, bodyHasFailedFeature, effectiveFeatures, featureStatuses,
     shapeRegistry, solidRegistry, featureFingerprints, tipMeshCache, auxMeshCache,
-    payloads, onMeshCacheHit, onAuxMeshCacheHit,
+    solidMeshCache, recomputedFeatureIds, payloads, onMeshCacheHit, onAuxMeshCacheHit, onSolidMeshCacheHit,
   } = params;
   const body = { id: bodyId };
       // 5. 網格化輸出（Tip 未變更直接命中快取跳過 tesselateShape；失敗回滾狀態不寫入最新健康快取）
@@ -358,16 +371,34 @@ function tesselateBodyOutputsInner(params: {
               payloads.push(cloneMeshPayload(cachedTip.payload));
             } else {
               recordCacheEvent('tipMeshCache', false);
-              const mesh = tesselateShape(oc, tipShape, lastSolidId, {
-                quality: 'QUALITY',
-                expectedClosedSolid: true,
-                solidMetadata: bodySolids.map((rec) => ({
-                  solidKey: rec.solidKey,
-                  volume: rec.volume,
-                  centroid: rec.centroid,
-                  boundingBox: rec.boundingBox,
-                })),
-              });
+              let mesh: TransferableMeshPayload | null = null;
+              let usedMultiSolidCache = false;
+              if (!bodyHasFailedFeature && solidMeshCache && bodySolids.length >= 2) {
+                mesh = tryTesselateMultiSolidWithCache({
+                  oc,
+                  bodyId: body.id,
+                  lastSolidId,
+                  tipShape,
+                  bodySolids,
+                  solidMeshCache,
+                  recomputedFeatureIds,
+                  clonePayload: cloneMeshPayload,
+                  onSolidMeshCacheHit,
+                });
+                usedMultiSolidCache = mesh !== null;
+              }
+              if (!mesh) {
+                mesh = tesselateShape(oc, tipShape, lastSolidId, {
+                  quality: 'QUALITY',
+                  expectedClosedSolid: true,
+                  solidMetadata: bodySolids.map((rec) => ({
+                    solidKey: rec.solidKey,
+                    volume: rec.volume,
+                    centroid: rec.centroid,
+                    boundingBox: rec.boundingBox,
+                  })),
+                });
+              }
               mesh.bodyKind = 'SOLID';
               const isIncompleteMesh = mesh.qualityDiagnostics?.isIncomplete === true;
               if (isIncompleteMesh) {
@@ -377,6 +408,18 @@ function tesselateBodyOutputsInner(params: {
                   degenerateTriangleCount: mesh.qualityDiagnostics?.degenerateTriangleCount,
                   openEdgeCount: mesh.qualityDiagnostics?.openEdgeCount,
                   flippedTriangleCount: mesh.qualityDiagnostics?.flippedTriangleCount,
+                });
+              }
+              if (bodyHasFailedFeature) {
+                solidMeshCache?.delete(body.id);
+              } else if (!usedMultiSolidCache && !isIncompleteMesh && solidMeshCache && bodySolids.length === 1) {
+                seedSingleSolidMeshCache({
+                  oc,
+                  bodyId: body.id,
+                  record: bodySolids[0],
+                  mesh,
+                  solidMeshCache,
+                  clonePayload: cloneMeshPayload,
                 });
               }
               if (bodyHasFailedFeature || isIncompleteMesh) {
@@ -395,13 +438,16 @@ function tesselateBodyOutputsInner(params: {
             }
           } catch (meshErr) {
             tipMeshCache.delete(body.id);
+            solidMeshCache?.delete(body.id);
             console.warn(`DAGEngine: failed to tesselate tip solid ${lastSolidId}:`, meshErr);
           }
         } else {
           tipMeshCache.delete(body.id);
+          solidMeshCache?.delete(body.id);
         }
       } else {
         tipMeshCache.delete(body.id);
+        solidMeshCache?.delete(body.id);
       }
 
       // 輸出可見且未被下游消耗之獨立曲面本體網格 (bodyKind: 'SURFACE')
