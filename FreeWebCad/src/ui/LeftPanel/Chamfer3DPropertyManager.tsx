@@ -174,7 +174,7 @@ export const Chamfer3DPropertyManager: React.FC = () => {
         refFaceSubShapeRef: hasTwoDistances ? refFaceSubShapeRef : undefined,
       }),
       {
-        debounceMs: 150,
+        debounceMs: 200,
         onResult: (payload: TransferableMeshPayload | null) => {
           if (payload) {
             setPreviewMeshPayload(payload);

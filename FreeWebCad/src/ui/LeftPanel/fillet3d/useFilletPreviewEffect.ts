@@ -197,7 +197,7 @@ export function useFilletPreviewEffect({
           setPreviewMeshPayload(null);
         }
       );
-    }, 200);
+    }, 300);
 
     return () => {
       window.clearTimeout(timer);

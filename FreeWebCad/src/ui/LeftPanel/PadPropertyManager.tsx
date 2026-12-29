@@ -242,7 +242,7 @@ export const PadPropertyManager: React.FC = () => {
         autoExtendSurface: isSurfaceMode ? autoExtendSurface : undefined,
       }),
       {
-        debounceMs: 120,
+        debounceMs: 150,
         onResult: (payload: TransferableMeshPayload | null) => {
           setPreviewMeshPayload(payload);
         },

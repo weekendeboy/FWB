@@ -285,7 +285,7 @@ export const BooleanPropertyManager: React.FC = () => {
         simplifyResult,
       }),
       {
-        debounceMs: 150,
+        debounceMs: 200,
         onResult: (payload: TransferableMeshPayload | null) => {
           if (payload) {
             setPreviewMeshPayload(payload);
