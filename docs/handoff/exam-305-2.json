@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "examId": "305-2",
+  "partName": "題目 305-2（待 AI Studio 依圖紙填入零件正式名稱）",
+  "phase": "phase1_headless",
+  "branches": {
+    "aiStudio": "ai-studio/305-2",
+    "e2e": "e2e/305-2",
+    "base": "master"
+  },
+  "files": {
+    "fixtureSteps": [
+      "FreeWebCad/e2e/fixtures/305-2-1.stp",
+      "FreeWebCad/e2e/fixtures/305-2-2.stp",
+      "FreeWebCad/e2e/fixtures/305-2-3.stp"
+    ],
+    "headlessTest": "FreeWebCad/src/workers/__tests__/exam-305-2-headless.occt.test.ts",
+    "constrainedTest": "FreeWebCad/src/workers/__tests__/exam-305-2-constrained.occt.test.ts",
+    "constrainedWcad": "docs/handoff/exam-305-2-constrained.wcad",
+    "e2eSpec": "FreeWebCad/e2e/exam-305-2-part.spec.ts",
+    "handoffNotes": "docs/handoff/exam-305-2.md"
+  },
+  "truth": {
+    "file": "305-2-3.stp",
+    "solids": 1,
+    "faces": 176,
+    "volume": 54249.158,
+    "sortedSpans": [174.263, 102.885, 35.873],
+    "occtSpans": [35.937, 102.885, 174.263],
+    "surfaces": {
+      "plane": 83,
+      "cyl": 59,
+      "cone": 0,
+      "torus": 4,
+      "rev": 0,
+      "bspline": 24
+    },
+    "cylRadii": [
+      "23x1",
+      "20x1",
+      "18x1",
+      "17x4",
+      "15x2",
+      "13x1",
+      "10x1",
+      "6x6",
+      "5x7",
+      "4x4",
+      "2.5x6",
+      "2x7"
+    ],
+    "circleRadii": [
+      "25x2",
+      "23x2",
+      "20x2",
+      "17x8",
+      "15x12",
+      "13x3",
+      "10x2",
+      "6x6",
+      "5x21",
+      "4x5",
+      "2.5x11",
+      "2x17"
+    ]
+  },
+  "stages": {
+    "stage1": {
+      "file": "305-2-1.stp",
+      "solids": 0,
+      "faces": 104,
+      "volume": 107762.425,
+      "sortedSpans": [175, 95, 71.636],
+      "occtSpans": [71.987, 95.004, 175],
+      "surfaces": {
+        "plane": 18,
+        "cyl": 30,
+        "cone": 0,
+        "torus": 8,
+        "rev": 0,
+        "bspline": 36
+      },
+      "cylRadii": [
+        "23x1",
+        "20x1",
+        "18x2",
+        "15x2",
+        "13x1",
+        "10x1",
+        "5x11",
+        "2x11"
+      ],
+      "circleRadii": [
+        "25x4",
+        "23x2",
+        "20x2",
+        "15x4",
+        "13x2",
+        "10x2",
+        "5x36",
+        "2x27"
+      ]
+    },
+    "stage2": {
+      "file": "305-2-2.stp",
+      "solids": 1,
+      "faces": 254,
+      "volume": 98134.771,
+      "sortedSpans": [174.263, 102.138, 71.632],
+      "occtSpans": [71.875, 102.885, 174.263],
+      "surfaces": {
+        "plane": 112,
+        "cyl": 80,
+        "cone": 0,
+        "torus": 8,
+        "rev": 0,
+        "bspline": 42
+      },
+      "cylRadii": [
+        "23x1",
+        "20x1",
+        "18x2",
+        "17x8",
+        "15x3",
+        "13x1",
+        "10x1",
+        "6x3",
+        "5x11",
+        "2.5x2",
+        "2x11",
+        "1.5x36"
+      ],
+      "circleRadii": [
+        "25x4",
+        "23x2",
+        "20x2",
+        "17x16",
+        "15x22",
+        "13x2",
+        "10x2",
+        "6x2",
+        "5x36",
+        "2.5x3",
+        "2x27"
+      ]
+    },
+    "stage3": {
+      "file": "305-2-3.stp",
+      "solids": 1,
+      "faces": 176,
+      "volume": 54249.158,
+      "sortedSpans": [174.263, 102.885, 35.873],
+      "occtSpans": [35.937, 102.885, 174.263],
+      "surfaces": {
+        "plane": 83,
+        "cyl": 59,
+        "cone": 0,
+        "torus": 4,
+        "rev": 0,
+        "bspline": 24
+      },
+      "cylRadii": [
+        "23x1",
+        "20x1",
+        "18x1",
+        "17x4",
+        "15x2",
+        "13x1",
+        "10x1",
+        "6x6",
+        "5x7",
+        "4x4",
+        "2.5x6",
+        "2x7"
+      ],
+      "circleRadii": [
+        "25x2",
+        "23x2",
+        "20x2",
+        "17x8",
+        "15x12",
+        "13x3",
+        "10x2",
+        "6x6",
+        "5x21",
+        "4x5",
+        "2.5x11",
+        "2x17"
+      ]
+    }
+  },
+  "gates": {
+    "phase1MaxVolumeErrorPct": 1.5,
+    "phase2MaxVolumeErrorPct": 2.0,
+    "maxBboxSpanErrorMm": 0.5
+  },
+  "milestones": [],
+  "lastRun": {
+    "timestamp": "",
+    "runner": "ai-studio",
+    "command": "npm run test:occt -- src/workers/__tests__/exam-305-2-headless.occt.test.ts",
+    "status": "pending",
+    "modeledVolume": 0,
+    "volumeErrorPct": 0,
+    "modeledFaces": 0,
+    "sortedSpans": [0, 0, 0],
+    "divergeStep": null,
+    "featureErrors": {},
+    "excludedHypotheses": [],
+    "notes": "Ground Truth extracted from 305-2-1/2/3.stp; note reference 305-2-1.stp reports solids=0 (shell/surface representation with enclosed volume 107762.425). Ready for AI Studio Phase 1A headless modeling."
+  }
+}
