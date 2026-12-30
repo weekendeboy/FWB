@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "examId": "306-1",
+  "partName": "題目 306-1（待 AI Studio 依圖紙填入零件正式名稱）",
+  "phase": "phase1_headless",
+  "branches": {
+    "aiStudio": "ai-studio/306-1",
+    "e2e": "e2e/306-1",
+    "base": "master"
+  },
+  "files": {
+    "fixtureSteps": [
+      "FreeWebCad/e2e/fixtures/306-1-1.stp",
+      "FreeWebCad/e2e/fixtures/306-1-2.stp",
+      "FreeWebCad/e2e/fixtures/306-1-3.stp",
+      "FreeWebCad/e2e/fixtures/306-1-4.stp"
+    ],
+    "headlessTest": "FreeWebCad/src/workers/__tests__/exam-306-1-headless.occt.test.ts",
+    "constrainedTest": "FreeWebCad/src/workers/__tests__/exam-306-1-constrained.occt.test.ts",
+    "constrainedWcad": "docs/handoff/exam-306-1-constrained.wcad",
+    "e2eSpec": "FreeWebCad/e2e/exam-306-1-part.spec.ts",
+    "handoffNotes": "docs/handoff/exam-306-1.md"
+  },
+  "truth": {
+    "file": "306-1-4.stp",
+    "solids": 1,
+    "faces": 258,
+    "volume": 10628.982,
+    "sortedSpans": [81.775, 57.863, 12.5],
+    "occtSpans": [57.863, 81.786, 12.5],
+    "surfaces": {
+      "plane": 149,
+      "cyl": 72,
+      "cone": 8,
+      "torus": 0,
+      "rev": 0,
+      "bspline": 11
+    },
+    "cylRadii": [
+      "73.25x1",
+      "71.25x2",
+      "63x1",
+      "62.2x1",
+      "61x1",
+      "60.3x1",
+      "60x1",
+      "25x1",
+      "24.7x1",
+      "24x2",
+      "22.8x1",
+      "22x1"
+    ],
+    "circleRadii": [
+      "71.25x4",
+      "63x6",
+      "62.2x2",
+      "61x2",
+      "60.3x2",
+      "60x1",
+      "34.5x1",
+      "34.1366x1",
+      "33.9753x1",
+      "32.5x1",
+      "25x18",
+      "24.7x2"
+    ]
+  },
+  "stages": {
+    "stage1": {
+      "file": "306-1-1.stp",
+      "solids": 1,
+      "faces": 28,
+      "volume": 26999.663,
+      "sortedSpans": [81.775, 57.863, 8],
+      "occtSpans": [57.863, 81.786, 8],
+      "surfaces": {
+        "plane": 8,
+        "cyl": 8,
+        "cone": 0,
+        "torus": 0,
+        "rev": 0,
+        "bspline": 11
+      },
+      "cylRadii": [
+        "73.25x1",
+        "60x1",
+        "25x1",
+        "21x1",
+        "4x2",
+        "2x2"
+      ],
+      "circleRadii": [
+        "60x1",
+        "32.5x1",
+        "25x1",
+        "21x1",
+        "8x1",
+        "4x4",
+        "2x2"
+      ]
+    },
+    "stage2": {
+      "file": "306-1-2.stp",
+      "solids": 1,
+      "faces": 92,
+      "volume": 9590.064,
+      "sortedSpans": [81.775, 57.863, 8.5],
+      "occtSpans": [57.863, 81.786, 8.5],
+      "surfaces": {
+        "plane": 47,
+        "cyl": 24,
+        "cone": 8,
+        "torus": 0,
+        "rev": 0,
+        "bspline": 11
+      },
+      "cylRadii": [
+        "73.25x1",
+        "71.25x1",
+        "62x1",
+        "60x1",
+        "25x1",
+        "23x1",
+        "21x1",
+        "19x1",
+        "4x2",
+        "3.5x2",
+        "2.5x4",
+        "2x8"
+      ],
+      "circleRadii": [
+        "62x2",
+        "60x1",
+        "34.5x1",
+        "32.5x1",
+        "25x1",
+        "23x2",
+        "21x1",
+        "19x2",
+        "8.2462x1",
+        "8x1",
+        "4.8284x6",
+        "4x6"
+      ]
+    },
+    "stage3": {
+      "file": "306-1-3.stp",
+      "solids": 1,
+      "faces": 171,
+      "volume": 10406.761,
+      "sortedSpans": [81.775, 57.863, 8.5],
+      "occtSpans": [57.863, 81.786, 8.5],
+      "surfaces": {
+        "plane": 106,
+        "cyl": 42,
+        "cone": 8,
+        "torus": 0,
+        "rev": 0,
+        "bspline": 11
+      },
+      "cylRadii": [
+        "73.25x1",
+        "71.25x2",
+        "63x1",
+        "62.2x1",
+        "61x1",
+        "60.3x1",
+        "60x1",
+        "25x1",
+        "24.7x1",
+        "24x1",
+        "22.8x1",
+        "22x1"
+      ],
+      "circleRadii": [
+        "63x6",
+        "62.2x2",
+        "61x2",
+        "60.3x2",
+        "60x1",
+        "34.5x1",
+        "34.1366x1",
+        "33.9753x1",
+        "32.5x1",
+        "25x1",
+        "24.7x2",
+        "24x2"
+      ]
+    },
+    "stage4": {
+      "file": "306-1-4.stp",
+      "solids": 1,
+      "faces": 258,
+      "volume": 10628.982,
+      "sortedSpans": [81.775, 57.863, 12.5],
+      "occtSpans": [57.863, 81.786, 12.5],
+      "surfaces": {
+        "plane": 149,
+        "cyl": 72,
+        "cone": 8,
+        "torus": 0,
+        "rev": 0,
+        "bspline": 11
+      },
+      "cylRadii": [
+        "73.25x1",
+        "71.25x2",
+        "63x1",
+        "62.2x1",
+        "61x1",
+        "60.3x1",
+        "60x1",
+        "25x1",
+        "24.7x1",
+        "24x2",
+        "22.8x1",
+        "22x1"
+      ],
+      "circleRadii": [
+        "71.25x4",
+        "63x6",
+        "62.2x2",
+        "61x2",
+        "60.3x2",
+        "60x1",
+        "34.5x1",
+        "34.1366x1",
+        "33.9753x1",
+        "32.5x1",
+        "25x18",
+        "24.7x2"
+      ]
+    }
+  },
+  "gates": {
+    "phase1MaxVolumeErrorPct": 1.5,
+    "phase2MaxVolumeErrorPct": 2.0,
+    "maxBboxSpanErrorMm": 0.5
+  },
+  "milestones": [],
+  "lastRun": {
+    "timestamp": "",
+    "runner": "ai-studio",
+    "command": "npm run test:occt -- src/workers/__tests__/exam-306-1-headless.occt.test.ts",
+    "status": "pending",
+    "modeledVolume": 0,
+    "volumeErrorPct": 0,
+    "modeledFaces": 0,
+    "sortedSpans": [0, 0, 0],
+    "divergeStep": null,
+    "featureErrors": {},
+    "excludedHypotheses": [],
+    "notes": "Ground Truth extracted from 306-1-1/2/3/4.stp (4 stages); ready for AI Studio Phase 1A headless modeling."
+  }
+}
