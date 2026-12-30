@@ -15,14 +15,16 @@ import { HeadlessDebugDrawer } from './ui/Dialogs/HeadlessDebugDrawer';
 import { CadNumericKeypad } from './ui/Dialogs/CadNumericKeypad';
 import { ShortcutPalette } from './viewport/ShortcutPalette';
 import { useUIStore } from './store/useUIStore';
+import { useCadStore } from './store/useCadStore';
 import { workerPool } from './workers/workerPool';
+import { backupManager } from './utils/backupManager';
 import { handleGlobalKeyDown } from './utils/hotkeys';
 import {
   installHeadlessBrowserBridge,
   uninstallHeadlessBrowserBridge,
 } from './utils/headlessBrowserBridge';
 
-import { readCurrentDeviceLayout } from './utils/deviceProfile';
+import { isTabletLayout, readCurrentDeviceLayout } from './utils/deviceProfile';
 
 export const App: React.FC = () => {
   const { setStatusMessage, layoutMode, layoutModeOverride, setLayoutMode } = useUIStore();
@@ -64,6 +66,38 @@ export const App: React.FC = () => {
       }
     };
   }, [layoutModeOverride, setLayoutMode]);
+
+  // 同步 WorkerPool 記憶體水位政策（桌機 512/128MB 雙槽熱備援；平板 256/64MB 按需回收）
+  useEffect(() => {
+    workerPool.setMemoryProfile(isTabletLayout(layoutMode) ? 'TABLET' : 'DESKTOP');
+  }, [layoutMode]);
+
+  // 平板切背景時釋放閒置 Worker 記憶體並寫入輕量防崩潰恢復快照（因應 iOS PWA 冷殺）
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (!document.hidden) return;
+      if (!isTabletLayout(useUIStore.getState().layoutMode)) return;
+
+      void workerPool.handleVisibilityHidden();
+
+      try {
+        const doc = useCadStore.getState().document;
+        if (doc && doc.bodies.some((b) => b.features.length > 0)) {
+          const encoded = new TextEncoder().encode(JSON.stringify(doc));
+          void backupManager
+            .saveRecoverySnapshot('wcad', doc.name, encoded)
+            .catch(() => {});
+        }
+      } catch {
+        // 靜默忽略快照序列化失敗，不中斷背景切換
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   // 初始化 CAD Worker 幾何核心並監聽加載進度
   useEffect(() => {

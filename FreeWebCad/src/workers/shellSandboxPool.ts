@@ -39,6 +39,8 @@ export interface ShellSandboxPoolOptions {
   degradedTimeoutMs?: number;
   multiThicknessTimeoutMs?: number;
   initTimeoutMs?: number;
+  disableStandby?: boolean;
+  recycleAfterJob?: boolean;
 }
 
 export interface ShellSandboxExecuteOptions {
@@ -66,6 +68,9 @@ export interface ShellSandboxPoolStats {
   standbyPromotions: number;
   moduleCacheHits: number;
   totalSlotsSpawned: number;
+  disableStandby: boolean;
+  recycleAfterJob: boolean;
+  postJobRecycleCount: number;
 }
 
 type SlotInitOutcome = 'READY' | 'FAILED' | 'TIMEOUT' | 'CANCELLED' | 'DISPOSED';
@@ -139,6 +144,9 @@ export class ShellSandboxPool {
   private standbyPromotions = 0;
   private moduleCacheHits = 0;
   private totalSlotsSpawned = 0;
+  private postJobRecycleCount = 0;
+  private disableStandby: boolean;
+  private recycleAfterJob: boolean;
   private pendingInitCancelHooks: Set<(reason: 'DISPOSED') => void> = new Set();
   private disposed = false;
 
@@ -150,6 +158,45 @@ export class ShellSandboxPool {
     this.multiThicknessTimeoutMs =
       options.multiThicknessTimeoutMs ?? SHELL_MULTI_THICKNESS_HARD_TIMEOUT_MS;
     this.initTimeoutMs = options.initTimeoutMs ?? SHELL_COLD_START_TIMEOUT_MS;
+    this.disableStandby = Boolean(options.disableStandby);
+    this.recycleAfterJob = Boolean(options.recycleAfterJob);
+  }
+
+  /**
+   * 動態更新沙盒記憶體政策；若切換為 disableStandby: true，立即銷毀既有熱備份槽。
+   */
+  public setMemoryPolicy(policy: {
+    disableStandby?: boolean;
+    recycleAfterJob?: boolean;
+  }): void {
+    if (policy.disableStandby !== undefined) {
+      this.disableStandby = policy.disableStandby;
+      if (this.disableStandby && this.standbySlot) {
+        this.destroySlot(this.standbySlot);
+        this.standbySlot = null;
+      }
+    }
+    if (policy.recycleAfterJob !== undefined) {
+      this.recycleAfterJob = policy.recycleAfterJob;
+    }
+  }
+
+  /**
+   * 釋放未執行工作之備援槽與空閒活躍槽（保留 cachedModule / cachedBinary 供下次按需重啟）。
+   */
+  public releaseIdleSlots(): number {
+    let released = 0;
+    if (this.standbySlot) {
+      this.destroySlot(this.standbySlot);
+      this.standbySlot = null;
+      released += 1;
+    }
+    if (this.currentJob === null && this.pendingQueue.length === 0 && this.activeSlot) {
+      this.destroySlot(this.activeSlot);
+      this.activeSlot = null;
+      released += 1;
+    }
+    return released;
   }
 
   /**
@@ -204,6 +251,9 @@ export class ShellSandboxPool {
       standbyPromotions: this.standbyPromotions,
       moduleCacheHits: this.moduleCacheHits,
       totalSlotsSpawned: this.totalSlotsSpawned,
+      disableStandby: this.disableStandby,
+      recycleAfterJob: this.recycleAfterJob,
+      postJobRecycleCount: this.postJobRecycleCount,
     };
   }
 
@@ -292,6 +342,7 @@ export class ShellSandboxPool {
   private replenishStandbyAsync(): void {
     if (
       this.disposed ||
+      this.disableStandby ||
       (this.standbySlot && !this.standbySlot.destroyed) ||
       (!this.cachedModule && !this.cachedBinary)
     ) {
@@ -391,10 +442,20 @@ export class ShellSandboxPool {
     if (wasCurrent) {
       this.currentJob = null;
     }
-    job.resolve(response);
     if (wasCurrent) {
       this.pumpQueue();
+      if (
+        this.recycleAfterJob &&
+        this.currentJob === null &&
+        this.pendingQueue.length === 0 &&
+        this.activeSlot
+      ) {
+        this.destroySlot(this.activeSlot);
+        this.activeSlot = null;
+        this.postJobRecycleCount += 1;
+      }
     }
+    job.resolve(response);
   }
 
   private waitForSlotInit(

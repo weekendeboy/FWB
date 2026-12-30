@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="FreeWebCad">
+  <rect width="512" height="512" rx="96" fill="#0f172a" />
+  <rect x="24" y="24" width="464" height="464" rx="76" fill="none" stroke="#1e293b" stroke-width="6" />
+  <!-- Isometric CAD Cube -->
+  <polygon points="256,104 396,184 256,264 116,184" fill="#38bdf8" stroke="#e0f2fe" stroke-width="10" stroke-linejoin="round" />
+  <polygon points="116,184 256,264 256,416 116,336" fill="#0284c7" stroke="#e0f2fe" stroke-width="10" stroke-linejoin="round" />
+  <polygon points="396,184 256,264 256,416 396,336" fill="#0369a1" stroke="#e0f2fe" stroke-width="10" stroke-linejoin="round" />
+  <!-- Subtle engineering center vertex & axis ticks -->
+  <circle cx="256" cy="264" r="14" fill="#f8fafc" />
+  <line x1="256" y1="104" x2="256" y2="264" stroke="#bae6fd" stroke-width="4" stroke-dasharray="10 10" opacity="0.7" />
+</svg>

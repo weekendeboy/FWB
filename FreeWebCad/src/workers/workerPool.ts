@@ -40,8 +40,12 @@ import type { AssemblySolverWorkerAPI } from './assembly/assembly.worker';
 
 export type WorkerErrorListener = (event: ErrorEvent) => void;
 
+export type WorkerMemoryProfile = 'DESKTOP' | 'TABLET';
+
 export const DEFAULT_CAD_MEMORY_HIGH_WATERMARK_BYTES = 512 * 1024 * 1024;
 export const NEW_DOC_CAD_RECYCLE_THRESHOLD_BYTES = 128 * 1024 * 1024;
+export const TABLET_CAD_MEMORY_HIGH_WATERMARK_BYTES = 256 * 1024 * 1024;
+export const TABLET_NEW_DOC_CAD_RECYCLE_THRESHOLD_BYTES = 64 * 1024 * 1024;
 
 export interface PreviewDispatchStats {
   requestedCount: number;
@@ -74,6 +78,7 @@ export interface WorkerFactoryOptions {
   createSketchWorker?: () => Worker;
   createShellSandboxWorker?: () => Worker;
   memoryHighWatermarkBytes?: number;
+  memoryProfile?: WorkerMemoryProfile;
   wrapWorker?: (worker: Worker) => Comlink.Remote<CADWorkerAPI>;
   wrapSketchWorker?: (worker: Worker) => Comlink.Remote<SketchWorkerAPI>;
   wrapShellSandboxWorker?: (worker: Worker) => Comlink.Remote<ShellSandboxWorkerAPI>;
@@ -151,7 +156,10 @@ export class WorkerPool {
   private sketchErrorListeners: Set<WorkerErrorListener> = new Set();
 
   private customFactory: WorkerFactoryOptions;
+  private memoryProfile: WorkerMemoryProfile;
+  private hasCustomMemoryHighWatermark: boolean;
   private highWatermarkBytes: number;
+  private newDocRecycleThresholdBytes: number;
   private lastWasmBinary: ArrayBuffer | undefined = undefined;
   private lastKnownDocument: DocumentTree | null = null;
   private lastMemoryTelemetry: WorkerMemoryTelemetry | null = null;
@@ -192,8 +200,17 @@ export class WorkerPool {
 
   constructor(options: WorkerFactoryOptions = {}) {
     this.customFactory = options;
+    this.memoryProfile = options.memoryProfile ?? 'DESKTOP';
+    this.hasCustomMemoryHighWatermark = options.memoryHighWatermarkBytes !== undefined;
     this.highWatermarkBytes =
-      options.memoryHighWatermarkBytes ?? DEFAULT_CAD_MEMORY_HIGH_WATERMARK_BYTES;
+      options.memoryHighWatermarkBytes ??
+      (this.memoryProfile === 'TABLET'
+        ? TABLET_CAD_MEMORY_HIGH_WATERMARK_BYTES
+        : DEFAULT_CAD_MEMORY_HIGH_WATERMARK_BYTES);
+    this.newDocRecycleThresholdBytes =
+      this.memoryProfile === 'TABLET'
+        ? TABLET_NEW_DOC_CAD_RECYCLE_THRESHOLD_BYTES
+        : NEW_DOC_CAD_RECYCLE_THRESHOLD_BYTES;
     this.shellNormalTimeoutMs = options.shellNormalTimeoutMs ?? SHELL_NORMAL_HARD_TIMEOUT_MS;
     this.hasCustomShellDegradedTimeout = options.shellDegradedTimeoutMs !== undefined;
     this.shellDegradedTimeoutMs = options.shellDegradedTimeoutMs ?? SHELL_DEGRADED_HARD_TIMEOUT_MS;
@@ -493,6 +510,8 @@ export class WorkerPool {
           createSandboxWorker: this.customFactory.createShellSandboxWorker,
           wrapSandboxWorker: this.customFactory.wrapShellSandboxWorker,
           normalTimeoutMs: this.shellNormalTimeoutMs,
+          disableStandby: this.memoryProfile === 'TABLET',
+          recycleAfterJob: this.memoryProfile === 'TABLET',
           ...(this.hasCustomShellDegradedTimeout
             ? { degradedTimeoutMs: this.shellDegradedTimeoutMs }
             : {}),
@@ -885,6 +904,9 @@ export class WorkerPool {
    * 預熱備用 CAD Worker，以便高水位記憶體回收時快速接手
    */
   public async prewarmStandbyCADWorker(wasmBinary?: ArrayBuffer): Promise<boolean> {
+    if (this.memoryProfile === 'TABLET') {
+      return false;
+    }
     if (this.standbyCADWorkerRemote) {
       return this.standbyCADReady;
     }
@@ -1074,7 +1096,7 @@ export class WorkerPool {
       if (this.cadReady && typeof worker.getMemoryTelemetry === 'function') {
         const telemetry = await worker.getMemoryTelemetry();
         this.lastMemoryTelemetry = telemetry;
-        if (telemetry.wasmHeapBytes >= NEW_DOC_CAD_RECYCLE_THRESHOLD_BYTES) {
+        if (telemetry.wasmHeapBytes >= this.getNewDocRecycleThresholdBytes()) {
           recycled = await this.recycleCADWorker(doc);
         }
       }
@@ -1385,11 +1407,82 @@ export class WorkerPool {
     return this.recycleCount;
   }
 
+  public getMemoryProfile(): WorkerMemoryProfile {
+    return this.memoryProfile;
+  }
+
+  public getNewDocRecycleThresholdBytes(): number {
+    return this.newDocRecycleThresholdBytes;
+  }
+
+  public setMemoryProfile(profile: WorkerMemoryProfile): void {
+    this.memoryProfile = profile;
+    if (!this.hasCustomMemoryHighWatermark) {
+      this.highWatermarkBytes =
+        profile === 'TABLET'
+          ? TABLET_CAD_MEMORY_HIGH_WATERMARK_BYTES
+          : DEFAULT_CAD_MEMORY_HIGH_WATERMARK_BYTES;
+    }
+    this.newDocRecycleThresholdBytes =
+      profile === 'TABLET'
+        ? TABLET_NEW_DOC_CAD_RECYCLE_THRESHOLD_BYTES
+        : NEW_DOC_CAD_RECYCLE_THRESHOLD_BYTES;
+
+    if (profile === 'TABLET') {
+      this.terminateStandbyCADWorker();
+      this.shellSandboxPool?.setMemoryPolicy({
+        disableStandby: true,
+        recycleAfterJob: true,
+      });
+    } else {
+      this.shellSandboxPool?.setMemoryPolicy({
+        disableStandby: false,
+        recycleAfterJob: false,
+      });
+    }
+  }
+
+  /**
+   * 頁面切至背景時執行安全記憶體回收：中止進行中沙盒預覽、釋放 standby CAD 與閒置沙盒槽；
+   * 若已知 CAD Heap 超標且無進行中任務，安全執行一次熱回收。
+   */
+  public async handleVisibilityHidden(): Promise<{
+    releasedSandboxSlots: number;
+    terminatedStandbyCad: boolean;
+    recycledCad: boolean;
+  }> {
+    this.abortActiveSandboxPreview();
+    const terminatedStandbyCad = this.hasStandbyCADWorker();
+    this.terminateStandbyCADWorker();
+    const releasedSandboxSlots = this.shellSandboxPool?.releaseIdleSlots() ?? 0;
+
+    let recycledCad = false;
+    if (
+      this.lastMemoryTelemetry &&
+      this.lastMemoryTelemetry.wasmHeapBytes >= this.highWatermarkBytes &&
+      this.inflightCADTasks === 0 &&
+      !this.recyclePromise
+    ) {
+      try {
+        recycledCad = await this.recycleCADWorker();
+      } catch {
+        recycledCad = false;
+      }
+    }
+
+    return {
+      releasedSandboxSlots,
+      terminatedStandbyCad,
+      recycledCad,
+    };
+  }
+
   public getHighWatermarkBytes(): number {
     return this.highWatermarkBytes;
   }
 
   public setHighWatermarkBytes(bytes: number): void {
+    this.hasCustomMemoryHighWatermark = true;
     this.highWatermarkBytes = bytes;
   }
 
