@@ -242,6 +242,8 @@ export interface UseMeshSyncProps {
   activePayloads: TransferableMeshPayload[];
   activePreview: TransferableMeshPayload | null | undefined;
   activeSketchPlane: SketchPlaneDefinition;
+  contextRestoreTick?: number;
+  requestRender?: () => void;
 }
 
 export function useMeshSync({
@@ -255,6 +257,8 @@ export function useMeshSync({
   activePayloads,
   activePreview,
   activeSketchPlane,
+  contextRestoreTick = 0,
+  requestRender,
 }: UseMeshSyncProps) {
   const {
     selectionMode,
@@ -285,18 +289,24 @@ export function useMeshSync({
     new WeakMap()
   );
 
-  // 最新非同步讀取用 refs：讓重度幾何/BVH 同步 Effect 僅於 activePayloads 變更時重建
+  // 最新非同步讀取用 refs：讓重度幾何/BVH 同步 Effect 僅於 activePayloads 或 contextRestoreTick 變更時重建
   const documentRef = useRef(document);
   documentRef.current = document;
   const viewportStyleRef = useRef(viewportStyle);
   viewportStyleRef.current = viewportStyle;
   const selectionModeRef = useRef(selectionMode);
   selectionModeRef.current = selectionMode;
+  const requestRenderRef = useRef(requestRender);
+  requestRenderRef.current = requestRender;
+  const prevPayloadsRef = useRef<TransferableMeshPayload[] | null>(null);
 
-  // 模型資料熱替換連動：僅於 payload 集合變更時重建幾何、BVH 與自動 zoomToFit
+  // 模型資料熱替換連動：於 payload 集合變更或 WebGL Context 恢復時重建幾何與 BVH
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
+
+    const payloadsChanged = prevPayloadsRef.current !== activePayloads;
+    prevPayloadsRef.current = activePayloads;
 
     tempAxisSketchRef.current = null;
     const modelGroups = modelGroupsRef.current;
@@ -312,15 +322,17 @@ export function useMeshSync({
       savedPreviewOpacityMap,
     });
 
-    if (activePayloads && activePayloads.length > 0 && controllerRef.current) {
+    if (payloadsChanged && activePayloads && activePayloads.length > 0 && controllerRef.current) {
       controllerRef.current.zoomToFit();
       meshSyncCounters.zoomToFitCount += 1;
     }
 
+    requestRenderRef.current?.();
+
     return () => {
       disposeAllMeshGroups(scene, modelGroups, savedPreviewOpacityMap);
     };
-  }, [activePayloads, sceneRef, controllerRef, modelGroupsRef]);
+  }, [activePayloads, contextRestoreTick, sceneRef, controllerRef, modelGroupsRef]);
 
   // 3D 參考曲線 (HELIX) 選取高亮顏色連動
   useEffect(() => {
@@ -330,6 +342,7 @@ export function useMeshSync({
         group.edgeLines.material.color.setHex(isSelected ? 0x38bdf8 : 0x14b8a6);
       }
     });
+    requestRenderRef.current?.();
   }, [selectedIds, activePayloads, modelGroupsRef]);
 
   // 解析旋轉填料/除料、3D 陣列或共用草圖輪廓拾取期間所需顯示線框之草圖特徵
@@ -459,8 +472,10 @@ export function useMeshSync({
   useEffect(() => {
     const previewRenderer = previewRendererRef.current;
     previewRenderer?.setPreviewPayload(activePreview ?? null);
+    requestRenderRef.current?.();
     return () => {
       previewRenderer?.clear();
+      requestRenderRef.current?.();
     };
   }, [activePreview, previewRendererRef]);
 
@@ -521,8 +536,11 @@ export function useMeshSync({
       group.edgeLines.visible = true;
     });
 
+    requestRenderRef.current?.();
+
     return () => {
       restoreAllGroups();
+      requestRenderRef.current?.();
     };
   }, [
     isTransformPreviewActive,
@@ -592,11 +610,13 @@ export function useMeshSync({
     if (!renderer) return;
     const isGlobalVis = visibleItems?.datumPlanes ?? true;
     renderer.updatePlanes(datumPlanes, isGlobalVis, combinedBoundingBox);
+    requestRenderRef.current?.();
   }, [datumPlanes, visibleItems?.datumPlanes, combinedBoundingBox, datumPlaneRendererRef]);
 
   // 3D 視埠基準面選取高亮狀態連動
   useEffect(() => {
     datumPlaneRendererRef.current?.setSelectedPlaneIds(selectedIds);
+    requestRenderRef.current?.();
   }, [selectedIds, datumPlaneRendererRef]);
 
   // 3D 視埠基準軸/基準點/局部座標系渲染與可見性連動
@@ -612,6 +632,7 @@ export function useMeshSync({
       visibleCoordSystems: visibleItems?.coordSystems ?? true,
       boundingBox: combinedBoundingBox,
     });
+    requestRenderRef.current?.();
   }, [
     datumLines,
     datumPoints,
@@ -626,6 +647,7 @@ export function useMeshSync({
   // 3D 視埠參考幾何選取高亮狀態連動
   useEffect(() => {
     datumGeometryRendererRef?.current?.setSelectedIds(selectedIds);
+    requestRenderRef.current?.();
   }, [selectedIds, datumGeometryRendererRef]);
 
   // 特徵與實體顯隱連動 (F3)：當 feature.isVisible 改變時，即時同步更新對應 ModelMeshGroup.visible
@@ -641,6 +663,7 @@ export function useMeshSync({
       const isVis = visibilityMap.get(featId) ?? true;
       group.visible = tempAxisSketchRef.current?.sketchId === featId ? true : isVis;
     });
+    requestRenderRef.current?.();
   }, [document, modelGroupsRef]);
 
   // 持久選取子圖元天藍亮顯連動 (SolidWorks #0284c7)：同步 selectedSubShapes 與模型更新
@@ -649,6 +672,7 @@ export function useMeshSync({
     if (!raycaster) return;
     const groups = Array.from(modelGroupsRef.current.values());
     raycaster.syncSelectedSubShapes(selectedSubShapes, groups);
+    requestRenderRef.current?.();
   }, [selectedSubShapes, activePayloads, document, raycasterRef, modelGroupsRef]);
 
   // 屬性面板清單懸停子圖元亮顯連動（如 Fillet 邊線清單懸停預覽）
@@ -657,6 +681,7 @@ export function useMeshSync({
     if (!raycaster || isSketching) return;
     const groups = Array.from(modelGroupsRef.current.values());
     raycaster.highlightSubShapeRef(hoveredSubShape, groups);
+    requestRenderRef.current?.();
   }, [hoveredSubShape, isSketching, activePayloads, document, raycasterRef, modelGroupsRef]);
 
   // 多實體 Solid Bodies 單體高亮連動 (青綠色 #06b6d4)：同步 highlightedSolidKey 與模型更新
@@ -665,12 +690,14 @@ export function useMeshSync({
     if (!raycaster) return;
     const groups = Array.from(modelGroupsRef.current.values());
     raycaster.highlightSolid(groups, highlightedSolidKey);
+    requestRenderRef.current?.();
   }, [highlightedSolidKey, activePayloads, document, raycasterRef, modelGroupsRef]);
 
   // 進入草圖模式時清除懸停預覽高亮
   useEffect(() => {
     if (isSketching) {
       raycasterRef.current?.clearHighlight();
+      requestRenderRef.current?.();
     }
   }, [isSketching, raycasterRef]);
 
@@ -687,6 +714,7 @@ export function useMeshSync({
         group.edgeLines.visible = true;
       }
     });
+    requestRenderRef.current?.();
   }, [viewportStyle, modelGroupsRef]);
 
   // 選取模式輕量更新連動（僅切換 vertexPoints 可見度，不重建幾何、BVH 或觸發 zoomToFit）
@@ -695,11 +723,13 @@ export function useMeshSync({
     modelGroupsRef.current.forEach((group) => {
       applySelectionModeToGroup(group, selectionMode);
     });
+    requestRenderRef.current?.();
   }, [selectionMode, modelGroupsRef]);
 
   // 視埠相機投影模式 (透視 / 正交) 連動
   useEffect(() => {
     controllerRef.current?.setProjectionMode(cameraProjection);
+    requestRenderRef.current?.();
   }, [cameraProjection, controllerRef]);
 
   // 動態包圍盒提供器：供 F 鍵最適縮放即時取得草圖圖元或 3D 實體模型範圍

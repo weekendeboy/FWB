@@ -133,6 +133,9 @@ export const CADViewport: React.FC<CADViewportProps> = ({
   // 1. 初始化 Three.js WebGL 場景與控制器
   const {
     cameraTick,
+    isWebGLContextLost,
+    contextRestoreTick,
+    requestRender,
     sceneRef,
     cameraRef,
     rendererRef,
@@ -490,6 +493,32 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     cameraRef,
   ]);
 
+  // 選取／剖面／裝配體或 UI 狀態變更時喚醒平板按需渲染
+  useEffect(() => {
+    requestRender();
+  }, [
+    isAssemblyMode,
+    isSectionViewActive,
+    sectionPlanes,
+    instances,
+    prototypes,
+    selectedInstanceIds,
+    lastInterferenceReport,
+    activeExplodedViewId,
+    explodeProgress,
+    viewportStyle,
+    selectionMode,
+    isSketching,
+    activePropertyManager,
+    activeContourSketchId,
+    candidateContourRegions,
+    selectedContourIds,
+    hoveredContourId,
+    varFilletState,
+    gizmoExternalState,
+    requestRender,
+  ]);
+
   // 2. 網格資料映射同步與 GPU 釋放
   useMeshSync({
     sceneRef,
@@ -502,6 +531,8 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     activePayloads,
     activePreview,
     activeSketchPlane,
+    contextRestoreTick,
+    requestRender,
   });
 
   // 3. 表面懸浮快捷選單狀態與動作
@@ -562,6 +593,20 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     >
       {/* 3D WebGL Canvas 實體 */}
       <canvas ref={canvasRef} className="w-full h-full block touch-none" />
+
+      {/* WebGL Context Lost 恢復中輕量非阻斷橫幅 */}
+      {isWebGLContextLost && (
+        <div
+          data-testid="webgl-context-lost-overlay"
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute inset-x-0 top-16 z-40 flex justify-center px-4"
+        >
+          <div className="px-4 py-2 rounded-lg bg-slate-900/95 border border-amber-500/60 text-amber-200 text-xs font-medium shadow-lg backdrop-blur-sm">
+            3D 視埠恢復中… / Restoring 3D Viewport…
+          </div>
+        </div>
+      )}
 
       {/* 3D TransformDraggerGizmo 即時數值標尺 HUD */}
       {gizmoHudState.visible && (

@@ -34,7 +34,7 @@ if (typeof window !== 'undefined') {
 }
 
 export interface KeyDownEventLike {
-  key: string;
+  key?: string;
   code?: string;
   target?:
     | EventTarget
@@ -51,6 +51,8 @@ export interface KeyDownEventLike {
 }
 
 export function handleGlobalKeyDown(e: KeyDownEventLike): void {
+  if (!e || typeof e.key !== 'string' || e.key.length === 0) return;
+
   const target = e.target as {
     tagName?: string;
     blur?: () => void;
