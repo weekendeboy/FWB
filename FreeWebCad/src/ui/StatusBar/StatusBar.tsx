@@ -3,6 +3,7 @@ import { Compass, CheckCircle2, AlertCircle, HelpCircle } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useSketchStore } from '../../store/useSketchStore';
 import { useCadStore } from '../../store/useCadStore';
+import { isTabletLayout } from '../../utils/deviceProfile';
 
 export interface StatusBarModelActivityProps {
   isRecomputing: boolean;
@@ -28,7 +29,9 @@ export const StatusBarModelActivity: React.FC<StatusBarModelActivityProps> = ({
 };
 
 export const StatusBar: React.FC = () => {
-  const { statusCoordinates, statusMessage, setStatusMessage, openDialog } = useUIStore();
+  const { statusCoordinates, statusMessage, setStatusMessage, openDialog, layoutMode } = useUIStore();
+  const isTablet = isTabletLayout(layoutMode);
+  const isPortrait = layoutMode === 'TABLET_PORTRAIT';
   const {
     isSketching,
     dof,
@@ -96,16 +99,26 @@ export const StatusBar: React.FC = () => {
   };
 
   return (
-    <footer className="w-full h-7 bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20">
+    <footer
+      className={`w-full ${
+        isTablet ? 'min-h-7 py-0.5 safe-area-pb safe-area-pl safe-area-pr overflow-hidden' : 'h-7'
+      } bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20 whitespace-nowrap`}
+    >
       {/* 狀態訊息與草圖狀態 */}
-      <div className="flex items-center space-x-4">
-        <div className="flex items-center space-x-1.5">
-          <span className="text-slate-300 font-medium">{statusMessage}</span>
+      <div className={`flex items-center ${isPortrait ? 'space-x-2 min-w-0' : 'space-x-4'}`}>
+        <div className={`flex items-center space-x-1.5 ${isPortrait ? 'min-w-0' : ''}`}>
+          <span
+            className={`text-slate-300 font-medium ${
+              isPortrait ? 'truncate max-w-[180px]' : ''
+            }`}
+          >
+            {statusMessage}
+          </span>
         </div>
 
-        <div className="w-[1px] h-3.5 bg-slate-700/80" />
+        <div className="w-[1px] h-3.5 bg-slate-700/80 shrink-0" />
 
-        <div className="flex items-center">
+        <div className="flex items-center shrink-0">
           {renderSketchStatus()}
         </div>
 
@@ -167,21 +180,25 @@ export const StatusBar: React.FC = () => {
       </div>
 
       {/* 滑鼠三維世界座標與單位系統 */}
-      <div className="flex items-center space-x-4 font-mono text-[11px]">
-        <div className="flex items-center space-x-2 text-slate-300">
-          <Compass className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-          <span>
-            X: <strong className="text-slate-100">{statusCoordinates.x.toFixed(2)}</strong>
-          </span>
-          <span>
-            Y: <strong className="text-slate-100">{statusCoordinates.y.toFixed(2)}</strong>
-          </span>
-          <span>
-            Z: <strong className="text-slate-100">{statusCoordinates.z.toFixed(2)}</strong>
-          </span>
-        </div>
+      <div className={`flex items-center ${isPortrait ? 'space-x-2' : 'space-x-4'} font-mono text-[11px] shrink-0`}>
+        {!isPortrait && (
+          <>
+            <div className="flex items-center space-x-2 text-slate-300">
+              <Compass className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <span>
+                X: <strong className="text-slate-100">{statusCoordinates.x.toFixed(2)}</strong>
+              </span>
+              <span>
+                Y: <strong className="text-slate-100">{statusCoordinates.y.toFixed(2)}</strong>
+              </span>
+              <span>
+                Z: <strong className="text-slate-100">{statusCoordinates.z.toFixed(2)}</strong>
+              </span>
+            </div>
 
-        <div className="w-[1px] h-3.5 bg-slate-700/80" />
+            <div className="w-[1px] h-3.5 bg-slate-700/80" />
+          </>
+        )}
 
         {/* 全域方程式編輯表入口 (fx - P13-NAV-06) */}
         <button

@@ -42,6 +42,7 @@ import { SketchRibbon, tryStartSketch } from './SketchRibbon';
 import { SurfaceRibbon } from './SurfaceRibbon';
 import { AssemblyRibbon } from './AssemblyRibbon';
 import { EvaluateRibbon } from './EvaluateRibbon';
+import { isTabletLayout } from '../../utils/deviceProfile';
 
 interface RibbonButtonProps {
   label: string;
@@ -50,6 +51,7 @@ interface RibbonButtonProps {
   disabled?: boolean;
   onClick: () => void;
   badge?: string;
+  isTablet?: boolean;
 }
 
 const RibbonButton: React.FC<RibbonButtonProps> = ({
@@ -59,12 +61,15 @@ const RibbonButton: React.FC<RibbonButtonProps> = ({
   disabled = false,
   onClick,
   badge,
+  isTablet = false,
 }) => (
   <button
     type="button"
     disabled={disabled}
     onClick={onClick}
-    className={`flex flex-col items-center justify-center px-2 py-1 min-w-[54px] h-[60px] rounded transition-colors text-xs select-none relative ${
+    className={`flex flex-col items-center justify-center px-2 py-1 ${
+      isTablet ? 'min-w-[54px] min-h-[56px] h-[60px] shrink-0' : 'min-w-[54px] h-[60px]'
+    } rounded transition-colors text-xs select-none relative ${
       disabled
         ? 'opacity-40 cursor-not-allowed text-slate-400'
         : active
@@ -86,12 +91,22 @@ const RibbonButton: React.FC<RibbonButtonProps> = ({
 );
 
 const RibbonDivider: React.FC = () => (
-  <div className="w-[1px] h-10 bg-slate-700/80 my-auto mx-1" />
+  <div className="w-[1px] h-10 bg-slate-700/80 my-auto mx-1 shrink-0" />
 );
 
 export const CommandManager: React.FC = () => {
-  const { activeRibbonTab, setActiveRibbonTab, openPropertyManager, closePropertyManager, openDialog, setStatusMessage } = useUIStore();
+  const {
+    activeRibbonTab,
+    setActiveRibbonTab,
+    openPropertyManager,
+    closePropertyManager,
+    openDialog,
+    setStatusMessage,
+    layoutMode,
+  } = useUIStore();
   const { document, createNewDocument } = useCadStore();
+  const isTablet = isTabletLayout(layoutMode);
+  const isPortrait = layoutMode === 'TABLET_PORTRAIT';
 
   const handleNewDocument = () => {
     if (useSketchStore.getState().isSketching) {
@@ -129,16 +144,30 @@ export const CommandManager: React.FC = () => {
   };
 
   return (
-    <header className="w-full bg-slate-800 border-b border-slate-700 flex flex-col z-20 shrink-0 shadow-md">
+    <header
+      className={`w-full bg-slate-800 border-b border-slate-700 flex flex-col z-20 shrink-0 shadow-md ${
+        isTablet ? 'safe-area-pt' : ''
+      }`}
+    >
       {/* 頂層選單與 Ribbon 分頁標籤列 */}
-      <div className="flex items-center justify-between px-3 h-8 bg-slate-900 border-b border-slate-700/80 text-xs">
-        <div className="flex items-center space-x-1">
-          <div className="font-bold text-blue-400 mr-3 flex items-center gap-1.5 tracking-wider">
-            <CadBrandIcon className="w-4 h-4" />
-            <span>FreeWebCad</span>
+      <div
+        className={
+          isTablet
+            ? 'flex items-center justify-between px-2 min-h-[48px] bg-slate-900 border-b border-slate-700/80 text-xs overflow-x-auto touch-pan-x gap-2 safe-area-pl safe-area-pr'
+            : 'flex items-center justify-between px-3 h-8 bg-slate-900 border-b border-slate-700/80 text-xs'
+        }
+      >
+        <div className={`flex items-center space-x-1 ${isTablet ? 'shrink-0' : ''}`}>
+          <div
+            className={`font-bold text-blue-400 flex items-center gap-1.5 tracking-wider shrink-0 ${
+              isPortrait ? 'mr-1' : 'mr-3'
+            }`}
+          >
+            <CadBrandIcon className="w-4 h-4 shrink-0" />
+            {!isPortrait && <span>FreeWebCad</span>}
           </div>
 
-          <div className="flex space-x-0.5 ml-2">
+          <div className={`flex space-x-0.5 ${isPortrait ? 'ml-0' : 'ml-2'} shrink-0`}>
             {(
               [
                 { id: 'FEATURES', label: '特徵 (Features)' },
@@ -152,7 +181,11 @@ export const CommandManager: React.FC = () => {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveRibbonTab(tab.id)}
-                className={`px-3 py-1 text-xs font-medium rounded-t transition-colors ${
+                className={`${
+                  isTablet
+                    ? 'px-3 min-h-[44px] flex items-center whitespace-nowrap shrink-0'
+                    : 'px-3 py-1'
+                } text-xs font-medium rounded-t transition-colors ${
                   activeRibbonTab === tab.id
                     ? 'bg-slate-800 text-blue-300 border-t-2 border-blue-500 font-semibold shadow-inner'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
@@ -165,50 +198,67 @@ export const CommandManager: React.FC = () => {
         </div>
 
         {/* 檔案與系統快捷指示 */}
-        <div className="flex items-center space-x-2 text-slate-400 text-xs">
+        <div className={`flex items-center space-x-2 text-slate-400 text-xs ${isTablet ? 'shrink-0' : ''}`}>
           <button
             type="button"
             data-testid="btn-new-document"
             onClick={handleNewDocument}
-            className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors"
+            className={`flex items-center gap-1 ${
+              isTablet ? 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0' : 'px-2 py-0.5'
+            } rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors`}
             title="新建零件文件 (Ctrl+N)"
           >
-            <FileNewCadIcon className="w-3.5 h-3.5" />
+            <FileNewCadIcon className="w-3.5 h-3.5 shrink-0" />
             <span>新建</span>
           </button>
           <button
             type="button"
             onClick={() => openDialog('OPEN_FILE')}
-            className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors"
+            className={`flex items-center gap-1 ${
+              isTablet ? 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0' : 'px-2 py-0.5'
+            } rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors`}
             title="開啟檔案 (Ctrl+O)"
           >
-            <FileOpenCadIcon className="w-3.5 h-3.5" />
+            <FileOpenCadIcon className="w-3.5 h-3.5 shrink-0" />
             <span>開啟</span>
           </button>
           <button
             type="button"
             onClick={() => openDialog('EXPORT')}
-            className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors"
+            className={`flex items-center gap-1 ${
+              isTablet ? 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0' : 'px-2 py-0.5'
+            } rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors`}
             title="匯出模型"
           >
-            <FileExportCadIcon className="w-3.5 h-3.5" />
+            <FileExportCadIcon className="w-3.5 h-3.5 shrink-0" />
             <span>匯出</span>
           </button>
-          <span className="text-[11px] bg-slate-800 px-2 py-0.5 rounded border border-slate-700">
-            {document?.name || '未命名零件'}
-          </span>
-          <span className="text-emerald-400 text-[11px] flex items-center gap-1">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span>
-            WASM B-Rep
-          </span>
+          {!isPortrait && (
+            <>
+              <span className="text-[11px] bg-slate-800 px-2 py-0.5 rounded border border-slate-700 whitespace-nowrap shrink-0">
+                {document?.name || '未命名零件'}
+              </span>
+              <span className="text-emerald-400 text-[11px] flex items-center gap-1 whitespace-nowrap shrink-0">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span>
+                WASM B-Rep
+              </span>
+            </>
+          )}
         </div>
       </div>
 
       {/* 動態 Ribbon 工具列 */}
-      <div className="flex items-center h-[68px] px-2 bg-slate-800/95 overflow-x-auto gap-0.5">
+      <div
+        className={
+          isTablet
+            ? 'flex items-center min-h-[68px] py-1 px-2 bg-slate-800/95 overflow-x-auto touch-pan-x gap-1 safe-area-pl safe-area-pr'
+            : 'flex items-center h-[68px] px-2 bg-slate-800/95 overflow-x-auto gap-0.5'
+        }
+      >
         {activeRibbonTab === 'FEATURES' && (
           <>
             <RibbonButton
+              isTablet={isTablet}
               label="草圖繪製"
               icon={<SketchDrawIcon className="w-6 h-6" />}
               onClick={() => {
@@ -218,31 +268,37 @@ export const CommandManager: React.FC = () => {
             />
             <RibbonDivider />
             <RibbonButton
+              isTablet={isTablet}
               label="伸長填料"
               icon={<PadBossIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('PAD', '伸長填料 (Pad)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="伸長除料"
               icon={<PocketCutIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('POCKET', '伸長除料 (Pocket)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="螺紋孔精靈"
               icon={<HoleWizardIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('HOLE', '螺紋孔精靈 (Hole Wizard)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="旋轉填料"
               icon={<RevolveBossIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('REVOLVE', '旋轉填料 (Revolve Boss)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="旋轉切除"
               icon={<RevolveCutIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('GROOVE', '旋轉切除 (Groove / Revolve Cut)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="掃掠填料"
               icon={<SweepBossIcon className="w-6 h-6" />}
               onClick={() =>
@@ -250,6 +306,7 @@ export const CommandManager: React.FC = () => {
               }
             />
             <RibbonButton
+              isTablet={isTablet}
               label="掃掠除料"
               icon={<SweepCutIcon className="w-6 h-6" />}
               onClick={() =>
@@ -257,6 +314,7 @@ export const CommandManager: React.FC = () => {
               }
             />
             <RibbonButton
+              isTablet={isTablet}
               label="放樣填料"
               icon={<LoftBossIcon className="w-6 h-6" />}
               onClick={() =>
@@ -264,6 +322,7 @@ export const CommandManager: React.FC = () => {
               }
             />
             <RibbonButton
+              isTablet={isTablet}
               label="放樣除料"
               icon={<LoftCutIcon className="w-6 h-6" />}
               onClick={() =>
@@ -272,103 +331,122 @@ export const CommandManager: React.FC = () => {
             />
             <RibbonDivider />
             <RibbonButton
+              isTablet={isTablet}
               label="圓角"
               icon={<Fillet3DIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('FILLET', '圓角 (Fillet)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="倒角"
               icon={<Chamfer3DIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('CHAMFER', '倒角 (Chamfer)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="薄殼"
               icon={<Shell3DIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('THICK_SOLID', '薄殼 (Shell)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="拔模"
               icon={<Draft3DIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('DRAFT', '拔模 (Draft)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="加強肋"
               icon={<Rib3DIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('RIB', '加強肋 (Rib)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="布林組合"
               icon={<Boolean3DIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('BOOLEAN', '布林組合 (Boolean)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="分割"
               icon={<SplitBodyIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('SPLIT_BODY', '分割 (Split)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="包覆"
               icon={<WrapEmbossIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('EMBOSS_WRAP', '曲面包覆 (Wrap)')}
             />
             <RibbonDivider />
             <RibbonButton
+              isTablet={isTablet}
               label="線性陣列"
               icon={<LinearPattern3DIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('LINEAR_PATTERN', '線性陣列 (Pattern)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="環狀陣列"
               icon={<CircularPattern3DIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('CIRCULAR_PATTERN', '環狀陣列 (Pattern)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="鏡射"
               icon={<Mirror3DIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('MIRRORED', '鏡射 (Mirror)')}
             />
             <RibbonButton
+              isTablet={isTablet}
               label="移動/旋轉"
               icon={<MoveBodyIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('MOVE_BODY', '移動/旋轉實體 (Move / Transform)')}
             />
             <RibbonDivider />
             <div
-              className="flex items-center gap-0.5"
+              className="flex items-center gap-0.5 shrink-0"
               role="group"
               aria-label="參考幾何 (Reference Geometry)"
             >
               <RibbonButton
+                isTablet={isTablet}
                 label="基準面"
                 icon={<DatumPlaneIcon className="w-6 h-6" />}
                 onClick={() => handleOpenFeature('DATUM_PLANE', '基準面 (Datum Plane)')}
               />
               <RibbonButton
+                isTablet={isTablet}
                 label="基準軸"
                 icon={<DatumAxisIcon className="w-6 h-6" />}
                 onClick={() => handleOpenFeature('DATUM_LINE', '基準軸 (Datum Axis)')}
               />
               <RibbonButton
+                isTablet={isTablet}
                 label="基準點"
                 icon={<DatumPointIcon className="w-6 h-6" />}
                 onClick={() => handleOpenFeature('DATUM_POINT', '基準點 (Datum Point)')}
               />
               <RibbonButton
+                isTablet={isTablet}
                 label="座標系"
                 icon={<CoordSystemIcon className="w-6 h-6" />}
                 onClick={() => handleOpenFeature('COORDINATE_SYSTEM', '局部座標系 (Coordinate System)')}
               />
               <RibbonButton
+                isTablet={isTablet}
                 label="螺旋曲線"
                 icon={<HelixCurveIcon className="w-6 h-6" />}
                 onClick={() => handleOpenFeature('HELIX', '3D 螺旋曲線 (Helix Curve)')}
               />
               <RibbonButton
+                isTablet={isTablet}
                 label="平面蝸線"
                 icon={<SpiralCurveIcon className="w-6 h-6" />}
                 onClick={() => handleOpenFeature('SPIRAL', '平面蝸線 (Planar Spiral)')}
               />
               <RibbonButton
+                isTablet={isTablet}
                 label="投影曲線"
                 icon={<ProjectedCurveIcon className="w-6 h-6" />}
                 onClick={() => handleOpenFeature('PROJECTED_CURVE', '3D 投影曲線 (Projected Curve)')}

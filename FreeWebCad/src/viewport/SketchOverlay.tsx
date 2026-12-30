@@ -63,7 +63,7 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
         onPointerUp={handlePointerUp}
         onDoubleClick={handleDoubleClick}
         onContextMenu={handleContextMenu}
-        className={`absolute inset-0 z-10 block pointer-events-auto select-none ${
+        className={`absolute inset-0 z-10 block pointer-events-auto select-none touch-none ${
           isDragging
             ? 'cursor-grabbing'
             : hasHoverDraggable
