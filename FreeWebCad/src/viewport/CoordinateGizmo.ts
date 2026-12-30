@@ -185,20 +185,29 @@ export class CoordinateGizmo {
 
   /**
    * 處理點擊事件：若點中 X/Y/Z 軸箭頭則通知切換視角
+   * 平板／觸控輸入時自動擴大命中容差，不改變桌機渲染尺寸
    */
-  public handleClick(clientX: number, clientY: number, containerRect: DOMRect): boolean {
+  public handleClick(
+    clientX: number,
+    clientY: number,
+    containerRect: DOMRect,
+    options?: { pointerType?: string; isTablet?: boolean }
+  ): boolean {
+    const isTouchOrTablet = Boolean(options?.isTablet || options?.pointerType === 'touch');
+    const hitPadding = isTouchOrTablet ? 16 : 0;
+
     const gizmoLeft = containerRect.left + 16;
     const gizmoBottom = containerRect.bottom - 16;
     const gizmoTop = gizmoBottom - this.size;
     const gizmoRight = gizmoLeft + this.size;
 
     if (
-      clientX >= gizmoLeft &&
-      clientX <= gizmoRight &&
-      clientY >= gizmoTop &&
-      clientY <= gizmoBottom
+      clientX >= gizmoLeft - hitPadding &&
+      clientX <= gizmoRight + hitPadding &&
+      clientY >= gizmoTop - hitPadding &&
+      clientY <= gizmoBottom + hitPadding
     ) {
-      // 點在 Gizmo 矩形內
+      // 點在 Gizmo 矩形（或觸控擴充命中區）內
       this.mouse.x = ((clientX - gizmoLeft) / this.size) * 2 - 1;
       this.mouse.y = -((clientY - gizmoTop) / this.size) * 2 + 1;
 
@@ -224,6 +233,35 @@ export class CoordinateGizmo {
           this.onAxisClick?.('ISOMETRIC');
         }
         return true;
+      }
+
+      if (isTouchOrTablet) {
+        this.camera.updateMatrixWorld();
+        const candidates: { orientation: ViewOrientation; point: THREE.Vector3 }[] = [
+          { orientation: 'RIGHT', point: new THREE.Vector3(1.8, 0, 0) },
+          { orientation: 'TOP', point: new THREE.Vector3(0, 1.8, 0) },
+          { orientation: 'FRONT', point: new THREE.Vector3(0, 0, 1.8) },
+          { orientation: 'ISOMETRIC', point: new THREE.Vector3(0, 0, 0) },
+        ];
+        const maxPxDist = 24;
+        let bestOrientation: ViewOrientation | null = null;
+        let bestDist = maxPxDist;
+
+        for (const candidate of candidates) {
+          const projected = candidate.point.clone().project(this.camera);
+          const sx = gizmoLeft + ((projected.x + 1) * 0.5) * this.size;
+          const sy = gizmoTop + ((1 - projected.y) * 0.5) * this.size;
+          const dist = Math.hypot(clientX - sx, clientY - sy);
+          if (dist <= bestDist) {
+            bestDist = dist;
+            bestOrientation = candidate.orientation;
+          }
+        }
+
+        if (bestOrientation) {
+          this.onAxisClick?.(bestOrientation);
+          return true;
+        }
       }
     }
     return false;

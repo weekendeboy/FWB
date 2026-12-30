@@ -33,6 +33,11 @@ import type { AssemblyRenderer } from '../AssemblyRenderer';
 import type { AssemblyDatumEntity, MateTarget } from '../../types/assembly';
 import type { SelectionMode } from '../../types/viewport';
 import type { FeatureType } from '../../types/features';
+import { isTabletLayout } from '../../utils/deviceProfile';
+import {
+  clampContextToolbarPosition,
+  getPickPixelRadius,
+} from './touchGestureState';
 
 export function getEffectiveSelectionMode(
   baseMode: SelectionMode,
@@ -168,8 +173,11 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
               rect.height
             );
             const asmState = useAssemblyStore.getState();
+            const isMultiSelectActive = Boolean(
+              e.ctrlKey || e.metaKey || useUIStore.getState().isMultiSelectMode
+            );
             if (asmHit) {
-              const isMulti = e.ctrlKey || e.metaKey;
+              const isMulti = isMultiSelectActive;
               asmState.selectInstance(asmHit.instanceId, isMulti);
               const isMatePicking =
                 activeProp?.data?.assemblyPanel === 'MATE' || isMulti;
@@ -204,18 +212,24 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                   y: currentPos.y,
                 });
               }
-            } else if (!e.ctrlKey && !e.metaKey) {
+            } else if (!isMultiSelectActive) {
               asmState.clearSelection();
             }
             return;
           }
           const groups = Array.from(modelGroupsRef.current.values());
+          const basePickRadius =
+            effectiveMode === 'VERTEX' || effectiveMode === 'FACE' || effectiveMode === 'BODY'
+              ? 8
+              : 7;
+          const pickPixelRadius = getPickPixelRadius(e.pointerType, basePickRadius);
           let hit = raycasterRef.current?.castRay(
             mouseNDC,
             activeCam,
             groups,
             effectiveMode,
-            rect.height
+            rect.height,
+            pickPixelRadius
           );
           if (
             !hit &&
@@ -227,7 +241,8 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
               activeCam,
               groups,
               'FACE',
-              rect.height
+              rect.height,
+              getPickPixelRadius(e.pointerType, 8)
             );
           }
 
@@ -399,8 +414,14 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
           }
 
           // 常規點擊選取（非等待選面狀態）
+          const uiStateForPick = useUIStore.getState();
+          const isTablet = isTabletLayout(uiStateForPick.layoutMode);
+          const isModifierMulti = Boolean(
+            e.ctrlKey || e.metaKey || e.shiftKey || uiStateForPick.isMultiSelectMode
+          );
+
           if (isDatumGeoHit && datumGeoHit) {
-            const multi = Boolean(e.ctrlKey || e.shiftKey);
+            const multi = isModifierMulti;
             const pickedId = datumGeoHit.subRefId ?? datumGeoHit.featureId;
             select(pickedId, multi);
             if (!multi) {
@@ -416,7 +437,7 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                 : '局部座標系';
             useUIStore.getState().setStatusMessage(`已選取${typeLabel} [${pickedId}]`);
           } else if (isDatumHit && datumHit) {
-            const multi = Boolean(e.ctrlKey || e.shiftKey);
+            const multi = isModifierMulti;
             select(datumHit.planeId, multi);
             if (!multi) {
               useCadStore.getState().setSelectedSubShapes([]);
@@ -427,11 +448,23 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
               const doc = useCadStore.getState().document;
               const plane = getSketchPlaneFromId(datumHit.planeId, doc);
               if (plane) {
-                const tbX = Math.min(Math.max(10, currentPos.x + 12), rect.width - 240);
-                const tbY = Math.max(10, currentPos.y - 42);
+                const tbPos = isTablet
+                  ? clampContextToolbarPosition(
+                      currentPos.x + 12,
+                      currentPos.y - 58,
+                      rect.width,
+                      rect.height,
+                      300,
+                      56,
+                      10
+                    )
+                  : {
+                      x: Math.min(Math.max(10, currentPos.x + 12), rect.width - 240),
+                      y: Math.max(10, currentPos.y - 42),
+                    };
                 setContextToolbarState({
                   visible: true,
-                  position: { x: tbX, y: tbY },
+                  position: tbPos,
                   planeDef: plane,
                   featureId: datumHit.planeId,
                 });
@@ -463,7 +496,7 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
               activeProp?.featureType === 'DRAFT' ||
               activeProp?.featureType === 'SURFACE_OFFSET' ||
               activeProp?.featureType === 'REPLACE_FACE';
-            const multi = Boolean(e.ctrlKey || e.shiftKey || isMultiSubShapeOp);
+            const multi = Boolean(isModifierMulti || isMultiSubShapeOp);
             select(hit.target.id, multi);
             onMeshSelect?.(hit.target.id, hit.target.subIndex);
 
@@ -475,7 +508,7 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                 (inst) => inst.instanceId === hitFeatId || inst.partDocumentId === hitFeatId
               );
               if (matchedInst) {
-                assemState.selectInstance(matchedInst.instanceId, Boolean(e.ctrlKey || e.shiftKey));
+                assemState.selectInstance(matchedInst.instanceId, isModifierMulti);
               }
             }
 
@@ -591,11 +624,23 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                 if (payload) {
                   const plane = extractSketchPlaneFromMeshFace(payload, localIndex, featureId);
                   if (plane) {
-                    const tbX = Math.min(Math.max(10, currentPos.x + 12), rect.width - 240);
-                    const tbY = Math.max(10, currentPos.y - 42);
+                    const tbPos = isTablet
+                      ? clampContextToolbarPosition(
+                          currentPos.x + 12,
+                          currentPos.y - 58,
+                          rect.width,
+                          rect.height,
+                          300,
+                          56,
+                          10
+                        )
+                      : {
+                          x: Math.min(Math.max(10, currentPos.x + 12), rect.width - 240),
+                          y: Math.max(10, currentPos.y - 42),
+                        };
                     setContextToolbarState({
                       visible: true,
-                      position: { x: tbX, y: tbY },
+                      position: tbPos,
                       planeDef: plane,
                       featureId,
                     });
@@ -609,7 +654,7 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                 setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
               }
             }
-          } else if (!e.ctrlKey && !e.shiftKey && !activeProp) {
+          } else if (!isModifierMulti && !activeProp) {
             // 點擊空白處取消選取
             useCadStore.getState().clearSelection();
             useCadStore.getState().setSelectedSubShapes([]);

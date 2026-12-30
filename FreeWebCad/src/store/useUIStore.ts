@@ -74,6 +74,10 @@ export interface UIState {
   layoutModeOverride: UILayoutMode | null;
   isLeftDrawerOpen: boolean;
   inputPreference: InputPreference;
+
+  // 平板觸控修飾狀態（桌機永遠維持預設 false）
+  isMultiSelectMode: boolean;
+  isBoxSelectMode: boolean;
 }
 
 export interface UIActions {
@@ -125,6 +129,12 @@ export interface UIActions {
   setLeftDrawerOpen: (open: boolean) => void;
   toggleLeftDrawer: () => void;
   setInputPreference: (pref: InputPreference) => void;
+
+  // 平板觸控修飾 actions
+  setMultiSelectMode: (enabled: boolean) => void;
+  toggleMultiSelectMode: () => void;
+  setBoxSelectMode: (enabled: boolean) => void;
+  toggleBoxSelectMode: () => void;
 }
 
 // 模組作用域非 Immer 凍結回呼容器，徹底杜絕 Object.freeze 導致之 TypeError: Cannot add property onConfirm
@@ -173,6 +183,8 @@ export const useUIStore = create<UIState & UIActions>()(
     layoutModeOverride: initialLayoutModeOverride,
     isLeftDrawerOpen: !isTabletLayout(initialLayoutMode),
     inputPreference: 'AUTO',
+    isMultiSelectMode: false,
+    isBoxSelectMode: false,
 
     setActiveSketchId: (id) =>
       set((state) => {
@@ -424,6 +436,26 @@ export const useUIStore = create<UIState & UIActions>()(
     setInputPreference: (pref) =>
       set((state) => {
         state.inputPreference = pref;
+      }),
+
+    setMultiSelectMode: (enabled) =>
+      set((state) => {
+        state.isMultiSelectMode = enabled;
+      }),
+
+    toggleMultiSelectMode: () =>
+      set((state) => {
+        state.isMultiSelectMode = !state.isMultiSelectMode;
+      }),
+
+    setBoxSelectMode: (enabled) =>
+      set((state) => {
+        state.isBoxSelectMode = enabled;
+      }),
+
+    toggleBoxSelectMode: () =>
+      set((state) => {
+        state.isBoxSelectMode = !state.isBoxSelectMode;
       }),
   }))
 );

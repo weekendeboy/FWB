@@ -19,6 +19,13 @@ import {
 } from '../utils/sketchPlaneMath';
 import { useSketchStore } from '../store/useSketchStore';
 import { useCadStore } from '../store/useCadStore';
+import { useUIStore } from '../store/useUIStore';
+import {
+  TOUCH_DRAG_THRESHOLD_PX,
+  TOUCH_NAV_COOLDOWN_MS,
+  computeTwoFingerGesture,
+  type ScreenPoint,
+} from './interaction/touchGestureState';
 
 export type CameraProjectionMode = 'PERSPECTIVE' | 'ORTHOGRAPHIC';
 
@@ -52,8 +59,16 @@ export class ViewportController {
   public isOrbiting = false;
   public isPanning = false;
   public isInteractionLocked = false;
+  public isTouchNavigating = false;
+  public lastTouchNavigationEndMs = 0;
   private lastMouseX = 0;
   private lastMouseY = 0;
+
+  // 多點觸控指標追蹤（選項 A：單指旋轉 >=10px、雙指縮放平移、嚴禁三指手勢）
+  private activeTouchPointers: Map<number, ScreenPoint> = new Map();
+  private touchStartPos: ScreenPoint | null = null;
+  private isSingleTouchOrbitActive = false;
+  private isTwoFingerActive = false;
 
   public orbitSpeed: number;
   public panSpeed: number;
@@ -205,11 +220,32 @@ export class ViewportController {
     this.onUpdateCallback = cb;
   }
 
+  public getActiveTouchCount(): number {
+    return this.activeTouchPointers.size;
+  }
+
+  public isRecentlyTouchNavigating(
+    nowMs = performance.now(),
+    cooldownMs = TOUCH_NAV_COOLDOWN_MS
+  ): boolean {
+    if (this.isTouchNavigating) return true;
+    return (
+      this.lastTouchNavigationEndMs > 0 &&
+      nowMs - this.lastTouchNavigationEndMs >= 0 &&
+      nowMs - this.lastTouchNavigationEndMs <= cooldownMs
+    );
+  }
+
   public setInteractionLocked(locked: boolean): void {
     this.isInteractionLocked = locked;
     if (locked) {
       this.isOrbiting = false;
       this.isPanning = false;
+      this.activeTouchPointers.clear();
+      this.touchStartPos = null;
+      this.isSingleTouchOrbitActive = false;
+      this.isTwoFingerActive = false;
+      this.isTouchNavigating = false;
       this.hideOrbitPivotIndicator();
     }
   }
@@ -222,6 +258,7 @@ export class ViewportController {
     this.domElement.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerCancel);
     this.domElement.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
   }
@@ -230,8 +267,14 @@ export class ViewportController {
     this.domElement.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerCancel);
     this.domElement.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('keydown', this.onKeyDown);
+    this.activeTouchPointers.clear();
+    this.touchStartPos = null;
+    this.isSingleTouchOrbitActive = false;
+    this.isTwoFingerActive = false;
+    this.isTouchNavigating = false;
 
     if (this.scene && this.pivotIndicator.parent === this.scene) {
       this.scene.remove(this.pivotIndicator);
@@ -367,8 +410,107 @@ export class ViewportController {
     this.hideOrbitPivotIndicator();
   }
 
+  /**
+   * 執行雙指平移＋對準中點 Pinch 縮放（供觸控事件與單元測試共用）
+   */
+  public applyTwoFingerGesture(
+    prevP1: ScreenPoint,
+    prevP2: ScreenPoint,
+    currP1: ScreenPoint,
+    currP2: ScreenPoint
+  ): boolean {
+    const gesture = computeTwoFingerGesture(prevP1, prevP2, currP1, currP2);
+    if (!gesture.isValid) {
+      return false;
+    }
+
+    if (gesture.panDelta.dx !== 0 || gesture.panDelta.dy !== 0) {
+      this.pan(gesture.panDelta.dx, gesture.panDelta.dy);
+    }
+
+    const clampedScale = THREE.MathUtils.clamp(gesture.pinchScale, 0.1, 10);
+    if (Math.abs(clampedScale - 1) > 1e-4 && this.zoomSpeed > 0) {
+      const rect = this.domElement.getBoundingClientRect();
+      const width = rect.width > 0 ? rect.width : this.domElement.clientWidth || 800;
+      const height = rect.height > 0 ? rect.height : this.domElement.clientHeight || 600;
+      const left = rect.width > 0 ? rect.left : 0;
+      const top = rect.height > 0 ? rect.top : 0;
+      const midpointNDC = new THREE.Vector2(
+        ((gesture.midpoint.x - left) / width) * 2 - 1,
+        -((gesture.midpoint.y - top) / height) * 2 + 1
+      );
+      const deltaY = -Math.log(clampedScale) / this.zoomSpeed;
+      this.zoomToCursor(deltaY, midpointNDC);
+    }
+
+    this.notifyUpdate();
+    return true;
+  }
+
+  private endTouchPointer(pointerId: number): void {
+    if (!this.activeTouchPointers.has(pointerId)) return;
+    this.activeTouchPointers.delete(pointerId);
+
+    const remaining = this.activeTouchPointers.size;
+    if (remaining < 2) {
+      this.isTwoFingerActive = false;
+    }
+
+    if (remaining === 0) {
+      if (this.isTouchNavigating) {
+        this.lastTouchNavigationEndMs = performance.now();
+      }
+      this.isTouchNavigating = false;
+      this.isSingleTouchOrbitActive = false;
+      this.isOrbiting = false;
+      this.isPanning = false;
+      this.touchStartPos = null;
+      this.hideOrbitPivotIndicator();
+    } else if (remaining === 1) {
+      // 雙指降為單指時不立即重啟單指旋轉，避免抬手瞬間抖動或誤觸選取
+      this.touchStartPos = null;
+      this.isSingleTouchOrbitActive = false;
+      this.isOrbiting = false;
+      this.isPanning = false;
+      if (this.isTouchNavigating) {
+        this.lastTouchNavigationEndMs = performance.now();
+      }
+    }
+  }
+
   private onPointerDown = (e: PointerEvent): void => {
     if (this.isInteractionLocked) return;
+
+    // 觸控筆永遠讓位給精準選取／框選／Gizmo 拖曳
+    if (e.pointerType === 'pen') {
+      return;
+    }
+
+    // 選項 A 多點觸控追蹤（僅 touch）
+    if (e.pointerType === 'touch') {
+      this.activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const count = this.activeTouchPointers.size;
+
+      if (count === 1) {
+        this.touchStartPos = { x: e.clientX, y: e.clientY };
+        this.isSingleTouchOrbitActive = false;
+        this.isTwoFingerActive = false;
+      } else if (count === 2) {
+        this.isTwoFingerActive = true;
+        this.isTouchNavigating = true;
+        this.isSingleTouchOrbitActive = false;
+        this.isOrbiting = false;
+        this.isPanning = false;
+      } else {
+        // 3 指以上停止導覽計算，避免衝突平板系統手勢
+        this.isTwoFingerActive = false;
+        this.isSingleTouchOrbitActive = false;
+        this.isOrbiting = false;
+        this.isPanning = false;
+      }
+      return;
+    }
+
     // 僅中鍵 (button === 1) 啟動視角旋轉或平移
     if (e.button === 1) {
       e.preventDefault();
@@ -385,6 +527,60 @@ export class ViewportController {
 
   private onPointerMove = (e: PointerEvent): void => {
     if (this.isInteractionLocked) return;
+
+    if (e.pointerType === 'touch') {
+      const prev = this.activeTouchPointers.get(e.pointerId);
+      if (!prev) return;
+
+      const curr: ScreenPoint = { x: e.clientX, y: e.clientY };
+      const count = this.activeTouchPointers.size;
+
+      if (count >= 3) {
+        this.activeTouchPointers.set(e.pointerId, curr);
+        return;
+      }
+
+      if (count === 2) {
+        let otherPos: ScreenPoint | null = null;
+        for (const [id, pt] of this.activeTouchPointers.entries()) {
+          if (id !== e.pointerId) {
+            otherPos = pt;
+            break;
+          }
+        }
+        this.activeTouchPointers.set(e.pointerId, curr);
+        if (otherPos) {
+          this.isTwoFingerActive = true;
+          this.isTouchNavigating = true;
+          this.applyTwoFingerGesture(prev, otherPos, curr, otherPos);
+        }
+        return;
+      }
+
+      // 單指觸控：僅在非草圖模式且非框選模式下，移動 >= 10px 啟動 Orbit
+      this.activeTouchPointers.set(e.pointerId, curr);
+      if (this.isTwoFingerActive || this.isTouchNavigating && !this.isSingleTouchOrbitActive) {
+        return;
+      }
+      if (useSketchStore.getState().isSketching || useUIStore.getState().isBoxSelectMode) {
+        return;
+      }
+      if (!this.isSingleTouchOrbitActive) {
+        if (!this.touchStartPos) return;
+        const dist = Math.hypot(curr.x - this.touchStartPos.x, curr.y - this.touchStartPos.y);
+        if (dist < TOUCH_DRAG_THRESHOLD_PX) {
+          return;
+        }
+        this.isSingleTouchOrbitActive = true;
+        this.isOrbiting = true;
+        this.isTouchNavigating = true;
+      }
+
+      this.orbit(curr.x - prev.x, curr.y - prev.y);
+      this.notifyUpdate();
+      return;
+    }
+
     if (!this.isOrbiting && !this.isPanning) return;
 
     const deltaX = e.clientX - this.lastMouseX;
@@ -402,7 +598,23 @@ export class ViewportController {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') {
+      this.endTouchPointer(e.pointerId);
+      return;
+    }
     if (e.button === 1) {
+      this.isOrbiting = false;
+      this.isPanning = false;
+      this.hideOrbitPivotIndicator();
+    }
+  };
+
+  private onPointerCancel = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') {
+      this.endTouchPointer(e.pointerId);
+      return;
+    }
+    if (this.isOrbiting || this.isPanning) {
       this.isOrbiting = false;
       this.isPanning = false;
       this.hideOrbitPivotIndicator();
