@@ -1,4 +1,4 @@
-﻿/**
+/**
  * SolidWorks 智慧型尺寸 (Smart Dimension) 視埠互動與狀態機 Hook
  * File: FreeWebCad/src/viewport/dimension/useDimensionInteraction.ts
  */
@@ -39,6 +39,10 @@ import {
   drawDimensionPreview,
   drawExistingDimensions,
 } from './dimensionRenderer';
+import { findClosestEntityScreen } from '../interaction/hitTest';
+import { shouldRejectPalmTouch } from '../interaction/touchGestureState';
+import { getSketchHitPixelRadius } from '../sketchOverlay/sketchTouchHelpers';
+import { arcStartPoint, arcEndPoint } from '../../utils/sketchGeometry';
 
 export interface UseDimensionInteractionProps {
   camera: THREE.PerspectiveCamera | THREE.OrthographicCamera | null;
@@ -112,6 +116,11 @@ export function useDimensionInteraction({
   const badgeRectsRef = useRef<DimensionBadgeRect[]>([]);
   // 記錄尺寸可拖曳熱區 (徽章、尺寸線、圓弧)
   const dimensionHitsRef = useRef<DimensionHitItem[]>([]);
+
+  // 多指穿透過濾與防掌壓追蹤
+  const activeTouchPointersRef = useRef<Set<number>>(new Set());
+  const isMultiTouchPassThroughRef = useRef<boolean>(false);
+  const lastPenActiveMsRef = useRef<number>(-Infinity);
 
   // 畫布尺寸
   const [dimensions, setDimensions] = useState<{ width: number; height: number }>({
@@ -228,16 +237,96 @@ export function useDimensionInteraction({
     [camera, effectivePlane, dimensions, cameraVersion]
   );
 
-  // 尋找游標鄰近的幾何拾取目標 (優先端點/關鍵點，其次線條與圓弧)
+  // 尋找游標鄰近的幾何拾取目標 (優先端點/關鍵點，其次線條與圓弧；觸控模式自動擴大命中容差)
   const findHoverTarget = useCallback(
-    (sx: number, sy: number): DimensionTargetRef | null => {
-      return findDimensionHoverTarget(sx, sy, entities, sketchToScreen, screenToSketch, target1);
+    (sx: number, sy: number, pointerType = 'mouse'): DimensionTargetRef | null => {
+      const hit = findDimensionHoverTarget(
+        sx,
+        sy,
+        entities,
+        sketchToScreen,
+        screenToSketch,
+        target1
+      );
+      if (hit || pointerType !== 'touch') {
+        return hit;
+      }
+
+      const touchRadius = getSketchHitPixelRadius(pointerType);
+      let bestPt: DimensionTargetRef | null = null;
+      let bestPtDist = Infinity;
+
+      const considerPt = (worldPt: Point2D, target: DimensionTargetRef) => {
+        const scr = sketchToScreen(worldPt);
+        if (!scr) return;
+        const d = Math.hypot(scr.x - sx, scr.y - sy);
+        if (d <= touchRadius && d < bestPtDist) {
+          bestPt = target;
+          bestPtDist = d;
+        }
+      };
+
+      considerPt(
+        { x: 0, y: 0 },
+        { entityId: 'ORIGIN', subIndex: 0, type: 'POINT', point: { x: 0, y: 0 } }
+      );
+      for (const ent of Object.values(entities)) {
+        if (ent.type === 'POINT') {
+          considerPt(ent.position, { entityId: ent.id, type: 'POINT', point: ent.position });
+        } else if (ent.type === 'LINE') {
+          const l = ent as SketchLineEntity;
+          considerPt(l.start, { entityId: l.id, subIndex: 0, type: 'POINT', point: l.start });
+          considerPt(l.end, { entityId: l.id, subIndex: 1, type: 'POINT', point: l.end });
+        } else if (ent.type === 'CIRCLE') {
+          const c = ent as SketchCircleEntity;
+          considerPt(c.center, { entityId: c.id, subIndex: 2, type: 'POINT', point: c.center });
+        } else if (ent.type === 'ARC') {
+          const a = ent as SketchArcEntity;
+          const sp = arcStartPoint(a);
+          const ep = arcEndPoint(a);
+          considerPt(sp, { entityId: a.id, subIndex: 0, type: 'POINT', point: sp });
+          considerPt(ep, { entityId: a.id, subIndex: 1, type: 'POINT', point: ep });
+          considerPt(a.center, { entityId: a.id, subIndex: 2, type: 'POINT', point: a.center });
+        }
+      }
+
+      const closest = findClosestEntityScreen(
+        entities,
+        { x: sx, y: sy },
+        sketchToScreen,
+        touchRadius
+      );
+      if (bestPt && (!closest || bestPtDist <= closest.distance + 4)) {
+        return bestPt;
+      }
+      if (closest) {
+        return { entityId: closest.entity.id, type: closest.entity.type };
+      }
+      return bestPt;
     },
     [entities, sketchToScreen, screenToSketch, target1]
   );
 
   // 滑鼠移動處理
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'pen') {
+      lastPenActiveMsRef.current = performance.now();
+    } else if (e.pointerType === 'touch') {
+      if (isMultiTouchPassThroughRef.current || activeTouchPointersRef.current.size >= 2) {
+        return;
+      }
+      const rejected = shouldRejectPalmTouch({
+        pointerType: 'touch',
+        activeTouchCount: Math.max(1, activeTouchPointersRef.current.size),
+        inputPreference: useUIStore.getState().inputPreference,
+        nowMs: performance.now(),
+        lastPenActiveMs: lastPenActiveMsRef.current,
+      });
+      if (rejected) {
+        return;
+      }
+    }
+
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -450,13 +539,42 @@ export function useDimensionInteraction({
       }
 
       // 3. 常態尋找懸停目標
-      const hover = findHoverTarget(sx, sy);
+      const hover = findHoverTarget(sx, sy, e.pointerType);
       setHoverTarget(hover);
     }
   };
 
   // 滑鼠單擊事件：標註邏輯狀態機
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'pen') {
+      lastPenActiveMsRef.current = performance.now();
+    } else if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.add(e.pointerId);
+      if (activeTouchPointersRef.current.size >= 2) {
+        isMultiTouchPassThroughRef.current = true;
+        activeTouchPointersRef.current.forEach((pid) => {
+          try {
+            e.currentTarget.releasePointerCapture(pid);
+          } catch {}
+        });
+        setDraggingDim(null);
+        return;
+      }
+      if (isMultiTouchPassThroughRef.current) {
+        return;
+      }
+      const rejected = shouldRejectPalmTouch({
+        pointerType: 'touch',
+        activeTouchCount: activeTouchPointersRef.current.size,
+        inputPreference: useUIStore.getState().inputPreference,
+        nowMs: performance.now(),
+        lastPenActiveMs: lastPenActiveMsRef.current,
+      });
+      if (rejected) {
+        return;
+      }
+    }
+
     if (e.button !== 0) return; // 僅處理滑鼠左鍵
 
     const canvas = canvasRef.current;
@@ -468,7 +586,32 @@ export function useDimensionInteraction({
 
     // 0. 優先檢查是否點在既有尺寸標籤或尺寸線/弧線上，啟動拖曳 (放置預覽或選取第二目標期間不攔截，避免吞掉點擊)
     if (!isPlacing && !target1) {
-      const hitExisting = hitTestExistingDimensionItem(dimensionHitsRef.current, sx, sy);
+      let hitExisting = hitTestExistingDimensionItem(dimensionHitsRef.current, sx, sy);
+      if (!hitExisting && e.pointerType === 'touch') {
+        const touchRadius = getSketchHitPixelRadius('touch');
+        const badgePad = Math.max(4, touchRadius - 8);
+        for (const item of dimensionHitsRef.current) {
+          const b = item.badgeRect;
+          const hitBadge =
+            sx >= b.x - badgePad &&
+            sx <= b.x + b.width + badgePad &&
+            sy >= b.y - badgePad &&
+            sy <= b.y + b.height + badgePad;
+          const hitLine =
+            item.lineSegment &&
+            distToSegment({ x: sx, y: sy }, item.lineSegment.p1, item.lineSegment.p2) <=
+              touchRadius;
+          const hitArc =
+            item.arcCenter &&
+            item.arcRadius &&
+            Math.abs(Math.hypot(sx - item.arcCenter.x, sy - item.arcCenter.y) - item.arcRadius) <=
+              touchRadius;
+          if (hitBadge || hitLine || hitArc) {
+            hitExisting = item;
+            break;
+          }
+        }
+      }
       if (hitExisting) {
         pushSketchSnapshot();
         setDraggingDim({ id: hitExisting.constraintId, type: hitExisting.type });
@@ -480,7 +623,7 @@ export function useDimensionInteraction({
     }
 
     if (activeTool === 'SMART_DIMENSION') {
-      const currentTarget = findHoverTarget(sx, sy);
+      const currentTarget = findHoverTarget(sx, sy, e.pointerType);
 
       // 檢查是否選取第二個實體
       const isDifferentTarget =
@@ -588,11 +731,38 @@ export function useDimensionInteraction({
 
   // 放開滑鼠按鈕：結束尺寸拖曳
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.delete(e.pointerId);
+      if (isMultiTouchPassThroughRef.current) {
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {}
+        if (activeTouchPointersRef.current.size === 0) {
+          isMultiTouchPassThroughRef.current = false;
+        }
+        return;
+      }
+    }
     if (draggingDim) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
       } catch {}
       setDraggingDim(null);
+    }
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.delete(e.pointerId);
+    }
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {}
+    if (draggingDim) {
+      setDraggingDim(null);
+    }
+    if (activeTouchPointersRef.current.size === 0) {
+      isMultiTouchPassThroughRef.current = false;
     }
   };
 
@@ -738,6 +908,7 @@ export function useDimensionInteraction({
     handlePointerMove,
     handlePointerDown,
     handlePointerUp,
+    handlePointerCancel,
     handleDoubleClick,
     handleContextMenu,
     isSketching,

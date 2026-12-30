@@ -41,6 +41,7 @@ import {
   SelectedContoursSection,
   buildSelectedContoursFields,
 } from './components/SelectedContoursSection';
+import { CadNumberInput } from './components/CadNumberInput';
 
 export const PadPropertyManager: React.FC = () => {
   const { activePropertyManager, closePropertyManager, registerPropertyManagerCallbacks } = useUIStore();
@@ -539,10 +540,12 @@ export const PadPropertyManager: React.FC = () => {
                 </span>
               </div>
               <div className="flex items-center space-x-1.5">
-                <input
+                <CadNumberInput
                   type="text"
                   aria-label="深度"
                   data-testid="pad-depth-input"
+                  keypadLabel="深度"
+                  keypadUnit="mm"
                   value={depthExpr}
                   onChange={(e) => setDepthExpr(e.target.value)}
                   placeholder="20 或算式 =Width/2"
@@ -601,10 +604,12 @@ export const PadPropertyManager: React.FC = () => {
             {hasDraft && (
               <div className="mt-2 pl-4">
                 <div className="flex items-center space-x-1.5">
-                  <input
+                  <CadNumberInput
                     type="text"
                     aria-label="拔模角度"
                     data-testid="pad-draft-angle-input"
+                    keypadLabel="拔模角度"
+                    keypadUnit="deg"
                     value={draftAngleExpr}
                     onChange={(e) => setDraftAngleExpr(e.target.value)}
                     placeholder="0"
@@ -642,8 +647,10 @@ export const PadPropertyManager: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex items-center space-x-1.5">
-                  <input
+                  <CadNumberInput
                     type="text"
+                    keypadLabel="次深度"
+                    keypadUnit="mm"
                     value={depth2Expr}
                     onChange={(e) => setDepth2Expr(e.target.value)}
                     placeholder="10"

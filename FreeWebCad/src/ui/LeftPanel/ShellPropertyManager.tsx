@@ -25,6 +25,7 @@ import {
 } from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
 import { ShellSandboxError, workerPool } from '../../workers/workerPool';
+import { CadNumberInput } from './components/CadNumberInput';
 
 export interface ShellOverrideDraft {
   id: string;
@@ -744,9 +745,11 @@ export const ShellPropertyManager: React.FC = () => {
               <span className="text-indigo-400 font-mono">{parsedThickness.toFixed(2)} mm</span>
             </div>
             <div className="flex items-center space-x-1.5">
-              <input
+              <CadNumberInput
                 type="text"
                 data-testid="shell-thickness-input"
+                keypadLabel="壁厚"
+                keypadUnit="mm"
                 value={thicknessExpr}
                 onChange={(e) => setThicknessExpr(e.target.value)}
                 placeholder="1.0 mm"
@@ -794,9 +797,11 @@ export const ShellPropertyManager: React.FC = () => {
                         特殊厚度 #{idx + 1} ({parsedOvVal.toFixed(2)} mm)
                       </span>
                       <div className="flex items-center gap-1.5">
-                        <input
+                        <CadNumberInput
                           type="text"
                           data-testid={`shell-override-thickness-${idx}`}
+                          keypadLabel={`特殊厚度 #${idx + 1}`}
+                          keypadUnit="mm"
                           value={ov.thicknessExpr}
                           onChange={(e) => handleOverrideThicknessChange(ov.id, e.target.value)}
                           onClick={(e) => e.stopPropagation()}

@@ -40,6 +40,7 @@ import {
   SelectedContoursSection,
   buildSelectedContoursFields,
 } from './components/SelectedContoursSection';
+import { CadNumberInput } from './components/CadNumberInput';
 
 export const PocketPropertyManager: React.FC = () => {
   const { activePropertyManager, closePropertyManager, registerPropertyManagerCallbacks } = useUIStore();
@@ -522,10 +523,12 @@ export const PocketPropertyManager: React.FC = () => {
                 </span>
               </div>
               <div className="flex items-center space-x-1.5">
-                <input
+                <CadNumberInput
                   type="text"
                   aria-label="深度"
                   data-testid="pocket-depth-input"
+                  keypadLabel="深度"
+                  keypadUnit="mm"
                   value={depthExpr}
                   onChange={(e) => setDepthExpr(e.target.value)}
                   placeholder="10 或算式"
@@ -590,10 +593,12 @@ export const PocketPropertyManager: React.FC = () => {
                   <span className="font-mono text-slate-500">= {parsedDraftAngle.toFixed(2)}°</span>
                 </div>
                 <div className="flex items-center space-x-1.5">
-                  <input
+                  <CadNumberInput
                     type="text"
                     aria-label="拔模角度"
                     data-testid="pocket-draft-angle-input"
+                    keypadLabel="拔模角度"
+                    keypadUnit="deg"
                     value={draftAngleExpr}
                     onChange={(e) => setDraftAngleExpr(e.target.value)}
                     placeholder="0"

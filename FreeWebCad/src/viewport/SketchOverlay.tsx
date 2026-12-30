@@ -13,6 +13,7 @@ import React from 'react';
 import * as THREE from 'three';
 import { SketchPlaneDefinition } from '../utils/sketchPlaneMath';
 import { BoxSelectionOverlay } from './BoxSelectionOverlay';
+import { SketchTouchActionBar } from './sketchOverlay/SketchTouchActionBar';
 import { useSketchOverlayInteraction } from './sketchOverlay/useSketchOverlayInteraction';
 
 export interface SketchOverlayProps {
@@ -34,6 +35,7 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
     handlePointerMove,
     handlePointerDown,
     handlePointerUp,
+    handlePointerCancel,
     handleDoubleClick,
     handleContextMenu,
     boxSelectState,
@@ -41,6 +43,9 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
     hasHoverDraggable,
     activeTool,
     isSketching,
+    isDrawingActive,
+    finishDrawing,
+    cancelDrawing,
   } = useSketchOverlayInteraction({
     camera: camera as THREE.Camera,
     plane,
@@ -61,6 +66,7 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
         onPointerMove={handlePointerMove}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         onDoubleClick={handleDoubleClick}
         onContextMenu={handleContextMenu}
         className={`absolute inset-0 z-10 block pointer-events-auto select-none touch-none ${
@@ -74,6 +80,11 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
         }`}
       />
       <BoxSelectionOverlay selectionState={boxSelectState} />
+      <SketchTouchActionBar
+        isDrawingActive={isDrawingActive}
+        onFinishDrawing={finishDrawing}
+        onCancelDrawing={cancelDrawing}
+      />
     </>
   );
 };

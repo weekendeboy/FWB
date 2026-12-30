@@ -27,6 +27,7 @@ import { useCadStore } from '../../store/useCadStore';
 import { useFillet3DController } from './fillet3d/useFillet3DController';
 import { FilletVariableSection } from './fillet3d/FilletVariableSection';
 import { FilletSetbackSection } from './fillet3d/FilletSetbackSection';
+import { CadNumberInput } from './components/CadNumberInput';
 
 export const Fillet3DPropertyManager: React.FC = () => {
   const ctrl = useFillet3DController();
@@ -199,10 +200,12 @@ export const Fillet3DPropertyManager: React.FC = () => {
                 <span className="text-cyan-400 font-mono">{parsedRadius.toFixed(2)} mm</span>
               </div>
               <div className="flex items-center space-x-1.5">
-                <input
+                <CadNumberInput
                   type="text"
                   aria-label="半徑"
                   data-testid="fillet-radius-input"
+                  keypadLabel="半徑"
+                  keypadUnit="mm"
                   value={radiusExpr}
                   onChange={(e) => setRadiusExpr(e.target.value)}
                   placeholder="2 mm"

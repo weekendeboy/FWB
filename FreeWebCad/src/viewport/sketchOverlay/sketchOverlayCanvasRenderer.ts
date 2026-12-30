@@ -40,6 +40,10 @@ import {
   drawOffsetPreview,
   drawFilletChamferPreview,
 } from './sketchOffsetFilletPreview';
+import {
+  computeTouchLoupeAnchor,
+  type TouchLoupeState,
+} from './sketchTouchHelpers';
 
 export interface SketchOverlayRenderParams {
   ctx: CanvasRenderingContext2D;
@@ -68,6 +72,7 @@ export interface SketchOverlayRenderParams {
   patternPreviewConfig: LinearPatternConfig | CircularPatternConfig | null;
   offsetPreviewConfig: OffsetPreviewConfig | null;
   filletPreviewState: FilletChamferPreviewState | null;
+  touchLoupe?: TouchLoupeState | null;
 }
 
 export function renderSketchOverlayCanvas(params: SketchOverlayRenderParams) {
@@ -98,6 +103,7 @@ export function renderSketchOverlayCanvas(params: SketchOverlayRenderParams) {
     patternPreviewConfig,
     offsetPreviewConfig,
     filletPreviewState,
+    touchLoupe,
   } = params;
 
   ctx.clearRect(0, 0, dimensions.width, dimensions.height);
@@ -273,5 +279,84 @@ export function renderSketchOverlayCanvas(params: SketchOverlayRenderParams) {
 
   if ((activeTool === 'FILLET' || activeTool === 'CHAMFER') && filletPreviewState) {
     drawFilletChamferPreview(ctx, filletPreviewState, sketchToScreen);
+  }
+
+  if (touchLoupe) {
+    const anchor = computeTouchLoupeAnchor(
+      touchLoupe.screenPt,
+      dimensions.width,
+      dimensions.height,
+      52
+    );
+    const { x: tx, y: ty } = touchLoupe.screenPt;
+
+    ctx.save();
+    // 1. 觸點標記圈與向上導引虛線
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(anchor.x, anchor.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.beginPath();
+    ctx.arc(tx, ty, 5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(14, 165, 233, 0.35)';
+    ctx.fill();
+    ctx.strokeStyle = '#e0f2fe';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    // 2. 高對比十字瞄準準星
+    const arm = 10;
+    ctx.beginPath();
+    ctx.arc(anchor.x, anchor.y, 6, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(anchor.x - arm, anchor.y);
+    ctx.lineTo(anchor.x + arm, anchor.y);
+    ctx.moveTo(anchor.x, anchor.y - arm);
+    ctx.lineTo(anchor.x, anchor.y + arm);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    // 3. 浮動座標／鎖點徽章（防溢位）
+    const coordText = `(${touchLoupe.sketchPt.x.toFixed(1)}, ${touchLoupe.sketchPt.y.toFixed(1)})`;
+    const badgeText = touchLoupe.snapType ? `${coordText} · ${touchLoupe.snapType}` : coordText;
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const textWidth = ctx.measureText(badgeText).width;
+    const padX = 8;
+    const badgeW = textWidth + padX * 2;
+    const badgeH = 22;
+    const rawBadgeX = anchor.x - badgeW / 2;
+    const rawBadgeY = anchor.y >= ty ? anchor.y + 14 : anchor.y - badgeH - 12;
+    const bx = Math.min(Math.max(8, rawBadgeX), Math.max(8, dimensions.width - badgeW - 8));
+    const by = Math.min(Math.max(8, rawBadgeY), Math.max(8, dimensions.height - badgeH - 8));
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.strokeStyle = touchLoupe.snapType ? '#10b981' : '#38bdf8';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, badgeW, badgeH, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = touchLoupe.snapType ? '#a7f3d0' : '#f1f5f9';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badgeText, bx + badgeW / 2, by + badgeH / 2 + 0.5);
+    ctx.restore();
   }
 }

@@ -12,6 +12,7 @@ import { InterferenceModal } from './ui/Dialogs/InterferenceModal';
 import { AssemblyMassPropertiesModal } from './ui/Dialogs/AssemblyMassPropertiesModal';
 import { AssemblyBomModal } from './ui/Dialogs/AssemblyBomModal';
 import { HeadlessDebugDrawer } from './ui/Dialogs/HeadlessDebugDrawer';
+import { CadNumericKeypad } from './ui/Dialogs/CadNumericKeypad';
 import { ShortcutPalette } from './viewport/ShortcutPalette';
 import { useUIStore } from './store/useUIStore';
 import { workerPool } from './workers/workerPool';
@@ -161,6 +162,7 @@ export const App: React.FC = () => {
       <AssemblyMassPropertiesModal />
       <AssemblyBomModal />
       <HeadlessDebugDrawer />
+      <CadNumericKeypad />
       <ShortcutPalette />
     </div>
   );
