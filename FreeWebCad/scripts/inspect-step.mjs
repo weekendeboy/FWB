@@ -92,6 +92,7 @@ async function main() {
           cyl: truth.report.cylindricalSurfaces,
           cone: truth.report.conicalSurfaces,
           torus: truth.report.toroidalSurfaces,
+          sphere: truth.report.sphericalSurfaces,
           rev: truth.report.surfaceOfRevolution,
           bspline: truth.report.bsplineSurfaces,
         },

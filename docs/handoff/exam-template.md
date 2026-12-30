@@ -37,7 +37,7 @@
 | `faces` | | | |
 | `volume` | | | `%` (`<= 1.5%`) |
 | `sortedSpans` | `[ , , ]` | `[ , , ]` | `<= 0.5 mm` |
-| `surfaces` (`plane/cyl/cone/torus/rev/bspline`) | | | |
+| `surfaces` (`plane/cyl/cone/torus/sphere/rev/bspline`) | | | |
 
 ---
 

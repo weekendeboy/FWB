@@ -28,6 +28,7 @@
       "cyl": 0,
       "cone": 0,
       "torus": 0,
+      "sphere": 0,
       "rev": 0,
       "bspline": 0
     },

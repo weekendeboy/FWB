@@ -32,6 +32,7 @@
       "cyl": 59,
       "cone": 0,
       "torus": 4,
+      "sphere": 6,
       "rev": 0,
       "bspline": 24
     },
@@ -77,6 +78,7 @@
         "cyl": 30,
         "cone": 0,
         "torus": 8,
+        "sphere": 12,
         "rev": 0,
         "bspline": 36
       },
@@ -113,6 +115,7 @@
         "cyl": 80,
         "cone": 0,
         "torus": 8,
+        "sphere": 12,
         "rev": 0,
         "bspline": 42
       },
@@ -156,6 +159,7 @@
         "cyl": 59,
         "cone": 0,
         "torus": 4,
+        "sphere": 6,
         "rev": 0,
         "bspline": 24
       },

@@ -851,6 +851,7 @@ export interface StepInspectionReport {
   cylindricalSurfaces: number;
   conicalSurfaces: number;
   toroidalSurfaces: number;
+  sphericalSurfaces: number;
   surfaceOfRevolution: number;
   bsplineSurfaces: number;
   vertexCount: number;
@@ -1047,6 +1048,7 @@ export function inspectStepFileContent(content: string): StepInspectionReport {
     cylindricalSurfaces: count(/CYLINDRICAL_SURFACE\s*\(/g),
     conicalSurfaces: count(/CONICAL_SURFACE\s*\(/g),
     toroidalSurfaces: count(/TOROIDAL_SURFACE\s*\(/g),
+    sphericalSurfaces: count(/SPHERICAL_SURFACE\s*\(/g),
     surfaceOfRevolution: count(/SURFACE_OF_REVOLUTION\s*\(/g),
     bsplineSurfaces: count(/B_SPLINE_SURFACE_WITH_KNOTS/g),
     vertexCount: vertices.size,
