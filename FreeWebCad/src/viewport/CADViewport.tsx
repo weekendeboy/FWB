@@ -32,11 +32,13 @@ import {
 } from './scene/TransformDraggerGizmo';
 import { BoxSelectionOverlay, BoxSelectionState } from './BoxSelectionOverlay';
 import { FaceContextToolbar } from './FaceContextToolbar';
+import { TabletViewportControls } from './TabletViewportControls';
 import { SketchOverlay } from './SketchOverlay';
 import { SmartDimensionOverlay } from './SmartDimensionOverlay';
 import { DimensionInputPopover } from '../ui/Dialogs/DimensionInputPopover';
 import { useCadStore } from '../store/useCadStore';
 import { useUIStore } from '../store/useUIStore';
+import { isTabletLayout } from '../utils/deviceProfile';
 import { useSketchStore } from '../store/useSketchStore';
 import { useAssemblyStore } from '../store/useAssemblyStore';
 import { AssemblyRenderer } from './AssemblyRenderer';
@@ -111,6 +113,8 @@ export const CADViewport: React.FC<CADViewportProps> = ({
   } = useAssemblyStore();
   const isSectionViewActive = useUIStore((s) => s.isSectionViewActive);
   const viewportStyle = useUIStore((s) => s.viewportStyle);
+  const layoutMode = useUIStore((s) => s.layoutMode);
+  const isTablet = isTabletLayout(layoutMode);
 
   const activeSketchPlane =
     storeSketchPlane ?? getSketchPlaneFromId(supportPlaneId, document, storeSketchPlane);
@@ -513,6 +517,7 @@ export const CADViewport: React.FC<CADViewportProps> = ({
     handlePointerMove,
     handlePointerDown,
     handlePointerUp,
+    handlePointerCancel,
     handlePointerLeave,
   } = useViewportPointerInteraction({
     containerRef,
@@ -548,6 +553,7 @@ export const CADViewport: React.FC<CADViewportProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       onPointerLeave={handlePointerLeave}
       className={`w-full h-full relative overflow-hidden select-none outline-none touch-none ${
         gizmoHudState.visible ? 'cursor-grabbing' : isGizmoHovered ? 'cursor-pointer' : 'cursor-default'
@@ -604,11 +610,19 @@ export const CADViewport: React.FC<CADViewportProps> = ({
           position={contextToolbarState.position}
           planeDef={contextToolbarState.planeDef}
           featureId={contextToolbarState.featureId}
+          isTablet={isTablet}
           onStartSketch={handleStartSketchOnFace}
           onNormalTo={handleNormalToFace}
           onEditFeature={handleEditFeatureFace}
         />
       )}
+
+      {/* 平板專用浮動快捷／修飾動作條（僅 isTabletLayout && !isSketching 渲染） */}
+      <TabletViewportControls
+        onZoomToFit={() => {
+          controllerRef.current?.zoomToFit();
+        }}
+      />
     </div>
   );
 };

@@ -208,7 +208,8 @@ export class SelectionRaycaster {
     camera: THREE.Camera,
     modelGroups: ModelMeshGroup[],
     mode: SelectionMode,
-    viewportHeightPx = 800
+    viewportHeightPx = 800,
+    pixelRadiusOverride?: number
   ): RaycastHitResult | null {
     this.mouse.copy(mouseNDC);
     this.raycaster.setFromCamera(this.mouse, camera);
@@ -262,12 +263,13 @@ export class SelectionRaycaster {
         .map((g) => g.edgeLines)
         .filter((l) => l && l.visible);
       if (curveLines.length > 0) {
+        const curvePixelRadius = pixelRadiusOverride ?? 8;
         const broadphaseRef = this.getBroadphasePickDistance(camera, curveLines);
-        const broadphaseTol = computeWorldPickThreshold(camera, broadphaseRef, 8, viewportHeightPx);
+        const broadphaseTol = computeWorldPickThreshold(camera, broadphaseRef, curvePixelRadius, viewportHeightPx);
         this.raycaster.params.Line = { threshold: broadphaseTol };
         const curveIntersects = this.raycaster.intersectObjects(curveLines, false);
         const curveHit = curveIntersects.find((cHit) => {
-          const localTol = computeWorldPickThreshold(camera, cHit.point, 8, viewportHeightPx);
+          const localTol = computeWorldPickThreshold(camera, cHit.point, curvePixelRadius, viewportHeightPx);
           return this.raycaster.ray.distanceToPoint(cHit.point) <= localTol * 1.1;
         });
         if (curveHit) {
@@ -299,14 +301,15 @@ export class SelectionRaycaster {
       // 1. 背面邊線深度遮擋預測試（僅針對可見且實心的表面）
       const { minFaceDist, hitPoint: faceHitPoint } = this.getOccludingFaceHit(visibleGroups);
 
-      // 2. 動態螢幕像素容差計算 (等價螢幕 7px)
+      // 2. 動態螢幕像素容差計算 (預設等價螢幕 7px，觸控模式依 pixelRadiusOverride 放大)
+      const edgePixelRadius = pixelRadiusOverride ?? 7;
       const broadphaseRef = this.getBroadphasePickDistance(camera, lineObjects, faceHitPoint);
-      const broadphaseEdgeTol = computeWorldPickThreshold(camera, broadphaseRef, 7, viewportHeightPx);
+      const broadphaseEdgeTol = computeWorldPickThreshold(camera, broadphaseRef, edgePixelRadius, viewportHeightPx);
       this.raycaster.params.Line = { threshold: broadphaseEdgeTol };
 
       const intersects = this.raycaster.intersectObjects(lineObjects, false);
       const validHit = intersects.find((hit) => {
-        const localTol = computeWorldPickThreshold(camera, hit.point, 7, viewportHeightPx);
+        const localTol = computeWorldPickThreshold(camera, hit.point, edgePixelRadius, viewportHeightPx);
         const rayDist = this.raycaster.ray.distanceToPoint(hit.point);
         if (rayDist > localTol * 1.05) {
           return false;
@@ -351,14 +354,15 @@ export class SelectionRaycaster {
       // 1. 背面頂點深度遮擋預測試
       const { minFaceDist, hitPoint: faceHitPoint } = this.getOccludingFaceHit(visibleGroups);
 
-      // 2. 動態螢幕像素容差計算 (等價螢幕 8px)
+      // 2. 動態螢幕像素容差計算 (預設等價螢幕 8px，觸控模式依 pixelRadiusOverride 放大)
+      const vertexPixelRadius = pixelRadiusOverride ?? 8;
       const broadphaseRef = this.getBroadphasePickDistance(camera, pointObjects, faceHitPoint);
-      const broadphaseVertexTol = computeWorldPickThreshold(camera, broadphaseRef, 8, viewportHeightPx);
+      const broadphaseVertexTol = computeWorldPickThreshold(camera, broadphaseRef, vertexPixelRadius, viewportHeightPx);
       this.raycaster.params.Points = { threshold: broadphaseVertexTol };
 
       const intersects = this.raycaster.intersectObjects(pointObjects, false);
       const validHit = intersects.find((hit) => {
-        const localTol = computeWorldPickThreshold(camera, hit.point, 8, viewportHeightPx);
+        const localTol = computeWorldPickThreshold(camera, hit.point, vertexPixelRadius, viewportHeightPx);
         const rayDist = this.raycaster.ray.distanceToPoint(hit.point);
         if (rayDist > localTol * 1.05) {
           return false;

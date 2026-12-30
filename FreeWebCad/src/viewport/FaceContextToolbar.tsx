@@ -19,12 +19,15 @@ import {
   EditFeatureIcon,
 } from '../components/icons/CadIcons';
 import { SketchPlaneDefinition } from '../utils/sketchPlaneMath';
+import { useUIStore } from '../store/useUIStore';
+import { isTabletLayout } from '../utils/deviceProfile';
 
 export interface FaceContextToolbarProps {
   visible: boolean;
   position: { x: number; y: number };
   planeDef: SketchPlaneDefinition | null;
   featureId: string;
+  isTablet?: boolean;
   onStartSketch: (plane: SketchPlaneDefinition, featureId: string) => void;
   onNormalTo: (plane: SketchPlaneDefinition) => void;
   onEditFeature: (featureId: string) => void;
@@ -35,16 +38,22 @@ export const FaceContextToolbar: React.FC<FaceContextToolbarProps> = ({
   position,
   planeDef,
   featureId,
+  isTablet: isTabletProp,
   onStartSketch,
   onNormalTo,
   onEditFeature,
 }) => {
   if (!visible || !planeDef) return null;
 
+  const isTablet = isTabletProp ?? isTabletLayout(useUIStore.getState().layoutMode);
+  const buttonSizeClass = isTablet
+    ? 'min-h-[44px] min-w-[44px] px-3 py-2 text-sm'
+    : 'px-2 py-1 text-xs';
+
   return (
     <div
       data-testid="face-context-toolbar"
-      className="absolute z-30 bg-slate-800/90 backdrop-blur border border-slate-600 rounded shadow-xl flex items-center p-1 space-x-1 select-none pointer-events-auto transition-opacity duration-150 animate-in fade-in"
+      className="absolute z-30 bg-slate-800/90 backdrop-blur border border-slate-600 rounded shadow-xl flex items-center p-1 space-x-1 select-none pointer-events-auto transition-opacity duration-150 animate-in fade-in max-w-[calc(100%-20px)]"
       style={{
         left: `${position.x}px`,
         top: `${position.y}px`,
@@ -64,14 +73,14 @@ export const FaceContextToolbar: React.FC<FaceContextToolbarProps> = ({
           e.stopPropagation();
           onStartSketch(planeDef, featureId);
         }}
-        className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-blue-600/30 hover:border-blue-500/50 border border-transparent transition-colors text-xs text-blue-300 font-medium cursor-pointer"
+        className={`flex items-center gap-1.5 rounded hover:bg-blue-600/30 hover:border-blue-500/50 border border-transparent transition-colors text-blue-300 font-medium cursor-pointer whitespace-nowrap ${buttonSizeClass}`}
         title={`草圖繪製 (以 ${planeDef.name} 建立 2D 草圖)`}
       >
-        <SketchDrawIcon className="w-4 h-4" />
+        <SketchDrawIcon className="w-4 h-4 shrink-0" />
         <span>草圖繪製</span>
       </button>
 
-      <div className="w-[1px] h-4 bg-slate-600/80 my-auto" />
+      <div className={`w-[1px] bg-slate-600/80 my-auto ${isTablet ? 'h-6' : 'h-4'}`} />
 
       {/* 2. 正視於 (Normal To - Ctrl+8) */}
       <button
@@ -81,14 +90,14 @@ export const FaceContextToolbar: React.FC<FaceContextToolbarProps> = ({
           e.stopPropagation();
           onNormalTo(planeDef);
         }}
-        className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-sky-600/30 hover:border-sky-500/50 border border-transparent transition-colors text-xs text-sky-300 font-medium cursor-pointer"
+        className={`flex items-center gap-1.5 rounded hover:bg-sky-600/30 hover:border-sky-500/50 border border-transparent transition-colors text-sky-300 font-medium cursor-pointer whitespace-nowrap ${buttonSizeClass}`}
         title="正視於 (Ctrl+8)"
       >
-        <NormalToPlaneIcon className="w-4 h-4" />
+        <NormalToPlaneIcon className="w-4 h-4 shrink-0" />
         <span>正視於</span>
       </button>
 
-      <div className="w-[1px] h-4 bg-slate-600/80 my-auto" />
+      <div className={`w-[1px] bg-slate-600/80 my-auto ${isTablet ? 'h-6' : 'h-4'}`} />
 
       {/* 3. 編輯特徵 (Edit Feature) */}
       <button
@@ -98,10 +107,10 @@ export const FaceContextToolbar: React.FC<FaceContextToolbarProps> = ({
           e.stopPropagation();
           onEditFeature(featureId);
         }}
-        className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-amber-600/30 hover:border-amber-500/50 border border-transparent transition-colors text-xs text-amber-300 font-medium cursor-pointer"
+        className={`flex items-center gap-1.5 rounded hover:bg-amber-600/30 hover:border-amber-500/50 border border-transparent transition-colors text-amber-300 font-medium cursor-pointer whitespace-nowrap ${buttonSizeClass}`}
         title="編輯特徵 (開啟特徵屬性面板)"
       >
-        <EditFeatureIcon className="w-4 h-4" />
+        <EditFeatureIcon className="w-4 h-4 shrink-0" />
         <span>編輯特徵</span>
       </button>
     </div>
