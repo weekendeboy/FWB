@@ -42,7 +42,28 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
+      testIgnore: ['**/tablet/**'],
       use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      name: 'tablet-landscape',
+      testMatch: /tablet\/.*\.spec\.ts/,
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1194, height: 834 },
+        hasTouch: true,
+        isMobile: false,
+      },
+    },
+    {
+      name: 'tablet-portrait',
+      testMatch: /tablet\/.*\.spec\.ts/,
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 834, height: 1194 },
+        hasTouch: true,
+        isMobile: false,
+      },
     },
   ],
   webServer: {

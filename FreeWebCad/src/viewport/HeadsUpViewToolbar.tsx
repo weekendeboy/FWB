@@ -12,6 +12,7 @@ import {
 } from '../components/icons/CadIcons';
 import { useUIStore } from '../store/useUIStore';
 import { ViewportStyle } from '../types/viewport';
+import { isTabletLayout } from '../utils/deviceProfile';
 
 export const HeadsUpViewToolbar: React.FC = () => {
   const {
@@ -26,7 +27,10 @@ export const HeadsUpViewToolbar: React.FC = () => {
     isSectionViewActive,
     visibleItems,
     toggleVisibleItem,
+    layoutMode,
   } = useUIStore();
+  const isTablet = isTabletLayout(layoutMode);
+  const isPortrait = layoutMode === 'TABLET_PORTRAIT';
 
   const [isStyleMenuOpen, setIsStyleMenuOpen] = useState(false);
   const [isVisibilityMenuOpen, setIsVisibilityMenuOpen] = useState(false);
@@ -61,11 +65,21 @@ export const HeadsUpViewToolbar: React.FC = () => {
   ];
 
   return (
-    <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center bg-slate-900/80 backdrop-blur-md border border-slate-700/80 rounded-full px-2 py-1 shadow-xl space-x-1 text-slate-300">
+    <div
+      className={
+        isTablet
+          ? isPortrait
+            ? 'absolute top-2.5 left-2 z-10 flex items-center bg-slate-900/85 backdrop-blur-md border border-slate-700/80 rounded-full px-1.5 py-1 shadow-xl space-x-0.5 text-slate-300'
+            : 'absolute top-2.5 left-1/2 -translate-x-1/2 z-10 flex items-center bg-slate-900/85 backdrop-blur-md border border-slate-700/80 rounded-full px-1.5 py-1 shadow-xl space-x-1 text-slate-300 max-w-[calc(100%-24px)]'
+          : 'absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center bg-slate-900/80 backdrop-blur-md border border-slate-700/80 rounded-full px-2 py-1 shadow-xl space-x-1 text-slate-300'
+      }
+    >
       {/* 整頁最適大小 Zoom to Fit (F) */}
       <button
         type="button"
-        className="p-1.5 hover:text-white hover:bg-slate-700/60 rounded-full transition-colors"
+        className={`${
+          isTablet ? 'min-w-[44px] min-h-[44px] flex items-center justify-center' : 'p-1.5'
+        } hover:text-white hover:bg-slate-700/60 rounded-full transition-colors`}
         title="整頁模式 / 最適大小 (快捷鍵: F)"
         onClick={() => {
           window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }));
@@ -80,7 +94,9 @@ export const HeadsUpViewToolbar: React.FC = () => {
       <div className="relative">
         <button
           type="button"
-          className={`p-1.5 rounded-full transition-colors flex items-center space-x-0.5 ${
+          className={`${
+            isTablet ? 'min-w-[44px] min-h-[44px] justify-center' : 'p-1.5'
+          } rounded-full transition-colors flex items-center space-x-0.5 ${
             isOrientationDialogOpen
               ? 'bg-blue-600/30 text-blue-300 border border-blue-500/40'
               : 'hover:text-white hover:bg-slate-700/60'
@@ -125,7 +141,9 @@ export const HeadsUpViewToolbar: React.FC = () => {
       {/* 正交 / 透視切換 (Orthographic / Perspective) */}
       <button
         type="button"
-        className={`px-2 py-0.5 rounded-full transition-colors flex items-center gap-1 text-[11px] font-semibold cursor-pointer ${
+        className={`${
+          isTablet ? 'min-h-[44px] min-w-[44px] justify-center px-2.5' : 'px-2 py-0.5'
+        } rounded-full transition-colors flex items-center gap-1 text-[11px] font-semibold cursor-pointer ${
           cameraProjection === 'ORTHOGRAPHIC'
             ? 'bg-blue-600/30 text-blue-300 border border-blue-500/40'
             : 'hover:text-white hover:bg-slate-700/60 text-slate-300'
@@ -144,7 +162,9 @@ export const HeadsUpViewToolbar: React.FC = () => {
       {/* 剖面檢視 Section View */}
       <button
         type="button"
-        className={`p-1.5 rounded-full transition-colors ${
+        className={`${
+          isTablet ? 'min-w-[44px] min-h-[44px] flex items-center justify-center' : 'p-1.5'
+        } rounded-full transition-colors ${
           isSectionViewActive
             ? 'bg-amber-500/30 text-amber-300 border border-amber-500/50'
             : 'hover:text-white hover:bg-slate-700/60 text-amber-400'
@@ -166,7 +186,9 @@ export const HeadsUpViewToolbar: React.FC = () => {
             setIsVisibilityMenuOpen(false);
             setOrientationDialogOpen(false);
           }}
-          className="flex items-center space-x-1 px-2 py-1 hover:text-white hover:bg-slate-700/60 rounded-full transition-colors text-xs"
+          className={`flex items-center space-x-1 ${
+            isTablet ? 'min-w-[44px] min-h-[44px] justify-center px-2' : 'px-2 py-1'
+          } hover:text-white hover:bg-slate-700/60 rounded-full transition-colors text-xs`}
           title="顯示樣式"
         >
           <DisplayStyleIcon className="w-4 h-4" />
@@ -207,7 +229,9 @@ export const HeadsUpViewToolbar: React.FC = () => {
             setIsStyleMenuOpen(false);
             setOrientationDialogOpen(false);
           }}
-          className="p-1.5 hover:text-white hover:bg-slate-700/60 rounded-full transition-colors"
+          className={`${
+            isTablet ? 'min-w-[44px] min-h-[44px] flex items-center justify-center' : 'p-1.5'
+          } hover:text-white hover:bg-slate-700/60 rounded-full transition-colors`}
           title="隱藏/顯示項目 (基準面、軸線、原點、草圖)"
         >
           <VisibilityToggleIcon className="w-4 h-4" />

@@ -68,7 +68,7 @@ export const SmartDimensionOverlay: React.FC<SmartDimensionOverlayProps> = (prop
       onPointerUp={handlePointerUp}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
-      className={`absolute inset-0 z-20 block ${
+      className={`absolute inset-0 z-20 block touch-none ${
         allowOverlayPointer
           ? draggingDim
             ? 'pointer-events-auto cursor-grabbing'

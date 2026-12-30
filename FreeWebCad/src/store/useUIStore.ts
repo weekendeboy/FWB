@@ -3,6 +3,13 @@ import { immer } from 'zustand/middleware/immer';
 import { ViewportStyle } from '../types/viewport';
 import { FeatureType } from '../types/features';
 import { Vector3D } from '../types/math';
+import {
+  UILayoutMode,
+  InputPreference,
+  getInitialLayoutModeOverride,
+  isTabletLayout,
+  readCurrentDeviceLayout,
+} from '../utils/deviceProfile';
 
 export type RibbonTab = 'FEATURES' | 'SKETCH' | 'SURFACES' | 'ASSEMBLY' | 'EVALUATE';
 
@@ -61,6 +68,12 @@ export interface UIState {
     origin: boolean;
     sketches: boolean;
   };
+
+  // 平板 Adaptive UI 版面與輸入偏好
+  layoutMode: UILayoutMode;
+  layoutModeOverride: UILayoutMode | null;
+  isLeftDrawerOpen: boolean;
+  inputPreference: InputPreference;
 }
 
 export interface UIActions {
@@ -105,6 +118,13 @@ export interface UIActions {
   setStatusMessage: (msg: string) => void;
   setIsWaitingForSketchPlane: (val: boolean) => void;
   setActiveSketchId: (id: string | null) => void;
+
+  // 平板 Adaptive UI actions
+  setLayoutMode: (mode: UILayoutMode) => void;
+  setLayoutModeOverride: (mode: UILayoutMode | null) => void;
+  setLeftDrawerOpen: (open: boolean) => void;
+  toggleLeftDrawer: () => void;
+  setInputPreference: (pref: InputPreference) => void;
 }
 
 // 模組作用域非 Immer 凍結回呼容器，徹底杜絕 Object.freeze 導致之 TypeError: Cannot add property onConfirm
@@ -117,6 +137,9 @@ const secondaryToolCallbacks: {
   onConfirm?: () => void;
   onCancel?: () => void;
 } = {};
+
+const initialLayoutModeOverride = getInitialLayoutModeOverride();
+const initialLayoutMode = readCurrentDeviceLayout(initialLayoutModeOverride);
 
 export const useUIStore = create<UIState & UIActions>()(
   immer((set, get) => ({
@@ -145,6 +168,11 @@ export const useUIStore = create<UIState & UIActions>()(
       origin: true,
       sketches: true,
     },
+
+    layoutMode: initialLayoutMode,
+    layoutModeOverride: initialLayoutModeOverride,
+    isLeftDrawerOpen: !isTabletLayout(initialLayoutMode),
+    inputPreference: 'AUTO',
 
     setActiveSketchId: (id) =>
       set((state) => {
@@ -190,6 +218,9 @@ export const useUIStore = create<UIState & UIActions>()(
           },
         };
         state.leftPanelMode = 'PROPERTY_MANAGER';
+        if (isTabletLayout(state.layoutMode)) {
+          state.isLeftDrawerOpen = true;
+        }
       });
     },
 
@@ -351,6 +382,48 @@ export const useUIStore = create<UIState & UIActions>()(
         }
 
         state.statusMessage = msg;
+      }),
+
+    setLayoutMode: (mode) =>
+      set((state) => {
+        const wasTablet = isTabletLayout(state.layoutMode);
+        const nextIsTablet = isTabletLayout(mode);
+        state.layoutMode = mode;
+        if (!wasTablet && nextIsTablet) {
+          // 進入平板模式預設收合抽屜以騰出畫布（若正在編輯屬性則維持展開）
+          state.isLeftDrawerOpen = state.activePropertyManager !== null;
+        } else if (wasTablet && !nextIsTablet) {
+          state.isLeftDrawerOpen = true;
+        }
+      }),
+
+    setLayoutModeOverride: (mode) =>
+      set((state) => {
+        state.layoutModeOverride = mode;
+        const resolvedMode = readCurrentDeviceLayout(mode);
+        const wasTablet = isTabletLayout(state.layoutMode);
+        const nextIsTablet = isTabletLayout(resolvedMode);
+        state.layoutMode = resolvedMode;
+        if (!wasTablet && nextIsTablet) {
+          state.isLeftDrawerOpen = state.activePropertyManager !== null;
+        } else if (wasTablet && !nextIsTablet) {
+          state.isLeftDrawerOpen = true;
+        }
+      }),
+
+    setLeftDrawerOpen: (open) =>
+      set((state) => {
+        state.isLeftDrawerOpen = open;
+      }),
+
+    toggleLeftDrawer: () =>
+      set((state) => {
+        state.isLeftDrawerOpen = !state.isLeftDrawerOpen;
+      }),
+
+    setInputPreference: (pref) =>
+      set((state) => {
+        state.inputPreference = pref;
       }),
   }))
 );

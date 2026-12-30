@@ -549,13 +549,13 @@ export const CADViewport: React.FC<CADViewportProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
-      className={`w-full h-full relative overflow-hidden select-none outline-none ${
+      className={`w-full h-full relative overflow-hidden select-none outline-none touch-none ${
         gizmoHudState.visible ? 'cursor-grabbing' : isGizmoHovered ? 'cursor-pointer' : 'cursor-default'
       }`}
       tabIndex={0}
     >
       {/* 3D WebGL Canvas 實體 */}
-      <canvas ref={canvasRef} className="w-full h-full block" />
+      <canvas ref={canvasRef} className="w-full h-full block touch-none" />
 
       {/* 3D TransformDraggerGizmo 即時數值標尺 HUD */}
       {gizmoHudState.visible && (

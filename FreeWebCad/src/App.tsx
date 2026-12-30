@@ -21,9 +21,48 @@ import {
   uninstallHeadlessBrowserBridge,
 } from './utils/headlessBrowserBridge';
 
+import { readCurrentDeviceLayout } from './utils/deviceProfile';
+
 export const App: React.FC = () => {
-  const { setStatusMessage } = useUIStore();
+  const { setStatusMessage, layoutMode, layoutModeOverride, setLayoutMode } = useUIStore();
   const viewportRef = useRef<HTMLDivElement>(null);
+
+  // 動態監聽視埠尺寸與指標精細度 (pointer: coarse)，同步 Adaptive UI 版面模式
+  useEffect(() => {
+    const syncLayoutMode = () => {
+      const nextMode = readCurrentDeviceLayout(layoutModeOverride);
+      if (useUIStore.getState().layoutMode !== nextMode) {
+        setLayoutMode(nextMode);
+      }
+    };
+
+    syncLayoutMode();
+    window.addEventListener('resize', syncLayoutMode);
+
+    const mediaQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(pointer: coarse)')
+        : null;
+
+    if (mediaQuery) {
+      if (typeof mediaQuery.addEventListener === 'function') {
+        mediaQuery.addEventListener('change', syncLayoutMode);
+      } else if (typeof mediaQuery.addListener === 'function') {
+        mediaQuery.addListener(syncLayoutMode);
+      }
+    }
+
+    return () => {
+      window.removeEventListener('resize', syncLayoutMode);
+      if (mediaQuery) {
+        if (typeof mediaQuery.removeEventListener === 'function') {
+          mediaQuery.removeEventListener('change', syncLayoutMode);
+        } else if (typeof mediaQuery.removeListener === 'function') {
+          mediaQuery.removeListener(syncLayoutMode);
+        }
+      }
+    };
+  }, [layoutModeOverride, setLayoutMode]);
 
   // 初始化 CAD Worker 幾何核心並監聽加載進度
   useEffect(() => {
@@ -83,7 +122,10 @@ export const App: React.FC = () => {
   }, []);
 
   return (
-    <div className="flex flex-col w-full h-full bg-slate-900 text-slate-100 overflow-hidden select-none font-sans">
+    <div
+      data-layout-mode={layoutMode}
+      className="flex flex-col w-full h-full bg-slate-900 text-slate-100 overflow-hidden select-none font-sans"
+    >
       {/* 1. CommandManager (視窗最頂部 Ribbon) */}
       <CommandManager />
 
