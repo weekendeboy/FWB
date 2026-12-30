@@ -4,6 +4,8 @@
   "branch": "ai-studio/301-1",
   "phase": "done",
   "testFile": "FreeWebCad/src/workers/__tests__/exam-301-1-headless.occt.test.ts",
+  "constrainedTest": "FreeWebCad/src/workers/__tests__/exam-301-1-constrained.occt.test.ts",
+  "constrainedWcad": "docs/handoff/exam-301-1-constrained.wcad",
   "e2eSpec": "FreeWebCad/e2e/exam-301-1-faucet-handle.spec.ts",
   "fixSummary": "Added removeDegenerateZeroAreaFilletFaces in filletShapeHealer.ts and wired it into makeFilletChamfer.ts to remove microscopic zero-area degenerate BSpline sliver faces (e.g. Step 9c-r2 face index 27, area 5.59e-7 mm², edge lengths < edge tolerance) via tight sewing / adaptive ShapeFix_FixSmallFace with strict BRepCheck, volume, bbox, face-count, and tolerance guards under OCCTScope.",
   "lastRun": {
@@ -96,6 +98,57 @@
         }
       }
     }
+  },
+  "phase1B": {
+    "timestamp": "2026-12-30T00:36:37-08:00",
+    "command": "EXPORT_WCAD=1 ./node_modules/.bin/vitest run -c vitest.occt.config.ts src/workers/__tests__/exam-301-1-constrained.occt.test.ts",
+    "status": "passed",
+    "sketchesTotal": 9,
+    "constraintsTotal": 90,
+    "allFullyConstrained": true,
+    "maxDof": 0,
+    "redundantsTotal": 0,
+    "nonOriginFixedCount": 0,
+    "perturbationRangeMm": [0.3, 0.5],
+    "maxClosedLoopGapMm": 1.28e-14,
+    "stage1": {
+      "solids": 1,
+      "faces": 8,
+      "planes": 3,
+      "cylinders": 3,
+      "cones": 0,
+      "tori": 2,
+      "bsplines": 0,
+      "volume": 26581.79301161592,
+      "volErrPct": 0.000264,
+      "sortedSpans": [32.00649140300381, 51.99239013365761, 115.99413694318989]
+    },
+    "stage2": {
+      "solids": 1,
+      "faces": 31,
+      "planes": 8,
+      "cylinders": 8,
+      "cones": 0,
+      "tori": 4,
+      "bsplines": 11,
+      "volume": 36995.98535536735,
+      "volErrPct": 0.006404,
+      "sortedSpans": [45.987697291556714, 52, 115.99911507984272]
+    },
+    "stage3": {
+      "solids": 1,
+      "faces": 50,
+      "planes": 10,
+      "cylinders": 14,
+      "cones": 0,
+      "tori": 5,
+      "bsplines": 21,
+      "volume": 35887.062973504064,
+      "volErrPct": 0.54604,
+      "sortedSpans": [45.99920490864005, 52, 115.99911513887658]
+    },
+    "wcadPath": "docs/handoff/exam-301-1-constrained.wcad",
+    "wcadBytes": 346448
   },
   "phase2E2E": {
     "timestamp": "2026-12-14T13:44:29+08:00",
