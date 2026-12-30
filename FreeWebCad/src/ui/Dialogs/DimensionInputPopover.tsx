@@ -14,6 +14,8 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Check, X, ChevronUp, ChevronDown, Ruler, AlertCircle, CircleDot } from 'lucide-react';
 import { useSketchStore } from '../../store/useSketchStore';
 import { useCadStore } from '../../store/useCadStore';
+import { useUIStore } from '../../store/useUIStore';
+import { isTabletLayout } from '../../utils/deviceProfile';
 import {
   parseMathExpression,
   isFormulaExpression,
@@ -35,9 +37,15 @@ export const DimensionInputPopover: React.FC = () => {
     solveSketch,
   } = useSketchStore();
   const document = useCadStore((s) => s.document);
+  const layoutMode = useUIStore((s) => s.layoutMode);
+  const openNumericKeypad = useUIStore((s) => s.openNumericKeypad);
+  const closeNumericKeypad = useUIStore((s) => s.closeNumericKeypad);
+  const isTablet = isTabletLayout(layoutMode);
 
   const [value, setValue] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [useSystemKeyboard, setUseSystemKeyboard] = useState<boolean>(false);
+  const [viewportBottomInset, setViewportBottomInset] = useState<number>(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const constraintId = activeDimensionInput?.constraintId ?? '';
@@ -65,16 +73,74 @@ export const DimensionInputPopover: React.FC = () => {
     return vars;
   }, [document?.variables, constraints, constraintId]);
 
-  // 當 popover 開啟時，優先填入既有 expression 公式或初始數值並自動聚焦全選
+  // 監聽 visualViewport，於平板系統鍵盤模式防止輸入框遭虛擬鍵盤遮擋
+  useEffect(() => {
+    if (!isTablet || !useSystemKeyboard || !activeDimensionInput) {
+      setViewportBottomInset(0);
+      return;
+    }
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!vv) return;
+
+    const updateInset = () => {
+      const inset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      setViewportBottomInset(inset);
+    };
+    updateInset();
+    vv.addEventListener('resize', updateInset);
+    vv.addEventListener('scroll', updateInset);
+    return () => {
+      vv.removeEventListener('resize', updateInset);
+      vv.removeEventListener('scroll', updateInset);
+    };
+  }, [isTablet, useSystemKeyboard, activeDimensionInput]);
+
+  // 透過 ref 持有最新 confirm/cancel 處理函式，避免 CadNumericKeypad 回呼讀取到過期閉包
+  const confirmValueRef = useRef<(val: string) => Promise<void>>(async () => {});
+  const cancelRef = useRef<() => void>(() => {});
+
+  // 當 popover 開啟時，優先填入既有 expression 公式或初始數值並自動聚焦全選（平板自動喚出 CadNumericKeypad）
   useEffect(() => {
     if (activeDimensionInput) {
       const existing = useSketchStore.getState().constraints[activeDimensionInput.constraintId];
-      if (existing?.expression && existing.expression.trim()) {
-        setValue(existing.expression);
-      } else {
-        setValue(activeDimensionInput.initialValue.toFixed(2));
-      }
+      const initStr =
+        existing?.expression && existing.expression.trim()
+          ? existing.expression
+          : activeDimensionInput.initialValue.toFixed(2);
+      setValue(initStr);
       setErrorMessage(null);
+      setUseSystemKeyboard(false);
+
+      if (isTablet) {
+        openNumericKeypad({
+          label: '修改尺寸',
+          unit: activeDimensionInput.unit ?? 'mm',
+          value: initStr,
+          replaceAllOnFirstDigit: true,
+          useSystemKeyboard: false,
+          onChange: (nextVal) => {
+            setValue(nextVal);
+            setErrorMessage(null);
+          },
+          onConfirm: (nextVal) => {
+            void confirmValueRef.current(nextVal);
+          },
+          onCancel: () => {
+            cancelRef.current();
+          },
+          onRequestSystemKeyboard: () => {
+            setUseSystemKeyboard(true);
+            window.setTimeout(() => {
+              inputRef.current?.focus();
+              inputRef.current?.select();
+            }, 20);
+          },
+        });
+        return () => {
+          closeNumericKeypad();
+        };
+      }
+
       const timer = setTimeout(() => {
         if (inputRef.current) {
           inputRef.current.focus();
@@ -83,7 +149,7 @@ export const DimensionInputPopover: React.FC = () => {
       }, 40);
       return () => clearTimeout(timer);
     }
-  }, [activeDimensionInput]);
+  }, [activeDimensionInput, isTablet, openNumericKeypad, closeNumericKeypad]);
 
   const currentConstraint = constraints[constraintId];
   const isDiameter = currentConstraint?.type === 'DIAMETER' || currentConstraint?.isDiameter === true;
@@ -145,8 +211,9 @@ export const DimensionInputPopover: React.FC = () => {
     setErrorMessage(null);
   };
 
-  const handleConfirm = async () => {
-    if (isFormula && currentConstraint) {
+  const handleConfirmWithValue = async (targetValue: string) => {
+    const targetIsFormula = isFormulaExpression(targetValue);
+    if (targetIsFormula && currentConstraint) {
       const rawTable: Record<string, string> = {};
       for (const c of Object.values(constraints)) {
         if (c.id === constraintId) continue;
@@ -156,7 +223,7 @@ export const DimensionInputPopover: React.FC = () => {
         }
       }
       const selfKey = currentConstraint.name?.trim() ? currentConstraint.name.trim() : constraintId;
-      rawTable[selfKey] = value.trim();
+      rawTable[selfKey] = targetValue.trim();
       const dagCheck = evaluateVariableTable(rawTable, availableVariables);
       if (dagCheck.errors[selfKey]) {
         setErrorMessage(dagCheck.errors[selfKey]);
@@ -164,7 +231,7 @@ export const DimensionInputPopover: React.FC = () => {
       }
     }
 
-    const res = parseMathExpression(value, unit, availableVariables);
+    const res = parseMathExpression(targetValue, unit, availableVariables);
     if (!res.success) {
       setErrorMessage(res.error ?? '算式語法錯誤');
       return;
@@ -185,14 +252,17 @@ export const DimensionInputPopover: React.FC = () => {
       updateConstraintValue(
         constraintId,
         res.value,
-        isFormula ? value.trim() : undefined
+        targetIsFormula ? targetValue.trim() : undefined
       );
-    } else if (isFormula) {
+    } else if (targetIsFormula) {
       updateConstraintValue(
         constraintId,
         res.value,
-        value.trim()
+        targetValue.trim()
       );
+    }
+    if (isTablet) {
+      closeNumericKeypad();
     }
     closeDimensionInput();
     try {
@@ -202,12 +272,22 @@ export const DimensionInputPopover: React.FC = () => {
     }
   };
 
+  const handleConfirm = async () => {
+    await handleConfirmWithValue(value);
+  };
+
   const handleCancel = () => {
+    if (isTablet) {
+      closeNumericKeypad();
+    }
     if (isNew) {
       removeConstraint(constraintId);
     }
     closeDimensionInput();
   };
+
+  confirmValueRef.current = handleConfirmWithValue;
+  cancelRef.current = handleCancel;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
@@ -239,22 +319,24 @@ export const DimensionInputPopover: React.FC = () => {
     setErrorMessage(null);
   };
 
-  // 防溢出視窗邊界計算
-  const popoverWidth = 230;
-  const popoverHeight = isTwoCircles ? 150 : 115;
-  const left = Math.min(
-    Math.max(10, screenPosition.x + 12),
-    (typeof window !== 'undefined' ? window.innerWidth : 800) - popoverWidth - 10
-  );
+  // 防溢出視窗邊界計算（平板模式下避開右下角 CadNumericKeypad 與系統鍵盤）
+  const popoverWidth = isTablet ? 260 : 230;
+  const popoverHeight = isTwoCircles ? (isTablet ? 185 : 150) : isTablet ? 148 : 115;
+  const winW = typeof window !== 'undefined' ? window.innerWidth : 800;
+  const winH = typeof window !== 'undefined' ? window.innerHeight : 600;
+  const keypadReservedRight = isTablet && !useSystemKeyboard ? 316 : 0;
+  const keypadReservedBottom = isTablet && !useSystemKeyboard ? 380 : viewportBottomInset;
+  const maxLeft = Math.max(10, winW - popoverWidth - 10 - (screenPosition.y + popoverHeight > winH - keypadReservedBottom ? keypadReservedRight : 0));
+  const left = Math.min(Math.max(10, screenPosition.x + 12), maxLeft);
   const top = Math.min(
     Math.max(10, screenPosition.y + 12),
-    (typeof window !== 'undefined' ? window.innerHeight : 600) - popoverHeight - 10
+    Math.max(10, winH - popoverHeight - 10 - viewportBottomInset)
   );
 
   return (
     <div
       style={{ left: `${left}px`, top: `${top}px` }}
-      className="fixed z-50 w-[230px] bg-slate-900/95 border border-slate-600 rounded-md shadow-2xl backdrop-blur-md text-slate-100 select-none overflow-hidden font-sans"
+      className={`fixed z-50 ${isTablet ? 'w-[260px]' : 'w-[230px]'} bg-slate-900/95 border border-slate-600 rounded-md shadow-2xl backdrop-blur-md text-slate-100 select-none overflow-hidden font-sans`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       {/* SolidWorks 經典標題列 */}
@@ -268,17 +350,17 @@ export const DimensionInputPopover: React.FC = () => {
             type="button"
             onClick={handleConfirm}
             title="確認 (Enter)"
-            className="w-5 h-5 flex items-center justify-center rounded bg-emerald-600/80 hover:bg-emerald-500 text-white transition-colors"
+            className={`${isTablet ? 'w-11 h-11 min-w-[44px] min-h-[44px]' : 'w-5 h-5'} flex items-center justify-center rounded bg-emerald-600/80 hover:bg-emerald-500 text-white transition-colors`}
           >
-            <Check className="w-3.5 h-3.5" />
+            <Check className={isTablet ? 'w-5 h-5 stroke-[2.5]' : 'w-3.5 h-3.5'} />
           </button>
           <button
             type="button"
             onClick={handleCancel}
             title="取消 (Esc)"
-            className="w-5 h-5 flex items-center justify-center rounded bg-rose-600/80 hover:bg-rose-500 text-white transition-colors"
+            className={`${isTablet ? 'w-11 h-11 min-w-[44px] min-h-[44px]' : 'w-5 h-5'} flex items-center justify-center rounded bg-rose-600/80 hover:bg-rose-500 text-white transition-colors`}
           >
-            <X className="w-3.5 h-3.5" />
+            <X className={isTablet ? 'w-5 h-5 stroke-[2.5]' : 'w-3.5 h-3.5'} />
           </button>
         </div>
       </div>
@@ -296,10 +378,39 @@ export const DimensionInputPopover: React.FC = () => {
             <input
               ref={inputRef}
               type="text"
+              {...(isTablet ? { inputMode: (useSystemKeyboard ? 'text' : 'none') as 'text' | 'none' } : {})}
               value={value}
               onChange={(e) => {
                 setValue(e.target.value);
                 if (errorMessage) setErrorMessage(null);
+              }}
+              onFocus={() => {
+                if (isTablet && !useSystemKeyboard && !useUIStore.getState().numericKeypad?.isOpen) {
+                  openNumericKeypad({
+                    label: '修改尺寸',
+                    unit,
+                    value,
+                    replaceAllOnFirstDigit: true,
+                    useSystemKeyboard: false,
+                    onChange: (nextVal) => {
+                      setValue(nextVal);
+                      setErrorMessage(null);
+                    },
+                    onConfirm: (nextVal) => {
+                      void confirmValueRef.current(nextVal);
+                    },
+                    onCancel: () => {
+                      cancelRef.current();
+                    },
+                    onRequestSystemKeyboard: () => {
+                      setUseSystemKeyboard(true);
+                      window.setTimeout(() => {
+                        inputRef.current?.focus();
+                        inputRef.current?.select();
+                      }, 20);
+                    },
+                  });
+                }
               }}
               onKeyDown={handleKeyDown}
               className={`w-full h-8 ${isDiameter ? 'pl-7' : 'px-2'} pr-9 bg-slate-950 border rounded text-right font-mono text-sm text-white focus:outline-none transition-colors ${

@@ -46,6 +46,7 @@ export const SmartDimensionOverlay: React.FC<SmartDimensionOverlayProps> = (prop
     handlePointerMove,
     handlePointerDown,
     handlePointerUp,
+    handlePointerCancel,
     handleDoubleClick,
     handleContextMenu,
     isSketching,
@@ -66,6 +67,7 @@ export const SmartDimensionOverlay: React.FC<SmartDimensionOverlayProps> = (prop
       onPointerMove={handlePointerMove}
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
       className={`absolute inset-0 z-20 block touch-none ${

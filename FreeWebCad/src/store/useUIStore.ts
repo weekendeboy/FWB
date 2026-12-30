@@ -41,6 +41,27 @@ export interface PropertyManagerConfig {
   data?: Record<string, unknown>;
 }
 
+export interface NumericKeypadState {
+  isOpen: boolean;
+  label: string;
+  unit: string;
+  value: string;
+  replaceAllOnFirstDigit: boolean;
+  useSystemKeyboard: boolean;
+}
+
+export interface NumericKeypadOpenConfig {
+  label: string;
+  unit?: string;
+  value: string;
+  replaceAllOnFirstDigit?: boolean;
+  useSystemKeyboard?: boolean;
+  onChange?: (value: string) => void;
+  onConfirm?: (value: string) => void;
+  onCancel?: () => void;
+  onRequestSystemKeyboard?: () => void;
+}
+
 export interface UIState {
   activeRibbonTab: RibbonTab;
   leftPanelMode: LeftPanelMode;
@@ -78,6 +99,9 @@ export interface UIState {
   // 平板觸控修飾狀態（桌機永遠維持預設 false）
   isMultiSelectMode: boolean;
   isBoxSelectMode: boolean;
+
+  // 平板內建浮動 CAD 數字小鍵盤狀態
+  numericKeypad: NumericKeypadState | null;
 }
 
 export interface UIActions {
@@ -135,6 +159,17 @@ export interface UIActions {
   toggleMultiSelectMode: () => void;
   setBoxSelectMode: (enabled: boolean) => void;
   toggleBoxSelectMode: () => void;
+
+  // 平板內建浮動 CAD 數字小鍵盤 actions
+  openNumericKeypad: (config: NumericKeypadOpenConfig) => void;
+  updateNumericKeypadValue: (
+    value: string,
+    options?: { replaceAllOnFirstDigit?: boolean; silent?: boolean }
+  ) => void;
+  setNumericKeypadSystemKeyboard: (useSys: boolean) => void;
+  confirmNumericKeypad: () => void;
+  cancelNumericKeypad: () => void;
+  closeNumericKeypad: () => void;
 }
 
 // 模組作用域非 Immer 凍結回呼容器，徹底杜絕 Object.freeze 導致之 TypeError: Cannot add property onConfirm
@@ -146,6 +181,13 @@ const activePMCallbacks: {
 const secondaryToolCallbacks: {
   onConfirm?: () => void;
   onCancel?: () => void;
+} = {};
+
+const numericKeypadCallbacks: {
+  onChange?: (value: string) => void;
+  onConfirm?: (value: string) => void;
+  onCancel?: () => void;
+  onRequestSystemKeyboard?: () => void;
 } = {};
 
 const initialLayoutModeOverride = getInitialLayoutModeOverride();
@@ -185,6 +227,7 @@ export const useUIStore = create<UIState & UIActions>()(
     inputPreference: 'AUTO',
     isMultiSelectMode: false,
     isBoxSelectMode: false,
+    numericKeypad: null,
 
     setActiveSketchId: (id) =>
       set((state) => {
@@ -457,5 +500,91 @@ export const useUIStore = create<UIState & UIActions>()(
       set((state) => {
         state.isBoxSelectMode = !state.isBoxSelectMode;
       }),
+
+    openNumericKeypad: (config) => {
+      numericKeypadCallbacks.onChange = config.onChange;
+      numericKeypadCallbacks.onConfirm = config.onConfirm;
+      numericKeypadCallbacks.onCancel = config.onCancel;
+      numericKeypadCallbacks.onRequestSystemKeyboard = config.onRequestSystemKeyboard;
+      set((state) => {
+        state.numericKeypad = {
+          isOpen: true,
+          label: config.label,
+          unit: config.unit ?? 'mm',
+          value: config.value,
+          replaceAllOnFirstDigit: config.replaceAllOnFirstDigit ?? true,
+          useSystemKeyboard: config.useSystemKeyboard ?? false,
+        };
+      });
+    },
+
+    updateNumericKeypadValue: (value, options) => {
+      const hasOpen = get().numericKeypad !== null;
+      if (!hasOpen) return;
+      set((state) => {
+        if (!state.numericKeypad) return;
+        state.numericKeypad.value = value;
+        if (options?.replaceAllOnFirstDigit !== undefined) {
+          state.numericKeypad.replaceAllOnFirstDigit = options.replaceAllOnFirstDigit;
+        }
+      });
+      if (!options?.silent) {
+        numericKeypadCallbacks.onChange?.(value);
+      }
+    },
+
+    setNumericKeypadSystemKeyboard: (useSys) => {
+      const hasOpen = get().numericKeypad !== null;
+      if (!hasOpen) return;
+      set((state) => {
+        if (!state.numericKeypad) return;
+        state.numericKeypad.useSystemKeyboard = useSys;
+      });
+      if (useSys) {
+        numericKeypadCallbacks.onRequestSystemKeyboard?.();
+      }
+    },
+
+    confirmNumericKeypad: () => {
+      const current = get().numericKeypad;
+      const onConfirm = numericKeypadCallbacks.onConfirm;
+      const val = current?.value ?? '';
+      try {
+        onConfirm?.(val);
+      } finally {
+        numericKeypadCallbacks.onChange = undefined;
+        numericKeypadCallbacks.onConfirm = undefined;
+        numericKeypadCallbacks.onCancel = undefined;
+        numericKeypadCallbacks.onRequestSystemKeyboard = undefined;
+        set((state) => {
+          state.numericKeypad = null;
+        });
+      }
+    },
+
+    cancelNumericKeypad: () => {
+      const onCancel = numericKeypadCallbacks.onCancel;
+      try {
+        onCancel?.();
+      } finally {
+        numericKeypadCallbacks.onChange = undefined;
+        numericKeypadCallbacks.onConfirm = undefined;
+        numericKeypadCallbacks.onCancel = undefined;
+        numericKeypadCallbacks.onRequestSystemKeyboard = undefined;
+        set((state) => {
+          state.numericKeypad = null;
+        });
+      }
+    },
+
+    closeNumericKeypad: () => {
+      numericKeypadCallbacks.onChange = undefined;
+      numericKeypadCallbacks.onConfirm = undefined;
+      numericKeypadCallbacks.onCancel = undefined;
+      numericKeypadCallbacks.onRequestSystemKeyboard = undefined;
+      set((state) => {
+        state.numericKeypad = null;
+      });
+    },
   }))
 );

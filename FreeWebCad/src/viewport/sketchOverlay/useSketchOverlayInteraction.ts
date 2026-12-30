@@ -17,6 +17,13 @@ import {
   Point2D,
 } from '../../types/sketch';
 import { findSnapInference } from '../interaction/snapInference';
+import { findClosestEntityScreen } from '../interaction/hitTest';
+import { shouldRejectPalmTouch } from '../interaction/touchGestureState';
+import {
+  getSketchHitPixelRadius,
+  getSketchSnapPixelRadius,
+  type TouchLoupeState,
+} from './sketchTouchHelpers';
 
 import {
   BoxSelectState,
@@ -33,6 +40,10 @@ import { handleDrawToolsPointerDown } from './sketchDrawToolsHandler';
 import { handleModifyToolsPointerDown } from './sketchModifyToolsHandler';
 import { handleSelectPointerDown } from './sketchSelectHandler';
 import { cloneEntitiesWithInternalConstraints } from '../tools/TransformEntitiesTool';
+import {
+  deduplicateTrailingBSplinePoles,
+  consumeBSplineSnapConstraints,
+} from './sketchDrawCurveTools';
 import { useSketchDrawState } from './useSketchDrawState';
 import { useSketchOverlayPreviewSubscriptions } from './useSketchOverlayPreviewSubscriptions';
 
@@ -181,6 +192,16 @@ export function useSketchOverlayInteraction({
 
   const [currentCursor, setCurrentCursor] = useState<Point2D | null>(null);
   const [activeSnapState, setActiveSnapLocal] = useState<SnapInference | null>(null);
+  const [touchLoupe, setTouchLoupe] = useState<TouchLoupeState | null>(null);
+
+  const activeTouchPointersRef = useRef<Set<number>>(new Set());
+  const isMultiTouchPassThroughRef = useRef<boolean>(false);
+  const lastPenActiveMsRef = useRef<number>(-Infinity);
+  const lastTouchDownActionRef = useRef<{
+    timestamp: number;
+    entityCountBefore: number;
+    didStartDrawing: boolean;
+  } | null>(null);
 
   const dragStateRef = useRef<DragState | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -253,7 +274,7 @@ export function useSketchOverlayInteraction({
   );
 
   const findSnapInferenceLocal = useCallback(
-    (rawCursor: Point2D, sx: number, sy: number): SnapInference | null => {
+    (rawCursor: Point2D, sx: number, sy: number, thresholdPixels?: number): SnapInference | null => {
       let refPoint: Point2D | null = null;
       if (lineStart) refPoint = lineStart;
       else if (rectStart) refPoint = rectStart;
@@ -289,6 +310,7 @@ export function useSketchOverlayInteraction({
           refPoint,
           excludePoints,
           disableEntitySnap,
+          thresholdPixels,
         },
         sx,
         sy
@@ -335,7 +357,67 @@ export function useSketchOverlayInteraction({
     [dragSolve]
   );
 
+  const abortSingleTouchInteraction = useCallback(
+    (targetEl?: HTMLCanvasElement | null) => {
+      if (targetEl) {
+        activeTouchPointersRef.current.forEach((pid) => {
+          try {
+            targetEl.releasePointerCapture(pid);
+          } catch {}
+        });
+      }
+      if (dragStateRef.current) {
+        dragStateRef.current = null;
+        pendingDragTargetRef.current = null;
+        setIsDragging(false);
+      }
+      setBoxSelectState({
+        isActive: false,
+        startX: 0,
+        startY: 0,
+        currentX: 0,
+        currentY: 0,
+      });
+      trimToolRef.current.endStroke();
+      setTouchLoupe(null);
+
+      const lastAction = lastTouchDownActionRef.current;
+      if (lastAction && performance.now() - lastAction.timestamp <= 250) {
+        const currCount = Object.keys(useSketchStore.getState().entities).length;
+        if (currCount > lastAction.entityCountBefore) {
+          useSketchStore.getState().undoSketch();
+        }
+      }
+      lastTouchDownActionRef.current = null;
+      cancelDrawing();
+    },
+    [cancelDrawing, trimToolRef]
+  );
+
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'pen') {
+      lastPenActiveMsRef.current = performance.now();
+      setTouchLoupe(null);
+    } else if (e.pointerType === 'touch') {
+      if (isMultiTouchPassThroughRef.current || activeTouchPointersRef.current.size >= 2) {
+        setTouchLoupe(null);
+        return;
+      }
+      const rejected = shouldRejectPalmTouch({
+        pointerType: 'touch',
+        activeTouchCount: Math.max(1, activeTouchPointersRef.current.size),
+        inputPreference: useUIStore.getState().inputPreference,
+        nowMs: performance.now(),
+        lastPenActiveMs: lastPenActiveMsRef.current,
+      });
+      if (rejected) {
+        setTouchLoupe(null);
+        return;
+      }
+    } else {
+      setTouchLoupe(null);
+    }
+
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -346,8 +428,11 @@ export function useSketchOverlayInteraction({
     if (!rawPt) return;
 
     const bypassSnap = e.altKey;
+    const snapRadiusPx = getSketchSnapPixelRadius(e.pointerType);
     const snap =
-      activeTool === 'TRIM' || bypassSnap ? null : findSnapInferenceLocal(rawPt, sx, sy);
+      activeTool === 'TRIM' || bypassSnap
+        ? null
+        : findSnapInferenceLocal(rawPt, sx, sy, snapRadiusPx);
     const filteredSnap = filterSnapForActiveTool(
       snap,
       activeTool,
@@ -360,6 +445,16 @@ export function useSketchOverlayInteraction({
     setCurrentCursor(effectivePt);
     setActiveSnapLocal(filteredSnap);
     setActiveSnap(filteredSnap);
+
+    if (e.pointerType === 'touch' && (isDrawingActive || Boolean(dragStateRef.current))) {
+      setTouchLoupe({
+        screenPt: { x: sx, y: sy },
+        sketchPt: effectivePt,
+        snapType: filteredSnap?.type ?? null,
+      });
+    } else if (e.pointerType === 'touch') {
+      setTouchLoupe(null);
+    }
 
     setStatusCoordinates({
       x: Math.round(effectivePt.x * 100) / 100,
@@ -492,6 +587,31 @@ export function useSketchOverlayInteraction({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'pen') {
+      lastPenActiveMsRef.current = performance.now();
+      setTouchLoupe(null);
+    } else if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.add(e.pointerId);
+      if (activeTouchPointersRef.current.size >= 2) {
+        isMultiTouchPassThroughRef.current = true;
+        abortSingleTouchInteraction(e.currentTarget);
+        return;
+      }
+      if (isMultiTouchPassThroughRef.current) {
+        return;
+      }
+      const rejected = shouldRejectPalmTouch({
+        pointerType: 'touch',
+        activeTouchCount: activeTouchPointersRef.current.size,
+        inputPreference: useUIStore.getState().inputPreference,
+        nowMs: performance.now(),
+        lastPenActiveMs: lastPenActiveMsRef.current,
+      });
+      if (rejected) {
+        return;
+      }
+    }
+
     if (e.button !== 0) return;
 
     try {
@@ -505,15 +625,49 @@ export function useSketchOverlayInteraction({
     const sy = e.clientY - rect.top;
     const rawPt = screenToSketch(sx, sy);
     const bypassSnapAndAuto = e.altKey;
-    const pt = (bypassSnapAndAuto ? rawPt : currentCursor ?? rawPt);
+
+    let effectiveSnap = bypassSnapAndAuto ? null : activeSnapState;
+    let pt = bypassSnapAndAuto ? rawPt : currentCursor ?? rawPt;
+
+    // 觸控點擊通常無前置 hover pointermove，於 pointerdown 當下即時以放大吸附半徑重新推論
+    if (e.pointerType === 'touch' && rawPt && !bypassSnapAndAuto && activeTool !== 'TRIM') {
+      const snapRadiusPx = getSketchSnapPixelRadius('touch');
+      const freshSnap = filterSnapForActiveTool(
+        findSnapInferenceLocal(rawPt, sx, sy, snapRadiusPx),
+        activeTool,
+        Boolean(dragStateRef.current),
+        arcMode,
+        arcStep
+      );
+      effectiveSnap = freshSnap;
+      pt = freshSnap ? freshSnap.point : rawPt;
+      setCurrentCursor(pt);
+      setActiveSnapLocal(freshSnap);
+      setActiveSnap(freshSnap);
+      if (activeTool !== 'SELECT' && activeTool !== null) {
+        setTouchLoupe({
+          screenPt: { x: sx, y: sy },
+          sketchPt: pt,
+          snapType: freshSnap?.type ?? null,
+        });
+      }
+    }
     if (!pt) return;
+
+    if (e.pointerType === 'touch') {
+      lastTouchDownActionRef.current = {
+        timestamp: performance.now(),
+        entityCountBefore: Object.keys(useSketchStore.getState().entities).length,
+        didStartDrawing: !isDrawingActive,
+      };
+    }
 
     const ctx: SketchToolActionContext = {
       activeTool,
       pt,
       sx,
       sy,
-      activeSnapState: bypassSnapAndAuto ? null : activeSnapState,
+      activeSnapState: effectiveSnap,
       bypassAutoConstraints: bypassSnapAndAuto,
       isConstructionMode,
       rectMode,
@@ -556,12 +710,58 @@ export function useSketchOverlayInteraction({
     if (handleDrawToolsPointerDown(ctx)) return;
     if (handleModifyToolsPointerDown(ctx, e)) return;
 
+    // 觸控模式下擴大選取命中容差 (18px)，避免修改未授權檔案 sketchSelectHandler.ts
+    let selectSx = sx;
+    let selectSy = sy;
+    if (e.pointerType === 'touch') {
+      const hitRadius = getSketchHitPixelRadius('touch');
+      const closestHit = findClosestEntityScreen(
+        entities,
+        { x: sx, y: sy },
+        sketchToScreen,
+        hitRadius
+      );
+      if (closestHit && closestHit.distance > 12) {
+        const ent = closestHit.entity;
+        let snappedScr: { x: number; y: number } | null = null;
+        if (ent.type === 'POINT') {
+          snappedScr = sketchToScreen(ent.position);
+        } else if (ent.type === 'LINE') {
+          const s1 = sketchToScreen(ent.start);
+          const s2 = sketchToScreen(ent.end);
+          if (s1 && s2) {
+            const dx = s2.x - s1.x;
+            const dy = s2.y - s1.y;
+            const lenSq = dx * dx + dy * dy;
+            const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((sx - s1.x) * dx + (sy - s1.y) * dy) / lenSq)) : 0;
+            snappedScr = { x: s1.x + t * dx, y: s1.y + t * dy };
+          }
+        } else if (ent.type === 'CIRCLE' || ent.type === 'ARC') {
+          const sc = sketchToScreen(ent.center);
+          const se = sketchToScreen({ x: ent.center.x + ent.radius, y: ent.center.y });
+          if (sc && se) {
+            const r = Math.hypot(se.x - sc.x, se.y - sc.y);
+            const dx = sx - sc.x;
+            const dy = sy - sc.y;
+            const d = Math.hypot(dx, dy);
+            if (d > 1e-6 && r > 1e-6) {
+              snappedScr = { x: sc.x + (dx / d) * r, y: sc.y + (dy / d) * r };
+            }
+          }
+        }
+        if (snappedScr) {
+          selectSx = snappedScr.x;
+          selectSy = snappedScr.y;
+        }
+      }
+    }
+
     handleSelectPointerDown({
       e,
       pt,
       rawPt: rawPt ?? pt,
-      sx,
-      sy,
+      sx: selectSx,
+      sy: selectSy,
       showConstraintIcons,
       entities,
       constraints,
@@ -582,7 +782,7 @@ export function useSketchOverlayInteraction({
   };
 
   const {
-    handlePointerUp,
+    handlePointerUp: rawHandlePointerUp,
     handleDoubleClick,
     handleContextMenu,
   } = useSketchPointerUpAndKeys({
@@ -606,6 +806,92 @@ export function useSketchOverlayInteraction({
     partialEllipseToolRef,
     parabolaToolRef,
   });
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.delete(e.pointerId);
+      setTouchLoupe(null);
+      if (isMultiTouchPassThroughRef.current) {
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {}
+        if (activeTouchPointersRef.current.size === 0) {
+          isMultiTouchPassThroughRef.current = false;
+        }
+        return;
+      }
+    }
+    rawHandlePointerUp(e);
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.delete(e.pointerId);
+      setTouchLoupe(null);
+    }
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {}
+    if (dragStateRef.current) {
+      dragStateRef.current = null;
+      pendingDragTargetRef.current = null;
+      setIsDragging(false);
+    }
+    setBoxSelectState({
+      isActive: false,
+      startX: 0,
+      startY: 0,
+      currentX: 0,
+      currentY: 0,
+    });
+    trimToolRef.current.endStroke();
+    if (activeTouchPointersRef.current.size === 0) {
+      isMultiTouchPassThroughRef.current = false;
+    }
+  };
+
+  const finishDrawing = useCallback(() => {
+    if (activeTool === 'LINE' && lineStart) {
+      setLineStart(null);
+      setStatusMessage('已結束直線接合');
+    } else if (activeTool === 'BSPLINE') {
+      const res = bsplineToolRef.current.handleKeyDown('Enter');
+      if (res.entity) {
+        const finalEntity = deduplicateTrailingBSplinePoles(res.entity);
+        pushSketchSnapshot();
+        finalEntity.isConstruction = isConstructionMode;
+        addEntity(finalEntity);
+        const snapConstraints = consumeBSplineSnapConstraints(
+          bsplineToolRef.current,
+          finalEntity.id,
+          finalEntity.poles.length
+        );
+        if (snapConstraints.length > 0) {
+          addConstraints(snapConstraints);
+        }
+        solveSketch().catch(() => {});
+        setStatusMessage(
+          `已建立 B-Spline 曲線: 階數=${finalEntity.degree}, 控制點=${finalEntity.poles.length}`
+        );
+      }
+    } else {
+      cancelDrawing();
+      setStatusMessage('已完成當前繪圖步驟');
+    }
+    setTouchLoupe(null);
+  }, [
+    activeTool,
+    lineStart,
+    setLineStart,
+    setStatusMessage,
+    bsplineToolRef,
+    pushSketchSnapshot,
+    isConstructionMode,
+    addEntity,
+    addConstraints,
+    solveSketch,
+    cancelDrawing,
+  ]);
 
   // Canvas 2D 主渲染管線 (Render Pipeline)
   useEffect(() => {
@@ -681,6 +967,7 @@ export function useSketchOverlayInteraction({
       patternPreviewConfig,
       offsetPreviewConfig,
       filletPreviewState,
+      touchLoupe,
     });
   }, [
     dimensions,
@@ -742,6 +1029,7 @@ export function useSketchOverlayInteraction({
     entityDofMap,
     gridSize,
     showGrid,
+    touchLoupe,
   ]);
 
   return {
@@ -750,6 +1038,7 @@ export function useSketchOverlayInteraction({
     handlePointerMove,
     handlePointerDown,
     handlePointerUp,
+    handlePointerCancel,
     handleDoubleClick,
     handleContextMenu,
     boxSelectState,
@@ -757,5 +1046,8 @@ export function useSketchOverlayInteraction({
     hasHoverDraggable,
     activeTool,
     isSketching,
+    isDrawingActive,
+    finishDrawing,
+    cancelDrawing,
   };
 }

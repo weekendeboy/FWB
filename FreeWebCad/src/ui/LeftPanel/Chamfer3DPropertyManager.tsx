@@ -21,6 +21,7 @@ import { TopoSubShapeRef } from '../../types/tnp';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
 import { useFeaturePreviewSession } from './useFeaturePreviewSession';
+import { CadNumberInput } from './components/CadNumberInput';
 
 export const Chamfer3DPropertyManager: React.FC = () => {
   const { activePropertyManager, closePropertyManager, registerPropertyManagerCallbacks, setStatusMessage } = useUIStore();
@@ -381,8 +382,10 @@ export const Chamfer3DPropertyManager: React.FC = () => {
               <span className="text-cyan-300 font-mono">{parsedDistance.toFixed(2)} mm</span>
             </div>
             <div className="flex items-center space-x-1.5">
-              <input
+              <CadNumberInput
                 type="text"
+                keypadLabel={hasTwoDistances ? '距離 1' : '距離'}
+                keypadUnit="mm"
                 value={distanceExpr}
                 onChange={(e) => setDistanceExpr(e.target.value)}
                 placeholder="1.5 mm"
@@ -400,8 +403,10 @@ export const Chamfer3DPropertyManager: React.FC = () => {
                   <span className="text-cyan-300 font-mono">{(parsedDistance2 ?? parsedDistance).toFixed(2)} mm</span>
                 </div>
                 <div className="flex items-center space-x-1.5">
-                  <input
+                  <CadNumberInput
                     type="text"
+                    keypadLabel="距離 2"
+                    keypadUnit="mm"
                     value={distance2Expr}
                     onChange={(e) => setDistance2Expr(e.target.value)}
                     placeholder="1.5 mm"
