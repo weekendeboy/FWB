@@ -1,10 +1,29 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import type { HeadlessBatchResult, HeadlessTransactionResult } from '../../types/headless';
 import type { HeadlessCameraView, WindowFwcHeadlessAPI } from '../../types/headlessBridge';
+import { createBasePlatePadCoincidentExample } from '../../utils/headlessAssemblyExamples';
 
 export const HEADLESS_DRAWER_TOGGLE_EVENT = 'fwc-toggle-headless-drawer';
 
 export interface HeadlessDebugDrawerProps {
   defaultOpen?: boolean;
+}
+
+export interface HeadlessStepSummary {
+  stepIndex: number;
+  commandId: string;
+  operationType?: string;
+  mode: string;
+  ok: boolean;
+  newRevision: string;
+  instanceId?: string;
+  mateId?: string;
+  dof?: number;
+  entityCount?: number;
+  instanceCount?: number;
+  mateCount?: number;
+  errorCode?: string;
+  errorMessage?: string;
 }
 
 const CAMERA_VIEW_BUTTONS: ReadonlyArray<{ view: HeadlessCameraView; label: string }> = [
@@ -73,6 +92,62 @@ export function parseRollbackTarget(rawInput: string): string | null {
   return null;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function summarizeTransaction(
+  tx: HeadlessTransactionResult,
+  stepIndex: number
+): HeadlessStepSummary {
+  const data = isPlainRecord(tx.data) ? tx.data : undefined;
+  let dof: number | undefined;
+  if (data) {
+    if (typeof data.totalDof === 'number') {
+      dof = data.totalDof;
+    } else if (typeof data.dof === 'number') {
+      dof = data.dof;
+    } else if (isPlainRecord(data.dofReport) && typeof data.dofReport.totalDof === 'number') {
+      dof = data.dofReport.totalDof;
+    }
+  }
+  const entityCount =
+    data && typeof data.count === 'number'
+      ? data.count
+      : data && Array.isArray(data.entities)
+        ? data.entities.length
+        : undefined;
+
+  return {
+    stepIndex,
+    commandId: tx.commandId || `step-${stepIndex}`,
+    ...(tx.operationType ? { operationType: tx.operationType } : {}),
+    mode: tx.mode,
+    ok: tx.ok,
+    newRevision: tx.newRevision,
+    ...(data && typeof data.instanceId === 'string' ? { instanceId: data.instanceId } : {}),
+    ...(data && typeof data.mateId === 'string' ? { mateId: data.mateId } : {}),
+    ...(dof !== undefined ? { dof } : {}),
+    ...(entityCount !== undefined ? { entityCount } : {}),
+    ...(data && typeof data.instanceCount === 'number' ? { instanceCount: data.instanceCount } : {}),
+    ...(data && typeof data.mateCount === 'number' ? { mateCount: data.mateCount } : {}),
+    ...(tx.error?.code ? { errorCode: tx.error.code } : {}),
+    ...(tx.error?.message ? { errorMessage: tx.error.message } : {}),
+  };
+}
+
+/**
+ * 將單筆或批次交易回傳整理為每步摘要（顯示 instanceId、mateId、DOF 與錯誤碼）
+ */
+export function extractHeadlessStepSummaries(
+  result: HeadlessBatchResult | HeadlessTransactionResult
+): HeadlessStepSummary[] {
+  if ('results' in result && Array.isArray(result.results)) {
+    return result.results.map((tx, idx) => summarizeTransaction(tx, idx));
+  }
+  return [summarizeTransaction(result as HeadlessTransactionResult, 0)];
+}
+
 function getInitialOpen(defaultOpen?: boolean): boolean {
   if (defaultOpen !== undefined) {
     return defaultOpen;
@@ -105,19 +180,40 @@ function formatJsonOutput(value: unknown): string {
   }
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+function parseBatchPayload(
+  parsed: unknown
+): {
+  commands: readonly unknown[];
+  options?: { atomic?: boolean; autoChainRevision?: boolean };
+} | null {
+  if (Array.isArray(parsed)) {
+    return { commands: parsed };
+  }
+  if (isPlainRecord(parsed) && Array.isArray(parsed.commands)) {
+    let options: { atomic?: boolean; autoChainRevision?: boolean } | undefined;
+    if (isPlainRecord(parsed.options)) {
+      options = {
+        ...(typeof parsed.options.atomic === 'boolean' ? { atomic: parsed.options.atomic } : {}),
+        ...(typeof parsed.options.autoChainRevision === 'boolean'
+          ? { autoChainRevision: parsed.options.autoChainRevision }
+          : {}),
+      };
+    }
+    return { commands: parsed.commands, options };
+  }
+  return null;
 }
 
 /**
  * 預設收合、低侵入之純 JSON 指令除錯抽屜（嚴守零程式碼／腳本編輯器紅線）
- * - 僅接受結構化 JSON 並委派至 window.fwcHeadless 隔離 Worker RPC
+ * - 僅接受結構化 JSON 並委派至 window.fwcHeadless 隔離 Worker RPC 與組合件 JSON 合約引擎
  * - 全按鈕與輸入輸出區配置穩定 data-testid，支援純 DOM 瀏覽器 Agent 閉環操作
  */
 export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaultOpen }) => {
   const [isOpen, setIsOpen] = useState<boolean>(() => getInitialOpen(defaultOpen));
   const [jsonInput, setJsonInput] = useState<string>('');
   const [jsonOutput, setJsonOutput] = useState<string>('');
+  const [stepSummaries, setStepSummaries] = useState<HeadlessStepSummary[]>([]);
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const [revision, setRevision] = useState<string>('-');
   const [kernelReady, setKernelReady] = useState<boolean>(false);
@@ -148,6 +244,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
   const runAction = useCallback(async (action: (bridge: WindowFwcHeadlessAPI) => Promise<void>) => {
     const bridge = getBridge();
     if (!bridge) {
+      setStepSummaries([]);
       setJsonOutput(
         formatJsonOutput({
           ok: false,
@@ -161,6 +258,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
       await action(bridge);
       setKernelReady(bridge.isReady());
     } catch (err) {
+      setStepSummaries([]);
       setJsonOutput(
         formatJsonOutput({
           ok: false,
@@ -179,6 +277,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
     void runAction(async (bridge) => {
       const res = await bridge.init();
       setRevision(res.revision);
+      setStepSummaries([]);
       setJsonOutput(formatJsonOutput(res));
     });
   }, [runAction]);
@@ -186,6 +285,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
   const handleSchema = useCallback(() => {
     const bridge = getBridge();
     if (!bridge) {
+      setStepSummaries([]);
       setJsonOutput(
         formatJsonOutput({
           ok: false,
@@ -194,7 +294,31 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
       );
       return;
     }
+    setStepSummaries([]);
     setJsonOutput(formatJsonOutput(bridge.getSchema()));
+  }, []);
+
+  const handleAsmSchema = useCallback(() => {
+    const bridge = getBridge();
+    if (!bridge) {
+      setStepSummaries([]);
+      setJsonOutput(
+        formatJsonOutput({
+          ok: false,
+          error: { code: 'BRIDGE_UNAVAILABLE', message: 'window.fwcHeadless is not mounted.' },
+        })
+      );
+      return;
+    }
+    setStepSummaries([]);
+    setJsonOutput(formatJsonOutput(bridge.asm.getSchema()));
+  }, []);
+
+  const handleLoadAsmExample = useCallback(() => {
+    const bridge = getBridge();
+    const startRev = bridge?.asm.getRevision() ?? 'rev-0';
+    const example = createBasePlatePadCoincidentExample(startRev);
+    setJsonInput(JSON.stringify(example, null, 2));
   }, []);
 
   const handleInspect = useCallback(() => {
@@ -203,6 +327,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
       if (res?.revision) {
         setRevision(res.revision);
       }
+      setStepSummaries([]);
       setJsonOutput(formatJsonOutput(res));
     });
   }, [runAction]);
@@ -213,6 +338,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
       try {
         parsed = JSON.parse(jsonInput);
       } catch (err) {
+        setStepSummaries([]);
         setJsonOutput(
           formatJsonOutput({
             ok: false,
@@ -224,13 +350,31 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
         );
         return;
       }
+
+      const batchPayload = parseBatchPayload(parsed);
+      if (batchPayload) {
+        const modeOverridden = batchPayload.commands.map((cmd) =>
+          isPlainRecord(cmd) ? { ...cmd, mode } : cmd
+        );
+        void runAction(async (bridge) => {
+          const res = await bridge.executeBatch(modeOverridden, batchPayload.options);
+          if (res.finalRevision) {
+            setRevision(res.finalRevision);
+          }
+          setStepSummaries(extractHeadlessStepSummaries(res));
+          setJsonOutput(formatJsonOutput(res));
+        });
+        return;
+      }
+
       if (!isPlainRecord(parsed)) {
+        setStepSummaries([]);
         setJsonOutput(
           formatJsonOutput({
             ok: false,
             error: {
               code: 'JSON_PARSE_ERROR',
-              message: 'Command input must be a JSON object.',
+              message: 'Command input must be a JSON object or batch array.',
             },
           })
         );
@@ -241,6 +385,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
         if (res.newRevision) {
           setRevision(res.newRevision);
         }
+        setStepSummaries(extractHeadlessStepSummaries(res));
         setJsonOutput(formatJsonOutput(res));
       });
     },
@@ -252,6 +397,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
     try {
       parsed = JSON.parse(jsonInput);
     } catch (err) {
+      setStepSummaries([]);
       setJsonOutput(
         formatJsonOutput({
           ok: false,
@@ -264,22 +410,9 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
       return;
     }
 
-    let commands: readonly unknown[];
-    let options: { atomic?: boolean; autoChainRevision?: boolean } | undefined;
-
-    if (Array.isArray(parsed)) {
-      commands = parsed;
-    } else if (isPlainRecord(parsed) && Array.isArray(parsed.commands)) {
-      commands = parsed.commands;
-      if (isPlainRecord(parsed.options)) {
-        options = {
-          ...(typeof parsed.options.atomic === 'boolean' ? { atomic: parsed.options.atomic } : {}),
-          ...(typeof parsed.options.autoChainRevision === 'boolean'
-            ? { autoChainRevision: parsed.options.autoChainRevision }
-            : {}),
-        };
-      }
-    } else {
+    const batchPayload = parseBatchPayload(parsed);
+    if (!batchPayload) {
+      setStepSummaries([]);
       setJsonOutput(
         formatJsonOutput({
           ok: false,
@@ -293,10 +426,11 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
     }
 
     void runAction(async (bridge) => {
-      const res = await bridge.executeBatch(commands, options);
+      const res = await bridge.executeBatch(batchPayload.commands, batchPayload.options);
       if (res.finalRevision) {
         setRevision(res.finalRevision);
       }
+      setStepSummaries(extractHeadlessStepSummaries(res));
       setJsonOutput(formatJsonOutput(res));
     });
   }, [jsonInput, runAction]);
@@ -304,6 +438,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
   const handleRollback = useCallback(() => {
     const targetRevision = parseRollbackTarget(jsonInput);
     if (!targetRevision) {
+      setStepSummaries([]);
       setJsonOutput(
         formatJsonOutput({
           ok: false,
@@ -320,6 +455,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
       if (res.revision) {
         setRevision(res.revision);
       }
+      setStepSummaries([]);
       setJsonOutput(formatJsonOutput(res));
     });
   }, [jsonInput, runAction]);
@@ -330,6 +466,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
       if (res.revision) {
         setRevision(res.revision);
       }
+      setStepSummaries([]);
       setJsonOutput(formatJsonOutput(res));
     });
   }, [runAction]);
@@ -338,6 +475,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
     (view: HeadlessCameraView) => {
       void runAction(async (bridge) => {
         await bridge.setCameraView(view);
+        setStepSummaries([]);
         setJsonOutput(formatJsonOutput({ ok: true, cameraView: view }));
       });
     },
@@ -352,7 +490,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
     <aside
       data-testid="headless-debug-drawer"
       aria-label="AI Headless JSON Debug Drawer"
-      className="fixed bottom-9 right-3 z-40 w-[420px] max-w-[calc(100vw-1.5rem)] max-h-[75vh] flex flex-col bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-lg shadow-2xl text-slate-100 text-xs select-text font-sans overflow-hidden"
+      className="fixed bottom-9 right-3 z-40 w-[440px] max-w-[calc(100vw-1.5rem)] max-h-[80vh] flex flex-col bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-lg shadow-2xl text-slate-100 text-xs select-text font-sans overflow-hidden"
     >
       {/* Header */}
       <div className="flex items-center justify-between px-3 py-2 border-b border-slate-700/80 bg-slate-800/80 shrink-0">
@@ -386,7 +524,7 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
           data-testid="headless-json-input"
           value={jsonInput}
           onChange={(e) => setJsonInput(e.target.value)}
-          placeholder='Paste AI command JSON, batch array [...], or revision ID (e.g. rev-0)'
+          placeholder='Paste AI command JSON (Part or ASM_*), batch {"commands":[...]}, or revision ID (e.g. rev-0)'
           spellCheck={false}
           className="w-full h-32 p-2 rounded bg-slate-950 border border-slate-700 text-slate-100 font-mono text-[11px] leading-snug resize-y focus:outline-none focus:border-blue-500"
         />
@@ -467,6 +605,29 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
           </button>
         </div>
 
+        {/* Assembly helpers */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800">
+          <button
+            type="button"
+            data-testid="headless-btn-asm-example"
+            disabled={isBusy}
+            onClick={handleLoadAsmExample}
+            className="px-2 py-0.5 rounded bg-cyan-900/70 hover:bg-cyan-800/80 disabled:opacity-50 border border-cyan-600/60 text-cyan-100 text-[11px] font-medium cursor-pointer"
+            title="載入底板+墊塊重合結合完整範例 JSON"
+          >
+            載入組合範例（底板+墊塊）
+          </button>
+          <button
+            type="button"
+            data-testid="headless-btn-asm-schema"
+            disabled={isBusy}
+            onClick={handleAsmSchema}
+            className="px-2 py-0.5 rounded bg-slate-800/80 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 text-[11px] font-mono cursor-pointer"
+          >
+            Asm Schema
+          </button>
+        </div>
+
         {/* Camera views */}
         <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-800">
           {CAMERA_VIEW_BUTTONS.map((item) => (
@@ -483,6 +644,57 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
           ))}
         </div>
 
+        {/* Per-step execution summary */}
+        {stepSummaries.length > 0 && (
+          <div
+            data-testid="headless-step-results"
+            className="space-y-1 p-2 rounded bg-slate-950/90 border border-slate-800 max-h-40 overflow-y-auto"
+          >
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Steps ({stepSummaries.length})
+            </div>
+            {stepSummaries.map((step) => (
+              <div
+                key={`${step.stepIndex}-${step.commandId}`}
+                data-testid={`headless-step-item-${step.stepIndex}`}
+                className="flex flex-col gap-0.5 px-2 py-1 rounded bg-slate-900/90 border border-slate-800 font-mono text-[10px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-200 truncate">
+                    #{step.stepIndex} {step.commandId}
+                    {step.operationType ? ` · ${step.operationType}` : ''}
+                  </span>
+                  <span
+                    className={`shrink-0 px-1 py-0.2 rounded border text-[9px] ${
+                      !step.ok
+                        ? 'bg-rose-950/80 text-rose-300 border-rose-500/40'
+                        : step.mode === 'PREVIEW'
+                          ? 'bg-amber-950/80 text-amber-300 border-amber-500/40'
+                          : 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
+                    }`}
+                  >
+                    {!step.ok ? step.errorCode ?? 'ERROR' : step.mode === 'PREVIEW' ? 'PREVIEW' : 'OK'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-slate-400">
+                  {step.instanceId && <span>instanceId: {step.instanceId}</span>}
+                  {step.mateId && <span>mateId: {step.mateId}</span>}
+                  {step.dof !== undefined && <span className="text-cyan-300">DOF: {step.dof}</span>}
+                  {step.entityCount !== undefined && <span>entities: {step.entityCount}</span>}
+                  {step.instanceCount !== undefined && (
+                    <span>
+                      instances: {step.instanceCount}, mates: {step.mateCount ?? 0}
+                    </span>
+                  )}
+                  {step.errorMessage && (
+                    <span className="text-rose-300 break-all">{step.errorMessage}</span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* JSON output */}
         <pre
           data-testid="headless-json-output"
@@ -494,3 +706,4 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
     </aside>
   );
 };
+

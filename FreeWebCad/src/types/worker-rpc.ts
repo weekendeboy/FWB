@@ -34,6 +34,7 @@ import type {
   HeadlessAuditLogEntry,
   HeadlessBatchOptions,
   HeadlessBatchResult,
+  HeadlessError,
   HeadlessModelInspection,
   HeadlessModelInspectionOptions,
   HeadlessRevisionId,
@@ -513,6 +514,15 @@ export interface CADWorkerAPI {
     bodyId?: string,
     options?: { includeMeshCache?: boolean }
   ): Promise<ArrayBuffer>;
+
+  /** 於完全隔離的臨時 HeadlessTransactionEngine 執行 Part 操作並回傳 DocumentTree（不污染目前零件與 UI） */
+  buildHeadlessPartDocument?(
+    baseDoc: DocumentTree,
+    operations: readonly unknown[]
+  ): Promise<
+    | { ok: true; document: DocumentTree }
+    | { ok: false; failedStepIndex?: number; error: HeadlessError }
+  >;
 
   // Phase 4A: Assembly PartShapeCache RPC
   registerAssemblyPartFromPrimitive?(

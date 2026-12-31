@@ -1,4 +1,13 @@
-import type { BoundingBox3D, Vector3D } from './math';
+import type {
+  AssemblyBomMode,
+  AssemblyDatumKind,
+  AssemblyPrimitiveSpec,
+  MateAlignment,
+  MateTarget,
+  MateType,
+  WidthMateMode,
+} from './assembly';
+import type { BoundingBox3D, Matrix4x4, Placement, Vector3D } from './math';
 import type { Point2D } from './sketch';
 import type { CurveType, SurfaceType, TopoSubShapeRef } from './tnp';
 
@@ -359,6 +368,126 @@ export type HeadlessOperation =
   | HeadlessHoleOperation
   | HeadlessDraftOperation;
 
+/** 步驟間引用前步結果之 $ref 表達式，例如 { "$ref": "step1.instanceId" } */
+export interface HeadlessRefExpression {
+  $ref: string;
+}
+
+export interface HeadlessAsmCreateOperation {
+  type: 'ASM_CREATE';
+  name?: string;
+}
+
+export interface HeadlessAsmInsertPrimitiveSource {
+  kind: 'PRIMITIVE';
+  spec: AssemblyPrimitiveSpec;
+}
+
+export interface HeadlessAsmInsertPartJsonSource {
+  kind: 'PART_JSON';
+  name?: string;
+  operations: ReadonlyArray<HeadlessOperation | AICommandEnvelope>;
+}
+
+export interface HeadlessAsmInsertExistingSource {
+  kind: 'EXISTING';
+  contentHash: string;
+}
+
+export type HeadlessAsmInsertSource =
+  | HeadlessAsmInsertPrimitiveSource
+  | HeadlessAsmInsertPartJsonSource
+  | HeadlessAsmInsertExistingSource;
+
+export interface HeadlessAsmInsertOperation {
+  type: 'ASM_INSERT';
+  name?: string;
+  fixed?: boolean;
+  initialTransform?: Placement | Matrix4x4;
+  color?: [number, number, number];
+  source: HeadlessAsmInsertSource;
+}
+
+export type HeadlessAsmQueryEntityKind = 'face' | 'edge' | 'axis' | 'vertex';
+
+export type HeadlessAsmExtremeBy = 'minX' | 'maxX' | 'minY' | 'maxY' | 'minZ' | 'maxZ';
+
+export interface HeadlessAsmQueryEntitiesOperation {
+  type: 'ASM_QUERY_ENTITIES';
+  instanceId: string;
+  kind?: HeadlessAsmQueryEntityKind;
+  normalHint?: Vector3D;
+  extremeBy?: HeadlessAsmExtremeBy;
+  surfaceType?: AssemblyDatumKind;
+  radiusRange?: [number, number];
+}
+
+export interface HeadlessAsmSemanticMateTarget {
+  instanceId: string;
+  selector: SemanticTopoSelector;
+}
+
+export type HeadlessAsmMateTargetInput = MateTarget | HeadlessAsmSemanticMateTarget;
+
+export interface HeadlessAsmAddMateOperation {
+  type: 'ASM_ADD_MATE';
+  name?: string;
+  mateType: MateType;
+  targetA: HeadlessAsmMateTargetInput;
+  targetB: HeadlessAsmMateTargetInput;
+  alignment?: MateAlignment;
+  value?: number;
+  lockRotation?: boolean;
+  targetA2?: HeadlessAsmMateTargetInput;
+  targetB2?: HeadlessAsmMateTargetInput;
+  symmetryPlane?: HeadlessAsmMateTargetInput;
+  widthMode?: WidthMateMode;
+  limitMin?: number;
+  limitMax?: number;
+  gearRatio?: number;
+  screwPitch?: number;
+}
+
+export interface HeadlessAsmRemoveMateOperation {
+  type: 'ASM_REMOVE_MATE';
+  mateId: string;
+}
+
+export interface HeadlessAsmFixOperation {
+  type: 'ASM_FIX';
+  instanceId: string;
+  fixed: boolean;
+}
+
+export interface HeadlessAsmSnapshotOperation {
+  type: 'ASM_SNAPSHOT';
+  bomMode?: AssemblyBomMode;
+}
+
+export interface HeadlessAsmCheckInterferenceOperation {
+  type: 'ASM_CHECK_INTERFERENCE';
+  scope?: 'all' | string[];
+  treatCoincidenceAsInterference?: boolean;
+  minClearance?: number;
+  fuzzyToleranceMm?: number;
+  includeMesh?: boolean;
+  timeoutMs?: number;
+}
+
+export type HeadlessAssemblyOperation =
+  | HeadlessAsmCreateOperation
+  | HeadlessAsmInsertOperation
+  | HeadlessAsmQueryEntitiesOperation
+  | HeadlessAsmAddMateOperation
+  | HeadlessAsmRemoveMateOperation
+  | HeadlessAsmFixOperation
+  | HeadlessAsmSnapshotOperation
+  | HeadlessAsmCheckInterferenceOperation;
+
+export type HeadlessAssemblyOperationType = HeadlessAssemblyOperation['type'];
+
+export type HeadlessAnyOperation = HeadlessOperation | HeadlessAssemblyOperation;
+
 export interface AICommandEnvelope {
   schemaVersion: '1.0';
   commandId: string;
@@ -370,6 +499,18 @@ export interface AICommandEnvelope {
   operation: HeadlessOperation;
 }
 
+export interface AIAssemblyCommandEnvelope {
+  schemaVersion: '1.0';
+  commandId: string;
+  baseRevision: HeadlessRevisionId;
+  mode: HeadlessCommandMode;
+  bodyId?: string;
+  previewId?: string;
+  operation: HeadlessAssemblyOperation;
+}
+
+export type AIAnyCommandEnvelope = AICommandEnvelope | AIAssemblyCommandEnvelope;
+
 export type HeadlessErrorCode =
   | 'SCHEMA_VALIDATION_ERROR'
   | 'REVISION_CONFLICT'
@@ -380,7 +521,11 @@ export type HeadlessErrorCode =
   | 'PRECHECK_FAILED'
   | 'KERNEL_EXECUTION_FAILED'
   | 'EVIDENCE_GATE_FAILED'
-  | 'ROLLBACK_FAILED';
+  | 'ROLLBACK_FAILED'
+  | 'INSTANCE_NOT_FOUND'
+  | 'MATE_NOT_FOUND'
+  | 'MATE_CONFLICT'
+  | 'REF_RESOLUTION_ERROR';
 
 export interface HeadlessValidationIssue {
   path: string;
@@ -526,12 +671,15 @@ export interface HeadlessTransactionResult {
   ok: boolean;
   mode: HeadlessCommandMode;
   commandId: string;
+  operationType?: HeadlessAnyOperation['type'];
   baseRevision: HeadlessRevisionId;
   newRevision: HeadlessRevisionId;
   featureId?: string;
   previewId?: string;
   resolvedTargets?: SemanticResolveOutcome[];
   evidence?: BRepEvidenceReport;
+  /** 組合件指令（ASM_*）或擴充指令之結構化回傳載荷（亦供 $ref 參照） */
+  data?: Record<string, unknown>;
   error?: HeadlessError;
   rolledBack: boolean;
 }

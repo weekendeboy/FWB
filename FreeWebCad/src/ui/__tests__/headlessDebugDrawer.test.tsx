@@ -26,6 +26,7 @@ vi.mock('zustand', async (importOriginal) => {
 });
 
 import {
+  extractHeadlessStepSummaries,
   HeadlessDebugDrawer,
   parseRollbackTarget,
   shouldAutoOpenHeadlessDrawer,
@@ -45,6 +46,8 @@ const REQUIRED_DRAWER_TEST_IDS = [
   'headless-btn-batch',
   'headless-btn-rollback',
   'headless-btn-sync',
+  'headless-btn-asm-example',
+  'headless-btn-asm-schema',
   'headless-view-iso',
   'headless-view-front',
   'headless-view-back',
@@ -76,6 +79,59 @@ describe('HeadlessDebugDrawer helpers & markup', () => {
     expect(parseRollbackTarget('{"foo":"bar"}')).toBeNull();
     expect(parseRollbackTarget('{broken json')).toBeNull();
     expect(parseRollbackTarget('bad value with spaces')).toBeNull();
+  });
+
+  it('extracts per-step summaries (instanceId, mateId, DOF, errors) from batch results', () => {
+    const summaries = extractHeadlessStepSummaries({
+      ok: true,
+      startRevision: 'rev-0',
+      finalRevision: 'rev-2',
+      rolledBack: false,
+      results: [
+        {
+          ok: true,
+          mode: 'COMMIT',
+          commandId: 'step1_plate',
+          operationType: 'ASM_INSERT',
+          baseRevision: 'rev-0',
+          newRevision: 'rev-1',
+          rolledBack: false,
+          data: { instanceId: 'prim-box-1', dof: 0 },
+        },
+        {
+          ok: true,
+          mode: 'COMMIT',
+          commandId: 'step2_mate',
+          operationType: 'ASM_ADD_MATE',
+          baseRevision: 'rev-1',
+          newRevision: 'rev-2',
+          rolledBack: false,
+          data: { mateId: 'mate-coincident-1', totalDof: 3 },
+        },
+      ],
+    });
+    expect(summaries).toEqual([
+      {
+        stepIndex: 0,
+        commandId: 'step1_plate',
+        operationType: 'ASM_INSERT',
+        mode: 'COMMIT',
+        ok: true,
+        newRevision: 'rev-1',
+        instanceId: 'prim-box-1',
+        dof: 0,
+      },
+      {
+        stepIndex: 1,
+        commandId: 'step2_mate',
+        operationType: 'ASM_ADD_MATE',
+        mode: 'COMMIT',
+        ok: true,
+        newRevision: 'rev-2',
+        mateId: 'mate-coincident-1',
+        dof: 3,
+      },
+    ]);
   });
 
   it('renders nothing when closed by default', () => {

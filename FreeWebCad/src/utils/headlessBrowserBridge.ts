@@ -26,8 +26,17 @@ import type { ViewOrientation } from '../types/viewport';
 import type { CADWorkerAPI } from '../types/worker-rpc';
 import { AI_COMMAND_JSON_SCHEMA } from '../workers/cad/headless/commandSchema';
 import { workerPool as defaultWorkerPool } from '../workers/workerPool';
+import { useAssemblyStore } from '../store/useAssemblyStore';
 import { getDefaultDatumPlanes } from './datumPlanes';
-import { createHeadlessAssemblyAPI } from './headlessAssemblyBridge';
+import {
+  createHeadlessAssemblyAPI,
+  type WindowFwcHeadlessAssemblyAPI,
+} from './headlessAssemblyBridge';
+import {
+  createHeadlessAssemblyJsonEngine,
+  isAssemblyCommandInput,
+  type BuildIsolatedPartDocumentFn,
+} from './headlessAssemblyJsonEngine';
 
 /**
  * 瀏覽器主執行緒 Headless AI 幾何橋接層（window.fwcHeadless）
@@ -108,6 +117,8 @@ export interface HeadlessBrowserBridgeDeps {
   cadStore?: HeadlessBridgeCadStoreLike;
   sketchStore?: HeadlessBridgeSketchStoreLike;
   uiStore?: HeadlessBridgeUIStoreLike;
+  asm?: WindowFwcHeadlessAssemblyAPI;
+  buildPartDocument?: BuildIsolatedPartDocumentFn;
   deserializeWCAD?: (data: ArrayBuffer | Uint8Array) => WCADPackage;
   waitAnimationFrames?: (count?: number) => Promise<void>;
   dispatchOrientationEvent?: (detail: HeadlessOrientationEventDetail) => void;
@@ -315,6 +326,34 @@ export function createHeadlessBrowserBridge(
     return pool.getCADWorker();
   };
 
+  const baseAsmApi: WindowFwcHeadlessAssemblyAPI = deps.asm ?? createHeadlessAssemblyAPI();
+  const buildIsolatedPartDoc: BuildIsolatedPartDocumentFn =
+    deps.buildPartDocument ??
+    (async (baseDoc, operations) => {
+      const worker = (await ensureReadyWorker()) as HeadlessCADWorkerLike & {
+        buildHeadlessPartDocument?: CADWorkerAPI['buildHeadlessPartDocument'];
+      };
+      const fn = worker.buildHeadlessPartDocument;
+      if (typeof fn !== 'function') {
+        return {
+          ok: false,
+          error: {
+            code: 'PRECHECK_FAILED',
+            message: 'CAD worker does not expose buildHeadlessPartDocument RPC.',
+          },
+        };
+      }
+      return fn(baseDoc, operations);
+    });
+
+  const asmJsonEngine = createHeadlessAssemblyJsonEngine({
+    asm: baseAsmApi,
+    ensureWorkerReady: async () => {
+      await whenReady();
+    },
+    buildPartDocument: buildIsolatedPartDoc,
+  });
+
   return {
     version: '1.0',
 
@@ -355,6 +394,9 @@ export function createHeadlessBrowserBridge(
     },
 
     async execute(rawCommand: unknown): Promise<HeadlessTransactionResult> {
+      if (isAssemblyCommandInput(rawCommand)) {
+        return asmJsonEngine.execute(rawCommand);
+      }
       const worker = await ensureReadyWorker();
       const fn = worker.executeHeadlessCommand;
       if (typeof fn !== 'function') {
@@ -367,6 +409,9 @@ export function createHeadlessBrowserBridge(
       commands: readonly unknown[],
       options?: HeadlessBatchOptions
     ): Promise<HeadlessBatchResult> {
+      if (commands.some(isAssemblyCommandInput)) {
+        return asmJsonEngine.executeBatch(commands, options);
+      }
       const worker = await ensureReadyWorker();
       const fn = worker.executeHeadlessBatch;
       if (typeof fn !== 'function') {
@@ -376,6 +421,13 @@ export function createHeadlessBrowserBridge(
     },
 
     async rollback(targetRevision: HeadlessRevisionId): Promise<HeadlessRollbackResult> {
+      if (
+        useAssemblyStore.getState().isAssemblyMode &&
+        asmJsonEngine.getCurrentRevision() !== 'rev-0' &&
+        asmJsonEngine.hasRevision(targetRevision)
+      ) {
+        return asmJsonEngine.rollback(targetRevision);
+      }
       const worker = await ensureReadyWorker();
       const fn = worker.rollbackHeadlessSession;
       if (typeof fn !== 'function') {
@@ -559,7 +611,16 @@ export function createHeadlessBrowserBridge(
       await waitAnimationFrames(2);
     },
 
-    asm: createHeadlessAssemblyAPI(),
+    asm: {
+      ...baseAsmApi,
+      execute: (rawCommand: unknown) => asmJsonEngine.execute(rawCommand),
+      executeBatch: (commands: readonly unknown[], options?: HeadlessBatchOptions) =>
+        asmJsonEngine.executeBatch(commands, options),
+      rollback: (targetRevision: HeadlessRevisionId) => asmJsonEngine.rollback(targetRevision),
+      getRevision: () => asmJsonEngine.getCurrentRevision(),
+      resetRevision: () => asmJsonEngine.reset(),
+      getSchema: () => asmJsonEngine.getSchema(),
+    },
   };
 }
 

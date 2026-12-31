@@ -12,6 +12,19 @@ import type {
 import type { ViewOrientation } from './viewport';
 import type { AI_COMMAND_JSON_SCHEMA } from '../workers/cad/headless/commandSchema';
 import type { WindowFwcHeadlessAssemblyAPI } from '../utils/headlessAssemblyBridge';
+import type { ASSEMBLY_COMMAND_JSON_SCHEMA } from '../utils/headlessAssemblyJsonEngine';
+
+export interface WindowFwcHeadlessAssemblyBridgeAPI extends WindowFwcHeadlessAssemblyAPI {
+  execute(rawCommand: unknown): Promise<HeadlessTransactionResult>;
+  executeBatch(
+    commands: readonly unknown[],
+    options?: HeadlessBatchOptions
+  ): Promise<HeadlessBatchResult>;
+  rollback(targetRevision: HeadlessRevisionId): HeadlessRollbackResult;
+  getRevision(): HeadlessRevisionId;
+  resetRevision(): void;
+  getSchema(): typeof ASSEMBLY_COMMAND_JSON_SCHEMA;
+}
 
 /**
  * 瀏覽器主執行緒 Headless AI 幾何橋接層（window.fwcHeadless）型別契約
@@ -91,7 +104,7 @@ export interface WindowFwcHeadlessAPI {
   exportWCAD(bodyId?: string, options?: { includeMeshCache?: boolean }): Promise<Uint8Array>;
   syncToViewport(options?: SyncToViewportOptions): Promise<SyncToViewportResult>;
   setCameraView(view: HeadlessCameraView, options?: HeadlessCameraViewOptions): Promise<void>;
-  readonly asm: WindowFwcHeadlessAssemblyAPI;
+  readonly asm: WindowFwcHeadlessAssemblyBridgeAPI;
 }
 
 declare global {

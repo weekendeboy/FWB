@@ -801,6 +801,115 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
     return Comlink.transfer(buf, [buf]);
   },
 
+  /**
+   * 於完全隔離之臨時 HeadlessTransactionEngine 執行 PART_JSON 操作，回傳產出的 DocumentTree。
+   * 絕不修改全域 headlessEngine 或 UI 主文件，並於 finally 釋放所有臨時 OCCT Shape。
+   */
+  async buildHeadlessPartDocument(
+    baseDoc: DocumentTree,
+    operations: readonly unknown[]
+  ): Promise<
+    | { ok: true; document: DocumentTree }
+    | {
+        ok: false;
+        failedStepIndex?: number;
+        error: {
+          code:
+            | 'SCHEMA_VALIDATION_ERROR'
+            | 'REVISION_CONFLICT'
+            | 'BODY_NOT_FOUND'
+            | 'BASE_SOLID_MISSING'
+            | 'TOPO_REF_MISSING'
+            | 'TOPO_REF_AMBIGUOUS'
+            | 'PRECHECK_FAILED'
+            | 'KERNEL_EXECUTION_FAILED'
+            | 'EVIDENCE_GATE_FAILED'
+            | 'ROLLBACK_FAILED';
+          message: string;
+          issues?: Array<{ path: string; code: string; message: string }>;
+          details?: Record<string, unknown>;
+        };
+      }
+  > {
+    if (!isOCCTLoaded()) {
+      await initOCCT();
+    }
+    const oc = getOC();
+    ensureCompoundConstructors(oc);
+
+    const tempEngine = new HeadlessTransactionEngine({
+      oc,
+      initialDoc: baseDoc,
+    });
+    try {
+      const startRev = tempEngine.getCurrentRevision();
+      const envelopes = operations.map((item, idx) => {
+        if (
+          typeof item === 'object' &&
+          item !== null &&
+          !Array.isArray(item) &&
+          'operation' in item
+        ) {
+          const rec = item as Record<string, unknown>;
+          return {
+            ...rec,
+            schemaVersion: rec.schemaVersion ?? '1.0',
+            commandId:
+              typeof rec.commandId === 'string' && rec.commandId.trim().length > 0
+                ? rec.commandId
+                : `part-op-${idx + 1}`,
+            baseRevision: startRev,
+            mode: 'COMMIT',
+          };
+        }
+        return {
+          schemaVersion: '1.0',
+          commandId: `part-op-${idx + 1}`,
+          baseRevision: startRev,
+          mode: 'COMMIT',
+          operation: item,
+        };
+      });
+
+      const batchResult = tempEngine.executeBatch(envelopes, {
+        atomic: true,
+        autoChainRevision: true,
+      });
+
+      if (!batchResult.ok) {
+        const err = batchResult.error ?? {
+          code: 'KERNEL_EXECUTION_FAILED' as const,
+          message: 'Isolated PART_JSON batch failed.',
+        };
+        return {
+          ok: false,
+          failedStepIndex: batchResult.failedStepIndex,
+          error: {
+            code: err.code as
+              | 'SCHEMA_VALIDATION_ERROR'
+              | 'REVISION_CONFLICT'
+              | 'BODY_NOT_FOUND'
+              | 'BASE_SOLID_MISSING'
+              | 'TOPO_REF_MISSING'
+              | 'TOPO_REF_AMBIGUOUS'
+              | 'PRECHECK_FAILED'
+              | 'KERNEL_EXECUTION_FAILED'
+              | 'EVIDENCE_GATE_FAILED'
+              | 'ROLLBACK_FAILED',
+            message: err.message,
+            ...(err.issues ? { issues: err.issues } : {}),
+            ...(err.details ? { details: err.details } : {}),
+          },
+        };
+      }
+
+      const builtDoc = JSON.parse(JSON.stringify(tempEngine.getCurrentDocument())) as DocumentTree;
+      return { ok: true, document: builtDoc };
+    } finally {
+      tempEngine.dispose();
+    }
+  },
+
   // Phase 4A: Assembly PartShapeCache RPC
   async registerAssemblyPartFromPrimitive(
     contentHash: string,
