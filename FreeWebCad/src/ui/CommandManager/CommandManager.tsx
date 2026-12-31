@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   CadBrandIcon,
   FileNewCadIcon,
@@ -79,7 +80,7 @@ const RibbonButton: React.FC<RibbonButtonProps> = ({
     title={label}
   >
     <div className="w-6 h-6 flex items-center justify-center mb-1">{icon}</div>
-    <span className="leading-tight text-[11px] text-center font-medium line-clamp-1">
+    <span className="leading-tight text-[11px] text-center font-medium whitespace-nowrap">
       {label}
     </span>
     {badge && (
@@ -107,8 +108,30 @@ export const CommandManager: React.FC = () => {
   const { document, createNewDocument } = useCadStore();
   const isTablet = isTabletLayout(layoutMode);
   const isPortrait = layoutMode === 'TABLET_PORTRAIT';
+  const ribbonScrollRef = useRef<HTMLDivElement>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
 
-  const handleNewDocument = () => {
+  const updateScrollIndicators = useCallback(() => {
+    const el = ribbonScrollRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateScrollIndicators();
+    const el = ribbonScrollRef.current;
+    if (!el) return;
+    el.addEventListener('scroll', updateScrollIndicators, { passive: true });
+    window.addEventListener('resize', updateScrollIndicators);
+    return () => {
+      el.removeEventListener('scroll', updateScrollIndicators);
+      window.removeEventListener('resize', updateScrollIndicators);
+    };
+  }, [activeRibbonTab, layoutMode, updateScrollIndicators]);
+
+  const executeNewDocument = () => {
     if (useSketchStore.getState().isSketching) {
       useSketchStore.getState().exitSketch();
     }
@@ -116,7 +139,35 @@ export const CommandManager: React.FC = () => {
       closePropertyManager();
     }
     createNewDocument('Part1');
+    setActiveRibbonTab('FEATURES');
     setStatusMessage('已建立新零件文件 (Part1)');
+  };
+
+  const handleNewDocument = () => {
+    const doc = useCadStore.getState().document;
+    const hasFeatures = Boolean(
+      doc?.bodies.some((b) =>
+        b.features.some(
+          (f) => f.id !== 'plane-front' && f.id !== 'plane-top' && f.id !== 'plane-right'
+        )
+      )
+    );
+    const hasDraftSketch =
+      useSketchStore.getState().isSketching &&
+      Object.keys(useSketchStore.getState().entities).length > 0;
+
+    if (hasFeatures || hasDraftSketch) {
+      useUIStore.getState().openConfirmDialog({
+        title: '新建零件文件',
+        message: '目前檔案尚有草圖或特徵內容。建立新零件將會清空目前畫面與未儲存的修改，確定要繼續嗎？',
+        confirmLabel: '確定新建',
+        cancelLabel: '取消',
+        destructive: true,
+        onConfirm: executeNewDocument,
+      });
+      return;
+    }
+    executeNewDocument();
   };
 
   const handleOpenFeature = async (
@@ -169,13 +220,21 @@ export const CommandManager: React.FC = () => {
 
           <div className={`flex space-x-0.5 ${isPortrait ? 'ml-0' : 'ml-2'} shrink-0`}>
             {(
-              [
-                { id: 'FEATURES', label: '特徵 (Features)' },
-                { id: 'SKETCH', label: '草圖 (Sketch)' },
-                { id: 'SURFACES', label: '曲面 (Surfaces)' },
-                { id: 'ASSEMBLY', label: '組裝件 (Assembly)' },
-                { id: 'EVALUATE', label: '評估 (Evaluate)' },
-              ] as { id: RibbonTab; label: string }[]
+              (isTablet
+                ? [
+                    { id: 'FEATURES', label: '特徵' },
+                    { id: 'SKETCH', label: '草圖' },
+                    { id: 'SURFACES', label: '曲面' },
+                    { id: 'ASSEMBLY', label: '組裝' },
+                    { id: 'EVALUATE', label: '評估' },
+                  ]
+                : [
+                    { id: 'FEATURES', label: '特徵 (Features)' },
+                    { id: 'SKETCH', label: '草圖 (Sketch)' },
+                    { id: 'SURFACES', label: '曲面 (Surfaces)' },
+                    { id: 'ASSEMBLY', label: '組裝件 (Assembly)' },
+                    { id: 'EVALUATE', label: '評估 (Evaluate)' },
+                  ]) as Array<{ id: RibbonTab; label: string }>
             ).map((tab) => (
               <button
                 key={tab.id}
@@ -248,13 +307,25 @@ export const CommandManager: React.FC = () => {
       </div>
 
       {/* 動態 Ribbon 工具列 */}
-      <div
-        className={
-          isTablet
-            ? 'flex items-center min-h-[68px] py-1 px-2 bg-slate-800/95 overflow-x-auto touch-pan-x gap-1 safe-area-pl safe-area-pr'
-            : 'flex items-center h-[68px] px-2 bg-slate-800/95 overflow-x-auto gap-0.5'
-        }
-      >
+      <div className="relative">
+        {canScrollLeft && (
+          <button
+            type="button"
+            aria-label="向左捲動工具列"
+            onClick={() => ribbonScrollRef.current?.scrollBy({ left: -220, behavior: 'smooth' })}
+            className="absolute left-0 top-0 bottom-0 z-10 w-7 flex items-center justify-center bg-gradient-to-r from-slate-900 via-slate-900/90 to-transparent text-slate-300 hover:text-white cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        )}
+        <div
+          ref={ribbonScrollRef}
+          className={
+            isTablet
+              ? 'flex items-center min-h-[68px] py-1 px-2 bg-slate-800/95 overflow-x-auto touch-pan-x gap-1 safe-area-pl safe-area-pr'
+              : 'flex items-center h-[68px] px-2 bg-slate-800/95 overflow-x-auto gap-0.5'
+          }
+        >
         {activeRibbonTab === 'FEATURES' && (
           <>
             <RibbonButton
@@ -462,6 +533,17 @@ export const CommandManager: React.FC = () => {
         {activeRibbonTab === 'ASSEMBLY' && <AssemblyRibbon />}
 
         {activeRibbonTab === 'EVALUATE' && <EvaluateRibbon />}
+        </div>
+        {canScrollRight && (
+          <button
+            type="button"
+            aria-label="向右捲動工具列"
+            onClick={() => ribbonScrollRef.current?.scrollBy({ left: 220, behavior: 'smooth' })}
+            className="absolute right-0 top-0 bottom-0 z-10 w-7 flex items-center justify-center bg-gradient-to-l from-slate-900 via-slate-900/90 to-transparent text-slate-300 hover:text-white cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        )}
       </div>
     </header>
   );

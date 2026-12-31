@@ -194,6 +194,21 @@ export function drawEntity(
       if (selectedSubIndices.includes(2)) {
         drawHighlightVertex(ctx, cScr.x, cScr.y);
       }
+
+      // 圓周專屬半徑調整把手 (subIndex = 3)，僅在圓被選取時顯著繪製，避免雜訊
+      if (isSelected || selectedSubIndices.includes(3)) {
+        const rHandleScr = sketchToScreen({ x: c.center.x + c.radius, y: c.center.y });
+        if (rHandleScr) {
+          const hs = 5;
+          ctx.save();
+          ctx.fillStyle = selectedSubIndices.includes(3) ? '#38bdf8' : '#0f172a';
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2;
+          ctx.fillRect(rHandleScr.x - hs, rHandleScr.y - hs, hs * 2, hs * 2);
+          ctx.strokeRect(rHandleScr.x - hs, rHandleScr.y - hs, hs * 2, hs * 2);
+          ctx.restore();
+        }
+      }
     }
   } else if (entity.type === 'ARC') {
     const a = entity as SketchArcEntity;

@@ -29,6 +29,8 @@ import {
 } from '../../components/icons/CadIcons';
 import { useSketchStore, SketchActiveTool } from '../../store/useSketchStore';
 import { useUIStore } from '../../store/useUIStore';
+import { isTabletLayout } from '../../utils/deviceProfile';
+import { getSketchToolPrompt } from '../../utils/sketchToolPrompts';
 import {
   RibbonButton,
   RibbonDivider,
@@ -193,7 +195,17 @@ export const SketchRibbon: React.FC = () => {
       if (!tryStartSketch(tool)) return;
       return;
     }
-    setActiveTool(activeTool === tool ? 'SELECT' : tool);
+    const nextTool = activeTool === tool ? 'SELECT' : tool;
+    setActiveTool(nextTool);
+    const uiState = useUIStore.getState();
+    const sketchState = useSketchStore.getState();
+    uiState.setStatusMessage(
+      getSketchToolPrompt(nextTool, {
+        isTouch: isTabletLayout(uiState.layoutMode),
+        rectMode: sketchState.rectMode,
+        circleMode: sketchState.circleMode,
+      })
+    );
   };
 
   const handleFilletClick = () => {
@@ -316,7 +328,12 @@ export const SketchRibbon: React.FC = () => {
           if (!isSketching) {
             if (!tryStartSketch('BSPLINE')) return;
           } else {
-            setActiveTool('BSPLINE');
+            const nextTool = activeTool === 'BSPLINE' ? 'SELECT' : 'BSPLINE';
+            setActiveTool(nextTool);
+            const uiState = useUIStore.getState();
+            uiState.setStatusMessage(
+              getSketchToolPrompt(nextTool, { isTouch: isTabletLayout(uiState.layoutMode) })
+            );
           }
         }}
         title="B-Spline 自由曲線 (控制多邊形 Style Spline，連續單擊放置頂點，Enter 結束)"

@@ -607,6 +607,16 @@ export class DragHandler {
           sys.add_constraint_equal(p2.yParam, tey, -1, true, 0, 1.0);
         }
       } else if (targetEntity.type === 'CIRCLE' && draggedSubIndex === -1) {
+        // 拖曳圓邊：平移圓心（保留半徑不變）
+        const pCenter = wrapper.getTargetPoint({ entityId: draggedEntityId, subIndex: 2 });
+        if (pCenter) {
+          const tcx = sys.push_p_param(targetX, true);
+          const tcy = sys.push_p_param(targetY, true);
+          sys.add_constraint_equal(pCenter.xParam, tcx, -1, true, 0, 1.0);
+          sys.add_constraint_equal(pCenter.yParam, tcy, -1, true, 0, 1.0);
+        }
+      } else if (targetEntity.type === 'CIRCLE' && draggedSubIndex === 3) {
+        // 拖曳圓周專屬半徑把手 (subIndex = 3)：調整半徑
         const circle = targetEntity as SketchCircleEntity;
         const newRadius = Math.max(0.1, Math.hypot(targetX - circle.center.x, targetY - circle.center.y));
         const rParam = wrapper.getTargetRadiusParam({ entityId: draggedEntityId });

@@ -10,6 +10,10 @@ import {
   isTabletLayout,
   readCurrentDeviceLayout,
 } from '../utils/deviceProfile';
+import {
+  type StatusSeverity,
+  shouldApplyStatusMessage,
+} from '../utils/sketchToolPrompts';
 
 export type RibbonTab = 'FEATURES' | 'SKETCH' | 'SURFACES' | 'ASSEMBLY' | 'EVALUATE';
 
@@ -39,6 +43,30 @@ export interface PropertyManagerConfig {
   onConfirm?: () => void;
   onCancel?: () => void;
   data?: Record<string, unknown>;
+}
+
+export interface ConfirmDialogState {
+  isOpen: boolean;
+  title: string;
+  message: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  destructive?: boolean;
+}
+
+export interface ConfirmDialogConfig {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  onConfirm: () => void;
+  onCancel?: () => void;
+}
+
+export interface SketchPlanePickerState {
+  isOpen: boolean;
+  requestedTool: string;
 }
 
 export interface NumericKeypadState {
@@ -71,6 +99,8 @@ export interface UIState {
   activeDialog: DialogType | null;
   statusCoordinates: Vector3D;
   statusMessage: string;
+  statusSeverity: StatusSeverity;
+  statusLockedUntilMs: number;
   isWaitingForSketchPlane: boolean;
   activeSketchId: string | null;
 
@@ -102,6 +132,10 @@ export interface UIState {
 
   // 平板內建浮動 CAD 數字小鍵盤狀態
   numericKeypad: NumericKeypadState | null;
+
+  // 共用防誤觸確認對話框與草圖基準面選擇卡
+  confirmDialog: ConfirmDialogState | null;
+  sketchPlanePicker: SketchPlanePickerState | null;
 }
 
 export interface UIActions {
@@ -143,7 +177,10 @@ export interface UIActions {
   openDialog: (dialog: DialogType | null) => void;
   closeDialog: () => void;
   setStatusCoordinates: (coords: Vector3D) => void;
-  setStatusMessage: (msg: string) => void;
+  setStatusMessage: (
+    msg: string,
+    options?: { severity?: StatusSeverity; lockMs?: number }
+  ) => void;
   setIsWaitingForSketchPlane: (val: boolean) => void;
   setActiveSketchId: (id: string | null) => void;
 
@@ -170,6 +207,15 @@ export interface UIActions {
   confirmNumericKeypad: () => void;
   cancelNumericKeypad: () => void;
   closeNumericKeypad: () => void;
+
+  // 共用防誤觸確認對話框 actions
+  openConfirmDialog: (config: ConfirmDialogConfig) => void;
+  confirmActiveDialog: () => void;
+  cancelActiveDialog: () => void;
+
+  // 草圖基準面選擇卡 actions
+  openSketchPlanePicker: (requestedTool: string) => void;
+  closeSketchPlanePicker: () => void;
 }
 
 // 模組作用域非 Immer 凍結回呼容器，徹底杜絕 Object.freeze 導致之 TypeError: Cannot add property onConfirm
@@ -190,6 +236,11 @@ const numericKeypadCallbacks: {
   onRequestSystemKeyboard?: () => void;
 } = {};
 
+const confirmDialogCallbacks: {
+  onConfirm?: () => void;
+  onCancel?: () => void;
+} = {};
+
 const initialLayoutModeOverride = getInitialLayoutModeOverride();
 const initialLayoutMode = readCurrentDeviceLayout(initialLayoutModeOverride);
 
@@ -203,6 +254,8 @@ export const useUIStore = create<UIState & UIActions>()(
     activeDialog: null,
     statusCoordinates: { x: 0, y: 0, z: 0 },
     statusMessage: 'Ready',
+    statusSeverity: 'info',
+    statusLockedUntilMs: 0,
     isWaitingForSketchPlane: false,
     activeSketchId: null,
 
@@ -228,6 +281,8 @@ export const useUIStore = create<UIState & UIActions>()(
     isMultiSelectMode: false,
     isBoxSelectMode: false,
     numericKeypad: null,
+    confirmDialog: null,
+    sketchPlanePicker: null,
 
     setActiveSketchId: (id) =>
       set((state) => {
@@ -423,20 +478,28 @@ export const useUIStore = create<UIState & UIActions>()(
         state.statusCoordinates = coords;
       }),
 
-    setStatusMessage: (msg) =>
+    setStatusMessage: (msg, options) =>
       set((state) => {
-        // 若處於草圖模式，禁止以幾何核心初始化/載入訊息覆寫狀態列
-        const isInitMsg =
-          msg === '幾何核心已就緒' ||
-          msg.includes('載入 WASM') ||
-          msg.includes('正在初始化') ||
-          msg.includes('幾何核心待命');
-
-        if (state.activeSketchId !== null && isInitMsg) {
+        const nextSeverity: StatusSeverity = options?.severity ?? 'info';
+        const nowMs = Date.now();
+        if (
+          !shouldApplyStatusMessage(
+            {
+              currentSeverity: state.statusSeverity,
+              lockedUntilMs: state.statusLockedUntilMs,
+              activeSketchId: state.activeSketchId,
+            },
+            msg,
+            nextSeverity,
+            nowMs
+          )
+        ) {
           return;
         }
-
         state.statusMessage = msg;
+        state.statusSeverity = nextSeverity;
+        const lockMs = options?.lockMs ?? (nextSeverity !== 'info' ? 5000 : 0);
+        state.statusLockedUntilMs = lockMs > 0 ? nowMs + lockMs : 0;
       }),
 
     setLayoutMode: (mode) =>
@@ -586,5 +649,56 @@ export const useUIStore = create<UIState & UIActions>()(
         state.numericKeypad = null;
       });
     },
+
+    openConfirmDialog: (config) => {
+      confirmDialogCallbacks.onConfirm = config.onConfirm;
+      confirmDialogCallbacks.onCancel = config.onCancel;
+      set((state) => {
+        state.confirmDialog = {
+          isOpen: true,
+          title: config.title,
+          message: config.message,
+          confirmLabel: config.confirmLabel ?? '確定',
+          cancelLabel: config.cancelLabel ?? '取消',
+          destructive: config.destructive ?? false,
+        };
+      });
+    },
+
+    confirmActiveDialog: () => {
+      const onConfirm = confirmDialogCallbacks.onConfirm;
+      confirmDialogCallbacks.onConfirm = undefined;
+      confirmDialogCallbacks.onCancel = undefined;
+      set((state) => {
+        state.confirmDialog = null;
+      });
+      onConfirm?.();
+    },
+
+    cancelActiveDialog: () => {
+      const onCancel = confirmDialogCallbacks.onCancel;
+      confirmDialogCallbacks.onConfirm = undefined;
+      confirmDialogCallbacks.onCancel = undefined;
+      set((state) => {
+        state.confirmDialog = null;
+      });
+      onCancel?.();
+    },
+
+    openSketchPlanePicker: (requestedTool) =>
+      set((state) => {
+        state.sketchPlanePicker = {
+          isOpen: true,
+          requestedTool,
+        };
+      }),
+
+    closeSketchPlanePicker: () =>
+      set((state) => {
+        state.sketchPlanePicker = null;
+        if (state.isWaitingForSketchPlane && state.activeSketchId === null) {
+          state.isWaitingForSketchPlane = false;
+        }
+      }),
   }))
 );

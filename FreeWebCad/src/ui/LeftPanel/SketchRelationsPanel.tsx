@@ -185,16 +185,35 @@ export const SketchRelationsPanel: React.FC = () => {
     setStatusMessage(`已選取 ${ids.length} 個欠定義圖元 (視埠亮藍色圖元)`);
   };
 
-  const handleClearAllConstraints = async () => {
+  const handleClearAllConstraints = () => {
     if (Object.keys(constraints).length === 0) return;
-    await clearAllConstraints();
-    setStatusMessage('已清空草圖全部幾何約束 (可按 Ctrl+Z 復原)');
+    useUIStore.getState().openConfirmDialog({
+      title: '清除全部約束',
+      message: `確定要移除目前草圖的 ${Object.keys(constraints).length} 項幾何／尺寸約束嗎？圖元本身會保留，也可透過復原還原。`,
+      confirmLabel: '確定清除',
+      cancelLabel: '取消',
+      destructive: true,
+      onConfirm: () => {
+        void clearAllConstraints().then(() => {
+          setStatusMessage('已清空草圖全部幾何約束 (可按 Ctrl+Z 復原)');
+        });
+      },
+    });
   };
 
   const handleClearAllGeometry = () => {
     if (Object.keys(entities).length === 0 && Object.keys(constraints).length === 0) return;
-    clearAllSketchContent();
-    setStatusMessage('已清空草圖全部圖元與約束 (可按 Ctrl+Z 復原)');
+    useUIStore.getState().openConfirmDialog({
+      title: '清空全部圖元',
+      message: `確定要刪除目前草圖的 ${Object.keys(entities).length} 個圖元與全部約束嗎？`,
+      confirmLabel: '確定清空',
+      cancelLabel: '取消',
+      destructive: true,
+      onConfirm: () => {
+        clearAllSketchContent();
+        setStatusMessage('已清空草圖全部圖元與約束 (可按 Ctrl+Z 復原)');
+      },
+    });
   };
 
   const handleCommitRename = (cId: string) => {
@@ -345,17 +364,20 @@ export const SketchRelationsPanel: React.FC = () => {
           </button>
           <button
             type="button"
+            data-testid="btn-clear-all-constraints"
             onClick={handleClearAllConstraints}
-            className="py-1.5 px-2 rounded bg-slate-800 hover:bg-rose-600/30 text-slate-400 hover:text-rose-300 border border-slate-700 hover:border-rose-500/50 text-[10px] font-medium transition-colors flex items-center justify-center gap-1 cursor-pointer"
+            className="min-h-[36px] py-1.5 px-2 rounded bg-slate-800 hover:bg-amber-600/25 text-amber-300 border border-slate-700 hover:border-amber-500/50 text-[10px] font-medium transition-colors flex items-center justify-center gap-1 cursor-pointer"
             title="清除全部約束 (可 Ctrl+Z 復原)"
           >
             <Trash2 className="w-3 h-3" />
-            <span>清除全部約束</span>
+            <span>清約束</span>
           </button>
+          <div className="w-[1px] self-stretch bg-slate-700/70 mx-0.5" />
           <button
             type="button"
+            data-testid="btn-clear-all-geometry"
             onClick={handleClearAllGeometry}
-            className="py-1.5 px-2 rounded bg-slate-800 hover:bg-rose-600/30 text-slate-400 hover:text-rose-300 border border-slate-700 hover:border-rose-500/50 text-[10px] font-medium transition-colors flex items-center justify-center gap-1 cursor-pointer"
+            className="min-h-[36px] py-1.5 px-2 rounded bg-rose-950/50 hover:bg-rose-600/35 text-rose-300 border border-rose-500/40 text-[10px] font-medium transition-colors flex items-center justify-center gap-1 cursor-pointer"
             title="清空全部圖元與約束 (可 Ctrl+Z 復原)"
           >
             <Trash2 className="w-3 h-3" />

@@ -24,6 +24,7 @@ export class CoordinateGizmo {
   private onAxisClick?: (orientation: ViewOrientation) => void;
 
   public size: number;
+  private bottomOffset = 16;
   private raycaster = new THREE.Raycaster();
   private mouse = new THREE.Vector2();
 
@@ -164,6 +165,13 @@ export class CoordinateGizmo {
   }
 
   /**
+   * 調整左下角 Gizmo 的垂直底部偏移（觸控模式避開虛擬搖桿與縮放滑桿）
+   */
+  public setBottomOffset(px: number): void {
+    this.bottomOffset = Math.max(16, px);
+  }
+
+  /**
    * 於主視埠左下角繪製 Gizmo
    */
   public render(renderer: THREE.WebGLRenderer): void {
@@ -172,9 +180,9 @@ export class CoordinateGizmo {
 
     renderer.clearDepth();
 
-    // 視埠左下角偏移 16px
-    renderer.setViewport(16, 16, this.size, this.size);
-    renderer.setScissor(16, 16, this.size, this.size);
+    // 視埠左下角偏移 (預設 16px；觸控模式自動上移至搖桿上方)
+    renderer.setViewport(16, this.bottomOffset, this.size, this.size);
+    renderer.setScissor(16, this.bottomOffset, this.size, this.size);
     renderer.setScissorTest(true);
 
     renderer.render(this.scene, this.camera);
@@ -197,7 +205,7 @@ export class CoordinateGizmo {
     const hitPadding = isTouchOrTablet ? 16 : 0;
 
     const gizmoLeft = containerRect.left + 16;
-    const gizmoBottom = containerRect.bottom - 16;
+    const gizmoBottom = containerRect.bottom - this.bottomOffset;
     const gizmoTop = gizmoBottom - this.size;
     const gizmoRight = gizmoLeft + this.size;
 

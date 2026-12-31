@@ -24,6 +24,9 @@ import {
   checkLinesParallel,
   calculateLineIntersection,
 } from './dimensionMath';
+import { useUIStore } from '../../store/useUIStore';
+import { isTabletLayout } from '../../utils/deviceProfile';
+import { getDimensionPlacementPrompt } from '../../utils/sketchToolPrompts';
 
 export interface DimensionPlacementContext {
   target1: DimensionTargetRef;
@@ -95,13 +98,14 @@ export function handleDimensionPlacement(ctx: DimensionPlacementContext): boolea
       setIsPlacing(true);
       if (l1 && l2) {
         const { isParallel, isHorizontal, isVertical, dist } = checkLinesParallel(l1, l2);
+        const isTouch = isTabletLayout(useUIStore.getState().layoutMode);
         if (isParallel) {
           const pType = isHorizontal ? 'DISTANCE_Y' : (isVertical ? 'DISTANCE_X' : 'DISTANCE');
           setPlacingType(pType);
-          setStatusMessage(`智慧型尺寸：兩平行線距離 (${dist.toFixed(2)} mm) - 移動滑鼠以調整標註位置，點擊空白處確認放置`);
+          setStatusMessage(getDimensionPlacementPrompt('PARALLEL_LINES', isTouch, dist));
         } else {
           setPlacingType('ANGLE');
-          setStatusMessage('智慧型尺寸：移動滑鼠以調整角度標註位置，點擊空白處確認放置');
+          setStatusMessage(getDimensionPlacementPrompt('ANGLE', isTouch));
         }
       }
       return true;

@@ -7,6 +7,8 @@ import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react'
 import * as THREE from 'three';
 import { useSketchStore } from '../../store/useSketchStore';
 import { useUIStore } from '../../store/useUIStore';
+import { isTabletLayout } from '../../utils/deviceProfile';
+import { getDimensionPlacementPrompt } from '../../utils/sketchToolPrompts';
 import {
   SketchPlaneDefinition,
   project2Dto3D,
@@ -642,13 +644,14 @@ export function useDimensionInteraction({
           setIsPlacing(true);
           if (l1 && l2) {
             const { isParallel, isHorizontal, isVertical, dist } = checkLinesParallel(l1, l2);
+            const isTouch = isTabletLayout(useUIStore.getState().layoutMode);
             if (isParallel) {
               const pType = isHorizontal ? 'DISTANCE_Y' : (isVertical ? 'DISTANCE_X' : 'DISTANCE');
               setPlacingType(pType);
-              setStatusMessage(`智慧型尺寸：兩平行線距離 (${dist.toFixed(2)} mm) - 移動滑鼠以調整標註位置，點擊空白處確認放置`);
+              setStatusMessage(getDimensionPlacementPrompt('PARALLEL_LINES', isTouch, dist));
             } else {
               setPlacingType('ANGLE');
-              setStatusMessage('智慧型尺寸：移動滑鼠以調整角度標註位置，點擊空白處確認放置');
+              setStatusMessage(getDimensionPlacementPrompt('ANGLE', isTouch));
             }
           }
           return;
@@ -660,7 +663,9 @@ export function useDimensionInteraction({
           setTarget2(currentTarget);
           setIsPlacing(true);
           setPlacingType('DISTANCE');
-          setStatusMessage('智慧型尺寸：兩圓/弧間距離 - 移動滑鼠調整位置，點擊空白處確認放置');
+          setStatusMessage(
+            getDimensionPlacementPrompt('TWO_CIRCLES', isTabletLayout(useUIStore.getState().layoutMode))
+          );
           return;
         }
         if (
@@ -669,7 +674,9 @@ export function useDimensionInteraction({
         ) {
           setTarget2(currentTarget);
           setIsPlacing(true);
-          setStatusMessage('智慧型尺寸：移動滑鼠決定水平/垂直/對齊尺寸方向，點擊空白處確認放置');
+          setStatusMessage(
+            getDimensionPlacementPrompt('DIRECTIONAL', isTabletLayout(useUIStore.getState().layoutMode))
+          );
           return;
         }
       }
@@ -713,7 +720,9 @@ export function useDimensionInteraction({
               currentTarget.type === 'LINE'
             ) {
               setIsPlacing(true);
-              setStatusMessage('智慧型尺寸：移動滑鼠以調整標註位置，再次點擊空白處確認放置');
+              setStatusMessage(
+                getDimensionPlacementPrompt('SINGLE', isTabletLayout(useUIStore.getState().layoutMode))
+              );
             } else {
               // 點目標 (POINT、端點 subIndex: 0|1、圓心 subIndex: 2、原點 'ORIGIN')
               // 嚴格鎖定兩點標註狀態機：嚴禁進入 isPlacing = true 放置狀態！

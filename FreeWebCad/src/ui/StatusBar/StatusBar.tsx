@@ -1,5 +1,5 @@
 import React from 'react';
-import { Compass, CheckCircle2, AlertCircle, HelpCircle } from 'lucide-react';
+import { Compass, CheckCircle2, AlertCircle, AlertTriangle, HelpCircle } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useSketchStore } from '../../store/useSketchStore';
 import { useCadStore } from '../../store/useCadStore';
@@ -29,7 +29,7 @@ export const StatusBarModelActivity: React.FC<StatusBarModelActivityProps> = ({
 };
 
 export const StatusBar: React.FC = () => {
-  const { statusCoordinates, statusMessage, setStatusMessage, openDialog, layoutMode } = useUIStore();
+  const { statusCoordinates, statusMessage, statusSeverity, setStatusMessage, openDialog, layoutMode } = useUIStore();
   const isTablet = isTabletLayout(layoutMode);
   const isPortrait = layoutMode === 'TABLET_PORTRAIT';
   const {
@@ -106,11 +106,29 @@ export const StatusBar: React.FC = () => {
     >
       {/* 狀態訊息與草圖狀態 */}
       <div className={`flex items-center ${isPortrait ? 'space-x-2 min-w-0' : 'space-x-4'}`}>
-        <div className={`flex items-center space-x-1.5 ${isPortrait ? 'min-w-0' : ''}`}>
+        <div className={`flex items-center space-x-1.5 ${isPortrait ? 'min-w-0 flex-1' : ''}`}>
+          {statusSeverity === 'warning' && (
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          )}
+          {statusSeverity === 'error' && (
+            <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+          )}
           <span
-            className={`text-slate-300 font-medium ${
-              isPortrait ? 'truncate max-w-[180px]' : ''
+            data-status-severity={statusSeverity}
+            className={`font-medium ${
+              statusSeverity === 'error'
+                ? 'text-rose-300'
+                : statusSeverity === 'warning'
+                ? 'text-amber-300'
+                : 'text-slate-300'
+            } ${
+              isPortrait
+                ? statusSeverity === 'info'
+                  ? 'truncate max-w-[240px]'
+                  : 'whitespace-normal leading-tight line-clamp-2 max-w-[260px]'
+                : ''
             }`}
+            title={statusMessage}
           >
             {statusMessage}
           </span>

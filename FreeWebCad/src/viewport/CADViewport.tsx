@@ -33,6 +33,7 @@ import {
 import { BoxSelectionOverlay, BoxSelectionState } from './BoxSelectionOverlay';
 import { FaceContextToolbar } from './FaceContextToolbar';
 import { TabletViewportControls } from './TabletViewportControls';
+import { TouchNavigationCluster } from './TouchNavigationCluster';
 import { SketchOverlay } from './SketchOverlay';
 import { SmartDimensionOverlay } from './SmartDimensionOverlay';
 import { DimensionInputPopover } from '../ui/Dialogs/DimensionInputPopover';
@@ -171,6 +172,11 @@ export const CADViewport: React.FC<CADViewportProps> = ({
   const [isGizmoHovered, setIsGizmoHovered] = useState(false);
 
   const gizmoDragSnapshotRef = useRef<GizmoDragSnapshot | null>(null);
+  useEffect(() => {
+    gizmoRef.current?.setBottomOffset(isTablet ? 124 : 16);
+    requestRender();
+  }, [isTablet, gizmoRef, requestRender]);
+
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
@@ -668,6 +674,9 @@ export const CADViewport: React.FC<CADViewportProps> = ({
           controllerRef.current?.zoomToFit();
         }}
       />
+
+      {/* 觸控模式左下角獨立虛擬旋轉搖桿與可展開縮放滑桿 */}
+      <TouchNavigationCluster controllerRef={controllerRef} />
     </div>
   );
 };

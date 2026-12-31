@@ -18,7 +18,7 @@ const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
 
 function fmtNum(v: number): string {
-  return Number.isFinite(v) ? String(Number(v.toFixed(10))) : '0';
+  return Number.isFinite(v) ? String(Number(v.toFixed(2))) : '0';
 }
 
 export const EntityParametersSection: React.FC = () => {

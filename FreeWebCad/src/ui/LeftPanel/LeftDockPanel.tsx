@@ -72,7 +72,7 @@ export const LeftDockPanel: React.FC = () => {
       data-testid={isTablet ? 'tablet-left-drawer' : undefined}
       className={
         isTablet
-          ? `absolute top-0 bottom-0 left-0 z-30 w-80 max-w-[85vw] bg-slate-900/95 backdrop-blur-md border-r border-slate-700 flex flex-col select-none shadow-2xl transition-transform duration-200 ease-out safe-area-pl ${
+          ? `absolute top-0 bottom-0 left-0 z-30 w-[min(300px,82vw)] bg-slate-900 border-r border-slate-700 flex flex-col select-none shadow-2xl transition-transform duration-200 ease-out safe-area-pl ${
               isLeftDrawerOpen ? 'translate-x-0 pointer-events-auto' : '-translate-x-full pointer-events-none'
             }`
           : 'w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg'
@@ -219,9 +219,11 @@ export const LeftDockPanel: React.FC = () => {
           </div>
         )}
         {leftPanelMode === 'DISPLAY_MANAGER' && (
-          <div className="p-4 text-xs text-slate-400">
-            <div className="font-semibold text-slate-300 mb-2">材質外觀 (Appearance)</div>
-            <div className="text-slate-500 text-[11px]">標準 SolidWorks 鋼材、鋁合金與塑膠外觀。</div>
+          <div className="p-4 text-xs text-slate-400 space-y-2">
+            <div className="font-semibold text-slate-200">材質外觀 (Appearance)</div>
+            <div className="rounded-lg border border-dashed border-slate-700 bg-slate-900/60 p-3 text-[11px] leading-relaxed text-slate-400">
+              材質色盤與外觀指定功能尚未開放。目前視埠統一使用預設工程金屬材質渲染。
+            </div>
           </div>
         )}
       </div>
@@ -239,8 +241,13 @@ export const LeftDockPanel: React.FC = () => {
         <button
           type="button"
           data-testid="tablet-drawer-toggle"
-          onClick={() => setLeftDrawerOpen(true)}
-          className="absolute top-[74px] left-2 z-30 min-w-[44px] min-h-[44px] px-3 py-2 flex items-center gap-1.5 rounded-lg bg-slate-900/90 backdrop-blur-md border border-slate-600/80 text-slate-100 hover:bg-slate-800 shadow-xl text-xs font-semibold transition-colors safe-area-pl"
+          onClick={() => {
+            if (useUIStore.getState().isWaitingForSketchPlane) {
+              setLeftPanelMode('FEATURE_MANAGER');
+            }
+            setLeftDrawerOpen(true);
+          }}
+          className="absolute top-[74px] left-2 z-30 min-w-[44px] min-h-[44px] px-3 py-2 flex items-center gap-1.5 rounded-lg bg-slate-900/95 border border-slate-600/80 text-slate-100 hover:bg-slate-800 shadow-xl text-xs font-semibold transition-colors safe-area-pl"
           title={isPropertyMode ? '展開屬性面板' : '展開特徵樹面板'}
           aria-label={isPropertyMode ? '展開屬性面板' : '展開特徵樹面板'}
         >

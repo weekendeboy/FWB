@@ -29,8 +29,10 @@ export interface DragState {
   subIndex: number;
   startPt: Point2D;
   startScreen?: Point2D;
+  dragOffset?: Point2D;
   pendingCtrlClone?: boolean;
   ctrlCloneSourceIds?: string[];
+  lockWarningShown?: boolean;
 }
 
 export interface SketchDrawState {

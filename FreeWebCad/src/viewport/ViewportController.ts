@@ -26,6 +26,13 @@ import {
   computeTwoFingerGesture,
   type ScreenPoint,
 } from './interaction/touchGestureState';
+import {
+  computeFitFrustum,
+  distanceToNormalizedZoom,
+  normalizedZoomToDistance,
+  orthoZoomToNormalized,
+  normalizedToOrthoZoom,
+} from './interaction/touchNavMath';
 
 export type CameraProjectionMode = 'PERSPECTIVE' | 'ORTHOGRAPHIC';
 
@@ -81,6 +88,7 @@ export class ViewportController {
   private scene?: THREE.Scene;
 
   private onUpdateCallback?: () => void;
+  private zoomListeners: Set<(normalizedZoom: number) => void> = new Set();
   private boundingBoxProvider: (() => THREE.Box3 | null) | null = null;
   private animationToken = 0;
   private _isAnimating = false;
@@ -252,6 +260,96 @@ export class ViewportController {
 
   private notifyUpdate(): void {
     this.onUpdateCallback?.();
+    if (this.zoomListeners.size > 0) {
+      const norm = this.getNormalizedZoom();
+      this.zoomListeners.forEach((cb) => cb(norm));
+    }
+  }
+
+  /**
+   * 訂閱視角縮放比例變化 (0..1 對數正規化)，供獨立縮放滑桿即時同步
+   */
+  public subscribeZoomChange(listener: (normalizedZoom: number) => void): () => void {
+    this.zoomListeners.add(listener);
+    return () => {
+      this.zoomListeners.delete(listener);
+    };
+  }
+
+  /**
+   * 依球座標增量旋轉視角 (供虛擬旋轉搖桿呼叫，自動夾限避免極點萬向鎖)
+   */
+  public orbitByDelta(dAzimuthRad: number, dPolarRad: number): void {
+    this.animationToken += 1;
+    this._isAnimating = false;
+    const offset = new THREE.Vector3().subVectors(this.perspectiveCamera.position, this.target);
+    if (offset.lengthSq() < 1e-6) {
+      offset.set(1, 1, 1);
+    }
+    const spherical = new THREE.Spherical().setFromVector3(offset);
+    spherical.theta += dAzimuthRad;
+    spherical.phi = THREE.MathUtils.clamp(spherical.phi + dPolarRad, 0.08, Math.PI - 0.08);
+    offset.setFromSpherical(spherical);
+    this.perspectiveCamera.position.copy(this.target).add(offset);
+    this.perspectiveCamera.up.set(0, 1, 0);
+    this.perspectiveCamera.lookAt(this.target);
+    this.perspectiveCamera.updateMatrixWorld();
+    this.syncCameras();
+    this.notifyUpdate();
+  }
+
+  /**
+   * 取得目前相機相對於目標點的方位角／極角 (角度制，供搖桿即時顯示)
+   */
+  public getOrbitAnglesDeg(): { azimuth: number; polar: number } {
+    const offset = new THREE.Vector3().subVectors(this.perspectiveCamera.position, this.target);
+    const spherical = new THREE.Spherical().setFromVector3(offset);
+    return {
+      azimuth: Math.round(THREE.MathUtils.radToDeg(spherical.theta)),
+      polar: Math.round(THREE.MathUtils.radToDeg(spherical.phi)),
+    };
+  }
+
+  /**
+   * 取得對數正規化縮放值 (0 = 最遠縮小, 1 = 最近放大)
+   */
+  public getNormalizedZoom(): number {
+    if (this.projectionMode === 'ORTHOGRAPHIC') {
+      return orthoZoomToNormalized(this.orthographicCamera.zoom, 0.1, 12);
+    }
+    const distance = this.perspectiveCamera.position.distanceTo(this.target);
+    return distanceToNormalizedZoom(distance, this.minDistance, this.maxDistance);
+  }
+
+  /**
+   * 設定對數正規化縮放值 (0 = 最遠縮小, 1 = 最近放大)，不改變相機旋轉方向
+   */
+  public setNormalizedZoom(t: number): void {
+    this.animationToken += 1;
+    this._isAnimating = false;
+    if (this.projectionMode === 'ORTHOGRAPHIC') {
+      this.orthographicCamera.zoom = normalizedToOrthoZoom(t, 0.1, 12);
+      this.orthographicCamera.updateProjectionMatrix();
+    } else {
+      const nextDist = normalizedZoomToDistance(t, this.minDistance, this.maxDistance);
+      const dir = new THREE.Vector3().subVectors(this.perspectiveCamera.position, this.target);
+      if (dir.lengthSq() < 1e-6) {
+        dir.set(1, 1, 1);
+      }
+      dir.normalize();
+      this.perspectiveCamera.position.copy(this.target).addScaledVector(dir, nextDist);
+      this.perspectiveCamera.updateMatrixWorld();
+    }
+    this.syncCameras();
+    this.notifyUpdate();
+  }
+
+  /**
+   * 重置視角為標準等角並執行最適大小 (供搖桿雙擊使用)
+   */
+  public resetViewOrientation(): void {
+    this.setOrientation('ISOMETRIC', false);
+    this.zoomToFit();
   }
 
   private initEventListeners(): void {
@@ -868,13 +966,23 @@ export class ViewportController {
     }
     dir.normalize();
 
+    const aspect =
+      (this.domElement.clientWidth || 800) /
+      Math.max(this.domElement.clientHeight || 600, 1);
+    const vFovRad = (this.perspectiveCamera.fov * Math.PI) / 180;
+    const frustum = computeFitFrustum({
+      sizeX: size.x,
+      sizeY: size.y,
+      sizeZ: size.z,
+      aspect,
+      vFovRad,
+      margin: 1.3,
+      perspectiveMargin: 1.5,
+    });
+
     if (this.projectionMode === 'ORTHOGRAPHIC') {
-      const margin = 1.3;
-      const aspect =
-        (this.domElement.clientWidth || 800) /
-        Math.max(this.domElement.clientHeight || 600, 1);
-      const h = maxDim * margin;
-      const w = h * aspect;
+      const w = frustum.orthoWidth;
+      const h = frustum.orthoHeight;
 
       this.orthographicCamera.left = -w / 2;
       this.orthographicCamera.right = w / 2;
@@ -885,9 +993,11 @@ export class ViewportController {
       this.orthographicCamera.lookAt(this.target);
       this.orthographicCamera.updateProjectionMatrix();
     } else {
-      const fov = (this.perspectiveCamera.fov * Math.PI) / 180;
-      let cameraDistance = Math.abs(maxDim / 2 / Math.tan(fov / 2)) * 1.5;
-      cameraDistance = THREE.MathUtils.clamp(cameraDistance, this.minDistance, this.maxDistance);
+      const cameraDistance = THREE.MathUtils.clamp(
+        frustum.perspectiveDistance,
+        this.minDistance,
+        this.maxDistance
+      );
 
       this.perspectiveCamera.position.copy(this.target).addScaledVector(dir, cameraDistance);
       this.perspectiveCamera.lookAt(this.target);
@@ -895,6 +1005,7 @@ export class ViewportController {
     }
 
     this.syncCameras();
+    this.notifyUpdate();
   }
 
   /**

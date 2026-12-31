@@ -10,6 +10,7 @@ import {
 } from '../../utils/sketchPlaneMath';
 import { useCadStore } from '../useCadStore';
 import { useHistoryStore } from '../useHistoryStore';
+import { useUIStore } from '../useUIStore';
 import { workerPool } from '../../workers/workerPool';
 import { projectOtherSketchEntitiesToPlane } from '../../utils/sketchTransformUtils';
 import { SketchFeature } from '../../types/features';
@@ -163,7 +164,8 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
         savedPlane = finalPlane;
 
         if (!wasEditing) {
-          // 新建草圖：生成完整 SketchFeature
+          // 新建草圖：寫入 History 快照以便復原新建草圖，並生成完整 SketchFeature
+          useHistoryStore.getState().pushSnapshot(doc);
           const existingSketches = activeBody.features.filter((f) => f.type === 'SKETCH');
           const sketchName = `草圖${existingSketches.length + 1}`;
           const featureId = activeSketchId || `sketch-${Date.now()}`;
@@ -241,6 +243,13 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
     }
 
     get().exitSketch();
+    const uiState = useUIStore.getState();
+    uiState.setActiveRibbonTab('FEATURES');
+    if (Object.keys(savedEntities).length > 0) {
+      uiState.setStatusMessage('已完成草圖，可選擇「伸長填料」或「旋轉填料」建立 3D 特徵');
+    } else {
+      uiState.setStatusMessage('已結束空白草圖，可重新點選「草圖繪製」開始繪製');
+    }
 
     // 檢查該草圖在文件樹中是否已有下游或相依特徵
     const latestDoc = useCadStore.getState().document;

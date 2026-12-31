@@ -82,7 +82,9 @@ export const CadNumericKeypad: React.FC = () => {
     <aside
       data-testid="cad-numeric-keypad"
       aria-label="CAD 數字小鍵盤"
-      className="fixed right-3 bottom-9 z-50 w-[292px] max-w-[calc(100vw-24px)] rounded-xl bg-slate-900/95 backdrop-blur-md border border-slate-600/90 shadow-2xl text-slate-100 select-none overflow-hidden font-sans safe-area-pb"
+      className={`fixed z-50 w-[292px] max-w-[calc(100vw-24px)] rounded-xl bg-slate-900/95 border border-slate-600/90 shadow-2xl text-slate-100 select-none overflow-hidden font-sans safe-area-pb ${
+        layoutMode === 'TABLET_PORTRAIT' ? 'left-1/2 -translate-x-1/2 bottom-9' : 'right-3 bottom-9'
+      }`}
       onPointerDown={stopEvent}
       onMouseDown={stopEvent}
       onClick={stopEvent}

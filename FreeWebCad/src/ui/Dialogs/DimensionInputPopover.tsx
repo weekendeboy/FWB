@@ -327,16 +327,20 @@ export const DimensionInputPopover: React.FC = () => {
   const keypadReservedRight = isTablet && !useSystemKeyboard ? 316 : 0;
   const keypadReservedBottom = isTablet && !useSystemKeyboard ? 380 : viewportBottomInset;
   const maxLeft = Math.max(10, winW - popoverWidth - 10 - (screenPosition.y + popoverHeight > winH - keypadReservedBottom ? keypadReservedRight : 0));
-  const left = Math.min(Math.max(10, screenPosition.x + 12), maxLeft);
+  const isKeypadVisible = isTablet && !useSystemKeyboard;
+  const keypadReserveBottom = isKeypadVisible ? (winW < 640 ? 290 : 120) : viewportBottomInset;
+  const left = isKeypadVisible && winW < 640
+    ? Math.max(10, Math.round((winW - 260) / 2))
+    : Math.min(Math.max(10, screenPosition.x + 12), maxLeft);
   const top = Math.min(
     Math.max(10, screenPosition.y + 12),
-    Math.max(10, winH - popoverHeight - 10 - viewportBottomInset)
+    Math.max(10, winH - popoverHeight - 16 - keypadReserveBottom)
   );
 
   return (
     <div
       style={{ left: `${left}px`, top: `${top}px` }}
-      className={`fixed z-50 ${isTablet ? 'w-[260px]' : 'w-[230px]'} bg-slate-900/95 border border-slate-600 rounded-md shadow-2xl backdrop-blur-md text-slate-100 select-none overflow-hidden font-sans`}
+      className={`fixed z-50 ${isTablet ? 'w-[260px]' : 'w-[230px]'} bg-slate-900/95 border border-slate-600 rounded-md shadow-2xl text-slate-100 select-none overflow-hidden font-sans`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       {/* SolidWorks 經典標題列 */}
@@ -345,24 +349,28 @@ export const DimensionInputPopover: React.FC = () => {
           <Ruler className="w-3.5 h-3.5 text-emerald-400" />
           <span>修改尺寸</span>
         </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={handleConfirm}
-            title="確認 (Enter)"
-            className={`${isTablet ? 'w-11 h-11 min-w-[44px] min-h-[44px]' : 'w-5 h-5'} flex items-center justify-center rounded bg-emerald-600/80 hover:bg-emerald-500 text-white transition-colors`}
-          >
-            <Check className={isTablet ? 'w-5 h-5 stroke-[2.5]' : 'w-3.5 h-3.5'} />
-          </button>
-          <button
-            type="button"
-            onClick={handleCancel}
-            title="取消 (Esc)"
-            className={`${isTablet ? 'w-11 h-11 min-w-[44px] min-h-[44px]' : 'w-5 h-5'} flex items-center justify-center rounded bg-rose-600/80 hover:bg-rose-500 text-white transition-colors`}
-          >
-            <X className={isTablet ? 'w-5 h-5 stroke-[2.5]' : 'w-3.5 h-3.5'} />
-          </button>
-        </div>
+        {!isKeypadVisible ? (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleConfirm}
+              title="確認 (Enter)"
+              className={`${isTablet ? 'w-11 h-11 min-w-[44px] min-h-[44px]' : 'w-5 h-5'} flex items-center justify-center rounded bg-emerald-600/80 hover:bg-emerald-500 text-white transition-colors`}
+            >
+              <Check className={isTablet ? 'w-5 h-5 stroke-[2.5]' : 'w-3.5 h-3.5'} />
+            </button>
+            <button
+              type="button"
+              onClick={handleCancel}
+              title="取消 (Esc)"
+              className={`${isTablet ? 'w-11 h-11 min-w-[44px] min-h-[44px]' : 'w-5 h-5'} flex items-center justify-center rounded bg-rose-600/80 hover:bg-rose-500 text-white transition-colors`}
+            >
+              <X className={isTablet ? 'w-5 h-5 stroke-[2.5]' : 'w-3.5 h-3.5'} />
+            </button>
+          </div>
+        ) : (
+          <span className="text-[10px] text-slate-400">請用下方鍵盤確認／取消</span>
+        )}
       </div>
 
       {/* 數值輸入與控制群 */}

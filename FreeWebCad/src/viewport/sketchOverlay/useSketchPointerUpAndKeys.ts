@@ -168,7 +168,7 @@ export function useSketchPointerUpAndKeys({
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (activeTool === 'LINE') {
       setLineStart(null);
-      setStatusMessage('已結束直線接合');
+      setStatusMessage('已結束線段繪製；可繼續繪製、標註尺寸，或按「結束草圖」');
     } else if (activeTool === 'BSPLINE') {
       const res = bsplineToolRef.current.onDoubleClick();
       if (res.entity) {
