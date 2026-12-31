@@ -21,7 +21,8 @@ import {
   isFormulaExpression,
   evaluateVariableTable,
 } from '../../utils/mathExpressionParser';
-import type { CircleDistanceMode } from '../../types/sketch';
+import type { CircleDistanceMode, SketchLineEntity } from '../../types/sketch';
+import { resolvePointToLineTargets, resolveTargetCoords } from '../../viewport/dimension/dimensionMath';
 
 export const DimensionInputPopover: React.FC = () => {
   const {
@@ -31,6 +32,7 @@ export const DimensionInputPopover: React.FC = () => {
     closeDimensionInput,
     updateConstraint,
     updateConstraintValue,
+    setDimensionOffset,
     scaleSketchOnFirstDrivingDimension,
     toggleConstraintDriving,
     removeConstraint,
@@ -39,6 +41,7 @@ export const DimensionInputPopover: React.FC = () => {
   const document = useCadStore((s) => s.document);
   const layoutMode = useUIStore((s) => s.layoutMode);
   const openNumericKeypad = useUIStore((s) => s.openNumericKeypad);
+  const updateNumericKeypadValue = useUIStore((s) => s.updateNumericKeypadValue);
   const closeNumericKeypad = useUIStore((s) => s.closeNumericKeypad);
   const isTablet = isTabletLayout(layoutMode);
 
@@ -169,9 +172,93 @@ export const DimensionInputPopover: React.FC = () => {
     );
   }, [currentConstraint, entities]);
 
+  const isSwitchableLinearDim = useMemo(() => {
+    if (!currentConstraint) return false;
+    if (
+      currentConstraint.type !== 'DISTANCE' &&
+      currentConstraint.type !== 'DISTANCE_X' &&
+      currentConstraint.type !== 'DISTANCE_Y'
+    ) {
+      return false;
+    }
+    if (isTwoCircles) return false;
+    if (currentConstraint.targets.length === 1) {
+      return entities[currentConstraint.targets[0].entityId]?.type === 'LINE';
+    }
+    if (currentConstraint.targets.length >= 2) {
+      const [t0, t1] = currentConstraint.targets;
+      const isL2L =
+        entities[t0.entityId]?.type === 'LINE' &&
+        t0.subIndex === undefined &&
+        entities[t1.entityId]?.type === 'LINE' &&
+        t1.subIndex === undefined;
+      if (isL2L) return false;
+      if (resolvePointToLineTargets(currentConstraint.targets, entities)) return false;
+      return Boolean(resolveTargetCoords(t0, entities) && resolveTargetCoords(t1, entities));
+    }
+    return false;
+  }, [currentConstraint, entities, isTwoCircles]);
+
   if (!activeDimensionInput) return null;
 
   const { screenPosition, isNew } = activeDimensionInput;
+
+  const handleLinearOrientationChange = (
+    nextType: 'DISTANCE' | 'DISTANCE_X' | 'DISTANCE_Y'
+  ) => {
+    if (!currentConstraint || currentConstraint.type === nextType) return;
+
+    let pt1: { x: number; y: number } | null = null;
+    let pt2: { x: number; y: number } | null = null;
+    let nextTargets = currentConstraint.targets;
+
+    if (currentConstraint.targets.length === 1) {
+      const line = entities[currentConstraint.targets[0].entityId] as SketchLineEntity | undefined;
+      if (!line || line.type !== 'LINE') return;
+      pt1 = line.start;
+      pt2 = line.end;
+      nextTargets =
+        nextType === 'DISTANCE'
+          ? [{ entityId: line.id }]
+          : [
+              { entityId: line.id, subIndex: 0 },
+              { entityId: line.id, subIndex: 1 },
+            ];
+    } else if (currentConstraint.targets.length >= 2) {
+      pt1 = resolveTargetCoords(currentConstraint.targets[0], entities);
+      pt2 = resolveTargetCoords(currentConstraint.targets[1], entities);
+    }
+
+    if (!pt1 || !pt2) return;
+    const dx = Math.abs(pt2.x - pt1.x);
+    const dy = Math.abs(pt2.y - pt1.y);
+    const nextVal =
+      nextType === 'DISTANCE_X'
+        ? Math.max(0.01, dx)
+        : nextType === 'DISTANCE_Y'
+        ? Math.max(0.01, dy)
+        : Math.max(0.01, Math.hypot(dx, dy));
+
+    const nextOffset =
+      nextType === 'DISTANCE_X'
+        ? Math.max(pt1.y, pt2.y) + 12
+        : nextType === 'DISTANCE_Y'
+        ? Math.max(pt1.x, pt2.x) + 12
+        : 12;
+
+    updateConstraint(constraintId, {
+      type: nextType,
+      targets: nextTargets,
+      value: nextVal,
+    });
+    setDimensionOffset(constraintId, nextOffset);
+    const formatted = nextVal.toFixed(2);
+    setValue(formatted);
+    setErrorMessage(null);
+    if (isTablet && useUIStore.getState().numericKeypad?.isOpen) {
+      updateNumericKeypadValue(formatted);
+    }
+  };
 
   const circleDistanceMode: CircleDistanceMode = currentConstraint?.circleDistanceMode ?? 'CENTER';
 
@@ -321,7 +408,8 @@ export const DimensionInputPopover: React.FC = () => {
 
   // 防溢出視窗邊界計算（平板模式下避開右下角 CadNumericKeypad 與系統鍵盤）
   const popoverWidth = isTablet ? 260 : 230;
-  const popoverHeight = isTwoCircles ? (isTablet ? 185 : 150) : isTablet ? 148 : 115;
+  const extraRows = (isTwoCircles ? 36 : 0) + (isSwitchableLinearDim ? 36 : 0);
+  const popoverHeight = (isTablet ? 148 : 115) + extraRows;
   const winW = typeof window !== 'undefined' ? window.innerWidth : 800;
   const winH = typeof window !== 'undefined' ? window.innerHeight : 600;
   const keypadReservedRight = isTablet && !useSystemKeyboard ? 316 : 0;
@@ -501,6 +589,39 @@ export const DimensionInputPopover: React.FC = () => {
                   }`}
                 >
                   {mode === 'CENTER' ? '圓心' : mode === 'MIN' ? '最小' : '最大'}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 兩點／斜線尺寸方向切換：對齊 / 水平 X / 垂直 Y */}
+        {isSwitchableLinearDim && currentConstraint && (
+          <div
+            data-testid="dim-orientation-switcher"
+            className="flex items-center justify-between gap-1 p-1 rounded bg-slate-950/70 border border-slate-700 text-[10px]"
+          >
+            <span className="text-slate-400 font-medium px-1 shrink-0">方向</span>
+            <div className="flex items-center gap-0.5">
+              {(
+                [
+                  { type: 'DISTANCE', label: '對齊', testId: 'dim-orient-aligned' },
+                  { type: 'DISTANCE_X', label: '水平 X', testId: 'dim-orient-x' },
+                  { type: 'DISTANCE_Y', label: '垂直 Y', testId: 'dim-orient-y' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.type}
+                  type="button"
+                  data-testid={opt.testId}
+                  onClick={() => handleLinearOrientationChange(opt.type)}
+                  className={`px-1.5 py-1 rounded transition-colors font-mono cursor-pointer ${
+                    currentConstraint.type === opt.type
+                      ? 'bg-sky-600 text-white font-bold'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  {opt.label}
                 </button>
               ))}
             </div>

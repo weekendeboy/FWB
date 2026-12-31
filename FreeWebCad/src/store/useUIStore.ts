@@ -220,7 +220,7 @@ export interface UIActions {
 
   // 草圖基準面選擇卡 actions
   openSketchPlanePicker: (requestedTool: string) => void;
-  closeSketchPlanePicker: () => void;
+  closeSketchPlanePicker: (options?: { keepWaitingForFace?: boolean }) => void;
 }
 
 // 模組作用域非 Immer 凍結回呼容器，徹底杜絕 Object.freeze 導致之 TypeError: Cannot add property onConfirm
@@ -348,6 +348,8 @@ export const useUIStore = create<UIState & UIActions>()(
     },
 
     triggerPropertyManagerConfirm: () => {
+      const prevTitle = get().activePropertyManager?.title;
+      const prevStatus = get().statusMessage;
       try {
         if (activePMCallbacks.onConfirm) {
           activePMCallbacks.onConfirm();
@@ -356,10 +358,21 @@ export const useUIStore = create<UIState & UIActions>()(
         }
       } finally {
         get().closePropertyManager();
+        const cur = get();
+        if (
+          prevTitle &&
+          cur.statusMessage === prevStatus &&
+          cur.statusSeverity === 'info' &&
+          Date.now() >= cur.statusLockedUntilMs
+        ) {
+          cur.setStatusMessage(`已完成 ${prevTitle}`);
+        }
       }
     },
 
     triggerPropertyManagerCancel: () => {
+      const prevTitle = get().activePropertyManager?.title;
+      const prevStatus = get().statusMessage;
       try {
         if (activePMCallbacks.onCancel) {
           activePMCallbacks.onCancel();
@@ -368,10 +381,20 @@ export const useUIStore = create<UIState & UIActions>()(
         }
       } finally {
         get().closePropertyManager();
+        const cur = get();
+        if (
+          prevTitle &&
+          cur.statusMessage === prevStatus &&
+          cur.statusSeverity === 'info' &&
+          Date.now() >= cur.statusLockedUntilMs
+        ) {
+          cur.setStatusMessage(`已取消 ${prevTitle}`);
+        }
       }
     },
 
     closePropertyManager: () => {
+      const prevTitle = get().activePropertyManager?.title;
       activePMCallbacks.onConfirm = undefined;
       activePMCallbacks.onCancel = undefined;
       set((state) => {
@@ -379,6 +402,17 @@ export const useUIStore = create<UIState & UIActions>()(
         state.leftPanelMode = 'FEATURE_MANAGER';
         if (isTabletLayout(state.layoutMode)) {
           state.isLeftDrawerOpen = false;
+        }
+        // 避免特徵完成後狀態列仍殘留「已完成草圖，可選擇伸長填料…」等過期提示
+        if (
+          prevTitle &&
+          state.statusSeverity === 'info' &&
+          Date.now() >= state.statusLockedUntilMs &&
+          (state.statusMessage.includes('已完成草圖') ||
+            state.statusMessage.includes('請設定') ||
+            state.statusMessage.includes('草圖'))
+        ) {
+          state.statusMessage = `已關閉 ${prevTitle}`;
         }
       });
     },
@@ -733,10 +767,14 @@ export const useUIStore = create<UIState & UIActions>()(
         };
       }),
 
-    closeSketchPlanePicker: () =>
+    closeSketchPlanePicker: (options) =>
       set((state) => {
         state.sketchPlanePicker = null;
-        if (state.isWaitingForSketchPlane && state.activeSketchId === null) {
+        if (
+          !options?.keepWaitingForFace &&
+          state.isWaitingForSketchPlane &&
+          state.activeSketchId === null
+        ) {
           state.isWaitingForSketchPlane = false;
         }
       }),

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * SolidWorks 智慧型尺寸 (Smart Dimension) Canvas 2D 繪圖渲染引擎
  * File: FreeWebCad/src/viewport/dimension/dimensionRenderer.ts
  */
@@ -17,6 +17,7 @@ import {
   DimensionBadgeRect,
   DimensionHitItem,
   resolveTargetCoords,
+  resolvePointToLineTargets,
   checkLinesParallel,
   calculateLineIntersection,
   getDimensionDisplayValue,
@@ -260,6 +261,18 @@ export function drawDimensionPreview(
       const pScr = sketchToScreen(p);
       const projScr = sketchToScreen(proj);
       if (pScr && projScr) {
+        if (u < 0 || u > 1) {
+          const anchorScr = sketchToScreen(u < 0 ? line.start : line.end);
+          if (anchorScr) {
+            ctx.save();
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(anchorScr.x, anchorScr.y);
+            ctx.lineTo(projScr.x, projScr.y);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
         drawLinearDimensionGraphic(ctx, pScr, projScr, curScr, `${dist.toFixed(2)} mm`);
       }
     }
@@ -399,11 +412,13 @@ export function drawExistingDimensions(
       }
     }
 
-    // 2. 兩點或兩平行線對齊尺寸 (DISTANCE)
+    // 2. 兩點、點至線段或兩平行線對齊尺寸 (DISTANCE)
     if (c.type === 'DISTANCE' && c.targets.length >= 2) {
       const isL2L =
         entities[c.targets[0].entityId]?.type === 'LINE' &&
-        entities[c.targets[1].entityId]?.type === 'LINE';
+        c.targets[0].subIndex === undefined &&
+        entities[c.targets[1].entityId]?.type === 'LINE' &&
+        c.targets[1].subIndex === undefined;
       if (isL2L) {
         const l1 = entities[c.targets[0].entityId] as SketchLineEntity;
         const l2 = entities[c.targets[1].entityId] as SketchLineEntity;
@@ -420,6 +435,70 @@ export function drawExistingDimensions(
         );
         continue;
       }
+
+      // 點至線段距離：必須使用點對線段的垂直投影點 (proj)，絕不可退回 line.start
+      const p2l = resolvePointToLineTargets(c.targets, entities);
+      if (p2l) {
+        const { point: ptRef, line, proj, u } = p2l;
+        const ldx = line.end.x - line.start.x;
+        const ldy = line.end.y - line.start.y;
+        const lLen = Math.hypot(ldx, ldy) || 1;
+        const ux = ldx / lLen;
+        const uy = ldy / lLen;
+        const offsetAlongLine = dimensionOffsets[c.id] ?? 12;
+        const midPt: Point2D = {
+          x: (ptRef.x + proj.x) / 2 + ux * offsetAlongLine,
+          y: (ptRef.y + proj.y) / 2 + uy * offsetAlongLine,
+        };
+        const pScr = sketchToScreen(ptRef);
+        const projScr = sketchToScreen(proj);
+        const offsetScr = sketchToScreen(midPt);
+        if (pScr && projScr && offsetScr) {
+          // 若垂足落在線段延長線上，繪製線段端點至垂足的虛線延伸參考線
+          if (u < 0 || u > 1) {
+            const anchorScr = sketchToScreen(u < 0 ? line.start : line.end);
+            if (anchorScr) {
+              ctx.save();
+              ctx.setLineDash([3, 3]);
+              ctx.beginPath();
+              ctx.moveTo(anchorScr.x, anchorScr.y);
+              ctx.lineTo(projScr.x, projScr.y);
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+          const badgeText = formatDimensionBadge(dispVal, '', 'mm', c.isDriving);
+          const badge = drawLinearDimensionGraphic(ctx, pScr, projScr, offsetScr, badgeText);
+          if (badge) {
+            badgeRects.push({
+              constraintId: c.id,
+              x: badge.x,
+              y: badge.y,
+              width: badge.width,
+              height: badge.height,
+              value: dispVal,
+              unit: 'mm',
+            });
+            hitItems.push({
+              constraintId: c.id,
+              type: 'DISTANCE',
+              badgeRect: badge,
+              lineSegment: {
+                p1: {
+                  x: pScr.x + (offsetScr.x - (pScr.x + projScr.x) / 2),
+                  y: pScr.y + (offsetScr.y - (pScr.y + projScr.y) / 2),
+                },
+                p2: {
+                  x: projScr.x + (offsetScr.x - (pScr.x + projScr.x) / 2),
+                  y: projScr.y + (offsetScr.y - (pScr.y + projScr.y) / 2),
+                },
+              },
+            });
+          }
+        }
+        continue;
+      }
+
       let p1 = resolveTargetCoords(c.targets[0], entities);
       let p2 = resolveTargetCoords(c.targets[1], entities);
       if (p1 && p2) {

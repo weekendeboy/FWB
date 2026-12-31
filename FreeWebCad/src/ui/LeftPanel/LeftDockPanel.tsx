@@ -72,7 +72,7 @@ export const LeftDockPanel: React.FC = () => {
       data-testid={isTablet ? 'tablet-left-drawer' : undefined}
       className={
         isTablet
-          ? `absolute top-0 bottom-0 left-0 z-30 w-[min(300px,82vw)] bg-slate-900 border-r border-slate-700 flex flex-col select-none shadow-2xl transition-transform duration-200 ease-out safe-area-pl ${
+          ? `absolute top-0 bottom-0 left-0 z-40 w-[min(300px,82vw)] bg-slate-900 border-r border-slate-700 flex flex-col select-none shadow-2xl transition-transform duration-200 ease-out safe-area-pl ${
               isLeftDrawerOpen ? 'translate-x-0 pointer-events-auto' : '-translate-x-full pointer-events-none'
             }`
           : 'w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg'

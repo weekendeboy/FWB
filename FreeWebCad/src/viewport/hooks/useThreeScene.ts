@@ -242,6 +242,12 @@ export function useThreeScene({ containerRef, canvasRef }: UseThreeSceneProps) {
     };
     window.addEventListener('fwc-zoom-step', handleZoomStepEvent);
 
+    const handleZoomFitEvent = () => {
+      controller.zoomToFit();
+      wakeRender();
+    };
+    window.addEventListener('fwc-zoom-fit', handleZoomFitEvent);
+
     // 平板邊緣防側滑返回與防 iPadOS Apple Pencil Scribble 劫持畫布
     const handleTouchStart = (ev: TouchEvent) => {
       for (let i = 0; i < ev.touches.length; i++) {
@@ -354,6 +360,7 @@ export function useThreeScene({ containerRef, canvasRef }: UseThreeSceneProps) {
       }
       window.removeEventListener('fwc-set-orientation', handleSetOrientationEvent);
       window.removeEventListener('fwc-zoom-step', handleZoomStepEvent);
+      window.removeEventListener('fwc-zoom-fit', handleZoomFitEvent);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       canvas.removeEventListener('touchstart', handleTouchStart);
       canvas.removeEventListener('touchmove', handleTouchMove);

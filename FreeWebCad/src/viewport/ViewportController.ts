@@ -352,11 +352,20 @@ export class ViewportController {
     this.zoomToFit();
   }
 
+  private onWindowBlur = (): void => {
+    this.activeTouchPointers.clear();
+    this.touchStartPos = null;
+    this.isSingleTouchOrbitActive = false;
+    this.isTwoFingerActive = false;
+    this.isTouchNavigating = false;
+  };
+
   private initEventListeners(): void {
     this.domElement.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerCancel);
+    window.addEventListener('blur', this.onWindowBlur);
     this.domElement.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
   }
@@ -366,6 +375,7 @@ export class ViewportController {
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerCancel);
+    window.removeEventListener('blur', this.onWindowBlur);
     this.domElement.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('keydown', this.onKeyDown);
     this.activeTouchPointers.clear();
@@ -873,6 +883,7 @@ export class ViewportController {
       if (this.pivotIndicator.visible) {
         this.updatePivotIndicatorScale();
       }
+      this.notifyUpdate();
       return;
     }
 
@@ -930,6 +941,7 @@ export class ViewportController {
     if (this.pivotIndicator.visible) {
       this.updatePivotIndicatorScale();
     }
+    this.notifyUpdate();
   }
 
   /**

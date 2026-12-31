@@ -87,6 +87,63 @@ export function formatEntityShortId(
   return entityId.length <= 8 ? entityId : entityId.slice(-6);
 }
 
+/**
+ * 將約束目標格式化為易讀的繁體中文名稱（供約束清單與屬性卡顯示，不影響 formatEntityShortId 契約）
+ */
+export function formatFriendlyConstraintTarget(
+  target: ConstraintTarget,
+  entities?: Record<string, SketchEntity>
+): string {
+  if (target.entityId === 'ORIGIN' || target.entityId === 'origin') {
+    return '原點';
+  }
+  const ent = entities?.[target.entityId];
+  if (!ent || !entities) {
+    return formatEntityShortId(target.entityId, entities);
+  }
+  const idx = Object.keys(entities).indexOf(target.entityId) + 1;
+  const typeLabelMap: Record<SketchEntity['type'], string> = {
+    POINT: '點',
+    LINE: '線段',
+    CIRCLE: '圓',
+    ARC: '圓弧',
+    SLOT: '槽口',
+    ELLIPSE: '橢圓',
+    ARC_OF_ELLIPSE: '橢圓弧',
+    PARABOLA: '拋物線',
+    ARC_OF_PARABOLA: '拋物線弧',
+    HYPERBOLA: '雙曲線',
+    ARC_OF_HYPERBOLA: '雙曲線弧',
+    BSPLINE: '樣條',
+  };
+  const base = `${typeLabelMap[ent.type] ?? ent.type} ${idx}`;
+  if (ent.type === 'LINE') {
+    if (target.subIndex === 0) return `${base} 起點`;
+    if (target.subIndex === 1) return `${base} 終點`;
+  } else if (ent.type === 'CIRCLE') {
+    if (target.subIndex === 2) return `${base} 圓心`;
+  } else if (ent.type === 'ARC') {
+    if (target.subIndex === 0) return `${base} 起點`;
+    if (target.subIndex === 1) return `${base} 終點`;
+    if (target.subIndex === 2) return `${base} 圓心`;
+  } else if (ent.type === 'SLOT') {
+    if (target.subIndex === 0) return `${base} 中心 1`;
+    if (target.subIndex === 1) return `${base} 中心 2`;
+  } else if (ent.type === 'ELLIPSE' || ent.type === 'ARC_OF_ELLIPSE') {
+    if (target.subIndex === 2) return `${base} 中心`;
+  } else if (ent.type === 'BSPLINE' && typeof target.subIndex === 'number' && target.subIndex >= 0) {
+    return `${base} 控制點 ${target.subIndex}`;
+  }
+  return base;
+}
+
+export function formatFriendlyConstraintTargets(
+  targets: ConstraintTarget[],
+  entities?: Record<string, SketchEntity>
+): string {
+  return targets.map((t) => formatFriendlyConstraintTarget(t, entities)).join('、');
+}
+
 export function getTargetLabel(t: ConstraintTarget, entities: Record<string, SketchEntity>): string {
   if (t.entityId === 'ORIGIN' || t.entityId === 'origin') return '草圖原點 (Origin)';
   const ent = entities[t.entityId];

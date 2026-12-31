@@ -83,7 +83,7 @@ export const HeadsUpViewToolbar: React.FC = () => {
         title="整頁模式 / 最適大小 (快捷鍵: F)"
         aria-label="最適大小"
         onClick={() => {
-          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }));
+          window.dispatchEvent(new CustomEvent('fwc-zoom-fit'));
         }}
       >
         <ViewZoomFitIcon className="w-4 h-4" />

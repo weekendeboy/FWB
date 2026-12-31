@@ -95,6 +95,8 @@ export const SketchSelectionActionBar: React.FC<SketchSelectionActionBarProps> =
   const entities = useSketchStore((s) => s.entities);
   const constraints = useSketchStore((s) => s.constraints);
   const selectedEntityIds = useSketchStore((s) => s.selectedEntityIds);
+  const activeTool = useSketchStore((s) => s.activeTool);
+  const activeDimensionInput = useSketchStore((s) => s.activeDimensionInput);
   const deleteSelectedEntities = useSketchStore((s) => s.deleteSelectedEntities);
   const toggleSelectedEntitiesConstruction = useSketchStore(
     (s) => s.toggleSelectedEntitiesConstruction
@@ -106,6 +108,7 @@ export const SketchSelectionActionBar: React.FC<SketchSelectionActionBarProps> =
   const solveSketch = useSketchStore((s) => s.solveSketch);
 
   const layoutMode = useUIStore((s) => s.layoutMode);
+  const isLeftDrawerOpen = useUIStore((s) => s.isLeftDrawerOpen);
   const setLeftPanelMode = useUIStore((s) => s.setLeftPanelMode);
   const setLeftDrawerOpen = useUIStore((s) => s.setLeftDrawerOpen);
   const setStatusMessage = useUIStore((s) => s.setStatusMessage);
@@ -119,7 +122,16 @@ export const SketchSelectionActionBar: React.FC<SketchSelectionActionBarProps> =
   }, [selectedEntityIds, entities, constraints]);
 
   const anchorStyle = useMemo<React.CSSProperties | null>(() => {
-    if (!isSketching || selectedEntityIds.length === 0 || isDragging) return null;
+    if (
+      !isSketching ||
+      selectedEntityIds.length === 0 ||
+      isDragging ||
+      activeDimensionInput !== null ||
+      activeTool === 'SMART_DIMENSION' ||
+      (isTouch && isLeftDrawerOpen)
+    ) {
+      return null;
+    }
     if (dimensions.width <= 0 || dimensions.height <= 0) return null;
 
     let minX = Infinity;
@@ -174,6 +186,9 @@ export const SketchSelectionActionBar: React.FC<SketchSelectionActionBarProps> =
     sketchToScreen,
     lockingCenterConstraints.length,
     isTouch,
+    isLeftDrawerOpen,
+    activeDimensionInput,
+    activeTool,
   ]);
 
   if (!anchorStyle) return null;
@@ -202,7 +217,7 @@ export const SketchSelectionActionBar: React.FC<SketchSelectionActionBarProps> =
     <div
       data-testid="sketch-selection-action-bar"
       style={anchorStyle}
-      className="absolute z-30 flex items-center gap-0.5 p-1 rounded-xl border border-slate-600/90 bg-slate-900/95 shadow-2xl pointer-events-auto"
+      className="absolute z-20 flex items-center gap-0.5 p-1 rounded-xl border border-slate-600/90 bg-slate-900/95 shadow-2xl pointer-events-auto"
       onPointerDown={(e) => e.stopPropagation()}
     >
       <button

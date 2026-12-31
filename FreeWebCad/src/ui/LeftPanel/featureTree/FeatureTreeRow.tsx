@@ -17,6 +17,7 @@ import {
 } from '../../../components/icons/CadIcons';
 import { useCadStore } from '../../../store/useCadStore';
 import { useUIStore } from '../../../store/useUIStore';
+import { isTabletLayout } from '../../../utils/deviceProfile';
 import {
   FeatureNode,
   SketchFeature,
@@ -163,6 +164,8 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
   isRollbackEditLocked,
   notifyRollbackEditLocked,
 }) => {
+  const layoutMode = useUIStore((s) => s.layoutMode);
+  const isTablet = isTabletLayout(layoutMode);
   const isSelected = selectedIds.some(
     (sid) => sid === feature.id || sid.startsWith(`${feature.id}:`)
   );
@@ -344,7 +347,11 @@ export const FeatureTreeRow: React.FC<FeatureTreeRowProps> = ({
           })}
         </div>
 
-        <div className="flex items-center space-x-1 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div
+          className={`flex items-center space-x-1 transition-opacity ${
+            isTablet ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
           {/* 跨草圖投影按鈕（當正在編輯其他草圖時顯示） */}
           {feature.type === 'SKETCH' && isSketching && activeSketchId !== feature.id && (
             <button

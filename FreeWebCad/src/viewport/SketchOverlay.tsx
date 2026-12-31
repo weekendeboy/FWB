@@ -15,6 +15,7 @@ import { SketchPlaneDefinition } from '../utils/sketchPlaneMath';
 import { BoxSelectionOverlay } from './BoxSelectionOverlay';
 import { SketchTouchActionBar } from './sketchOverlay/SketchTouchActionBar';
 import { SketchSelectionActionBar } from './sketchOverlay/SketchSelectionActionBar';
+import { SketchChamferFilletBar } from './sketchOverlay/SketchChamferFilletBar';
 import { useSketchOverlayInteraction } from './sketchOverlay/useSketchOverlayInteraction';
 
 export interface SketchOverlayProps {
@@ -87,6 +88,7 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
         sketchToScreen={sketchToScreen}
         isDragging={isDragging}
       />
+      <SketchChamferFilletBar />
       <SketchTouchActionBar
         isDrawingActive={isDrawingActive}
         onFinishDrawing={finishDrawing}

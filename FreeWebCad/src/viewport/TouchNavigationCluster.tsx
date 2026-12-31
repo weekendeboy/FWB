@@ -23,18 +23,19 @@ export const TouchNavigationCluster: React.FC<TouchNavigationClusterProps> = ({
 }) => {
   const layoutMode = useUIStore((s) => s.layoutMode);
   const numericKeypad = useUIStore((s) => s.numericKeypad);
+  const isLeftDrawerOpen = useUIStore((s) => s.isLeftDrawerOpen);
   const mateBottomSheetHeightPx = useUIStore((s) => s.mateBottomSheetHeightPx);
 
   if (!isTabletLayout(layoutMode)) {
     return null;
   }
 
-  // 直向手機開啟數字小鍵盤時暫時隱藏避免遮擋鍵盤操作區
-  const hideForPortraitKeypad =
-    layoutMode === 'TABLET_PORTRAIT' &&
+  // 左側抽屜（擠出／草圖屬性面板）或數字小鍵盤開啟時隱藏左下角搖桿，避免遮擋欄位與按鈕
+  const hideForOverlay =
+    isLeftDrawerOpen ||
     Boolean(numericKeypad?.isOpen && !numericKeypad.useSystemKeyboard);
 
-  if (hideForPortraitKeypad) {
+  if (hideForOverlay) {
     return null;
   }
 
@@ -44,7 +45,7 @@ export const TouchNavigationCluster: React.FC<TouchNavigationClusterProps> = ({
     <div
       data-testid="touch-navigation-cluster"
       style={{ bottom: `${bottomOffsetPx}px` }}
-      className="absolute left-3 z-30 flex items-end gap-2 pointer-events-none safe-area-pl transition-[bottom] duration-150"
+      className="absolute left-3 z-20 flex items-end gap-2 pointer-events-none safe-area-pl transition-[bottom] duration-150"
     >
       <VirtualOrbitJoystick controllerRef={controllerRef} />
       <ExpandableZoomSlider controllerRef={controllerRef} />

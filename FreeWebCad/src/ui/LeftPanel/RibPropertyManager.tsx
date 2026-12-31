@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
 import { useCadStore } from '../../store/useCadStore';
+import { resolveDefaultSketchId } from './defaultSketchResolver';
 import {
   FeatureScopeMode,
   RibFeature,
@@ -66,22 +67,22 @@ export const RibPropertyManager: React.FC = () => {
     );
   }, [editingFeatureId, document]);
 
-  const availableSketches = useMemo(() => {
+  const activeBodyFeatures = useMemo(() => {
     if (!document) return [];
     const activeBody =
       document.bodies.find((b) => b.id === document.activeBodyId) ?? document.bodies[0];
-    if (!activeBody) return [];
-    return activeBody.features.filter((f): f is SketchFeature => f.type === 'SKETCH');
+    return activeBody?.features ?? [];
   }, [document]);
 
-  const defaultSketchId = useMemo(() => {
-    const selected = availableSketches.find(
-      (s) => selectedIds.includes(s.id) || s.id === activeFeatureId
-    );
-    if (selected) return selected.id;
-    if (availableSketches.length > 0) return availableSketches[availableSketches.length - 1].id;
-    return '';
-  }, [availableSketches, selectedIds, activeFeatureId]);
+  const availableSketches = useMemo(
+    () => activeBodyFeatures.filter((f): f is SketchFeature => f.type === 'SKETCH'),
+    [activeBodyFeatures]
+  );
+
+  const defaultSketchId = useMemo(
+    () => resolveDefaultSketchId(activeBodyFeatures, selectedIds, activeFeatureId, availableSketches),
+    [activeBodyFeatures, availableSketches, selectedIds, activeFeatureId]
+  );
 
   const [selectedSketchId, setSelectedSketchId] = useState<string>(defaultSketchId);
   const [thicknessExpr, setThicknessExpr] = useState<string>('6');

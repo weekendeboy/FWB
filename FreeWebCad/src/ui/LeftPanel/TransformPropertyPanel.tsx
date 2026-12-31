@@ -60,10 +60,10 @@ export const TransformPropertyPanel: React.FC = () => {
 
   const [sourceEntityIds, setSourceEntityIds] = useState<string[]>([]);
   const [copy, setCopy] = useState<boolean>(false);
-  const [keepRelations, setKeepRelations] = useState<boolean>(false);
+  const [keepRelations, setKeepRelations] = useState<boolean>(true);
 
-  // Move 參數
-  const [deltaXInput, setDeltaXInput] = useState<string>('10');
+  // Move 參數（預設 0 避免誤按直接大幅偏移）
+  const [deltaXInput, setDeltaXInput] = useState<string>('0');
   const [deltaYInput, setDeltaYInput] = useState<string>('0');
 
   // Rotate 參數
@@ -134,8 +134,14 @@ export const TransformPropertyPanel: React.FC = () => {
         }
 
         await solveSketch();
+        const detachedSuffix =
+          result.removedConstraintIds.length > 0
+            ? `（已解除 ${result.removedConstraintIds.length} 個外部約束，可按復原還原）`
+            : '';
         setStatusMessage(
-          copy ? `已複製並平移 ${result.newEntities.length} 個圖元` : '已平移移動選取圖元'
+          copy
+            ? `已複製並平移 ${result.newEntities.length} 個圖元`
+            : `已平移移動選取圖元${detachedSuffix}`
         );
       } else if (mode === 'ROTATE') {
         const resCx = parseMathExpression(centerXInput, 'mm');

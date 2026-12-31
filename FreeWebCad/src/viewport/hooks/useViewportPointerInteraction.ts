@@ -161,6 +161,57 @@ export function useViewportPointerInteraction({
     }
   }, []);
 
+  // 全域觸控指標清理：防止觸控在視埠外、浮動面板上或視窗失焦時放開，
+  // 造成 activeTouchPointersRef 永久殘留 pointerId 進而鎖死單指選面（零件／草圖平面／組裝 Mate）
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleGlobalPointerEnd = (ev: PointerEvent) => {
+      if (ev.pointerType !== 'touch') return;
+      const pid = ev.pointerId;
+      // 使用 queueMicrotask 延後至同一次派發的 React onPointerUp 同步讀取完畢後再清理，
+      // 即使子層呼叫 stopPropagation 或觸控放開於視埠外也能確保零洩漏。
+      queueMicrotask(() => {
+        activeTouchPointersRef.current.delete(pid);
+        if (activeTouchPointersRef.current.size === 0 && isMouseDownRef.current) {
+          isMouseDownRef.current = false;
+          dragStartRef.current = null;
+          hasMovedRef.current = false;
+        }
+      });
+    };
+    const handleResetAllTouch = () => {
+      activeTouchPointersRef.current.clear();
+      isMouseDownRef.current = false;
+      dragStartRef.current = null;
+      hasMovedRef.current = false;
+      clearLongPressTimer();
+    };
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        handleResetAllTouch();
+      }
+    };
+    window.addEventListener('pointerup', handleGlobalPointerEnd, true);
+    window.addEventListener('pointercancel', handleGlobalPointerEnd, true);
+    window.addEventListener('blur', handleResetAllTouch);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pointerup', handleGlobalPointerEnd, true);
+      window.removeEventListener('pointercancel', handleGlobalPointerEnd, true);
+      window.removeEventListener('blur', handleResetAllTouch);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [clearLongPressTimer]);
+
+  // 切換進入／退出 2D 草圖時強制清空 3D 視埠觸控追蹤表
+  useEffect(() => {
+    activeTouchPointersRef.current.clear();
+    isMouseDownRef.current = false;
+    dragStartRef.current = null;
+    hasMovedRef.current = false;
+    clearLongPressTimer();
+  }, [isSketching, clearLongPressTimer]);
+
   const cancelPendingBoxSelection = useCallback(() => {
     isMouseDownRef.current = false;
     dragStartRef.current = null;
@@ -559,6 +610,9 @@ export function useViewportPointerInteraction({
       return;
     }
 
+    // 2D 草圖期間由 SketchOverlay 接管觸控，嚴禁將該次 pointerId 登記進 3D 視埠追蹤表
+    if (useSketchStore.getState().isSketching) return;
+
     // 記錄觸控筆最後活動時間戳以驅動防掌壓時間窗
     if (e.pointerType === 'pen') {
       lastPenActiveAtRef.current = performance.now();
@@ -596,7 +650,6 @@ export function useViewportPointerInteraction({
       return;
     }
 
-    if (useSketchStore.getState().isSketching) return;
     if (e.button !== 0 && e.pointerType !== 'touch') return; // 滑鼠/筆僅處理左鍵
 
     // 先檢查是否點擊左下角 CoordinateGizmo（平板／觸控加大命中範圍）

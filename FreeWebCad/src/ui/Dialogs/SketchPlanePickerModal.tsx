@@ -27,6 +27,14 @@ export const SketchPlanePickerModal: React.FC = () => {
   const setStatusMessage = useUIStore((s) => s.setStatusMessage);
   const layoutMode = useUIStore((s) => s.layoutMode);
   const document = useCadStore((s) => s.document);
+  const hasSolidMesh = useCadStore((s) => s.meshPayloads.length > 0);
+
+  const handlePick3DFace = () => {
+    closeSketchPlanePicker({ keepWaitingForFace: true });
+    setIsWaitingForSketchPlane(true);
+    setActiveRibbonTab('SKETCH');
+    setStatusMessage('請直接點選 3D 模型平坦表面以建立草圖（或點頂部橫幅取消）');
+  };
 
   useEffect(() => {
     if (!sketchPlanePicker?.isOpen) return;
@@ -103,10 +111,14 @@ export const SketchPlanePickerModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-950/70 p-4"
+      className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-950/60 p-4"
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) {
-          closeSketchPlanePicker();
+          if (hasSolidMesh) {
+            handlePick3DFace();
+          } else {
+            closeSketchPlanePicker();
+          }
         }
       }}
     >
@@ -131,7 +143,7 @@ export const SketchPlanePickerModal: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={closeSketchPlanePicker}
+            onClick={() => closeSketchPlanePicker()}
             aria-label="取消建立草圖"
             className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-700/80 transition-colors cursor-pointer"
           >
@@ -162,12 +174,23 @@ export const SketchPlanePickerModal: React.FC = () => {
         </div>
 
         <div className="px-4 py-2.5 border-t border-slate-700/80 bg-slate-900/95 flex items-center justify-between gap-2">
-          <span className="text-[11px] text-slate-400">
-            也可點選 3D 模型表面直接建立草圖
-          </span>
+          {hasSolidMesh ? (
+            <button
+              type="button"
+              data-testid="plane-picker-pick-3d-face"
+              onClick={handlePick3DFace}
+              className="min-h-[44px] px-3 rounded-lg border border-sky-400/70 bg-sky-600/90 hover:bg-sky-500 text-xs font-semibold text-white transition-colors cursor-pointer"
+            >
+              點選 3D 模型表面
+            </button>
+          ) : (
+            <span className="text-[11px] text-slate-400">
+              建立第一個草圖請選擇基準面
+            </span>
+          )}
           <button
             type="button"
-            onClick={closeSketchPlanePicker}
+            onClick={() => closeSketchPlanePicker()}
             className="min-h-[44px] px-3 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition-colors cursor-pointer shrink-0"
           >
             取消

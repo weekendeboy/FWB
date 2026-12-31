@@ -149,7 +149,7 @@ export const StatusBar: React.FC = () => {
           isPortrait ? 'space-x-2 pr-2' : 'space-x-4 pr-3'
         }`}
       >
-        <div className="flex items-center space-x-1.5 min-w-0 shrink">
+        <div className="flex items-center space-x-1.5 shrink-0">
           {statusSeverity === 'warning' && (
             <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           )}
@@ -158,18 +158,13 @@ export const StatusBar: React.FC = () => {
           )}
           <span
             data-status-severity={statusSeverity}
-            className={`font-medium ${
+            data-testid="status-bar-message"
+            className={`font-medium whitespace-nowrap ${
               statusSeverity === 'error'
                 ? 'text-rose-300'
                 : statusSeverity === 'warning'
                 ? 'text-amber-300'
                 : 'text-slate-300'
-            } ${
-              isPortrait
-                ? statusSeverity === 'info'
-                  ? 'truncate max-w-[140px]'
-                  : 'truncate max-w-[180px]'
-                : 'truncate'
             }`}
             title={statusMessage}
           >

@@ -125,7 +125,9 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
       state.selectedConstraintId = null;
     });
 
-    useUIStore.getState().enterSketchProjection();
+    const uiState = useUIStore.getState();
+    uiState.setActiveRibbonTab('SKETCH');
+    uiState.enterSketchProjection();
     // 觸發一次約束求解以更新自由度與狀態
     get().solveSketch().catch(() => {});
     return true;
@@ -209,6 +211,8 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
               cadState.rollbackIndex = rIdx + 1;
               cadState.document.rollbackIndex = rIdx + 1;
             }
+            cadState.selectedIds = [newFeature.id];
+            cadState.activeFeatureId = newFeature.id;
             cadState.documentRevision += 1;
           });
         } else {
@@ -235,6 +239,8 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
                   sf.attachmentOffset = attachmentOffset;
                   sf.isPlaneReversed = isPlaneReversed;
                   isSketchVisible = Boolean(sf.isVisible);
+                  cadState.selectedIds = [featureId];
+                  cadState.activeFeatureId = featureId;
                   cadState.documentRevision += 1;
                 }
                 break;

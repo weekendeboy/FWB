@@ -86,6 +86,7 @@ export const CadNumericKeypad: React.FC = () => {
         layoutMode === 'TABLET_PORTRAIT' ? 'left-1/2 -translate-x-1/2 bottom-9' : 'right-3 bottom-9'
       }`}
       onPointerDown={stopEvent}
+      onPointerUp={stopEvent}
       onMouseDown={stopEvent}
       onClick={stopEvent}
     >
@@ -212,7 +213,15 @@ export const CadNumericKeypad: React.FC = () => {
         <button
           type="button"
           data-testid="keypad-key-cancel"
-          onClick={cancelNumericKeypad}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            cancelNumericKeypad();
+          }}
           className={`${keyBase} bg-rose-600/90 border-rose-400/90 text-white hover:bg-rose-500`}
           title="取消"
           aria-label="取消"
@@ -236,7 +245,15 @@ export const CadNumericKeypad: React.FC = () => {
         <button
           type="button"
           data-testid="keypad-key-confirm"
-          onClick={confirmNumericKeypad}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            confirmNumericKeypad();
+          }}
           className={`${keyBase} row-span-2 h-full bg-emerald-600/90 border-emerald-400/90 text-white hover:bg-emerald-500`}
           title="確認"
           aria-label="確認"

@@ -15,6 +15,7 @@ import { HeadlessDebugDrawer } from './ui/Dialogs/HeadlessDebugDrawer';
 import { CadNumericKeypad } from './ui/Dialogs/CadNumericKeypad';
 import { ConfirmActionModal } from './ui/Dialogs/ConfirmActionModal';
 import { SketchPlanePickerModal } from './ui/Dialogs/SketchPlanePickerModal';
+import { MeasurePanel } from './ui/Dialogs/MeasurePanel';
 import { ShortcutPalette } from './viewport/ShortcutPalette';
 import { useUIStore } from './store/useUIStore';
 import { useCadStore } from './store/useCadStore';
@@ -201,6 +202,7 @@ export const App: React.FC = () => {
       <CadNumericKeypad />
       <ConfirmActionModal />
       <SketchPlanePickerModal />
+      <MeasurePanel />
       <ShortcutPalette />
     </div>
   );
