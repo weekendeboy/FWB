@@ -39,7 +39,6 @@ import {
   clampContextToolbarPosition,
   getPickPixelRadius,
 } from './touchGestureState';
-import { logFacePickDiag } from './facePickDiagnostics';
 
 export function getEffectiveSelectionMode(
   baseMode: SelectionMode,
@@ -188,23 +187,6 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
               asmPickMode,
               rect.height
             );
-            logFacePickDiag({
-              stage: 'raycast',
-              pointerType: e.pointerType,
-              pointerId: e.pointerId,
-              selectionMode,
-              effectiveMode: asmPickMode,
-              isAssemblyMode: true,
-              isMatePicking,
-              raycastHit: asmHit
-                ? {
-                    id: `${asmHit.instanceId}:${asmHit.subType}:${asmHit.localIndex}`,
-                    type: asmHit.subType,
-                    subIndex: asmHit.localIndex,
-                    distance: asmHit.distance,
-                  }
-                : null,
-            });
             const uiState = useUIStore.getState();
             if (asmHit) {
               asmState.selectInstance(asmHit.instanceId, isMultiSelectActive);
@@ -257,25 +239,11 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                       : `已選取 ${nextCount}/2 結合幾何（${instName}），請再點選另一零件的面`
                   );
                 }
-                logFacePickDiag({
-                  stage: 'outcome',
-                  pointerType: e.pointerType,
-                  isAssemblyMode: true,
-                  isMatePicking: true,
-                  outcome: `asm_mate_${pushResult.toLowerCase()}_count_${nextCount}`,
-                });
               }
             } else if (isMatePicking) {
               uiState.setStatusMessage('未點中零件幾何面，請對準零件表面再點擊一次', {
                 severity: 'warning',
                 lockMs: 2000,
-              });
-              logFacePickDiag({
-                stage: 'outcome',
-                pointerType: e.pointerType,
-                isAssemblyMode: true,
-                isMatePicking: true,
-                outcome: 'asm_mate_miss',
               });
             } else if (!isMultiSelectActive) {
               asmState.clearSelection();
@@ -399,28 +367,6 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
             (!hit || (hit.distance !== undefined && datumHit.distance < hit.distance))
           );
 
-          logFacePickDiag({
-            stage: 'raycast',
-            pointerType: e.pointerType,
-            pointerId: e.pointerId,
-            selectionMode,
-            effectiveMode,
-            isWaitingForSketchPlane: isWaiting,
-            isMeasuring,
-            isAssemblyMode: false,
-            raycastHit: hit
-              ? {
-                  id: hit.target.id,
-                  type: hit.target.type,
-                  subIndex: hit.target.subIndex,
-                  distance: hit.distance,
-                }
-              : null,
-            datumHit: datumHit
-              ? { planeId: datumHit.planeId, distance: datumHit.distance }
-              : null,
-          });
-
           // 測量工具模式 (Evaluate -> Measure)：收集 1~2 個幾何目標並即時回報距離/面積/夾角
           if (isMeasuring) {
             const uiStateMeasure = useUIStore.getState();
@@ -516,23 +462,11 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                   `測量：已選取 ${measureTarget.label}${areaSuffix}，請再點選第 2 個幾何以計算間距`
                 );
               }
-              logFacePickDiag({
-                stage: 'outcome',
-                pointerType: e.pointerType,
-                isMeasuring: true,
-                outcome: `measure_added_count_${nextTargets.length}`,
-              });
             } else {
               uiStateMeasure.setStatusMessage(
                 '測量模式：未點中幾何面、邊線或頂點，請對準模型表面再點擊',
                 { severity: 'warning', lockMs: 2200 }
               );
-              logFacePickDiag({
-                stage: 'outcome',
-                pointerType: e.pointerType,
-                isMeasuring: true,
-                outcome: 'measure_miss',
-              });
             }
             setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
             return;
@@ -616,12 +550,6 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                   controllerRef.current?.setNormalToPlane(plane);
                   useUIStore.getState().setStatusMessage(`已於實體平面 [${plane.name}] 開啟草圖`);
                   setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
-                  logFacePickDiag({
-                    stage: 'outcome',
-                    pointerType: e.pointerType,
-                    isWaitingForSketchPlane: true,
-                    outcome: `sketch_started_on_face_${featureId}_${localIndex}`,
-                  });
                   return;
                 } else {
                   useUIStore
@@ -630,12 +558,6 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                       severity: 'warning',
                       lockMs: 2500,
                     });
-                  logFacePickDiag({
-                    stage: 'outcome',
-                    pointerType: e.pointerType,
-                    isWaitingForSketchPlane: true,
-                    outcome: 'sketch_face_non_planar',
-                  });
                   return;
                 }
               }
@@ -646,12 +568,6 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                 severity: 'warning',
                 lockMs: 2200,
               });
-            logFacePickDiag({
-              stage: 'outcome',
-              pointerType: e.pointerType,
-              isWaitingForSketchPlane: true,
-              outcome: 'sketch_pick_miss',
-            });
             return;
           }
 
@@ -906,13 +822,6 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
           }
         } else {
           // 框選結束 (Box Selection Finished)
-          logFacePickDiag({
-            stage: 'outcome',
-            pointerType: e.pointerType,
-            hasMoved: true,
-            selectionMode,
-            earlyReturnReason: 'box_selection_branch_taken',
-          });
           if (dragStartRef.current) {
             const selectedFeatureIds = executeBoxSelection(
               dragStartRef.current.x,

@@ -133,7 +133,8 @@ function addDotZeroRow(
 
 /**
  * 雙方向平行約束 (2 DOF)：u_A . (s n_B) = 0, v_A . (s n_B) = 0
- * 當 c = n_A . (s n_B) < 0.2 時啟用立體投影防護並附帶精確商法則導數
+ * 當 c = n_A . (s n_B) < 0.2 時啟用立體投影 (2 tan(theta/2)) 並保留完整商法則導數；
+ * 當 c <= -0.95 (180° 反極區) 時改用平滑非零排斥殘差與連續極限雅可比，徹底消除 90° 零梯度停滯與 180° 偽根。
  */
 function addParallel2Rows(
   residuals: number[],
@@ -153,11 +154,45 @@ function addParallel2Rows(
     return;
   }
 
-  // 立體投影防護：r_i = 2 * (e_i . snB) / denom, denom = 1 + max(c, 1e-3)
-  const useGradC = c > 1e-3;
-  const denom = 1 + (useGradC ? c : 1e-3);
-  const dC_wA = useGradC ? vec3Cross(nA, snB) : ([0, 0, 0] as Vec3);
-  const dC_wB = useGradC ? vec3Cross(snB, nA) : ([0, 0, 0] as Vec3);
+  // 反極區保護 (c <= -0.95)：避免 1 + c -> 0 發散與 c = -1 時 u.snB = v.snB = 0 的 180° 偽根
+  if (c <= -0.95) {
+    const uDot = vec3Dot(uA, snB);
+    const vDot = vec3Dot(vA, snB);
+    const sLen = Math.hypot(uDot, vDot);
+    const dirU = sLen > 1e-6 ? uDot / sLen : 1;
+    const dirV = sLen > 1e-6 ? vDot / sLen : 0;
+    // 在 c = -0.95 處連續銜接 2*sqrt(1-0.95^2)/0.05 ≈ 12.49，並隨 c -> -1 單調遞增
+    const targetNorm = 12.5 + 10 * (-0.95 - c);
+    const gScale = 40; // 2 / (1 + (-0.95)) 之連續極限斜率
+
+    residuals.push(targetNorm * dirU);
+    const rowU = makeRow();
+    // d(r_u)/dwA = -gScale * vA, d(r_u)/dwB = +gScale * vA
+    rowU[3] = -gScale * vA[0];
+    rowU[4] = -gScale * vA[1];
+    rowU[5] = -gScale * vA[2];
+    rowU[9] = gScale * vA[0];
+    rowU[10] = gScale * vA[1];
+    rowU[11] = gScale * vA[2];
+    jacobianRows.push(rowU);
+
+    residuals.push(targetNorm * dirV);
+    const rowV = makeRow();
+    // d(r_v)/dwA = +gScale * uA, d(r_v)/dwB = -gScale * uA
+    rowV[3] = gScale * uA[0];
+    rowV[4] = gScale * uA[1];
+    rowV[5] = gScale * uA[2];
+    rowV[9] = -gScale * uA[0];
+    rowV[10] = -gScale * uA[1];
+    rowV[11] = -gScale * uA[2];
+    jacobianRows.push(rowV);
+    return;
+  }
+
+  // 立體投影區域 (-0.95 < c < 0.2)：denom = 1 + c > 0.05，完整保留商法則導數
+  const denom = 1 + c;
+  const dC_wA = vec3Cross(nA, snB);
+  const dC_wB = vec3Cross(snB, nA);
 
   for (const eA of [uA, vA]) {
     const num = vec3Dot(eA, snB);
@@ -257,34 +292,112 @@ function addPointCoincident3Rows(
 }
 
 /**
- * 建立結合前預旋 B 至同半球，防止方向結合落入 180° 反向偽根
+ * 建立結合前預旋浮動件（優先旋 B；若 B 固定而 A 浮動則旋 A），
+ * 防止方向結合落入 180° 反向偽根或垂直結合落入 nA x nB = 0 奇異點。
  */
 export function preAlignMateHemisphere(
   bodyA: BodyPoseState,
   bodyB: BodyPoseState,
-  mate: AssemblyMate
+  mate: AssemblyMate,
+  alignedBodyIds?: Set<string>
 ): void {
-  if (bodyB.isFixed) return;
-  if (
-    mate.type !== 'COINCIDENT' &&
-    mate.type !== 'CONCENTRIC' &&
-    mate.type !== 'PARALLEL' &&
-    mate.type !== 'DISTANCE'
-  ) {
-    return;
-  }
+  const canRotateB = !bodyB.isFixed && !(alignedBodyIds?.has(bodyB.instanceId) ?? false);
+  const canRotateA = !bodyA.isFixed && !(alignedBodyIds?.has(bodyA.instanceId) ?? false);
+  if (!canRotateB && !canRotateA) return;
+
   const dA = resolveLocalDatum(mate.entity1.cachedLocalDatum);
   const dB = resolveLocalDatum(mate.entity2.cachedLocalDatum);
   if (isPointKind(dA.kind) || isPointKind(dB.kind)) return;
 
+  const planarPlanar = isPlanarKind(dA.kind) && isPlanarKind(dB.kind);
+  const axisAxis = isLinearAxisKind(dA.kind) && isLinearAxisKind(dB.kind);
+  const planarAxis =
+    (isPlanarKind(dA.kind) && isLinearAxisKind(dB.kind)) ||
+    (isLinearAxisKind(dA.kind) && isPlanarKind(dB.kind));
+
   const s = getAlignmentSign(mate);
+  let orientationMode: 'PARALLEL' | 'PERPENDICULAR' | 'ANGLE' | 'NONE' = 'NONE';
+  let parallelSign = s;
+
+  switch (mate.type) {
+    case 'COINCIDENT':
+    case 'PARALLEL':
+      if (planarPlanar || axisAxis) orientationMode = 'PARALLEL';
+      else if (planarAxis) orientationMode = 'PERPENDICULAR';
+      break;
+    case 'CONCENTRIC':
+      if (!(dA.kind === 'SPHERE' && dB.kind === 'SPHERE')) orientationMode = 'PARALLEL';
+      break;
+    case 'PERPENDICULAR':
+      if (planarAxis) orientationMode = 'PARALLEL';
+      else if (planarPlanar || axisAxis) orientationMode = 'PERPENDICULAR';
+      break;
+    case 'DISTANCE':
+      orientationMode = 'PARALLEL';
+      break;
+    case 'TANGENT':
+      if (dA.kind === 'CYLINDER' && dB.kind === 'CYLINDER') orientationMode = 'PARALLEL';
+      else if (
+        (isPlanarKind(dA.kind) && dB.kind === 'CYLINDER') ||
+        (dA.kind === 'CYLINDER' && isPlanarKind(dB.kind))
+      ) {
+        orientationMode = 'PERPENDICULAR';
+      }
+      break;
+    case 'ANGLE': {
+      const alphaRad = ((mate.value ?? 0) * Math.PI) / 180;
+      if (Math.abs(Math.sin(alphaRad)) < 1e-2) {
+        orientationMode = 'PARALLEL';
+        parallelSign = Math.cos(alphaRad) >= 0 ? s : -s;
+      } else {
+        orientationMode = 'ANGLE';
+      }
+      break;
+    }
+    default:
+      break;
+  }
+
+  if (orientationMode === 'NONE') return;
+
   const nA = mat3MulVec(bodyA.R, dA.n);
   const nB = mat3MulVec(bodyB.R, dB.n);
-  const targetDir = vec3Scale(nA, s);
-  const c = vec3Dot(nB, targetDir);
-  if (c < 0.25) {
-    const rotFix = rotationAligningVectors(nB, targetDir);
-    bodyB.R = mat3Mul(rotFix, bodyB.R);
+  const rotateB = canRotateB;
+
+  if (orientationMode === 'PARALLEL') {
+    if (rotateB) {
+      const targetDir = vec3Scale(nA, parallelSign);
+      if (vec3Dot(nB, targetDir) < 0.25) {
+        const rotFix = rotationAligningVectors(nB, targetDir);
+        bodyB.R = mat3Mul(rotFix, bodyB.R);
+        alignedBodyIds?.add(bodyB.instanceId);
+      }
+    } else {
+      const targetDir = vec3Scale(nB, parallelSign);
+      if (vec3Dot(nA, targetDir) < 0.25) {
+        const rotFix = rotationAligningVectors(nA, targetDir);
+        bodyA.R = mat3Mul(rotFix, bodyA.R);
+        alignedBodyIds?.add(bodyA.instanceId);
+      }
+    }
+    return;
+  }
+
+  // PERPENDICULAR 或一般 ANGLE：避開 |nA . nB| ≈ 1 的 nA x nB = 0 奇異點
+  const absDot = Math.abs(vec3Dot(nA, nB));
+  const singularThreshold = orientationMode === 'PERPENDICULAR' ? 0.95 : 0.99;
+  if (absDot > singularThreshold) {
+    if (rotateB) {
+      const orthoTarget = mat3MulVec(bodyA.R, dA.u);
+      const rotFix = rotationAligningVectors(nB, orthoTarget);
+      bodyB.R = mat3Mul(rotFix, bodyB.R);
+      alignedBodyIds?.add(bodyB.instanceId);
+    } else {
+      const orthoTarget = mat3MulVec(bodyB.R, dB.u);
+      const rotFix = rotationAligningVectors(nA, orthoTarget);
+      bodyA.R = mat3Mul(rotFix, bodyA.R);
+      alignedBodyIds?.add(bodyA.instanceId);
+    }
   }
 }
 

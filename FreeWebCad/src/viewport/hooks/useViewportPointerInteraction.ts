@@ -53,7 +53,15 @@ import { computeMeshSubShapeSelectionMetadata } from '../raycast/subShapeFingerp
 import { resolveSolidKeyFromFaceIndex } from '../SelectionRaycaster';
 import type { MeshSolidSubRange } from '../../types/worker-rpc';
 import type { TopoSubShapeRef } from '../../types/tnp';
-import { logFacePickDiag } from '../interaction/facePickDiagnostics';
+
+const VIEWPORT_OVERLAY_SELECTOR =
+  '[data-viewport-overlay="true"], [data-testid="mate-popup-toolbar"], [data-testid="face-context-toolbar"], [data-testid="mate-bottom-sheet"], [data-testid="tablet-viewport-controls"]';
+
+export function isEventFromViewportOverlay(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as { closest?: (selector: string) => unknown };
+  return typeof el.closest === 'function' && Boolean(el.closest(VIEWPORT_OVERLAY_SELECTOR));
+}
 
 type ContextToolbarSetter = ReturnType<typeof useContextToolbarState>['setContextToolbarState'];
 
@@ -476,21 +484,6 @@ export function useViewportPointerInteraction({
           if (dist >= MATE_TOUCH_DRAG_THRESHOLD_PX * 1.5) {
             clearLongPressTimer();
             hasMovedRef.current = true;
-            logFacePickDiag({
-              stage: 'pointermove',
-              pointerType: e.pointerType,
-              pointerId: e.pointerId,
-              hasMoved: true,
-              selectionMode,
-              isWaitingForSketchPlane: uiForMove.isWaitingForSketchPlane,
-              isMeasuring: uiForMove.activeDialog === 'MEASURE',
-              isAssemblyMode: asmForMove.isAssemblyMode,
-              isMatePicking:
-                asmForMove.isAssemblyMode &&
-                (uiForMove.activePropertyManager?.data?.assemblyPanel === 'MATE' ||
-                  asmForMove.rebindMateContext !== null),
-              earlyReturnReason: 'single_face_pick_drag_exceeded_24px',
-            });
           }
           return;
         }
@@ -651,6 +644,7 @@ export function useViewportPointerInteraction({
   // 滑鼠按下：判定是點擊、準備開始框選或中鍵旋轉支點拾取
   const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (!containerRef.current) return;
+    if (isEventFromViewportOverlay(e.target)) return;
     const rect = containerRef.current.getBoundingClientRect();
 
     // 中鍵 (MMB) 表面錨點拾取與動態旋轉支點設定 (Task 3.21)
@@ -676,14 +670,6 @@ export function useViewportPointerInteraction({
 
     // 2D 草圖期間由 SketchOverlay 接管觸控，嚴禁將該次 pointerId 登記進 3D 視埠追蹤表
     if (useSketchStore.getState().isSketching) {
-      logFacePickDiag({
-        stage: 'pointerdown',
-        pointerType: e.pointerType,
-        pointerId: e.pointerId,
-        button: e.button,
-        selectionMode,
-        earlyReturnReason: 'is_sketching',
-      });
       return;
     }
 
@@ -703,16 +689,6 @@ export function useViewportPointerInteraction({
         controllerRef.current?.getActiveTouchCount() ?? 0
       );
       if (activeTouchCount >= 2 || controllerRef.current?.isTouchNavigating) {
-        logFacePickDiag({
-          stage: 'pointerdown',
-          pointerType: e.pointerType,
-          pointerId: e.pointerId,
-          activeTouchCount,
-          controllerTouchCount: controllerRef.current?.getActiveTouchCount() ?? 0,
-          selectionMode,
-          earlyReturnReason:
-            activeTouchCount >= 2 ? 'multi_touch_down' : 'controller_touch_navigating_down',
-        });
         clearLongPressTimer();
         cancelPendingBoxSelection();
         return;
@@ -731,14 +707,6 @@ export function useViewportPointerInteraction({
         lastPenActiveMs: lastPenActiveAtRef.current,
       })
     ) {
-      logFacePickDiag({
-        stage: 'pointerdown',
-        pointerType: e.pointerType,
-        pointerId: e.pointerId,
-        activeTouchCount,
-        selectionMode,
-        earlyReturnReason: 'palm_rejected_down',
-      });
       clearLongPressTimer();
       cancelPendingBoxSelection();
       return;
@@ -746,14 +714,6 @@ export function useViewportPointerInteraction({
 
     const isPrimaryDown = e.button === 0 || e.button === -1 || e.pointerType === 'touch';
     if (!isPrimaryDown) {
-      logFacePickDiag({
-        stage: 'pointerdown',
-        pointerType: e.pointerType,
-        pointerId: e.pointerId,
-        button: e.button,
-        selectionMode,
-        earlyReturnReason: 'non_primary_button_down',
-      });
       return; // 滑鼠/筆僅處理左鍵
     }
 
@@ -764,13 +724,6 @@ export function useViewportPointerInteraction({
         isTablet: isTabletLayout(uiState.layoutMode),
       })
     ) {
-      logFacePickDiag({
-        stage: 'pointerdown',
-        pointerType: e.pointerType,
-        pointerId: e.pointerId,
-        selectionMode,
-        earlyReturnReason: 'coordinate_gizmo_hit',
-      });
       clearLongPressTimer();
       return;
     }
@@ -893,14 +846,6 @@ export function useViewportPointerInteraction({
           } catch {
             // Ignore synthetic pointer capture failures
           }
-          logFacePickDiag({
-            stage: 'pointerdown',
-            pointerType: e.pointerType,
-            pointerId: e.pointerId,
-            selectionMode,
-            isAssemblyMode: true,
-            earlyReturnReason: 'assembly_soft_drag_started',
-          });
           return;
         }
       }
@@ -926,21 +871,6 @@ export function useViewportPointerInteraction({
       x: localStartX,
       y: localStartY,
     };
-    logFacePickDiag({
-      stage: 'pointerdown',
-      pointerType: e.pointerType,
-      pointerId: e.pointerId,
-      button: e.button,
-      activeTouchCount,
-      controllerTouchCount: controllerRef.current?.getActiveTouchCount() ?? 0,
-      isMouseDown: true,
-      selectionMode,
-      isWaitingForSketchPlane: uiState.isWaitingForSketchPlane,
-      isMeasuring: uiState.activeDialog === 'MEASURE',
-      isAssemblyMode: asmState.isAssemblyMode,
-      isMatePicking: isMatePickingDown,
-      outcome: 'armed_for_pick',
-    });
 
     // 單指觸控在預設模式 (!isBoxSelectMode) 下啟動長按 450ms 彈出表面快顯工具列
     clearLongPressTimer();
@@ -1092,12 +1022,10 @@ export function useViewportPointerInteraction({
   const handlePointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       clearLongPressTimer();
-      const uiSnapshot = useUIStore.getState();
-      const asmSnapshot = useAssemblyStore.getState();
-      const isMatePickingNow =
-        asmSnapshot.isAssemblyMode &&
-        (uiSnapshot.activePropertyManager?.data?.assemblyPanel === 'MATE' ||
-          asmSnapshot.rebindMateContext !== null);
+      if (isEventFromViewportOverlay(e.target)) {
+        cancelPendingBoxSelection();
+        return;
+      }
 
       let prevTouchCount = 0;
       const controllerTouchCount = controllerRef.current?.getActiveTouchCount() ?? 0;
@@ -1108,20 +1036,6 @@ export function useViewportPointerInteraction({
 
         if (longPressTriggeredRef.current) {
           longPressTriggeredRef.current = false;
-          logFacePickDiag({
-            stage: 'pointerup',
-            pointerType: e.pointerType,
-            pointerId: e.pointerId,
-            activeTouchCount: prevTouchCount,
-            controllerTouchCount,
-            isMouseDown: isMouseDownRef.current,
-            selectionMode,
-            isWaitingForSketchPlane: uiSnapshot.isWaitingForSketchPlane,
-            isMeasuring: uiSnapshot.activeDialog === 'MEASURE',
-            isAssemblyMode: asmSnapshot.isAssemblyMode,
-            isMatePicking: isMatePickingNow,
-            earlyReturnReason: 'long_press_already_triggered',
-          });
           cancelPendingBoxSelection();
           return;
         }
@@ -1130,43 +1044,10 @@ export function useViewportPointerInteraction({
           controllerRef.current?.isTouchNavigating ||
           controllerRef.current?.isRecentlyTouchNavigating()
         ) {
-          logFacePickDiag({
-            stage: 'pointerup',
-            pointerType: e.pointerType,
-            pointerId: e.pointerId,
-            activeTouchCount: prevTouchCount,
-            controllerTouchCount,
-            isMouseDown: isMouseDownRef.current,
-            selectionMode,
-            isWaitingForSketchPlane: uiSnapshot.isWaitingForSketchPlane,
-            isMeasuring: uiSnapshot.activeDialog === 'MEASURE',
-            isAssemblyMode: asmSnapshot.isAssemblyMode,
-            isMatePicking: isMatePickingNow,
-            earlyReturnReason:
-              prevTouchCount >= 2
-                ? 'multi_touch_up'
-                : controllerRef.current?.isTouchNavigating
-                ? 'touch_navigating_active'
-                : 'touch_navigating_cooldown',
-          });
           cancelPendingBoxSelection();
           return;
         }
         if (!isMouseDownRef.current) {
-          logFacePickDiag({
-            stage: 'pointerup',
-            pointerType: e.pointerType,
-            pointerId: e.pointerId,
-            activeTouchCount: prevTouchCount,
-            controllerTouchCount,
-            isMouseDown: false,
-            selectionMode,
-            isWaitingForSketchPlane: uiSnapshot.isWaitingForSketchPlane,
-            isMeasuring: uiSnapshot.activeDialog === 'MEASURE',
-            isAssemblyMode: asmSnapshot.isAssemblyMode,
-            isMatePicking: isMatePickingNow,
-            earlyReturnReason: 'not_mouse_down_on_touch_up',
-          });
           cancelPendingBoxSelection();
           return;
         }
@@ -1182,30 +1063,11 @@ export function useViewportPointerInteraction({
       }
       const currentlySketching = useSketchStore.getState().isSketching;
       if (currentlySketching) {
-        logFacePickDiag({
-          stage: 'pointerup',
-          pointerType: e.pointerType,
-          pointerId: e.pointerId,
-          selectionMode,
-          earlyReturnReason: 'is_sketching_up',
-        });
         return;
       }
       const activeCam = controllerRef.current?.activeCamera ?? cameraRef.current;
       const isPrimaryUp = e.button === 0 || e.button === -1 || e.pointerType === 'touch';
       if (!isPrimaryUp || !containerRef.current || !activeCam) {
-        logFacePickDiag({
-          stage: 'pointerup',
-          pointerType: e.pointerType,
-          pointerId: e.pointerId,
-          button: e.button,
-          selectionMode,
-          earlyReturnReason: !isPrimaryUp
-            ? 'non_primary_button_up'
-            : !containerRef.current
-            ? 'missing_container'
-            : 'missing_camera',
-        });
         return;
       }
 
@@ -1219,13 +1081,6 @@ export function useViewportPointerInteraction({
         }
         void assemblyDragRef.current.endDrag(async () => {
           await assemblyController.solveAndCommit();
-        });
-        logFacePickDiag({
-          stage: 'pointerup',
-          pointerType: e.pointerType,
-          pointerId: e.pointerId,
-          selectionMode,
-          earlyReturnReason: 'assembly_soft_drag_ended',
         });
         return;
       }
@@ -1256,31 +1111,15 @@ export function useViewportPointerInteraction({
         } catch {
           // Ignore synthetic pointer capture release failures
         }
-        logFacePickDiag({
-          stage: 'pointerup',
-          pointerType: e.pointerType,
-          pointerId: e.pointerId,
-          selectionMode,
-          earlyReturnReason: 'transform_gizmo_drag_ended',
-        });
         return;
       }
-      logFacePickDiag({
-        stage: 'pointerup',
-        pointerType: e.pointerType,
-        pointerId: e.pointerId,
-        button: e.button,
-        activeTouchCount: prevTouchCount,
-        controllerTouchCount,
-        isMouseDown: isMouseDownRef.current,
-        hasMoved: hasMovedRef.current,
-        selectionMode,
-        isWaitingForSketchPlane: uiSnapshot.isWaitingForSketchPlane,
-        isMeasuring: uiSnapshot.activeDialog === 'MEASURE',
-        isAssemblyMode: asmSnapshot.isAssemblyMode,
-        isMatePicking: isMatePickingNow,
-        outcome: 'dispatch_to_click_handler',
-      });
+
+      // 防穿透保護：若 pointerdown 未在 3D 畫布上觸發（例如點擊懸浮工具列按鈕後僅冒泡 pointerup），嚴禁觸發畫布拾取
+      if (!isMouseDownRef.current) {
+        cancelPendingBoxSelection();
+        return;
+      }
+
       executeViewportClickAndBoxSelect({
         e,
         containerEl: containerRef.current,

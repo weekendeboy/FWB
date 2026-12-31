@@ -126,12 +126,14 @@ export const TabletViewportControls: React.FC<TabletViewportControlsProps> = ({
   return (
     <aside
       data-testid="tablet-viewport-controls"
+      data-viewport-overlay="true"
       aria-label="平板快捷操作列"
       style={{ bottom: `${rightBottomOffsetPx}px` }}
       className="absolute right-2.5 z-20 flex flex-col gap-1.5 p-1.5 rounded-xl bg-slate-900/90 border border-slate-700/80 shadow-2xl safe-area-pr transition-[bottom] duration-150"
       onPointerDown={stopEvent}
       onPointerUp={stopEvent}
       onPointerMove={stopEvent}
+      onPointerCancel={stopEvent}
       onMouseDown={stopEvent}
       onMouseUp={stopEvent}
       onClick={stopEvent}

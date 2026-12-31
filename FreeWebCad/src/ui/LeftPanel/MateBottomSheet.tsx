@@ -182,7 +182,10 @@ export const MateBottomSheet: React.FC = () => {
         setStatusMessage(okMsg);
         clearPendingMateTargets();
       } else {
-        const errMsg = `結合衝突已回滾 (${res.conflictingMateIds.join(', ')})`;
+        const errMsg =
+          res.conflictingMateIds.length > 0
+            ? `結合衝突已回滾 (${res.conflictingMateIds.join(', ')})`
+            : '結合無法收斂已回滾，請嘗試翻轉對齊或調整零件位置';
         setFeedback({ ok: false, text: errMsg });
         setStatusMessage(errMsg, { severity: 'error', lockMs: 3000 });
       }
@@ -230,10 +233,12 @@ export const MateBottomSheet: React.FC = () => {
     <section
       ref={sheetRef}
       data-testid="mate-bottom-sheet"
+      data-viewport-overlay="true"
       aria-label="精簡結合面板"
       onPointerDown={stopEvent}
       onPointerUp={stopEvent}
       onPointerMove={stopEvent}
+      onPointerCancel={stopEvent}
       onMouseDown={stopEvent}
       onMouseUp={stopEvent}
       onClick={stopEvent}
