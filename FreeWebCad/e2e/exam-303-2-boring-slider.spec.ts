@@ -31,6 +31,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 
 /**
@@ -63,7 +64,7 @@ async function measureStepFixtureTruth(
     spanZ: snap.boundingBox!.spanZ,
   };
 
-  await header.getByTestId('btn-new-document').click();
+  await createNewDocumentUI(page);
   await waitForCadAndSolverIdle(page, 20000);
   const emptySnap = await getSolidHealthSnapshot(page);
   expect(emptySnap.payloadCount).toBe(0);
@@ -857,7 +858,7 @@ test.describe('15200-1060303 (2/3 搪孔器滑塊) 全 UI 模擬 E2E 測試', ()
     expect(stepReport.faces).toBe(68);
 
     // Gate 2: 新建空白文件 -> OpenFileDialog 重讀剛匯出之 STEP -> 閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 20000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

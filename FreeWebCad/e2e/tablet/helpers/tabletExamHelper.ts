@@ -24,9 +24,11 @@ import {
 export type TabletLayoutMode = 'TABLET_LANDSCAPE' | 'TABLET_PORTRAIT';
 
 export type TabletRibbonTabName =
-  | '特徵 (Features)'
-  | '草圖 (Sketch)'
-  | '曲面 (Surfaces)';
+  | '特徵'
+  | '草圖'
+  | '曲面'
+  | '組裝'
+  | '評估';
 
 export interface TabletKeypadTracker {
   keypadCount: number;
@@ -238,7 +240,7 @@ export async function enterSketchOnPlaneTabletUI(page: Page, planeLabel: string)
   await planeNode.click();
 
   const header = page.locator('header');
-  const sketchTab = header.getByRole('button', { name: '草圖 (Sketch)' });
+  const sketchTab = header.getByRole('button', { name: '草圖', exact: true });
   await sketchTab.scrollIntoViewIfNeeded();
   await sketchTab.click();
 
@@ -263,7 +265,7 @@ export async function openFeatureFromRibbonTabletUI(
   buttonName: string
 ): Promise<Locator> {
   const header = page.locator('header');
-  const tabBtn = header.getByRole('button', { name: tabName });
+  const tabBtn = header.getByRole('button', { name: tabName, exact: true });
   await tabBtn.scrollIntoViewIfNeeded();
   await tabBtn.click();
 
@@ -296,7 +298,7 @@ export async function selectSketchToolTabletUI(
   dropdownTriggerTitle?: string
 ): Promise<void> {
   const header = page.locator('header');
-  const sketchTab = header.getByRole('button', { name: '草圖 (Sketch)' });
+  const sketchTab = header.getByRole('button', { name: '草圖', exact: true });
   const tabClass = (await sketchTab.getAttribute('class')) ?? '';
   if (!tabClass.includes('border-blue-500')) {
     await sketchTab.scrollIntoViewIfNeeded();

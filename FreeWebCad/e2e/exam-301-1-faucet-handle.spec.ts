@@ -35,6 +35,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
   type Point2D,
   type Point3D,
 } from './helpers/fullUiCadHelper';
@@ -1688,7 +1689,7 @@ test.describe('全 UI 考題驗收：301-1 水龍頭把手（Faucet Handle Stage
     fs.writeFileSync(roundtripPath, exported.content, 'utf8');
 
     try {
-      await page.getByTestId('btn-new-document').click();
+      await createNewDocumentUI(page);
       await waitForCadAndSolverIdle(page);
       const clearedHealth = await getSolidHealthSnapshot(page);
       expect(clearedHealth.payloadCount).toBe(0);

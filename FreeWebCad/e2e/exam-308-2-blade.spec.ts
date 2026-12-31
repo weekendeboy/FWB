@@ -25,6 +25,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 import { measureGroundTruthStepNode } from './helpers/stepTruthNode';
 
@@ -496,7 +497,7 @@ test.describe('Exam 15200-1060308 2/3 (調理機旋轉切刀) — 100% 全 UI �
     expect(stepReport.bsplineSurfaces).toBe(truthReport.bsplineSurfaces);
 
     // Gate 2: 開新檔 -> OpenFileDialog 重讀閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30000);
     expect((await getSolidHealthSnapshot(page)).payloadCount).toBe(0);
 

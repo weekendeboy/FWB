@@ -33,6 +33,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
   type Point2D,
   type Point3D,
 } from './helpers/fullUiCadHelper';
@@ -2422,7 +2423,7 @@ test.describe('Exam 304-1 果菜機本體 — 階段二全 UI 模擬驗證', () 
 
     // 閘門二：開新文件 ➔ STEP 重讀往返閉環驗證
     const header = page.locator('header');
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 20_000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

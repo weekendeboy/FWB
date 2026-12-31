@@ -28,6 +28,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 
 const SCREENSHOT_DIR = 'test-results/gate3h';
@@ -131,7 +132,7 @@ async function verifyStepRoundTripUI(
   const stepReport = inspectStepFileContent(exported.content);
 
   const header = page.locator('header');
-  await header.getByTestId('btn-new-document').click();
+  await createNewDocumentUI(page);
   await waitForCadAndSolverIdle(page);
   const emptyHealth = await getSolidHealthSnapshot(page);
   expect(emptyHealth.payloadCount).toBe(0);
@@ -690,7 +691,7 @@ test.describe('Gate 3.H: 變化半徑圓角、螺旋螺紋掃掠與自由曲面�
     expect(stepReport.bsplineSurfaces).toBeGreaterThanOrEqual(1);
 
     // 4. 新建 20×20×10 方塊並建立偏移 5mm 切割曲面 (Z=5) 執行 CUT_WITH_SURFACE 含反轉保留側驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page);
     await createBoxViaUI(page, 2, 2, 22, 22, 10);
     const boxCutHealth = await getSolidHealthSnapshot(page);

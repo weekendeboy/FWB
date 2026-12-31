@@ -27,6 +27,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 
 const SCREENSHOT_DIR = 'test-results/gate3k';
@@ -201,7 +202,7 @@ async function verifyStepRoundTripUI(
   const stepReport = inspectStepFileContent(exported.content);
 
   const header = page.locator('header');
-  await header.getByTestId('btn-new-document').click();
+  await createNewDocumentUI(page);
   await waitForCadAndSolverIdle(page);
   const emptyHealth = await getSolidHealthSnapshot(page);
   expect(emptyHealth.payloadCount).toBe(0);
@@ -336,7 +337,7 @@ test.describe('Gate 3.K: P0 Stage 1～6 多實體作用域、蝸線、投影曲�
     expect(Math.abs(stlStats.signedVolume - 18000) / 18000).toBeLessThan(0.01);
 
     // 開新檔重讀 Pad A STEP 驗證獨立單體重載
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page);
     await header.getByRole('button', { name: '開啟', exact: true }).click();
     const openDialog = page.locator('div:has-text("開啟檔案 (Open CAD File)")').first();
@@ -695,7 +696,7 @@ test.describe('Gate 3.K: P0 Stage 1～6 多實體作用域、蝸線、投影曲�
     expect((await getSolidHealthSnapshot(page)).featureErrors).toEqual({});
 
     // 3. 再開新檔測試多導引線 + NORMAL_TO_PROFILE 首尾相切放樣 LOFT + STEP 閉環
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page);
 
     // 底部中心矩形 24x24 @ plane-top (y=0)

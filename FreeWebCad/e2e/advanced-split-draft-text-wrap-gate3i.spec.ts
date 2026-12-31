@@ -29,6 +29,7 @@ import {
   exportStepViaUI,
   inspectStepFileContent,
   world3DToSketch2D,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 
 const SCREENSHOT_DIR = 'test-results/gate3i';
@@ -159,7 +160,7 @@ async function verifyStepRoundTripUI(
   const stepReport = inspectStepFileContent(exported.content);
 
   const header = page.locator('header');
-  await header.getByTestId('btn-new-document').click();
+  await createNewDocumentUI(page);
   await waitForCadAndSolverIdle(page);
   const emptyHealth = await getSolidHealthSnapshot(page);
   expect(emptyHealth.payloadCount).toBe(0);
@@ -411,7 +412,7 @@ test.describe('Gate 3.I: 實體分割、分模線階梯拔模、草圖文字與�
     expect(stepReport.faces).toBe(10); // 上4斜側 + 下4斜側 + 頂面 + 底面
 
     // 4. 再驗證階梯拔模 (STEP_DRAFT)
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page);
     await createBoxViaUI(page, -20, -10, 20, 10, 20);
 

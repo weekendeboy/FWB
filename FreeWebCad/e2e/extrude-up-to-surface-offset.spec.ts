@@ -21,6 +21,7 @@ import {
   getSolidHealthSnapshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 
 async function openAppAndWaitReady(page: Page): Promise<void> {
@@ -175,7 +176,7 @@ test.describe('Task 3.69: Extrude (PAD / POCKET) Up To Surface & Offset From Sur
     const report = inspectStepFileContent(exported.content);
     expect(report.solids).toBe(1);
 
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30000);
     await header.getByRole('button', { name: '開啟', exact: true }).click();
     const reOpenDialog = page.locator('div:has-text("開啟檔案 (Open CAD File)")').first();

@@ -36,6 +36,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
   type Point2D,
   type Point3D,
 } from './helpers/fullUiCadHelper';
@@ -1743,7 +1744,7 @@ test.describe('Exam 302-2 塑膠瓶旋蓋 (15200-1060302 2/2) 全 UI 驗證', ()
     expect(Math.abs(exportedSpansAsc[2] - truth4Spans[2])).toBeLessThanOrEqual(0.5);
 
     // 閘門二：開新檔 ➔ OpenFileDialog 重讀 STEP 往返閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30_000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

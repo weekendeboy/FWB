@@ -19,6 +19,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 import { measureGroundTruthStepNode } from './helpers/stepTruthNode';
 
@@ -1060,7 +1061,7 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     expect(stepReport.toroidalSurfaces).toBeGreaterThanOrEqual(3);
 
     // 閘門二：開新空白檔 ➔ OpenFileDialog 重讀 STEP 往返閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 20000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);
