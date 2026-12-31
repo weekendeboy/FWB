@@ -90,6 +90,7 @@ export const AssemblyRibbon: React.FC = () => {
     if (!isAssemblyMode) {
       setAssemblyMode(true);
     }
+    setActiveTransformTool(null);
     openPropertyManager({
       title: '結合 (Mates)',
       data: { assemblyPanel: 'MATE' },

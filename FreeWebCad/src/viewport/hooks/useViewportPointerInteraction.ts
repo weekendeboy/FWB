@@ -53,6 +53,7 @@ import { computeMeshSubShapeSelectionMetadata } from '../raycast/subShapeFingerp
 import { resolveSolidKeyFromFaceIndex } from '../SelectionRaycaster';
 import type { MeshSolidSubRange } from '../../types/worker-rpc';
 import type { TopoSubShapeRef } from '../../types/tnp';
+import { logFacePickDiag } from '../interaction/facePickDiagnostics';
 
 type ContextToolbarSetter = ReturnType<typeof useContextToolbarState>['setContextToolbarState'];
 
@@ -149,6 +150,10 @@ export function useViewportPointerInteraction({
 
   // 平板觸控與觸控筆狀態追蹤（防掌壓、多指互斥、長按快顯）
   const activeTouchPointersRef = useRef<Set<number>>(new Set());
+  const touchPointerGenRef = useRef<Map<number, number>>(new Map());
+  const touchPointerSeqRef = useRef<number>(0);
+  const activePrimaryPointerIdRef = useRef<number | null>(null);
+  const globalCleanupTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const lastPenActiveAtRef = useRef<number>(-Infinity);
   const dragThresholdRef = useRef<number>(MOUSE_DRAG_THRESHOLD_PX);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -161,26 +166,46 @@ export function useViewportPointerInteraction({
     }
   }, []);
 
-  // 全域觸控指標清理：防止觸控在視埠外、浮動面板上或視窗失焦時放開，
-  // 造成 activeTouchPointersRef 永久殘留 pointerId 進而鎖死單指選面（零件／草圖平面／組裝 Mate）
+  const clearGlobalCleanupTimers = useCallback(() => {
+    globalCleanupTimersRef.current.forEach((timerId) => clearTimeout(timerId));
+    globalCleanupTimersRef.current.clear();
+  }, []);
+
+  // 全域觸控指標清理（macrotask 兜底）：
+  // 嚴禁使用 queueMicrotask！在 window capture 階段呼叫 queueMicrotask 會在同一事件傳遞到
+  // React 氣泡階段 onPointerUp 前就先清空 isMouseDownRef，導致所有觸控單擊靜默早退。
+  // 改以 setTimeout(..., 0) 搭配世代序號檢查：讓 React onPointerUp 完整同步執行完畢，
+  // 僅在觸控放開於視埠外或被子層 stopPropagation 吞掉時才回收殘留 pointerId。
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleGlobalPointerEnd = (ev: PointerEvent) => {
       if (ev.pointerType !== 'touch') return;
       const pid = ev.pointerId;
-      // 使用 queueMicrotask 延後至同一次派發的 React onPointerUp 同步讀取完畢後再清理，
-      // 即使子層呼叫 stopPropagation 或觸控放開於視埠外也能確保零洩漏。
-      queueMicrotask(() => {
+      const capturedGen = touchPointerGenRef.current.get(pid);
+      if (capturedGen === undefined) return;
+      const timerId = setTimeout(() => {
+        globalCleanupTimersRef.current.delete(timerId);
+        if (touchPointerGenRef.current.get(pid) !== capturedGen) return;
+        touchPointerGenRef.current.delete(pid);
         activeTouchPointersRef.current.delete(pid);
-        if (activeTouchPointersRef.current.size === 0 && isMouseDownRef.current) {
+        if (
+          activePrimaryPointerIdRef.current === pid &&
+          activeTouchPointersRef.current.size === 0 &&
+          isMouseDownRef.current
+        ) {
+          activePrimaryPointerIdRef.current = null;
           isMouseDownRef.current = false;
           dragStartRef.current = null;
           hasMovedRef.current = false;
         }
-      });
+      }, 0);
+      globalCleanupTimersRef.current.add(timerId);
     };
     const handleResetAllTouch = () => {
+      clearGlobalCleanupTimers();
       activeTouchPointersRef.current.clear();
+      touchPointerGenRef.current.clear();
+      activePrimaryPointerIdRef.current = null;
       isMouseDownRef.current = false;
       dragStartRef.current = null;
       hasMovedRef.current = false;
@@ -200,20 +225,25 @@ export function useViewportPointerInteraction({
       window.removeEventListener('pointercancel', handleGlobalPointerEnd, true);
       window.removeEventListener('blur', handleResetAllTouch);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearGlobalCleanupTimers();
     };
-  }, [clearLongPressTimer]);
+  }, [clearLongPressTimer, clearGlobalCleanupTimers]);
 
   // 切換進入／退出 2D 草圖時強制清空 3D 視埠觸控追蹤表
   useEffect(() => {
+    clearGlobalCleanupTimers();
     activeTouchPointersRef.current.clear();
+    touchPointerGenRef.current.clear();
+    activePrimaryPointerIdRef.current = null;
     isMouseDownRef.current = false;
     dragStartRef.current = null;
     hasMovedRef.current = false;
     clearLongPressTimer();
-  }, [isSketching, clearLongPressTimer]);
+  }, [isSketching, clearLongPressTimer, clearGlobalCleanupTimers]);
 
   const cancelPendingBoxSelection = useCallback(() => {
     isMouseDownRef.current = false;
+    activePrimaryPointerIdRef.current = null;
     dragStartRef.current = null;
     hasMovedRef.current = false;
     setBoxSelection((prev) =>
@@ -226,8 +256,9 @@ export function useViewportPointerInteraction({
   useEffect(() => {
     return () => {
       clearLongPressTimer();
+      clearGlobalCleanupTimers();
     };
-  }, [clearLongPressTimer]);
+  }, [clearLongPressTimer, clearGlobalCleanupTimers]);
 
   // 滑鼠移動：射線求交懸停高亮與座標更新
   const handlePointerMove = useCallback(
@@ -426,11 +457,44 @@ export function useViewportPointerInteraction({
         }
       }
 
-      // 處理框選進行中 (依指標類型套用防手震位移閾值：滑鼠 4px、筆 5px、觸控 10px)
+      // 處理框選進行中 (依指標類型套用防手震位移閾值：滑鼠 4px、筆 5px、觸控 10px；
+      // 單面拾取模式【選草圖平面／測量／組裝 Mate】嚴禁劫持為藍綠框選)
       if (isMouseDownRef.current && dragStartRef.current) {
+        const uiForMove = useUIStore.getState();
+        const asmForMove = useAssemblyStore.getState();
+        const isSingleFacePicking =
+          uiForMove.isWaitingForSketchPlane ||
+          uiForMove.activeDialog === 'MEASURE' ||
+          (asmForMove.isAssemblyMode &&
+            (uiForMove.activePropertyManager?.data?.assemblyPanel === 'MATE' ||
+              asmForMove.rebindMateContext !== null));
         const dx = e.clientX - rect.left - dragStartRef.current.x;
         const dy = e.clientY - rect.top - dragStartRef.current.y;
-        if (Math.hypot(dx, dy) >= dragThresholdRef.current) {
+        const dist = Math.hypot(dx, dy);
+        if (isSingleFacePicking) {
+          // 單面拾取模式不啟動框選，僅在大位移拖曳（>= 24px）時取消誤判為點擊
+          if (dist >= MATE_TOUCH_DRAG_THRESHOLD_PX * 1.5) {
+            clearLongPressTimer();
+            hasMovedRef.current = true;
+            logFacePickDiag({
+              stage: 'pointermove',
+              pointerType: e.pointerType,
+              pointerId: e.pointerId,
+              hasMoved: true,
+              selectionMode,
+              isWaitingForSketchPlane: uiForMove.isWaitingForSketchPlane,
+              isMeasuring: uiForMove.activeDialog === 'MEASURE',
+              isAssemblyMode: asmForMove.isAssemblyMode,
+              isMatePicking:
+                asmForMove.isAssemblyMode &&
+                (uiForMove.activePropertyManager?.data?.assemblyPanel === 'MATE' ||
+                  asmForMove.rebindMateContext !== null),
+              earlyReturnReason: 'single_face_pick_drag_exceeded_24px',
+            });
+          }
+          return;
+        }
+        if (dist >= dragThresholdRef.current) {
           clearLongPressTimer();
           hasMovedRef.current = true;
           setContextToolbarState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
@@ -611,7 +675,17 @@ export function useViewportPointerInteraction({
     }
 
     // 2D 草圖期間由 SketchOverlay 接管觸控，嚴禁將該次 pointerId 登記進 3D 視埠追蹤表
-    if (useSketchStore.getState().isSketching) return;
+    if (useSketchStore.getState().isSketching) {
+      logFacePickDiag({
+        stage: 'pointerdown',
+        pointerType: e.pointerType,
+        pointerId: e.pointerId,
+        button: e.button,
+        selectionMode,
+        earlyReturnReason: 'is_sketching',
+      });
+      return;
+    }
 
     // 記錄觸控筆最後活動時間戳以驅動防掌壓時間窗
     if (e.pointerType === 'pen') {
@@ -621,12 +695,24 @@ export function useViewportPointerInteraction({
     // 追蹤觸控指標數量並即時處理雙指導覽互斥
     let activeTouchCount = 0;
     if (e.pointerType === 'touch') {
+      touchPointerSeqRef.current += 1;
+      touchPointerGenRef.current.set(e.pointerId, touchPointerSeqRef.current);
       activeTouchPointersRef.current.add(e.pointerId);
       activeTouchCount = Math.max(
         activeTouchPointersRef.current.size,
         controllerRef.current?.getActiveTouchCount() ?? 0
       );
       if (activeTouchCount >= 2 || controllerRef.current?.isTouchNavigating) {
+        logFacePickDiag({
+          stage: 'pointerdown',
+          pointerType: e.pointerType,
+          pointerId: e.pointerId,
+          activeTouchCount,
+          controllerTouchCount: controllerRef.current?.getActiveTouchCount() ?? 0,
+          selectionMode,
+          earlyReturnReason:
+            activeTouchCount >= 2 ? 'multi_touch_down' : 'controller_touch_navigating_down',
+        });
         clearLongPressTimer();
         cancelPendingBoxSelection();
         return;
@@ -645,12 +731,31 @@ export function useViewportPointerInteraction({
         lastPenActiveMs: lastPenActiveAtRef.current,
       })
     ) {
+      logFacePickDiag({
+        stage: 'pointerdown',
+        pointerType: e.pointerType,
+        pointerId: e.pointerId,
+        activeTouchCount,
+        selectionMode,
+        earlyReturnReason: 'palm_rejected_down',
+      });
       clearLongPressTimer();
       cancelPendingBoxSelection();
       return;
     }
 
-    if (e.button !== 0 && e.pointerType !== 'touch') return; // 滑鼠/筆僅處理左鍵
+    const isPrimaryDown = e.button === 0 || e.button === -1 || e.pointerType === 'touch';
+    if (!isPrimaryDown) {
+      logFacePickDiag({
+        stage: 'pointerdown',
+        pointerType: e.pointerType,
+        pointerId: e.pointerId,
+        button: e.button,
+        selectionMode,
+        earlyReturnReason: 'non_primary_button_down',
+      });
+      return; // 滑鼠/筆僅處理左鍵
+    }
 
     // 先檢查是否點擊左下角 CoordinateGizmo（平板／觸控加大命中範圍）
     if (
@@ -659,6 +764,13 @@ export function useViewportPointerInteraction({
         isTablet: isTabletLayout(uiState.layoutMode),
       })
     ) {
+      logFacePickDiag({
+        stage: 'pointerdown',
+        pointerType: e.pointerType,
+        pointerId: e.pointerId,
+        selectionMode,
+        earlyReturnReason: 'coordinate_gizmo_hit',
+      });
       clearLongPressTimer();
       return;
     }
@@ -747,11 +859,16 @@ export function useViewportPointerInteraction({
       }
     }
 
-    // 組合件 60 FPS Soft-Target 拖曳啟動 (activeTransformTool === 'MOVE' 時直接抓取浮動件)
+    // 組合件 60 FPS Soft-Target 拖曳啟動 (activeTransformTool === 'MOVE' 且非 Mate 選面時直接抓取浮動件)
     const asmState = useAssemblyStore.getState();
+    const isMatePickingDown =
+      asmState.isAssemblyMode &&
+      (uiState.activePropertyManager?.data?.assemblyPanel === 'MATE' ||
+        asmState.rebindMateContext !== null);
     if (
       activeCam &&
       asmState.isAssemblyMode &&
+      !isMatePickingDown &&
       asmState.activeTransformTool === 'MOVE' &&
       assemblyRendererRef?.current &&
       assemblyDragRef?.current
@@ -776,22 +893,32 @@ export function useViewportPointerInteraction({
           } catch {
             // Ignore synthetic pointer capture failures
           }
+          logFacePickDiag({
+            stage: 'pointerdown',
+            pointerType: e.pointerType,
+            pointerId: e.pointerId,
+            selectionMode,
+            isAssemblyMode: true,
+            earlyReturnReason: 'assembly_soft_drag_started',
+          });
           return;
         }
       }
     }
 
     isMouseDownRef.current = true;
+    activePrimaryPointerIdRef.current = e.pointerId;
     hasMovedRef.current = false;
     longPressTriggeredRef.current = false;
-    const asmForDrag = useAssemblyStore.getState();
-    const isTouchMatePick =
-      e.pointerType === 'touch' &&
-      asmForDrag.isAssemblyMode &&
-      (uiState.activePropertyManager?.data?.assemblyPanel === 'MATE' ||
-        asmForDrag.rebindMateContext !== null);
-    dragThresholdRef.current = isTouchMatePick
+    const isSingleFacePickingDown =
+      uiState.isWaitingForSketchPlane ||
+      uiState.activeDialog === 'MEASURE' ||
+      isMatePickingDown;
+    const isTabletNow = isTabletLayout(uiState.layoutMode);
+    dragThresholdRef.current = isSingleFacePickingDown
       ? MATE_TOUCH_DRAG_THRESHOLD_PX
+      : isTabletNow
+      ? Math.max(getDragThresholdPx(e.pointerType), TOUCH_DRAG_THRESHOLD_PX)
       : getDragThresholdPx(e.pointerType);
     const localStartX = e.clientX - rect.left;
     const localStartY = e.clientY - rect.top;
@@ -799,6 +926,21 @@ export function useViewportPointerInteraction({
       x: localStartX,
       y: localStartY,
     };
+    logFacePickDiag({
+      stage: 'pointerdown',
+      pointerType: e.pointerType,
+      pointerId: e.pointerId,
+      button: e.button,
+      activeTouchCount,
+      controllerTouchCount: controllerRef.current?.getActiveTouchCount() ?? 0,
+      isMouseDown: true,
+      selectionMode,
+      isWaitingForSketchPlane: uiState.isWaitingForSketchPlane,
+      isMeasuring: uiState.activeDialog === 'MEASURE',
+      isAssemblyMode: asmState.isAssemblyMode,
+      isMatePicking: isMatePickingDown,
+      outcome: 'armed_for_pick',
+    });
 
     // 單指觸控在預設模式 (!isBoxSelectMode) 下啟動長按 450ms 彈出表面快顯工具列
     clearLongPressTimer();
@@ -950,17 +1092,36 @@ export function useViewportPointerInteraction({
   const handlePointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       clearLongPressTimer();
+      const uiSnapshot = useUIStore.getState();
+      const asmSnapshot = useAssemblyStore.getState();
+      const isMatePickingNow =
+        asmSnapshot.isAssemblyMode &&
+        (uiSnapshot.activePropertyManager?.data?.assemblyPanel === 'MATE' ||
+          asmSnapshot.rebindMateContext !== null);
 
       let prevTouchCount = 0;
+      const controllerTouchCount = controllerRef.current?.getActiveTouchCount() ?? 0;
       if (e.pointerType === 'touch') {
-        prevTouchCount = Math.max(
-          activeTouchPointersRef.current.size,
-          controllerRef.current?.getActiveTouchCount() ?? 0
-        );
+        prevTouchCount = Math.max(activeTouchPointersRef.current.size, controllerTouchCount);
+        touchPointerGenRef.current.delete(e.pointerId);
         activeTouchPointersRef.current.delete(e.pointerId);
 
         if (longPressTriggeredRef.current) {
           longPressTriggeredRef.current = false;
+          logFacePickDiag({
+            stage: 'pointerup',
+            pointerType: e.pointerType,
+            pointerId: e.pointerId,
+            activeTouchCount: prevTouchCount,
+            controllerTouchCount,
+            isMouseDown: isMouseDownRef.current,
+            selectionMode,
+            isWaitingForSketchPlane: uiSnapshot.isWaitingForSketchPlane,
+            isMeasuring: uiSnapshot.activeDialog === 'MEASURE',
+            isAssemblyMode: asmSnapshot.isAssemblyMode,
+            isMatePicking: isMatePickingNow,
+            earlyReturnReason: 'long_press_already_triggered',
+          });
           cancelPendingBoxSelection();
           return;
         }
@@ -969,22 +1130,84 @@ export function useViewportPointerInteraction({
           controllerRef.current?.isTouchNavigating ||
           controllerRef.current?.isRecentlyTouchNavigating()
         ) {
+          logFacePickDiag({
+            stage: 'pointerup',
+            pointerType: e.pointerType,
+            pointerId: e.pointerId,
+            activeTouchCount: prevTouchCount,
+            controllerTouchCount,
+            isMouseDown: isMouseDownRef.current,
+            selectionMode,
+            isWaitingForSketchPlane: uiSnapshot.isWaitingForSketchPlane,
+            isMeasuring: uiSnapshot.activeDialog === 'MEASURE',
+            isAssemblyMode: asmSnapshot.isAssemblyMode,
+            isMatePicking: isMatePickingNow,
+            earlyReturnReason:
+              prevTouchCount >= 2
+                ? 'multi_touch_up'
+                : controllerRef.current?.isTouchNavigating
+                ? 'touch_navigating_active'
+                : 'touch_navigating_cooldown',
+          });
           cancelPendingBoxSelection();
           return;
         }
         if (!isMouseDownRef.current) {
+          logFacePickDiag({
+            stage: 'pointerup',
+            pointerType: e.pointerType,
+            pointerId: e.pointerId,
+            activeTouchCount: prevTouchCount,
+            controllerTouchCount,
+            isMouseDown: false,
+            selectionMode,
+            isWaitingForSketchPlane: uiSnapshot.isWaitingForSketchPlane,
+            isMeasuring: uiSnapshot.activeDialog === 'MEASURE',
+            isAssemblyMode: asmSnapshot.isAssemblyMode,
+            isMatePicking: isMatePickingNow,
+            earlyReturnReason: 'not_mouse_down_on_touch_up',
+          });
           cancelPendingBoxSelection();
           return;
         }
+      }
+
+      if (activePrimaryPointerIdRef.current === e.pointerId) {
+        activePrimaryPointerIdRef.current = null;
       }
 
       if (e.button === 1) {
         controllerRef.current?.hideOrbitPivotIndicator();
         return;
       }
-      if (useSketchStore.getState().isSketching) return;
+      const currentlySketching = useSketchStore.getState().isSketching;
+      if (currentlySketching) {
+        logFacePickDiag({
+          stage: 'pointerup',
+          pointerType: e.pointerType,
+          pointerId: e.pointerId,
+          selectionMode,
+          earlyReturnReason: 'is_sketching_up',
+        });
+        return;
+      }
       const activeCam = controllerRef.current?.activeCamera ?? cameraRef.current;
-      if ((e.button !== 0 && e.pointerType !== 'touch') || !containerRef.current || !activeCam) return;
+      const isPrimaryUp = e.button === 0 || e.button === -1 || e.pointerType === 'touch';
+      if (!isPrimaryUp || !containerRef.current || !activeCam) {
+        logFacePickDiag({
+          stage: 'pointerup',
+          pointerType: e.pointerType,
+          pointerId: e.pointerId,
+          button: e.button,
+          selectionMode,
+          earlyReturnReason: !isPrimaryUp
+            ? 'non_primary_button_up'
+            : !containerRef.current
+            ? 'missing_container'
+            : 'missing_camera',
+        });
+        return;
+      }
 
       // 若正在進行組合件 Soft-Target 拖曳，放開後單次提交 Zustand 與 SVD/QR 診斷
       if (assemblyDragRef?.current?.isDragging()) {
@@ -996,6 +1219,13 @@ export function useViewportPointerInteraction({
         }
         void assemblyDragRef.current.endDrag(async () => {
           await assemblyController.solveAndCommit();
+        });
+        logFacePickDiag({
+          stage: 'pointerup',
+          pointerType: e.pointerType,
+          pointerId: e.pointerId,
+          selectionMode,
+          earlyReturnReason: 'assembly_soft_drag_ended',
         });
         return;
       }
@@ -1026,8 +1256,31 @@ export function useViewportPointerInteraction({
         } catch {
           // Ignore synthetic pointer capture release failures
         }
+        logFacePickDiag({
+          stage: 'pointerup',
+          pointerType: e.pointerType,
+          pointerId: e.pointerId,
+          selectionMode,
+          earlyReturnReason: 'transform_gizmo_drag_ended',
+        });
         return;
       }
+      logFacePickDiag({
+        stage: 'pointerup',
+        pointerType: e.pointerType,
+        pointerId: e.pointerId,
+        button: e.button,
+        activeTouchCount: prevTouchCount,
+        controllerTouchCount,
+        isMouseDown: isMouseDownRef.current,
+        hasMoved: hasMovedRef.current,
+        selectionMode,
+        isWaitingForSketchPlane: uiSnapshot.isWaitingForSketchPlane,
+        isMeasuring: uiSnapshot.activeDialog === 'MEASURE',
+        isAssemblyMode: asmSnapshot.isAssemblyMode,
+        isMatePicking: isMatePickingNow,
+        outcome: 'dispatch_to_click_handler',
+      });
       executeViewportClickAndBoxSelect({
         e,
         containerEl: containerRef.current,
@@ -1037,7 +1290,7 @@ export function useViewportPointerInteraction({
         datumGeometryRendererRef,
         contourRegionOverlayRef,
         variableFilletOverlayRef,
-        isSketching,
+        isSketching: currentlySketching,
         modelGroupsRef,
         assemblyRendererRef,
         raycasterRef,
@@ -1051,7 +1304,29 @@ export function useViewportPointerInteraction({
         setBoxSelection,
       });
     },
-    [selectionMode, select, onMeshSelect, setContextToolbarState, cameraRef, controllerRef, datumPlaneRendererRef, modelGroupsRef, raycasterRef, containerRef, transformGizmoRef, gizmoDragSnapshotRef, setGizmoHudState, setBoxSelection]
+    [
+      selectionMode,
+      select,
+      onMeshSelect,
+      setContextToolbarState,
+      cameraRef,
+      controllerRef,
+      datumPlaneRendererRef,
+      datumGeometryRendererRef,
+      contourRegionOverlayRef,
+      variableFilletOverlayRef,
+      modelGroupsRef,
+      assemblyRendererRef,
+      assemblyDragRef,
+      raycasterRef,
+      containerRef,
+      transformGizmoRef,
+      gizmoDragSnapshotRef,
+      setGizmoHudState,
+      setBoxSelection,
+      clearLongPressTimer,
+      cancelPendingBoxSelection,
+    ]
   );
 
 
@@ -1061,6 +1336,7 @@ export function useViewportPointerInteraction({
       clearLongPressTimer();
       longPressTriggeredRef.current = false;
       if (e.pointerType === 'touch') {
+        touchPointerGenRef.current.delete(e.pointerId);
         activeTouchPointersRef.current.delete(e.pointerId);
       }
       cancelPendingBoxSelection();

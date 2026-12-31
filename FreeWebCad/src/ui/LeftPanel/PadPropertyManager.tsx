@@ -447,7 +447,10 @@ export const PadPropertyManager: React.FC = () => {
           </button>
         </div>
 
-        <div className="font-semibold text-slate-200 text-xs truncate max-w-[170px]">
+        <div
+          className="font-semibold text-slate-200 text-xs min-w-0 flex-1 pl-2 text-right truncate"
+          title={activePropertyManager?.title || '伸長 (Pad / Extrude)'}
+        >
           {activePropertyManager?.title || '伸長 (Pad / Extrude)'}
         </div>
       </div>

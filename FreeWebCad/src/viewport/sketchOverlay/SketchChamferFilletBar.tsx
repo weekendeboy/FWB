@@ -115,7 +115,9 @@ export const SketchChamferFilletBar: React.FC = () => {
       onPointerMove={stopEvent}
       onMouseDown={stopEvent}
       onClick={stopEvent}
-      className="absolute top-14 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] rounded-xl bg-slate-900/95 border border-sky-500/60 shadow-2xl px-3 py-2 text-xs text-slate-100 backdrop-blur-sm"
+      className={`absolute ${
+        layoutMode === 'TABLET_PORTRAIT' ? 'top-[116px]' : 'top-14'
+      } left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] rounded-xl bg-slate-900/95 border border-sky-500/60 shadow-2xl px-3 py-2 text-xs text-slate-100 backdrop-blur-sm`}
     >
       <div className="flex flex-wrap items-center justify-center gap-2">
         <div className="flex items-center gap-1.5 font-semibold text-sky-300 shrink-0">

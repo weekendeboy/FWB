@@ -16,6 +16,7 @@ export const ConfirmationCorner: React.FC = () => {
     triggerSecondaryToolCancel,
     confirmationCornerPos,
     layoutMode,
+    isLeftDrawerOpen,
   } = useUIStore();
   const isTablet = isTabletLayout(layoutMode);
   const isPortrait = layoutMode === 'TABLET_PORTRAIT';
@@ -27,8 +28,17 @@ export const ConfirmationCorner: React.FC = () => {
     !confirmationCornerPos &&
     activePropertyManager?.data?.assemblyPanel === 'MATE';
 
+  // 平板左側抽屜開啟時（直向任何抽屜／橫向屬性面板），面板頂部已自帶 ✓ / ✗ 控制列，
+  // 隱藏固定右上角的 ConfirmationCorner，避免浮蓋遮擋面板標題尾字。
+  const isOccludingOpenDrawer =
+    isTablet &&
+    isLeftDrawerOpen &&
+    !confirmationCornerPos &&
+    (isPortrait || (!isSketching && activePropertyManager !== null));
+
   const isVisible =
     !isMateBottomSheetActive &&
+    !isOccludingOpenDrawer &&
     (isSketching || activePropertyManager !== null || hasSecondaryToolCallbacks);
 
   if (!isVisible) {

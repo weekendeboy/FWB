@@ -20,7 +20,9 @@ import {
 import { useSketchStore } from '../store/useSketchStore';
 import { useCadStore } from '../store/useCadStore';
 import { useUIStore } from '../store/useUIStore';
+import { useAssemblyStore } from '../store/useAssemblyStore';
 import {
+  MATE_TOUCH_DRAG_THRESHOLD_PX,
   TOUCH_DRAG_THRESHOLD_PX,
   TOUCH_NAV_COOLDOWN_MS,
   computeTwoFingerGesture,
@@ -73,6 +75,9 @@ export class ViewportController {
 
   // 多點觸控指標追蹤（選項 A：單指旋轉 >=10px、雙指縮放平移、嚴禁三指手勢）
   private activeTouchPointers: Map<number, ScreenPoint> = new Map();
+  private touchPointerGen: Map<number, number> = new Map();
+  private touchPointerSeq = 0;
+  private touchCleanupTimers: Set<ReturnType<typeof setTimeout>> = new Set();
   private touchStartPos: ScreenPoint | null = null;
   private isSingleTouchOrbitActive = false;
   private isTwoFingerActive = false;
@@ -352,12 +357,35 @@ export class ViewportController {
     this.zoomToFit();
   }
 
+  private clearTouchCleanupTimers(): void {
+    this.touchCleanupTimers.forEach((timerId) => clearTimeout(timerId));
+    this.touchCleanupTimers.clear();
+  }
+
   private onWindowBlur = (): void => {
+    this.clearTouchCleanupTimers();
     this.activeTouchPointers.clear();
+    this.touchPointerGen.clear();
     this.touchStartPos = null;
     this.isSingleTouchOrbitActive = false;
     this.isTwoFingerActive = false;
     this.isTouchNavigating = false;
+  };
+
+  // Capture 階段兜底清理：子層浮動面板若呼叫 stopPropagation() 阻止氣泡至 window，
+  // 透過 macrotask (setTimeout 0) 在同一次事件派發完成後再回收殘留 pointerId，
+  // 不影響 React onPointerUp 同步讀取 getActiveTouchCount()，同時徹底杜絕 pointerId 洩漏。
+  private onPointerEndCapture = (e: PointerEvent): void => {
+    if (e.pointerType !== 'touch') return;
+    const pid = e.pointerId;
+    const capturedGen = this.touchPointerGen.get(pid);
+    if (capturedGen === undefined) return;
+    const timerId = setTimeout(() => {
+      this.touchCleanupTimers.delete(timerId);
+      if (this.touchPointerGen.get(pid) !== capturedGen) return;
+      this.endTouchPointer(pid);
+    }, 0);
+    this.touchCleanupTimers.add(timerId);
   };
 
   private initEventListeners(): void {
@@ -365,6 +393,8 @@ export class ViewportController {
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerCancel);
+    window.addEventListener('pointerup', this.onPointerEndCapture, true);
+    window.addEventListener('pointercancel', this.onPointerEndCapture, true);
     window.addEventListener('blur', this.onWindowBlur);
     this.domElement.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
@@ -375,10 +405,14 @@ export class ViewportController {
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerCancel);
+    window.removeEventListener('pointerup', this.onPointerEndCapture, true);
+    window.removeEventListener('pointercancel', this.onPointerEndCapture, true);
     window.removeEventListener('blur', this.onWindowBlur);
     this.domElement.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('keydown', this.onKeyDown);
+    this.clearTouchCleanupTimers();
     this.activeTouchPointers.clear();
+    this.touchPointerGen.clear();
     this.touchStartPos = null;
     this.isSingleTouchOrbitActive = false;
     this.isTwoFingerActive = false;
@@ -556,6 +590,7 @@ export class ViewportController {
   }
 
   private endTouchPointer(pointerId: number): void {
+    this.touchPointerGen.delete(pointerId);
     if (!this.activeTouchPointers.has(pointerId)) return;
     this.activeTouchPointers.delete(pointerId);
 
@@ -594,8 +629,13 @@ export class ViewportController {
       return;
     }
 
-    // 選項 A 多點觸控追蹤（僅 touch）
+    // 選項 A 多點觸控追蹤（僅 touch；2D 草圖模式由 SketchOverlay 接管，不登記 3D 導覽觸控）
     if (e.pointerType === 'touch') {
+      if (useSketchStore.getState().isSketching) {
+        return;
+      }
+      this.touchPointerSeq += 1;
+      this.touchPointerGen.set(e.pointerId, this.touchPointerSeq);
       this.activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const count = this.activeTouchPointers.size;
 
@@ -670,13 +710,24 @@ export class ViewportController {
       if (this.isTwoFingerActive || this.isTouchNavigating && !this.isSingleTouchOrbitActive) {
         return;
       }
-      if (useSketchStore.getState().isSketching || useUIStore.getState().isBoxSelectMode) {
+      const uiForOrbit = useUIStore.getState();
+      if (useSketchStore.getState().isSketching || uiForOrbit.isBoxSelectMode) {
         return;
       }
       if (!this.isSingleTouchOrbitActive) {
         if (!this.touchStartPos) return;
+        const asmForOrbit = useAssemblyStore.getState();
+        const isSingleFacePicking =
+          uiForOrbit.isWaitingForSketchPlane ||
+          uiForOrbit.activeDialog === 'MEASURE' ||
+          (asmForOrbit.isAssemblyMode &&
+            (uiForOrbit.activePropertyManager?.data?.assemblyPanel === 'MATE' ||
+              asmForOrbit.rebindMateContext !== null));
+        const orbitThreshold = isSingleFacePicking
+          ? MATE_TOUCH_DRAG_THRESHOLD_PX
+          : TOUCH_DRAG_THRESHOLD_PX;
         const dist = Math.hypot(curr.x - this.touchStartPos.x, curr.y - this.touchStartPos.y);
-        if (dist < TOUCH_DRAG_THRESHOLD_PX) {
+        if (dist < orbitThreshold) {
           return;
         }
         this.isSingleTouchOrbitActive = true;
