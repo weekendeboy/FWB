@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   ViewZoomFitIcon,
   ViewOrientationCubeIcon,
@@ -69,7 +69,7 @@ export const HeadsUpViewToolbar: React.FC = () => {
       className={
         isTablet
           ? isPortrait
-            ? 'absolute top-2.5 left-2 z-10 flex items-center bg-slate-900/85 backdrop-blur-md border border-slate-700/80 rounded-full px-1.5 py-1 shadow-xl space-x-0.5 text-slate-300'
+            ? 'absolute top-2.5 left-2 z-10 flex items-center bg-slate-900/90 border border-slate-700/80 rounded-full px-1 py-0.5 shadow-xl space-x-0.5 text-slate-300 max-w-[calc(100%-16px)] overflow-x-auto no-scrollbar'
             : 'absolute top-2.5 left-1/2 -translate-x-1/2 z-10 flex items-center bg-slate-900/85 backdrop-blur-md border border-slate-700/80 rounded-full px-1.5 py-1 shadow-xl space-x-1 text-slate-300 max-w-[calc(100%-24px)]'
           : 'absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center bg-slate-900/80 backdrop-blur-md border border-slate-700/80 rounded-full px-2 py-1 shadow-xl space-x-1 text-slate-300'
       }
@@ -78,9 +78,10 @@ export const HeadsUpViewToolbar: React.FC = () => {
       <button
         type="button"
         className={`${
-          isTablet ? 'min-w-[44px] min-h-[44px] flex items-center justify-center' : 'p-1.5'
+          isTablet ? 'min-w-[40px] min-h-[40px] shrink-0 flex items-center justify-center' : 'p-1.5'
         } hover:text-white hover:bg-slate-700/60 rounded-full transition-colors`}
         title="整頁模式 / 最適大小 (快捷鍵: F)"
+        aria-label="最適大小"
         onClick={() => {
           window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }));
         }}
@@ -88,7 +89,37 @@ export const HeadsUpViewToolbar: React.FC = () => {
         <ViewZoomFitIcon className="w-4 h-4" />
       </button>
 
-      <div className="w-[1px] h-4 bg-slate-700/80 my-auto" />
+      {/* 備援放大 / 縮小按鈕 */}
+      <button
+        type="button"
+        data-testid="hud-zoom-in"
+        className={`${
+          isTablet ? 'min-w-[36px] min-h-[40px] shrink-0 flex items-center justify-center' : 'p-1.5'
+        } hover:text-white hover:bg-slate-700/60 rounded-full transition-colors`}
+        title="放大視角"
+        aria-label="放大視角"
+        onClick={() => {
+          window.dispatchEvent(new CustomEvent('fwc-zoom-step', { detail: { direction: 'IN' } }));
+        }}
+      >
+        <ZoomIn className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        data-testid="hud-zoom-out"
+        className={`${
+          isTablet ? 'min-w-[36px] min-h-[40px] shrink-0 flex items-center justify-center' : 'p-1.5'
+        } hover:text-white hover:bg-slate-700/60 rounded-full transition-colors`}
+        title="縮小視角"
+        aria-label="縮小視角"
+        onClick={() => {
+          window.dispatchEvent(new CustomEvent('fwc-zoom-step', { detail: { direction: 'OUT' } }));
+        }}
+      >
+        <ZoomOut className="w-3.5 h-3.5" />
+      </button>
+
+      <div className="w-[1px] h-4 bg-slate-700/80 my-auto shrink-0" />
 
       {/* 視角方位 (Space) */}
       <div className="relative">

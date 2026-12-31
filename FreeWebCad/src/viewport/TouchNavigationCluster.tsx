@@ -23,6 +23,7 @@ export const TouchNavigationCluster: React.FC<TouchNavigationClusterProps> = ({
 }) => {
   const layoutMode = useUIStore((s) => s.layoutMode);
   const numericKeypad = useUIStore((s) => s.numericKeypad);
+  const mateBottomSheetHeightPx = useUIStore((s) => s.mateBottomSheetHeightPx);
 
   if (!isTabletLayout(layoutMode)) {
     return null;
@@ -37,10 +38,13 @@ export const TouchNavigationCluster: React.FC<TouchNavigationClusterProps> = ({
     return null;
   }
 
+  const bottomOffsetPx = mateBottomSheetHeightPx > 0 ? mateBottomSheetHeightPx + 12 : 16;
+
   return (
     <div
       data-testid="touch-navigation-cluster"
-      className="absolute bottom-4 left-3 z-30 flex items-end gap-2 pointer-events-none safe-area-pl"
+      style={{ bottom: `${bottomOffsetPx}px` }}
+      className="absolute left-3 z-30 flex items-end gap-2 pointer-events-none safe-area-pl transition-[bottom] duration-150"
     >
       <VirtualOrbitJoystick controllerRef={controllerRef} />
       <ExpandableZoomSlider controllerRef={controllerRef} />

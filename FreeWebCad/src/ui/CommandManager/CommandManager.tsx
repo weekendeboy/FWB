@@ -43,6 +43,7 @@ import { SketchRibbon, tryStartSketch } from './SketchRibbon';
 import { SurfaceRibbon } from './SurfaceRibbon';
 import { AssemblyRibbon } from './AssemblyRibbon';
 import { EvaluateRibbon } from './EvaluateRibbon';
+import { requestNewPartWithConfirm } from '../../utils/documentReset';
 import { isTabletLayout } from '../../utils/deviceProfile';
 
 interface RibbonButtonProps {
@@ -100,12 +101,10 @@ export const CommandManager: React.FC = () => {
     activeRibbonTab,
     setActiveRibbonTab,
     openPropertyManager,
-    closePropertyManager,
     openDialog,
-    setStatusMessage,
     layoutMode,
   } = useUIStore();
-  const { document, createNewDocument } = useCadStore();
+  const { document } = useCadStore();
   const isTablet = isTabletLayout(layoutMode);
   const isPortrait = layoutMode === 'TABLET_PORTRAIT';
   const ribbonScrollRef = useRef<HTMLDivElement>(null);
@@ -131,43 +130,8 @@ export const CommandManager: React.FC = () => {
     };
   }, [activeRibbonTab, layoutMode, updateScrollIndicators]);
 
-  const executeNewDocument = () => {
-    if (useSketchStore.getState().isSketching) {
-      useSketchStore.getState().exitSketch();
-    }
-    if (useUIStore.getState().activePropertyManager) {
-      closePropertyManager();
-    }
-    createNewDocument('Part1');
-    setActiveRibbonTab('FEATURES');
-    setStatusMessage('已建立新零件文件 (Part1)');
-  };
-
   const handleNewDocument = () => {
-    const doc = useCadStore.getState().document;
-    const hasFeatures = Boolean(
-      doc?.bodies.some((b) =>
-        b.features.some(
-          (f) => f.id !== 'plane-front' && f.id !== 'plane-top' && f.id !== 'plane-right'
-        )
-      )
-    );
-    const hasDraftSketch =
-      useSketchStore.getState().isSketching &&
-      Object.keys(useSketchStore.getState().entities).length > 0;
-
-    if (hasFeatures || hasDraftSketch) {
-      useUIStore.getState().openConfirmDialog({
-        title: '新建零件文件',
-        message: '目前檔案尚有草圖或特徵內容。建立新零件將會清空目前畫面與未儲存的修改，確定要繼續嗎？',
-        confirmLabel: '確定新建',
-        cancelLabel: '取消',
-        destructive: true,
-        onConfirm: executeNewDocument,
-      });
-      return;
-    }
-    executeNewDocument();
+    requestNewPartWithConfirm('Part1');
   };
 
   const handleOpenFeature = async (
@@ -204,14 +168,18 @@ export const CommandManager: React.FC = () => {
       <div
         className={
           isTablet
-            ? 'flex items-center justify-between px-2 min-h-[48px] bg-slate-900 border-b border-slate-700/80 text-xs overflow-x-auto touch-pan-x gap-2 safe-area-pl safe-area-pr'
+            ? 'flex items-center justify-between px-2 min-h-[48px] bg-slate-900 border-b border-slate-700/80 text-xs gap-1.5 safe-area-pl safe-area-pr overflow-hidden'
             : 'flex items-center justify-between px-3 h-8 bg-slate-900 border-b border-slate-700/80 text-xs'
         }
       >
-        <div className={`flex items-center space-x-1 ${isTablet ? 'shrink-0' : ''}`}>
+        <div
+          className={`flex items-center space-x-1 min-w-0 flex-1 ${
+            isTablet ? 'overflow-x-auto touch-pan-x no-scrollbar' : ''
+          }`}
+        >
           <div
             className={`font-bold text-blue-400 flex items-center gap-1.5 tracking-wider shrink-0 ${
-              isPortrait ? 'mr-1' : 'mr-3'
+              isPortrait ? 'mr-0.5' : 'mr-3'
             }`}
           >
             <CadBrandIcon className="w-4 h-4 shrink-0" />
@@ -242,7 +210,9 @@ export const CommandManager: React.FC = () => {
                 onClick={() => setActiveRibbonTab(tab.id)}
                 className={`${
                   isTablet
-                    ? 'px-3 min-h-[44px] flex items-center whitespace-nowrap shrink-0'
+                    ? isPortrait
+                      ? 'px-2 min-h-[44px] flex items-center whitespace-nowrap shrink-0'
+                      : 'px-3 min-h-[44px] flex items-center whitespace-nowrap shrink-0'
                     : 'px-3 py-1'
                 } text-xs font-medium rounded-t transition-colors ${
                   activeRibbonTab === tab.id
@@ -256,14 +226,22 @@ export const CommandManager: React.FC = () => {
           </div>
         </div>
 
-        {/* 檔案與系統快捷指示 */}
-        <div className={`flex items-center space-x-2 text-slate-400 text-xs ${isTablet ? 'shrink-0' : ''}`}>
+        {/* 檔案與系統快捷指示（常駐固定於右側，窄螢幕絕不裁切「匯出」） */}
+        <div
+          className={`flex items-center ${
+            isPortrait ? 'space-x-1 pl-1 border-l border-slate-700/80' : 'space-x-2'
+          } text-slate-400 text-xs shrink-0`}
+        >
           <button
             type="button"
             data-testid="btn-new-document"
             onClick={handleNewDocument}
             className={`flex items-center gap-1 ${
-              isTablet ? 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0' : 'px-2 py-0.5'
+              isTablet
+                ? isPortrait
+                  ? 'px-1.5 min-h-[40px] min-w-[40px] justify-center whitespace-nowrap shrink-0'
+                  : 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0'
+                : 'px-2 py-0.5'
             } rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors`}
             title="新建零件文件 (Ctrl+N)"
           >
@@ -272,9 +250,14 @@ export const CommandManager: React.FC = () => {
           </button>
           <button
             type="button"
+            data-testid="btn-open-document"
             onClick={() => openDialog('OPEN_FILE')}
             className={`flex items-center gap-1 ${
-              isTablet ? 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0' : 'px-2 py-0.5'
+              isTablet
+                ? isPortrait
+                  ? 'px-1.5 min-h-[40px] min-w-[40px] justify-center whitespace-nowrap shrink-0'
+                  : 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0'
+                : 'px-2 py-0.5'
             } rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors`}
             title="開啟檔案 (Ctrl+O)"
           >
@@ -283,9 +266,14 @@ export const CommandManager: React.FC = () => {
           </button>
           <button
             type="button"
+            data-testid="btn-export-document"
             onClick={() => openDialog('EXPORT')}
             className={`flex items-center gap-1 ${
-              isTablet ? 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0' : 'px-2 py-0.5'
+              isTablet
+                ? isPortrait
+                  ? 'px-1.5 min-h-[40px] min-w-[40px] justify-center whitespace-nowrap shrink-0'
+                  : 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0'
+                : 'px-2 py-0.5'
             } rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors`}
             title="匯出模型"
           >

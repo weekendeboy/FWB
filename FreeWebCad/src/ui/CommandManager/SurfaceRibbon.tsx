@@ -43,7 +43,7 @@ const SurfaceRibbonButton: React.FC<SurfaceRibbonButtonProps> = ({
     type="button"
     disabled={disabled}
     onClick={onClick}
-    className={`flex flex-col items-center justify-center px-2 py-1 min-w-[56px] h-[60px] rounded transition-colors text-xs select-none ${
+    className={`flex flex-col items-center justify-center px-2 py-1 min-w-[56px] h-[60px] shrink-0 rounded transition-colors text-xs select-none ${
       disabled
         ? 'opacity-40 cursor-not-allowed text-slate-500'
         : 'text-slate-300 hover:bg-slate-700/60 hover:text-white'
@@ -51,14 +51,14 @@ const SurfaceRibbonButton: React.FC<SurfaceRibbonButtonProps> = ({
     title={title ?? label}
   >
     <div className="w-6 h-6 flex items-center justify-center mb-1">{icon}</div>
-    <span className="leading-tight text-[11px] text-center font-medium line-clamp-1">
+    <span className="leading-tight text-[11px] text-center font-medium whitespace-nowrap">
       {label}
     </span>
   </button>
 );
 
 const RibbonDivider: React.FC = () => (
-  <div className="w-[1px] h-10 bg-slate-700/80 my-auto mx-1" />
+  <div className="w-[1px] h-10 bg-slate-700/80 my-auto mx-1 shrink-0" />
 );
 
 export const SurfaceRibbon: React.FC = () => {

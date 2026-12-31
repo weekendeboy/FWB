@@ -16,6 +16,10 @@ import { useCadStore } from '../../store/useCadStore';
 import { useAssemblyStore } from '../../store/useAssemblyStore';
 import type { AssemblyPrimitiveSpec } from '../../types/assembly';
 import { assemblyController } from '../../utils/assemblyController';
+import {
+  computeAutoInsertOffsetX,
+  estimatePrimitiveHalfWidth,
+} from '../../utils/assemblyPlacementUtils';
 
 interface PresetItem {
   id: string;
@@ -62,7 +66,7 @@ export const InsertComponentDialog: React.FC = () => {
   const setStatusMessage = useUIStore((s) => s.setStatusMessage);
   const partDoc = useCadStore((s) => s.document);
   const prototypes = useAssemblyStore((s) => s.prototypes);
-  const existingCount = useAssemblyStore((s) => Object.keys(s.instances).length);
+  const instances = useAssemblyStore((s) => s.instances);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isBusy, setIsBusy] = useState(false);
@@ -76,7 +80,8 @@ export const InsertComponentDialog: React.FC = () => {
     setIsBusy(true);
     setErrorMsg(null);
     try {
-      const offsetX = existingCount * 35;
+      const halfWidth = estimatePrimitiveHalfWidth(preset.spec);
+      const offsetX = computeAutoInsertOffsetX(instances, prototypes, halfWidth, 20);
       await assemblyController.insertComponentFromPrimitive(preset.spec, {
         initialTransform: {
           position: { x: offsetX, y: 0, z: 0 },
@@ -97,8 +102,13 @@ export const InsertComponentDialog: React.FC = () => {
     setIsBusy(true);
     setErrorMsg(null);
     try {
+      const offsetX = computeAutoInsertOffsetX(instances, prototypes, 25, 20);
       await assemblyController.insertComponentFromDocument(partDoc, {
         name: partDoc.name,
+        initialTransform: {
+          position: { x: offsetX, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+        },
       });
       closeDialog();
     } catch (err) {
@@ -109,7 +119,10 @@ export const InsertComponentDialog: React.FC = () => {
   };
 
   const handleInsertExisting = (contentHash: string) => {
-    const offsetX = existingCount * 30;
+    const proto = prototypes[contentHash];
+    const bbox = proto?.boundingBox;
+    const halfWidth = bbox ? Math.max(0, (bbox.max.x - bbox.min.x) / 2) : 25;
+    const offsetX = computeAutoInsertOffsetX(instances, prototypes, halfWidth, 20);
     const res = assemblyController.insertExistingPrototype(contentHash, {
       initialTransform: {
         position: { x: offsetX, y: 0, z: 0 },

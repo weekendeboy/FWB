@@ -47,7 +47,7 @@ export const RibbonDropdownButton: React.FC<RibbonDropdownButtonProps> = ({
   }, []);
 
   return (
-    <div ref={containerRef} className="relative flex items-center h-[60px]">
+    <div ref={containerRef} className="relative flex items-center h-[60px] shrink-0">
       <button
         type="button"
         onClick={onClick}
@@ -59,7 +59,7 @@ export const RibbonDropdownButton: React.FC<RibbonDropdownButtonProps> = ({
         title={title || label}
       >
         <div className="w-6 h-6 flex items-center justify-center mb-1">{icon}</div>
-        <span className="leading-tight text-[11px] text-center font-medium line-clamp-1">
+        <span className="leading-tight text-[11px] text-center font-medium whitespace-nowrap">
           {label}
         </span>
       </button>

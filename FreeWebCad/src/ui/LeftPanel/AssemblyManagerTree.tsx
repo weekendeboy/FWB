@@ -16,6 +16,7 @@ import {
   EyeOff,
   Link2,
   PauseCircle,
+  Pencil,
   PlayCircle,
   Trash2,
   Unlock,
@@ -25,6 +26,10 @@ import { useAssemblyStore } from '../../store/useAssemblyStore';
 import { useUIStore } from '../../store/useUIStore';
 import type { AssemblyComponentInstance, MateType } from '../../types/assembly';
 import { assemblyController } from '../../utils/assemblyController';
+import {
+  eulerDegToPlacement,
+  placementToEulerDeg,
+} from '../../utils/assemblyPlacementUtils';
 
 const MATE_SHORT_LABEL: Record<MateType, string> = {
   COINCIDENT: '重合',
@@ -77,6 +82,9 @@ export const AssemblyManagerTree: React.FC = () => {
   const toggleSuppressInstance = useAssemblyStore((s) => s.toggleSuppressInstance);
   const toggleVisibilityInstance = useAssemblyStore((s) => s.toggleVisibilityInstance);
   const removeInstance = useAssemblyStore((s) => s.removeInstance);
+  const renameInstance = useAssemblyStore((s) => s.renameInstance);
+  const updateInstanceTransform = useAssemblyStore((s) => s.updateInstanceTransform);
+  const pushAssemblySnapshot = useAssemblyStore((s) => s.pushAssemblySnapshot);
   const toggleSuppressMate = useAssemblyStore((s) => s.toggleSuppressMate);
   const flipMateAlignment = useAssemblyStore((s) => s.flipMateAlignment);
   const removeMate = useAssemblyStore((s) => s.removeMate);
@@ -87,11 +95,15 @@ export const AssemblyManagerTree: React.FC = () => {
   const openPropertyManager = useUIStore((s) => s.openPropertyManager);
 
   const [matesExpanded, setMatesExpanded] = useState(true);
+  const [editingInstanceId, setEditingInstanceId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
 
   const instanceList = Object.values(instances);
   const subAssemblyList = Object.values(subAssemblies);
   const mateList = Object.values(mates);
   const conflictSet = new Set(conflictingMateIds);
+  const activeTransformInstance =
+    selectedInstanceIds.length === 1 ? instances[selectedInstanceIds[0]] ?? null : null;
 
   return (
     <div
@@ -252,7 +264,31 @@ export const AssemblyManagerTree: React.FC = () => {
                     {prefix.label}
                   </span>
                 )}
-                <span className="truncate flex-1">{inst.name}</span>
+                {editingInstanceId === inst.instanceId ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    aria-label="重新命名零組件"
+                    value={renameDraft}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={() => {
+                      renameInstance(inst.instanceId, renameDraft);
+                      setEditingInstanceId(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        renameInstance(inst.instanceId, renameDraft);
+                        setEditingInstanceId(null);
+                      } else if (e.key === 'Escape') {
+                        setEditingInstanceId(null);
+                      }
+                    }}
+                    className="flex-1 min-w-0 px-1 py-0.5 rounded bg-slate-950 border border-sky-500 text-xs text-white"
+                  />
+                ) : (
+                  <span className="truncate flex-1">{inst.name}</span>
+                )}
                 {inst.loadState === 'LIGHTWEIGHT' && (
                   <span
                     data-testid={`asm-badge-lw-${inst.instanceId}`}
@@ -263,15 +299,31 @@ export const AssemblyManagerTree: React.FC = () => {
                   </span>
                 )}
 
-                {/* Inline Action Icons */}
+                {/* Inline Action Icons (選取時常駐顯示以支援觸控裝置) */}
                 <div
-                  className="hidden group-hover:flex items-center gap-0.5"
+                  className={`${
+                    isSelected ? 'flex' : 'hidden group-hover:flex'
+                  } items-center gap-0.5 shrink-0`}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <button
                     type="button"
+                    data-testid={`asm-rename-${inst.instanceId}`}
+                    title="重新命名"
+                    aria-label={`重新命名 ${inst.name}`}
+                    onClick={() => {
+                      setEditingInstanceId(inst.instanceId);
+                      setRenameDraft(inst.name);
+                    }}
+                    className="p-0.5 rounded hover:bg-slate-700 text-slate-300"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
                     data-testid={`asm-toggle-fix-${inst.instanceId}`}
                     title={inst.isFixed ? '改為浮動 (Float)' : '固定 (Fix)'}
+                    aria-label={inst.isFixed ? '改為浮動' : '固定零組件'}
                     onClick={() => {
                       toggleFixInstance(inst.instanceId);
                       void assemblyController.solveAndCommit();
@@ -331,6 +383,90 @@ export const AssemblyManagerTree: React.FC = () => {
             );
           })
         )}
+
+        {/* Selected Instance Numeric XYZ / Angle Inspector */}
+        {activeTransformInstance && (() => {
+          const pos = activeTransformInstance.placement.position;
+          const euler = placementToEulerDeg(activeTransformInstance.placement);
+          const applyPosition = (axis: 'x' | 'y' | 'z', raw: string) => {
+            const val = parseFloat(raw);
+            if (!Number.isFinite(val)) return;
+            pushAssemblySnapshot();
+            const nextPos = { ...pos, [axis]: val };
+            const { placement, matrix } = eulerDegToPlacement(nextPos, euler);
+            updateInstanceTransform(activeTransformInstance.instanceId, matrix, placement);
+          };
+          const applyRotation = (axis: 'rx' | 'ry' | 'rz', raw: string) => {
+            const val = parseFloat(raw);
+            if (!Number.isFinite(val)) return;
+            pushAssemblySnapshot();
+            const nextEuler = { ...euler, [axis]: val };
+            const { placement, matrix } = eulerDegToPlacement(pos, nextEuler);
+            updateInstanceTransform(activeTransformInstance.instanceId, matrix, placement);
+          };
+
+          return (
+            <div
+              data-testid="asm-instance-transform-panel"
+              className="mt-2 p-2 rounded border border-slate-700/80 bg-slate-900/70 space-y-1.5"
+            >
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-semibold text-slate-300 truncate">
+                  位置與姿態：{activeTransformInstance.name}
+                </span>
+                {activeTransformInstance.isFixed && (
+                  <span className="text-amber-400 shrink-0">已固定</span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1 text-[10px] font-mono">
+                {(['x', 'y', 'z'] as const).map((axis) => (
+                  <label key={axis} className="flex flex-col gap-0.5 text-slate-400">
+                    <span>{axis.toUpperCase()} (mm)</span>
+                    <input
+                      type="number"
+                      step="1"
+                      disabled={activeTransformInstance.isFixed}
+                      defaultValue={Math.round(pos[axis] * 10) / 10}
+                      key={`${activeTransformInstance.instanceId}-${axis}-${Math.round(pos[axis] * 10)}`}
+                      onBlur={(e) => applyPosition(axis, e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          applyPosition(axis, (e.target as HTMLInputElement).value);
+                        }
+                      }}
+                      className="w-full px-1 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-100 disabled:opacity-45"
+                    />
+                  </label>
+                ))}
+              </div>
+              <div className="grid grid-cols-3 gap-1 text-[10px] font-mono">
+                {([
+                  ['rx', 'Rx (°)'],
+                  ['ry', 'Ry (°)'],
+                  ['rz', 'Rz (°)'],
+                ] as const).map(([axis, label]) => (
+                  <label key={axis} className="flex flex-col gap-0.5 text-slate-400">
+                    <span>{label}</span>
+                    <input
+                      type="number"
+                      step="5"
+                      disabled={activeTransformInstance.isFixed}
+                      defaultValue={euler[axis]}
+                      key={`${activeTransformInstance.instanceId}-${axis}-${euler[axis]}`}
+                      onBlur={(e) => applyRotation(axis, e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          applyRotation(axis, (e.target as HTMLInputElement).value);
+                        }
+                      }}
+                      className="w-full px-1 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-100 disabled:opacity-45"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Mates Folder */}

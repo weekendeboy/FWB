@@ -85,21 +85,70 @@ export function computeSketchBoundingBox(
   return box;
 }
 
+const EXCLUDED_HELPER_GROUP_NAMES = new Set([
+  'DatumPlaneRenderer_Root',
+  'DatumPlaneRenderer_Planes',
+  'DatumPlaneRenderer_Preview',
+  'DatumGeometryRenderer_Root',
+  'PivotIndicator',
+  'TransformDraggerGizmo',
+  'AssemblyInterferenceGroup',
+  'AssemblyExplodeTrailGroup',
+  'AssemblySectionPlaneGroup',
+  'PreviewMeshRenderer',
+]);
+
+function isExcludedFromSolidFit(obj: THREE.Object3D): boolean {
+  let curr: THREE.Object3D | null = obj;
+  while (curr) {
+    if (EXCLUDED_HELPER_GROUP_NAMES.has(curr.name)) {
+      return true;
+    }
+    if (
+      curr.userData?.isDatumPlaneFace === true ||
+      curr.userData?.isHelper === true ||
+      curr.userData?.isGizmo === true ||
+      curr.userData?.isPreview === true
+    ) {
+      return true;
+    }
+    curr = curr.parent;
+  }
+  return false;
+}
+
 /**
  * 計算全 3D 場景實體網格之整體包圍盒 (F 鍵)
+ * 優先僅計算實體零件／組裝件網格，避免預設 100mm 基準面稀釋小零件畫面比例；
+ * 僅當場景完全無實體網格時才退回基準面範圍。
  */
 export function computeSceneBoundingBox(scene: THREE.Scene): THREE.Box3 | null {
-  const box = new THREE.Box3();
-  let hasGeometry = false;
+  const solidBox = new THREE.Box3();
+  const fallbackBox = new THREE.Box3();
+  let hasSolidGeometry = false;
+  let hasFallbackGeometry = false;
+
   scene.traverse((obj) => {
-    if (obj instanceof THREE.Mesh && obj.visible && obj.geometry) {
-      if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
-      if (obj.geometry.boundingBox) {
-        const meshBox = obj.geometry.boundingBox.clone().applyMatrix4(obj.matrixWorld);
-        box.union(meshBox);
-        hasGeometry = true;
+    if (!(obj instanceof THREE.Mesh) || !obj.visible || !obj.geometry) return;
+    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+    const localBox = obj.geometry.boundingBox;
+    if (!localBox || localBox.isEmpty()) return;
+
+    const worldBox = localBox.clone().applyMatrix4(obj.matrixWorld);
+    if (isExcludedFromSolidFit(obj)) {
+      if (obj.userData?.isDatumPlaneFace === true) {
+        fallbackBox.union(worldBox);
+        hasFallbackGeometry = true;
       }
+      return;
     }
+
+    solidBox.union(worldBox);
+    hasSolidGeometry = true;
   });
-  return hasGeometry && !box.isEmpty() ? box : null;
+
+  if (hasSolidGeometry && !solidBox.isEmpty()) {
+    return solidBox;
+  }
+  return hasFallbackGeometry && !fallbackBox.isEmpty() ? fallbackBox : null;
 }

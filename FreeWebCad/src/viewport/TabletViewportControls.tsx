@@ -23,6 +23,7 @@ import { useUIStore } from '../store/useUIStore';
 import { useCadStore } from '../store/useCadStore';
 import { useHistoryStore } from '../store/useHistoryStore';
 import { useSketchStore } from '../store/useSketchStore';
+import { useAssemblyStore } from '../store/useAssemblyStore';
 import { isTabletLayout, type InputPreference } from '../utils/deviceProfile';
 
 export interface TabletViewportControlsProps {
@@ -54,17 +55,21 @@ export const TabletViewportControls: React.FC<TabletViewportControlsProps> = ({
   const isBoxSelectMode = useUIStore((s) => s.isBoxSelectMode);
   const toggleBoxSelectMode = useUIStore((s) => s.toggleBoxSelectMode);
   const setStatusMessage = useUIStore((s) => s.setStatusMessage);
+  const mateBottomSheetHeightPx = useUIStore((s) => s.mateBottomSheetHeightPx);
 
   const isSketching = useSketchStore((s) => s.isSketching);
   const pastLength = useHistoryStore((s) => s.past.length);
   const futureLength = useHistoryStore((s) => s.future.length);
+  const isAssemblyMode = useAssemblyStore((s) => s.isAssemblyMode);
+  const asmPastLength = useAssemblyStore((s) => s.assemblyPast.length);
+  const asmFutureLength = useAssemblyStore((s) => s.assemblyFuture.length);
 
   if (!isTabletLayout(layoutMode) || isSketching) {
     return null;
   }
 
-  const canUndo = pastLength > 0;
-  const canRedo = futureLength > 0;
+  const canUndo = isAssemblyMode ? asmPastLength > 0 : pastLength > 0;
+  const canRedo = isAssemblyMode ? asmFutureLength > 0 : futureLength > 0;
 
   const handleCycleInputPreference = () => {
     const idx = INPUT_PREF_ORDER.indexOf(inputPreference);
@@ -74,6 +79,12 @@ export const TabletViewportControls: React.FC<TabletViewportControlsProps> = ({
   };
 
   const handleUndo = () => {
+    if (isAssemblyMode) {
+      if (useAssemblyStore.getState().undoAssembly()) {
+        setStatusMessage('組合件已復原 (Undo)');
+      }
+      return;
+    }
     const { document, setDocument } = useCadStore.getState();
     const { undo, canUndo: checkUndo } = useHistoryStore.getState();
     if (document && checkUndo()) {
@@ -86,6 +97,12 @@ export const TabletViewportControls: React.FC<TabletViewportControlsProps> = ({
   };
 
   const handleRedo = () => {
+    if (isAssemblyMode) {
+      if (useAssemblyStore.getState().redoAssembly()) {
+        setStatusMessage('組合件已重做 (Redo)');
+      }
+      return;
+    }
     const { document, setDocument } = useCadStore.getState();
     const { redo, canRedo: checkRedo } = useHistoryStore.getState();
     if (document && checkRedo()) {
@@ -104,11 +121,14 @@ export const TabletViewportControls: React.FC<TabletViewportControlsProps> = ({
   const baseBtnClass =
     'min-w-[44px] min-h-[44px] px-2 flex flex-col items-center justify-center rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer select-none';
 
+  const rightBottomOffsetPx = mateBottomSheetHeightPx > 0 ? mateBottomSheetHeightPx + 12 : 16;
+
   return (
     <aside
       data-testid="tablet-viewport-controls"
       aria-label="平板快捷操作列"
-      className="absolute right-2.5 bottom-4 z-20 flex flex-col gap-1.5 p-1.5 rounded-xl bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-2xl safe-area-pr"
+      style={{ bottom: `${rightBottomOffsetPx}px` }}
+      className="absolute right-2.5 z-20 flex flex-col gap-1.5 p-1.5 rounded-xl bg-slate-900/90 border border-slate-700/80 shadow-2xl safe-area-pr transition-[bottom] duration-150"
       onPointerDown={stopEvent}
       onPointerUp={stopEvent}
       onPointerMove={stopEvent}

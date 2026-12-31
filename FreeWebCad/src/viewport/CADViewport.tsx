@@ -34,6 +34,7 @@ import { BoxSelectionOverlay, BoxSelectionState } from './BoxSelectionOverlay';
 import { FaceContextToolbar } from './FaceContextToolbar';
 import { TabletViewportControls } from './TabletViewportControls';
 import { TouchNavigationCluster } from './TouchNavigationCluster';
+import { MateBottomSheet } from '../ui/LeftPanel/MateBottomSheet';
 import { SketchOverlay } from './SketchOverlay';
 import { SmartDimensionOverlay } from './SmartDimensionOverlay';
 import { DimensionInputPopover } from '../ui/Dialogs/DimensionInputPopover';
@@ -96,6 +97,7 @@ export const CADViewport: React.FC<CADViewportProps> = ({
 
   const { setStatusCoordinates } = useUIStore();
   const activePropertyManager = useUIStore((s) => s.activePropertyManager);
+  const mateBottomSheetHeightPx = useUIStore((s) => s.mateBottomSheetHeightPx);
   const activeContourSketchId = useCadStore((s) => s.activeContourSketchId);
   const candidateContourRegions = useCadStore((s) => s.candidateContourRegions);
   const hoveredContourId = useCadStore((s) => s.hoveredContourId);
@@ -173,9 +175,14 @@ export const CADViewport: React.FC<CADViewportProps> = ({
 
   const gizmoDragSnapshotRef = useRef<GizmoDragSnapshot | null>(null);
   useEffect(() => {
-    gizmoRef.current?.setBottomOffset(isTablet ? 124 : 16);
+    const gizmoBottom = isTablet
+      ? mateBottomSheetHeightPx > 0
+        ? mateBottomSheetHeightPx + 120
+        : 124
+      : 16;
+    gizmoRef.current?.setBottomOffset(gizmoBottom);
     requestRender();
-  }, [isTablet, gizmoRef, requestRender]);
+  }, [isTablet, mateBottomSheetHeightPx, gizmoRef, requestRender]);
 
   useEffect(() => {
     const scene = sceneRef.current;
@@ -677,6 +684,9 @@ export const CADViewport: React.FC<CADViewportProps> = ({
 
       {/* 觸控模式左下角獨立虛擬旋轉搖桿與可展開縮放滑桿 */}
       <TouchNavigationCluster controllerRef={controllerRef} />
+
+      {/* 平板／窄螢幕精簡底部結合面板（展開時同步推升 Gizmo 與搖桿） */}
+      <MateBottomSheet />
     </div>
   );
 };

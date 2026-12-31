@@ -166,21 +166,23 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
 
           // 組合件模式單擊選取與待結合幾何拾取
           if (useAssemblyStore.getState().isAssemblyMode && assemblyRendererRef?.current) {
-            const asmHit = assemblyRendererRef.current.raycast(
-              mouseNDC,
-              activeCam,
-              effectiveMode,
-              rect.height
-            );
             const asmState = useAssemblyStore.getState();
             const isMultiSelectActive = Boolean(
               e.ctrlKey || e.metaKey || useUIStore.getState().isMultiSelectMode
             );
+            const isRebindingMate = asmState.rebindMateContext !== null;
+            const isMatePicking =
+              activeProp?.data?.assemblyPanel === 'MATE' || isRebindingMate || isMultiSelectActive;
+            const asmPickMode: SelectionMode = isMatePicking ? 'FACE' : effectiveMode;
+            const asmHit = assemblyRendererRef.current.raycast(
+              mouseNDC,
+              activeCam,
+              asmPickMode,
+              rect.height
+            );
+            const uiState = useUIStore.getState();
             if (asmHit) {
-              const isMulti = isMultiSelectActive;
-              asmState.selectInstance(asmHit.instanceId, isMulti);
-              const isMatePicking =
-                activeProp?.data?.assemblyPanel === 'MATE' || isMulti;
+              asmState.selectInstance(asmHit.instanceId, isMultiSelectActive);
               if (isMatePicking) {
                 const proto = asmState.prototypes[asmHit.contentHash];
                 const catalogDatum: AssemblyDatumEntity | undefined = proto?.entityCatalog.find(
@@ -207,11 +209,35 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                   subShapeRef: fallbackRef,
                   cachedLocalDatum: catalogDatum,
                 };
-                asmState.pushPendingMateTarget(target, {
+                const pushResult = asmState.pushPendingMateTarget(target, {
                   x: currentPos.x,
                   y: currentPos.y,
                 });
+                const instName = asmState.instances[asmHit.instanceId]?.name ?? asmHit.instanceId;
+                const nextCount = useAssemblyStore.getState().pendingMateTargets.length;
+                if (pushResult === 'DUPLICATE_FACE') {
+                  uiState.setStatusMessage(
+                    `已選取過「${instName}」的同一個幾何面，請點選另一零件上的面`,
+                    { severity: 'warning', lockMs: 2500 }
+                  );
+                } else if (pushResult === 'SAME_INSTANCE') {
+                  uiState.setStatusMessage(
+                    `無法結合同一零件（「${instName}」），請點選另一個零件的幾何面`,
+                    { severity: 'warning', lockMs: 2500 }
+                  );
+                } else {
+                  uiState.setStatusMessage(
+                    nextCount >= 2
+                      ? `已選取 2/2 結合幾何（${instName}），請確認結合類型並點擊 ✓`
+                      : `已選取 ${nextCount}/2 結合幾何（${instName}），請再點選另一零件的面`
+                  );
+                }
               }
+            } else if (isMatePicking) {
+              uiState.setStatusMessage('未點中零件幾何面，請對準零件表面再點擊一次', {
+                severity: 'warning',
+                lockMs: 2000,
+              });
             } else if (!isMultiSelectActive) {
               asmState.clearSelection();
             }

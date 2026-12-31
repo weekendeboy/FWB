@@ -27,7 +27,7 @@ const RibbonButton: React.FC<RibbonButtonProps> = ({
     type="button"
     disabled={disabled}
     onClick={onClick}
-    className={`flex flex-col items-center justify-center px-2 py-1 min-w-[54px] h-[60px] rounded transition-colors text-xs select-none relative ${
+    className={`flex flex-col items-center justify-center px-2 py-1 min-w-[54px] h-[60px] shrink-0 rounded transition-colors text-xs select-none relative ${
       disabled
         ? 'opacity-40 cursor-not-allowed text-slate-400'
         : active
@@ -37,7 +37,7 @@ const RibbonButton: React.FC<RibbonButtonProps> = ({
     title={label}
   >
     <div className="w-6 h-6 flex items-center justify-center mb-1">{icon}</div>
-    <span className="leading-tight text-[11px] text-center font-medium line-clamp-1">
+    <span className="leading-tight text-[11px] text-center font-medium whitespace-nowrap">
       {label}
     </span>
     {badge && (

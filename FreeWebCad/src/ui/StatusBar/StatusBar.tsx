@@ -4,6 +4,7 @@ import { useUIStore } from '../../store/useUIStore';
 import { useSketchStore } from '../../store/useSketchStore';
 import { useCadStore } from '../../store/useCadStore';
 import { isTabletLayout } from '../../utils/deviceProfile';
+import { formatSketchDofSummary } from '../../utils/sketchStatusSummary';
 
 export interface StatusBarModelActivityProps {
   isRecomputing: boolean;
@@ -38,6 +39,7 @@ export const StatusBar: React.FC = () => {
     solverStatus,
     entities,
     entityDofMap,
+    isSolving,
     selectUnderConstrainedEntities,
     showGrid,
     setShowGrid,
@@ -63,24 +65,57 @@ export const StatusBar: React.FC = () => {
       return <StatusBarModelActivity isRecomputing={isRecomputing} />;
     }
 
-    const totalEntities = Object.keys(entities).length;
-    const fullyConstrainedCount = Object.values(entityDofMap ?? {}).filter(Boolean).length;
-    const countRatio = totalEntities > 0 ? `${fullyConstrainedCount}/${totalEntities}` : '0/0';
+    const entityIds = Object.keys(entities);
+    const summary = formatSketchDofSummary({
+      totalEntities: entityIds.length,
+      solverStatus,
+      dof,
+      entityDofMap,
+      entityIds,
+      isSolving,
+    });
 
-    if (solverStatus === 'FULLY_CONSTRAINED') {
+    if (summary.kind === 'EMPTY') {
       return (
-        <span className="text-emerald-400 font-semibold flex items-center gap-1">
-          <CheckCircle2 className="w-3.5 h-3.5" />
-          完全定義 (Fully Defined | {countRatio} 完全約束)
+        <span className="text-slate-400 font-medium flex items-center gap-1">
+          {isPortrait ? '空白草圖' : summary.text}
         </span>
       );
     }
 
-    if (solverStatus === 'OVER_CONSTRAINED') {
+    if (summary.kind === 'PENDING') {
+      return (
+        <span className="text-amber-300 font-medium flex items-center gap-1">
+          {isPortrait ? '求解中…' : summary.text}
+        </span>
+      );
+    }
+
+    if (summary.kind === 'FAILED') {
       return (
         <span className="text-rose-400 font-semibold flex items-center gap-1">
           <AlertCircle className="w-3.5 h-3.5" />
-          過度定義 (Over Defined)
+          {isPortrait ? '求解失敗' : summary.text}
+        </span>
+      );
+    }
+
+    if (summary.kind === 'FULLY_CONSTRAINED') {
+      return (
+        <span className="text-emerald-400 font-semibold flex items-center gap-1">
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          {isPortrait
+            ? `完全定義 (${summary.totalEntities}/${summary.totalEntities})`
+            : summary.text}
+        </span>
+      );
+    }
+
+    if (summary.kind === 'OVER_CONSTRAINED') {
+      return (
+        <span className="text-rose-400 font-semibold flex items-center gap-1">
+          <AlertCircle className="w-3.5 h-3.5" />
+          {isPortrait ? '過度定義' : summary.text}
         </span>
       );
     }
@@ -92,8 +127,12 @@ export const StatusBar: React.FC = () => {
         className="text-sky-400 hover:text-sky-300 hover:bg-sky-950/60 px-1.5 py-0.5 rounded font-medium flex items-center gap-1 transition-colors cursor-pointer border border-transparent hover:border-sky-500/40"
         title="點擊選取草圖中所有尚有自由度的圖元 (藍色圖元)"
       >
-        <HelpCircle className="w-3.5 h-3.5" />
-        欠定義 (DOF: {dof} | {countRatio} 完全約束)
+        <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+        <span>
+          {isPortrait
+            ? `DOF:${summary.effectiveDof} (${summary.fullyConstrainedCount}/${summary.totalEntities})`
+            : summary.text}
+        </span>
       </button>
     );
   };
@@ -104,9 +143,13 @@ export const StatusBar: React.FC = () => {
         isTablet ? 'min-h-7 py-0.5 safe-area-pb safe-area-pl safe-area-pr overflow-hidden' : 'h-7'
       } bg-slate-900 border-t border-slate-750 flex items-center justify-between px-3 text-xs select-none shrink-0 text-slate-400 font-sans z-20 whitespace-nowrap`}
     >
-      {/* 狀態訊息與草圖狀態 */}
-      <div className={`flex items-center ${isPortrait ? 'space-x-2 min-w-0' : 'space-x-4'}`}>
-        <div className={`flex items-center space-x-1.5 ${isPortrait ? 'min-w-0 flex-1' : ''}`}>
+      {/* 狀態訊息與草圖狀態（窄螢幕可橫向捲動且不與右側 fx/JSON/MMGS 重疊） */}
+      <div
+        className={`flex items-center min-w-0 flex-1 overflow-x-auto no-scrollbar ${
+          isPortrait ? 'space-x-2 pr-2' : 'space-x-4 pr-3'
+        }`}
+      >
+        <div className="flex items-center space-x-1.5 min-w-0 shrink">
           {statusSeverity === 'warning' && (
             <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           )}
@@ -124,9 +167,9 @@ export const StatusBar: React.FC = () => {
             } ${
               isPortrait
                 ? statusSeverity === 'info'
-                  ? 'truncate max-w-[240px]'
-                  : 'whitespace-normal leading-tight line-clamp-2 max-w-[260px]'
-                : ''
+                  ? 'truncate max-w-[140px]'
+                  : 'truncate max-w-[180px]'
+                : 'truncate'
             }`}
             title={statusMessage}
           >
@@ -142,55 +185,55 @@ export const StatusBar: React.FC = () => {
 
         {isSketching && (
           <>
-            <div className="w-[1px] h-3.5 bg-slate-700/80" />
-            <div className="flex items-center space-x-1">
+            <div className="w-[1px] h-3.5 bg-slate-700/80 shrink-0" />
+            <div className="flex items-center space-x-1 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowGrid(!showGrid)}
-                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer border ${
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer border whitespace-nowrap shrink-0 ${
                   showGrid
                     ? 'bg-sky-950/80 text-sky-300 border-sky-500/50'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800 border-transparent'
                 }`}
                 title="顯示/隱藏 2D 草圖格線"
               >
-                Grid
+                {isPortrait ? '網' : 'Grid'}
               </button>
               <button
                 type="button"
                 onClick={() => setGridSnapEnabled(!gridSnapEnabled)}
-                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer border ${
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer border whitespace-nowrap shrink-0 ${
                   gridSnapEnabled
                     ? 'bg-sky-950/80 text-sky-300 border-sky-500/50'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800 border-transparent'
                 }`}
                 title={`格點吸附開關 (${gridSize}mm)`}
               >
-                Grid Snap
+                {isPortrait ? '格' : 'Grid Snap'}
               </button>
               <button
                 type="button"
                 onClick={() => setSnapEnabled(!snapEnabled)}
-                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer border ${
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer border whitespace-nowrap shrink-0 ${
                   snapEnabled
                     ? 'bg-sky-950/80 text-sky-300 border-sky-500/50'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800 border-transparent'
                 }`}
                 title="物件幾何吸附開關 (端點/中點/圓心/正交)"
               >
-                Snap
+                {isPortrait ? '吸' : 'Snap'}
               </button>
               <button
                 type="button"
                 onClick={() => setAutoConstraintsEnabled(!autoConstraintsEnabled)}
-                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer border ${
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer border whitespace-nowrap shrink-0 ${
                   autoConstraintsEnabled
                     ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/50'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800 border-transparent'
                 }`}
                 title="自動幾何約束開關 (水平/垂直/重合)"
               >
-                Auto-Constrain
+                {isPortrait ? '自' : 'Auto-Constrain'}
               </button>
             </div>
           </>

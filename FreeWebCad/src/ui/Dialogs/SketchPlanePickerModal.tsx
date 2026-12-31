@@ -14,20 +14,10 @@ import { useSketchStore, type SketchActiveTool } from '../../store/useSketchStor
 import { getSketchPlaneFromId } from '../../utils/sketchPlaneMath';
 import { getSketchToolPrompt } from '../../utils/sketchToolPrompts';
 import { isTabletLayout } from '../../utils/deviceProfile';
-import type { DatumPlaneFeature } from '../../types/features';
-
-interface PlaneOption {
-  id: string;
-  label: string;
-  subtitle: string;
-  axisHint: string;
-}
-
-const DEFAULT_PLANES: PlaneOption[] = [
-  { id: 'plane-front', label: '前基準面', subtitle: 'Front (XY 平面)', axisHint: 'Z 法向' },
-  { id: 'plane-top', label: '上基準面', subtitle: 'Top (XZ 平面)', axisHint: 'Y 法向' },
-  { id: 'plane-right', label: '右基準面', subtitle: 'Right (YZ 平面)', axisHint: 'X 法向' },
-];
+import {
+  buildSketchPlanePickerGroups,
+  type SketchPlaneOption,
+} from '../../utils/planePickerOptions';
 
 export const SketchPlanePickerModal: React.FC = () => {
   const sketchPlanePicker = useUIStore((s) => s.sketchPlanePicker);
@@ -54,16 +44,23 @@ export const SketchPlanePickerModal: React.FC = () => {
 
   const activeBody =
     document?.bodies.find((b) => b.id === document.activeBodyId) || document?.bodies[0];
-  const customPlanes: PlaneOption[] = (activeBody?.features ?? [])
-    .filter((f): f is DatumPlaneFeature => f.type === 'DATUM_PLANE')
-    .map((f) => ({
-      id: f.id,
-      label: f.name,
-      subtitle: '自訂基準面',
-      axisHint: 'Datum',
-    }));
+  const { defaultPlanes, customPlanes } = buildSketchPlanePickerGroups(activeBody?.features);
 
-  const allOptions = [...DEFAULT_PLANES, ...customPlanes];
+  const renderPlaneCard = (opt: SketchPlaneOption) => (
+    <button
+      key={opt.id}
+      type="button"
+      data-testid={`plane-picker-${opt.id}`}
+      onClick={() => handleSelectPlane(opt.id)}
+      className="min-h-[72px] p-3 rounded-xl border border-slate-700 bg-slate-800/90 hover:border-sky-400 hover:bg-sky-950/60 active:scale-[0.98] transition-all flex flex-col items-start justify-between text-left cursor-pointer"
+    >
+      <span className="text-sm font-semibold text-slate-100">{opt.label}</span>
+      <div className="w-full flex items-center justify-between gap-1 text-[11px] text-slate-400 mt-1">
+        <span className="truncate">{opt.subtitle}</span>
+        <span className="font-mono text-[10px] text-sky-300 shrink-0">{opt.axisHint}</span>
+      </div>
+    </button>
+  );
 
   const handleSelectPlane = (planeId: string) => {
     const planeDef = getSketchPlaneFromId(planeId, document);
@@ -142,22 +139,26 @@ export const SketchPlanePickerModal: React.FC = () => {
           </button>
         </div>
 
-        <div className="p-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {allOptions.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              data-testid={`plane-picker-${opt.id}`}
-              onClick={() => handleSelectPlane(opt.id)}
-              className="min-h-[72px] p-3 rounded-xl border border-slate-700 bg-slate-800/90 hover:border-sky-400 hover:bg-sky-950/60 active:scale-[0.98] transition-all flex flex-col items-start justify-between text-left cursor-pointer"
-            >
-              <span className="text-sm font-semibold text-slate-100">{opt.label}</span>
-              <div className="w-full flex items-center justify-between gap-1 text-[11px] text-slate-400 mt-1">
-                <span className="truncate">{opt.subtitle}</span>
-                <span className="font-mono text-[10px] text-sky-300 shrink-0">{opt.axisHint}</span>
+        <div className="p-3 space-y-3 max-h-[60vh] overflow-y-auto">
+          <div>
+            <div className="text-[11px] font-medium text-slate-400 px-0.5 mb-1.5">
+              預設基準面
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {defaultPlanes.map(renderPlaneCard)}
+            </div>
+          </div>
+
+          {customPlanes.length > 0 && (
+            <div>
+              <div className="text-[11px] font-medium text-slate-400 px-0.5 mb-1.5">
+                自訂基準面 ({customPlanes.length})
               </div>
-            </button>
-          ))}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {customPlanes.map(renderPlaneCard)}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="px-4 py-2.5 border-t border-slate-700/80 bg-slate-900/95 flex items-center justify-between gap-2">

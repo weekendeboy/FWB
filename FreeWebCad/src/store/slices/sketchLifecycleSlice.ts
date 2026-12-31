@@ -34,7 +34,7 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
     supportFaceRef,
     attachmentOffset = 0,
     isPlaneReversed = false
-  ) =>
+  ) => {
     set((state) => {
       const rawBasePlane =
         planeDef ?? getSketchPlaneFromId(supportPlaneId, useCadStore.getState().document);
@@ -65,7 +65,9 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
       state.partiallyRedundantConstraintIds = [];
       state.activeDimensionInput = null;
       state.selectedConstraintId = null;
-    }),
+    });
+    useUIStore.getState().enterSketchProjection();
+  },
 
   editSketch: (featureId: string) => {
     const doc = useCadStore.getState().document;
@@ -123,6 +125,7 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
       state.selectedConstraintId = null;
     });
 
+    useUIStore.getState().enterSketchProjection();
     // 觸發一次約束求解以更新自由度與狀態
     get().solveSketch().catch(() => {});
     return true;
@@ -343,9 +346,12 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
     }
 
     get().exitSketch();
+    const uiState = useUIStore.getState();
+    uiState.setActiveRibbonTab('FEATURES');
+    uiState.setStatusMessage('已取消草圖編輯，請選取工具或基準面繼續操作');
   },
 
-  exitSketch: () =>
+  exitSketch: () => {
     set((state) => {
       state.isSketching = false;
       state.activeSketchId = null;
@@ -371,7 +377,9 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
       state.partiallyRedundantConstraintIds = [];
       state.activeDimensionInput = null;
       state.selectedConstraintId = null;
-    }),
+    });
+    useUIStore.getState().restoreSketchProjection();
+  },
 
   setSketchAttachment: async (offsetOrSketchId, isReversedOrOffset, maybeIsReversed) => {
     let updatedFeatureInDoc = false;

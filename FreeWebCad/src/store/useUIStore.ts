@@ -96,6 +96,7 @@ export interface UIState {
   activePropertyManager: PropertyManagerConfig | null;
   viewportStyle: ViewportStyle;
   cameraProjection: CameraProjection;
+  projectionBeforeSketch: CameraProjection | null;
   activeDialog: DialogType | null;
   statusCoordinates: Vector3D;
   statusMessage: string;
@@ -124,6 +125,7 @@ export interface UIState {
   layoutMode: UILayoutMode;
   layoutModeOverride: UILayoutMode | null;
   isLeftDrawerOpen: boolean;
+  mateBottomSheetHeightPx: number;
   inputPreference: InputPreference;
 
   // 平板觸控修飾狀態（桌機永遠維持預設 false）
@@ -174,6 +176,8 @@ export interface UIActions {
   setViewportStyle: (style: ViewportStyle) => void;
   setCameraProjection: (proj: CameraProjection) => void;
   toggleCameraProjection: () => void;
+  enterSketchProjection: () => void;
+  restoreSketchProjection: () => void;
   openDialog: (dialog: DialogType | null) => void;
   closeDialog: () => void;
   setStatusCoordinates: (coords: Vector3D) => void;
@@ -189,6 +193,7 @@ export interface UIActions {
   setLayoutModeOverride: (mode: UILayoutMode | null) => void;
   setLeftDrawerOpen: (open: boolean) => void;
   toggleLeftDrawer: () => void;
+  setMateBottomSheetHeightPx: (heightPx: number) => void;
   setInputPreference: (pref: InputPreference) => void;
 
   // 平板觸控修飾 actions
@@ -251,6 +256,7 @@ export const useUIStore = create<UIState & UIActions>()(
     activePropertyManager: null,
     viewportStyle: 'SHADED_EDGES',
     cameraProjection: 'PERSPECTIVE',
+    projectionBeforeSketch: null,
     activeDialog: null,
     statusCoordinates: { x: 0, y: 0, z: 0 },
     statusMessage: 'Ready',
@@ -277,6 +283,7 @@ export const useUIStore = create<UIState & UIActions>()(
     layoutMode: initialLayoutMode,
     layoutModeOverride: initialLayoutModeOverride,
     isLeftDrawerOpen: !isTabletLayout(initialLayoutMode),
+    mateBottomSheetHeightPx: 0,
     inputPreference: 'AUTO',
     isMultiSelectMode: false,
     isBoxSelectMode: false,
@@ -329,7 +336,8 @@ export const useUIStore = create<UIState & UIActions>()(
         };
         state.leftPanelMode = 'PROPERTY_MANAGER';
         if (isTabletLayout(state.layoutMode)) {
-          state.isLeftDrawerOpen = true;
+          // 平板／窄螢幕標準結合改用底部精簡結合面板，不強開左側抽屜遮擋視埠
+          state.isLeftDrawerOpen = config.data?.assemblyPanel !== 'MATE';
         }
       });
     },
@@ -369,6 +377,9 @@ export const useUIStore = create<UIState & UIActions>()(
       set((state) => {
         state.activePropertyManager = null;
         state.leftPanelMode = 'FEATURE_MANAGER';
+        if (isTabletLayout(state.layoutMode)) {
+          state.isLeftDrawerOpen = false;
+        }
       });
     },
 
@@ -455,12 +466,36 @@ export const useUIStore = create<UIState & UIActions>()(
     setCameraProjection: (proj) =>
       set((state) => {
         state.cameraProjection = proj;
+        // 手動切換投影模式後，退出草圖時保留使用者選擇
+        if (state.projectionBeforeSketch !== null) {
+          state.projectionBeforeSketch = null;
+        }
       }),
 
     toggleCameraProjection: () =>
       set((state) => {
         state.cameraProjection =
           state.cameraProjection === 'PERSPECTIVE' ? 'ORTHOGRAPHIC' : 'PERSPECTIVE';
+        // 手動切換投影模式後，退出草圖時保留使用者選擇
+        if (state.projectionBeforeSketch !== null) {
+          state.projectionBeforeSketch = null;
+        }
+      }),
+
+    enterSketchProjection: () =>
+      set((state) => {
+        if (state.projectionBeforeSketch === null) {
+          state.projectionBeforeSketch = state.cameraProjection;
+        }
+        state.cameraProjection = 'ORTHOGRAPHIC';
+      }),
+
+    restoreSketchProjection: () =>
+      set((state) => {
+        if (state.projectionBeforeSketch !== null) {
+          state.cameraProjection = state.projectionBeforeSketch;
+          state.projectionBeforeSketch = null;
+        }
       }),
 
     openDialog: (dialog) =>
@@ -537,6 +572,11 @@ export const useUIStore = create<UIState & UIActions>()(
     toggleLeftDrawer: () =>
       set((state) => {
         state.isLeftDrawerOpen = !state.isLeftDrawerOpen;
+      }),
+
+    setMateBottomSheetHeightPx: (heightPx) =>
+      set((state) => {
+        state.mateBottomSheetHeightPx = Math.max(0, Math.round(heightPx));
       }),
 
     setInputPreference: (pref) =>

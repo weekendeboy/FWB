@@ -39,6 +39,7 @@ import {
 } from '../interaction/viewportPointerUpHandler';
 import {
   LONG_PRESS_DELAY_MS,
+  MATE_TOUCH_DRAG_THRESHOLD_PX,
   MOUSE_DRAG_THRESHOLD_PX,
   TOUCH_DRAG_THRESHOLD_PX,
   clampContextToolbarPosition,
@@ -730,7 +731,15 @@ export function useViewportPointerInteraction({
     isMouseDownRef.current = true;
     hasMovedRef.current = false;
     longPressTriggeredRef.current = false;
-    dragThresholdRef.current = getDragThresholdPx(e.pointerType);
+    const asmForDrag = useAssemblyStore.getState();
+    const isTouchMatePick =
+      e.pointerType === 'touch' &&
+      asmForDrag.isAssemblyMode &&
+      (uiState.activePropertyManager?.data?.assemblyPanel === 'MATE' ||
+        asmForDrag.rebindMateContext !== null);
+    dragThresholdRef.current = isTouchMatePick
+      ? MATE_TOUCH_DRAG_THRESHOLD_PX
+      : getDragThresholdPx(e.pointerType);
     const localStartX = e.clientX - rect.left;
     const localStartY = e.clientY - rect.top;
     dragStartRef.current = {
