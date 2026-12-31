@@ -75,7 +75,7 @@ jobs:
           done
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install
 
       - name: TypeScript check and Vite production build
         run: npm run build
@@ -136,7 +136,7 @@ jobs:
           cache-dependency-path: FreeWebCad/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install
 
       - name: Install Playwright Chromium & system deps
         run: npx playwright install --with-deps chromium
