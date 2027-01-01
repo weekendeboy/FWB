@@ -880,6 +880,7 @@ export function useViewportPointerInteraction({
       !uiState.isBoxSelectMode &&
       !uiState.isWaitingForSketchPlane &&
       !uiState.activePropertyManager &&
+      uiState.activeDialog !== 'MEASURE' &&
       !useAssemblyStore.getState().isAssemblyMode
     ) {
       const startClientX = e.clientX;
@@ -899,6 +900,7 @@ export function useViewportPointerInteraction({
         if (hasMovedRef.current || !isMouseDownRef.current) return;
 
         const latestUiState = useUIStore.getState();
+        if (latestUiState.activeDialog === 'MEASURE') return;
         if (
           shouldRejectPalmTouch({
             pointerType: 'touch',
