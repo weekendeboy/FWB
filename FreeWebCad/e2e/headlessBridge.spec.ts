@@ -187,4 +187,91 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('Test 3: all manifest examples pass Preview in real browser (incl. position-only initialTransform)', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+
+    const results = await page.evaluate(async () => {
+      const api = window.fwcHeadless;
+      if (!api) {
+        throw new Error('window.fwcHeadless is not mounted');
+      }
+      await api.whenReady(60_000);
+      const manifest = api.manifest();
+
+      // Part examples: preview PAD on rev-0, commit PAD to rev-1, preview FILLET on rev-1
+      await api.init();
+      const padPreview = await api.preview(manifest.examples.partPad);
+      const padCommit = await api.commit(manifest.examples.partPad);
+      const filletPreview = await api.preview(manifest.examples.partFillet);
+
+      // Assembly examples: preview standalone commands (incl. position-only initialTransform)
+      api.asm.resetRevision();
+      const asmCmds = manifest.examples.assemblyBatch.commands as Array<Record<string, unknown>>;
+      const asmPreviews: Array<{ commandId: string; ok: boolean; mode: string; error?: string }> = [];
+
+      for (const cmd of asmCmds) {
+        const op = cmd.operation as Record<string, unknown>;
+        if (JSON.stringify(op).includes('"$ref"')) continue;
+        const res = await api.preview({ ...cmd, baseRevision: api.asm.getRevision() });
+        asmPreviews.push({
+          commandId: String(cmd.commandId),
+          ok: res.ok,
+          mode: res.mode,
+          ...(res.error ? { error: `${res.error.code}: ${res.error.message}` } : {}),
+        });
+      }
+
+      // Position-only initialTransform (omitted rotation) must default to identity and pass Preview
+      const padExample = asmCmds.find((c) => c.commandId === 'step2_pad');
+      const padOp = padExample?.operation as Record<string, unknown>;
+      const padTransform = padOp.initialTransform as { position: { x: number; y: number; z: number } };
+      const posOnlyPreview = await api.preview({
+        ...padExample,
+        commandId: 'e2e_pos_only_preview',
+        baseRevision: api.asm.getRevision(),
+        operation: {
+          ...padOp,
+          initialTransform: { position: padTransform.position },
+        },
+      });
+
+      return {
+        padPreview: { ok: padPreview.ok, mode: padPreview.mode, rev: padPreview.newRevision, error: padPreview.error },
+        padCommit: { ok: padCommit.ok, rev: padCommit.newRevision, error: padCommit.error },
+        filletPreview: { ok: filletPreview.ok, mode: filletPreview.mode, rev: filletPreview.newRevision, error: filletPreview.error },
+        asmPreviews,
+        posOnlyPreview: {
+          ok: posOnlyPreview.ok,
+          mode: posOnlyPreview.mode,
+          rev: posOnlyPreview.newRevision,
+          error: posOnlyPreview.error,
+        },
+      };
+    });
+
+    expect(results.padPreview.ok, JSON.stringify(results.padPreview.error)).toBe(true);
+    expect(results.padPreview.mode).toBe('PREVIEW');
+    expect(results.padPreview.rev).toBe('rev-0');
+    expect(results.padCommit.ok, JSON.stringify(results.padCommit.error)).toBe(true);
+    expect(results.padCommit.rev).toBe('rev-1');
+    expect(results.filletPreview.ok, JSON.stringify(results.filletPreview.error)).toBe(true);
+    expect(results.filletPreview.mode).toBe('PREVIEW');
+    expect(results.filletPreview.rev).toBe('rev-1');
+
+    expect(results.asmPreviews.length).toBeGreaterThanOrEqual(4);
+    for (const item of results.asmPreviews) {
+      expect(item.ok, `${item.commandId}: ${item.error ?? ''}`).toBe(true);
+      expect(item.mode).toBe('PREVIEW');
+    }
+
+    expect(results.posOnlyPreview.ok, JSON.stringify(results.posOnlyPreview.error)).toBe(true);
+    expect(results.posOnlyPreview.mode).toBe('PREVIEW');
+    expect(pageErrors).toEqual([]);
+  });
 });

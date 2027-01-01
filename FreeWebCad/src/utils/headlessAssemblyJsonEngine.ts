@@ -204,7 +204,10 @@ export const ASSEMBLY_COMMAND_JSON_SCHEMA = {
             type: { const: 'ASM_INSERT' },
             name: { type: 'string', minLength: 1 },
             fixed: { type: 'boolean' },
-            initialTransform: { type: ['object', 'array'] },
+            initialTransform: {
+              type: ['object', 'array'],
+              description: 'Placement { position: {x,y,z}, rotation?: {x,y,z,w} (defaults to identity {0,0,0,1}) } or 16-number Matrix4x4.',
+            },
             color: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'number' } },
             source: {
               oneOf: [
@@ -774,6 +777,10 @@ function validateInitialTransform(
   }
   if (isPlainObject(raw)) {
     const pos = validateVector3(raw.position, `${path}.position`, issues);
+    if (raw.rotation === undefined) {
+      if (!pos) return undefined;
+      return { position: pos, rotation: { x: 0, y: 0, z: 0, w: 1 } };
+    }
     if (!isPlainObject(raw.rotation)) {
       issues.push({
         path: `${path}.rotation`,

@@ -152,21 +152,110 @@ describe('Headless Capability Manifest & Window API consistency', () => {
     expect(primByKind.get('plateWithHole')?.bounds).toContain('Y:[0,thickness]');
   });
 
-  it('ships valid minimal Part and Assembly examples accepted by real validators', () => {
+  it('validates and runs every manifest example in PREVIEW mode (including position-only initialTransform)', async () => {
     const manifest = buildCapabilityManifest();
 
-    const padCheck = validateAICommand(manifest.examples.partPad);
+    // 1. Part examples pass schema validation in PREVIEW mode
+    const padCheck = validateAICommand({ ...manifest.examples.partPad, mode: 'PREVIEW' });
     expect(padCheck.valid, JSON.stringify(padCheck)).toBe(true);
 
-    const filletCheck = validateAICommand(manifest.examples.partFillet);
+    const filletCheck = validateAICommand({ ...manifest.examples.partFillet, mode: 'PREVIEW' });
     expect(filletCheck.valid, JSON.stringify(filletCheck)).toBe(true);
 
-    const asmFirst = manifest.examples.assemblyBatch.commands[0];
-    const asmSecond = manifest.examples.assemblyBatch.commands[1];
-    const asmCheck0 = validateAssemblyCommand(asmFirst);
-    const asmCheck1 = validateAssemblyCommand(asmSecond);
-    expect(asmCheck0.valid, JSON.stringify(asmCheck0)).toBe(true);
-    expect(asmCheck1.valid, JSON.stringify(asmCheck1)).toBe(true);
+    // 2. Every assemblyBatch command passes validateAssemblyCommand (after resolving $ref placeholders for schema shape)
+    const { bridge } = createMockBridge();
+    bridge.asm.resetRevision();
+    const asmCommands = manifest.examples.assemblyBatch.commands;
+
+    for (const cmd of asmCommands) {
+      const cmdRecord = cmd as Record<string, unknown>;
+      const op = cmdRecord.operation as Record<string, unknown>;
+      const hasRef = JSON.stringify(op).includes('"$ref"');
+      if (!hasRef) {
+        const check = validateAssemblyCommand({ ...cmdRecord, mode: 'PREVIEW' });
+        expect(check.valid, `command ${String(cmdRecord.commandId)}: ${JSON.stringify(check)}`).toBe(true);
+      }
+    }
+
+    // 3. Position-only initialTransform (rotation omitted) defaults cleanly to identity quaternion
+    const padCmd = asmCommands.find((c) => c.commandId === 'step2_pad') as Record<string, unknown>;
+    const padOp = padCmd.operation as Record<string, unknown>;
+    const padTransform = padOp.initialTransform as { position: { x: number; y: number; z: number } };
+    const posOnlyCmd = {
+      ...padCmd,
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        ...padOp,
+        initialTransform: { position: padTransform.position },
+      },
+    };
+    const posOnlyValidation = validateAssemblyCommand(posOnlyCmd);
+    expect(posOnlyValidation.valid, JSON.stringify(posOnlyValidation)).toBe(true);
+    if (posOnlyValidation.valid && posOnlyValidation.command.operation.type === 'ASM_INSERT') {
+      expect(posOnlyValidation.command.operation.initialTransform).toEqual({
+        position: padTransform.position,
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+      });
+    }
+
+    // 4. Malformed explicit rotation is still strictly rejected with SCHEMA_VALIDATION_ERROR
+    const badRotValidation = validateAssemblyCommand({
+      ...posOnlyCmd,
+      operation: {
+        ...padOp,
+        initialTransform: { position: padTransform.position, rotation: { x: 0, y: 0 } },
+      },
+    });
+    expect(badRotValidation.valid).toBe(false);
+
+    const nullRotValidation = validateAssemblyCommand({
+      ...posOnlyCmd,
+      operation: {
+        ...padOp,
+        initialTransform: { position: padTransform.position, rotation: null },
+      },
+    });
+    expect(nullRotValidation.valid).toBe(false);
+
+    // 5. Actually send non-$ref assembly manifest examples through bridge.preview() on rev-0
+    const createRes = await bridge.preview({
+      ...(asmCommands[0] as Record<string, unknown>),
+      baseRevision: 'rev-0',
+    });
+    expect(createRes.ok, JSON.stringify(createRes)).toBe(true);
+    expect(createRes.mode).toBe('PREVIEW');
+    expect(createRes.newRevision).toBe('rev-0');
+
+    const plateRes = await bridge.preview({
+      ...(asmCommands[1] as Record<string, unknown>),
+      baseRevision: 'rev-0',
+    });
+    expect(plateRes.ok, JSON.stringify(plateRes)).toBe(true);
+    expect(plateRes.mode).toBe('PREVIEW');
+    expect(plateRes.newRevision).toBe('rev-0');
+
+    const padPreviewRes = await bridge.preview(posOnlyCmd);
+    expect(padPreviewRes.ok, JSON.stringify(padPreviewRes)).toBe(true);
+    expect(padPreviewRes.mode).toBe('PREVIEW');
+    expect(padPreviewRes.newRevision).toBe('rev-0');
+
+    const snapPreviewRes = await bridge.preview({
+      ...(asmCommands[6] as Record<string, unknown>),
+      baseRevision: 'rev-0',
+    });
+    expect(snapPreviewRes.ok, JSON.stringify(snapPreviewRes)).toBe(true);
+    expect(snapPreviewRes.mode).toBe('PREVIEW');
+    expect(snapPreviewRes.newRevision).toBe('rev-0');
+
+    // 6. All Part manifest examples also succeed via bridge.preview()
+    const partPadPreview = await bridge.preview(manifest.examples.partPad);
+    expect(partPadPreview.ok).toBe(true);
+    expect(partPadPreview.mode).toBe('PREVIEW');
+
+    const partFilletPreview = await bridge.preview(manifest.examples.partFillet);
+    expect(partFilletPreview.ok).toBe(true);
+    expect(partFilletPreview.mode).toBe('PREVIEW');
   });
 
   it('keeps documented windowApi entries in sync with actual bridge runtime keys', () => {
