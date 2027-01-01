@@ -15,7 +15,14 @@ import type {
   HeadlessLoftSectionTransform,
   HeadlessOperation,
   HeadlessPadOperation,
+  HeadlessPatternAxisInput,
+  HeadlessPatternDirectionInput,
+  HeadlessPatternMode,
+  HeadlessPatternNamedAxis,
+  HeadlessPatternOperation,
+  HeadlessPatternTargetRef,
   HeadlessPocketOperation,
+  HeadlessRefExpression,
   HeadlessRevolveAxisSpec,
   HeadlessRevolveNamedAxis,
   HeadlessRevolveOperation,
@@ -266,6 +273,32 @@ const SWEEP_ALLOWED_KEYS = new Set([
 ]);
 const SWEEP_SKETCH_PATH_KEYS = new Set(['kind', 'sketchId', 'plane', 'entities']);
 const SWEEP_EDGES_PATH_KEYS = new Set(['kind', 'targets']);
+
+const PATTERN_MODES: readonly HeadlessPatternMode[] = ['POLAR', 'LINEAR'];
+const PATTERN_NAMED_AXES: readonly HeadlessPatternNamedAxis[] = ['axis-x', 'axis-y', 'axis-z'];
+const PATTERN_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'patternType',
+  'sourceFeatureIds',
+  'count',
+  'axis',
+  'totalAngle',
+  'isEqualSpacing',
+  'direction',
+  'spacing',
+  'direction2',
+  'count2',
+  'spacing2',
+  'isReversed2',
+  'isReversed',
+  'skippedInstances',
+  'mergeSolids',
+]);
+const PATTERN_AXIS_SPEC_KEYS = new Set(['origin', 'direction']);
+const REF_EXPRESSION_KEYS = new Set(['$ref']);
+const SKIPPED_INSTANCE_KEY_REGEX = /^\d+(?:,\d+)?$/;
 
 const LINE_2D_AXIS_KEYS = new Set(['kind', 'start', 'end']);
 const MIN_AXIS_LENGTH_EPS = 1e-6;
@@ -1060,6 +1093,81 @@ export const AI_COMMAND_JSON_SCHEMA = {
         mergeSolids: { type: 'boolean', default: true },
       },
     },
+    HeadlessRefExpression: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['$ref'],
+      properties: {
+        $ref: { type: 'string', minLength: 1 },
+      },
+    },
+    HeadlessPatternTargetRef: {
+      oneOf: [
+        { type: 'string', minLength: 1 },
+        { $ref: '#/definitions/HeadlessRefExpression' },
+      ],
+    },
+    HeadlessPatternAxisSpec: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['direction'],
+      properties: {
+        origin: { $ref: '#/definitions/Vector3D' },
+        direction: { $ref: '#/definitions/Vector3D' },
+      },
+    },
+    HeadlessPatternAxisInput: {
+      oneOf: [
+        { type: 'string', enum: [...PATTERN_NAMED_AXES] },
+        { $ref: '#/definitions/HeadlessPatternAxisSpec' },
+      ],
+    },
+    HeadlessPatternDirectionInput: {
+      oneOf: [
+        { type: 'string', enum: [...PATTERN_NAMED_AXES] },
+        { $ref: '#/definitions/Vector3D' },
+      ],
+    },
+    HeadlessPatternOperation: {
+      description:
+        '3D feature pattern reusing the existing UI pattern core (makeCircularPattern / makeLinearPattern). Supports POLAR (axis, count, totalAngle default 360 equal spacing) and LINEAR (direction default axis-x, spacing, count, optional 2nd direction). Target prior features via featureId string or { "$ref": "<commandId>.featureId" }.',
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'patternType', 'sourceFeatureIds', 'count'],
+      properties: {
+        type: { type: 'string', const: 'PATTERN' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        patternType: { type: 'string', enum: [...PATTERN_MODES] },
+        sourceFeatureIds: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        },
+        count: { type: 'integer', minimum: 2 },
+        axis: {
+          $ref: '#/definitions/HeadlessPatternAxisInput',
+          description: 'POLAR rotation axis; defaults to "axis-y" through origin (0,0,0).',
+        },
+        totalAngle: { type: 'number', exclusiveMinimum: 0, maximum: 360, default: 360 },
+        isEqualSpacing: { type: 'boolean', default: true },
+        direction: {
+          $ref: '#/definitions/HeadlessPatternDirectionInput',
+          description: 'LINEAR direction 1; defaults to "axis-x" (1,0,0).',
+        },
+        spacing: { type: 'number', exclusiveMinimum: 0 },
+        direction2: { $ref: '#/definitions/HeadlessPatternDirectionInput' },
+        count2: { type: 'integer', minimum: 1 },
+        spacing2: { type: 'number', exclusiveMinimum: 0 },
+        isReversed2: { type: 'boolean', default: false },
+        isReversed: { type: 'boolean', default: false },
+        skippedInstances: {
+          type: 'array',
+          items: { type: 'string', minLength: 1 },
+        },
+        mergeSolids: { type: 'boolean', default: true },
+      },
+    },
     HeadlessOperation: {
       oneOf: [
         { $ref: '#/definitions/HeadlessFilletOperation' },
@@ -1073,6 +1181,7 @@ export const AI_COMMAND_JSON_SCHEMA = {
         { $ref: '#/definitions/HeadlessDraftOperation' },
         { $ref: '#/definitions/HeadlessLoftOperation' },
         { $ref: '#/definitions/HeadlessSweepOperation' },
+        { $ref: '#/definitions/HeadlessPatternOperation' },
       ],
     },
   },
@@ -3771,6 +3880,289 @@ function validateSweepOperation(
   return operation;
 }
 
+function validatePatternDirectionInput(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessPatternDirectionInput | undefined {
+  if (typeof value === 'string') {
+    if (!isOneOf(value, PATTERN_NAMED_AXES)) {
+      issues.push({
+        path,
+        code: 'PATTERN_DIRECTION_INVALID',
+        message: `direction must be one of ${PATTERN_NAMED_AXES.join(', ')} or a non-zero Vector3D.`,
+      });
+      return undefined;
+    }
+    return value;
+  }
+  const vec = validateVector3(value, path, issues, true);
+  if (!vec) {
+    return undefined;
+  }
+  return vec;
+}
+
+function validatePatternAxisInput(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessPatternAxisInput | undefined {
+  if (typeof value === 'string') {
+    if (!isOneOf(value, PATTERN_NAMED_AXES)) {
+      issues.push({
+        path,
+        code: 'PATTERN_AXIS_INVALID',
+        message: `axis must be one of ${PATTERN_NAMED_AXES.join(', ')} or { origin?, direction }.`,
+      });
+      return undefined;
+    }
+    return value;
+  }
+  if (!isPlainObject(value)) {
+    issues.push({
+      path,
+      code: 'PATTERN_AXIS_INVALID',
+      message: 'axis must be "axis-x" | "axis-y" | "axis-z" or an object { origin?, direction }.',
+    });
+    return undefined;
+  }
+  rejectUnknownKeys(value, PATTERN_AXIS_SPEC_KEYS, path, issues);
+  let origin: Vector3D | undefined;
+  if (value.origin !== undefined) {
+    origin = validateVector3(value.origin, `${path}.origin`, issues, false);
+  }
+  const direction = validateVector3(value.direction, `${path}.direction`, issues, true);
+  if (!direction || (value.origin !== undefined && !origin)) {
+    return undefined;
+  }
+  return origin ? { origin, direction } : { direction };
+}
+
+function validatePatternOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessPatternOperation | undefined {
+  rejectUnknownKeys(value, PATTERN_ALLOWED_KEYS, path, issues);
+
+  let ok = true;
+
+  for (const strKey of ['featureId', 'name'] as const) {
+    if (value[strKey] !== undefined && !isNonEmptyString(value[strKey])) {
+      issues.push({
+        path: `${path}.${strKey}`,
+        code: 'INVALID_STRING',
+        message: `${strKey} must be a non-empty string when provided.`,
+      });
+      ok = false;
+    }
+  }
+
+  if (!isOneOf(value.patternType, PATTERN_MODES)) {
+    issues.push({
+      path: `${path}.patternType`,
+      code: 'INVALID_ENUM',
+      message: `patternType must be one of: ${PATTERN_MODES.join(', ')}.`,
+    });
+    ok = false;
+  }
+
+  const sourceFeatureIds: HeadlessPatternTargetRef[] = [];
+  if (!Array.isArray(value.sourceFeatureIds) || value.sourceFeatureIds.length === 0) {
+    issues.push({
+      path: `${path}.sourceFeatureIds`,
+      code: 'PATTERN_SOURCE_REQUIRED',
+      message: 'sourceFeatureIds must be a non-empty array of feature IDs or { "$ref": "<commandId>.featureId" }.',
+    });
+    ok = false;
+  } else {
+    for (let i = 0; i < value.sourceFeatureIds.length; i += 1) {
+      const entry = value.sourceFeatureIds[i];
+      const entryPath = `${path}.sourceFeatureIds[${i}]`;
+      if (isNonEmptyString(entry)) {
+        sourceFeatureIds.push(entry);
+      } else if (isPlainObject(entry)) {
+        rejectUnknownKeys(entry, REF_EXPRESSION_KEYS, entryPath, issues);
+        if (!isNonEmptyString(entry.$ref)) {
+          issues.push({
+            path: `${entryPath}.$ref`,
+            code: 'INVALID_REF',
+            message: '$ref must be a non-empty string like "<commandId>.featureId".',
+          });
+          ok = false;
+        } else {
+          const refExpr: HeadlessRefExpression = { $ref: entry.$ref };
+          sourceFeatureIds.push(refExpr);
+        }
+      } else {
+        issues.push({
+          path: entryPath,
+          code: 'INVALID_TYPE',
+          message: 'sourceFeatureIds item must be a non-empty string or { "$ref": string }.',
+        });
+        ok = false;
+      }
+    }
+  }
+
+  if (
+    !isFiniteNumber(value.count) ||
+    !Number.isInteger(value.count) ||
+    value.count < 2
+  ) {
+    issues.push({
+      path: `${path}.count`,
+      code: 'PATTERN_COUNT_INVALID',
+      message: 'count must be an integer >= 2 (includes seed instance).',
+    });
+    ok = false;
+  }
+
+  for (const boolKey of ['isEqualSpacing', 'isReversed', 'isReversed2', 'mergeSolids'] as const) {
+    if (value[boolKey] !== undefined && typeof value[boolKey] !== 'boolean') {
+      issues.push({
+        path: `${path}.${boolKey}`,
+        code: 'INVALID_TYPE',
+        message: `${boolKey} must be a boolean when provided.`,
+      });
+      ok = false;
+    }
+  }
+
+  let skippedInstances: string[] | undefined;
+  if (value.skippedInstances !== undefined) {
+    if (!Array.isArray(value.skippedInstances)) {
+      issues.push({
+        path: `${path}.skippedInstances`,
+        code: 'INVALID_TYPE',
+        message: 'skippedInstances must be an array of index strings like "1" or "1,0".',
+      });
+      ok = false;
+    } else {
+      skippedInstances = [];
+      for (let i = 0; i < value.skippedInstances.length; i += 1) {
+        const key = value.skippedInstances[i];
+        if (typeof key !== 'string' || !SKIPPED_INSTANCE_KEY_REGEX.test(key.trim())) {
+          issues.push({
+            path: `${path}.skippedInstances[${i}]`,
+            code: 'INVALID_STRING',
+            message: 'Each skippedInstances entry must match "<index>" or "<i,j>".',
+          });
+          ok = false;
+        } else {
+          skippedInstances.push(key.trim());
+        }
+      }
+    }
+  }
+
+  let axis: HeadlessPatternAxisInput | undefined;
+  let totalAngle: number | undefined;
+  let direction: HeadlessPatternDirectionInput | undefined;
+  let spacing: number | undefined;
+  let direction2: HeadlessPatternDirectionInput | undefined;
+  let count2: number | undefined;
+  let spacing2: number | undefined;
+
+  if (value.patternType === 'POLAR') {
+    if (value.axis !== undefined) {
+      axis = validatePatternAxisInput(value.axis, `${path}.axis`, issues);
+      if (!axis) ok = false;
+    }
+    if (value.totalAngle !== undefined) {
+      if (!isFiniteNumber(value.totalAngle) || value.totalAngle <= 0 || value.totalAngle > 360) {
+        issues.push({
+          path: `${path}.totalAngle`,
+          code: 'PATTERN_ANGLE_INVALID',
+          message: 'totalAngle must be a finite number strictly > 0 and <= 360 degrees.',
+        });
+        ok = false;
+      } else {
+        totalAngle = value.totalAngle;
+      }
+    }
+  } else if (value.patternType === 'LINEAR') {
+    if (value.direction !== undefined) {
+      direction = validatePatternDirectionInput(value.direction, `${path}.direction`, issues);
+      if (!direction) ok = false;
+    }
+    if (!isFiniteNumber(value.spacing) || value.spacing <= 0) {
+      issues.push({
+        path: `${path}.spacing`,
+        code: 'PATTERN_SPACING_INVALID',
+        message: 'LINEAR pattern requires spacing > 0 (mm).',
+      });
+      ok = false;
+    } else {
+      spacing = value.spacing;
+    }
+
+    if (value.direction2 !== undefined) {
+      direction2 = validatePatternDirectionInput(value.direction2, `${path}.direction2`, issues);
+      if (!direction2) ok = false;
+    }
+    if (value.count2 !== undefined) {
+      if (!isFiniteNumber(value.count2) || !Number.isInteger(value.count2) || value.count2 < 1) {
+        issues.push({
+          path: `${path}.count2`,
+          code: 'PATTERN_COUNT_INVALID',
+          message: 'count2 must be an integer >= 1 when provided.',
+        });
+        ok = false;
+      } else {
+        count2 = value.count2;
+      }
+    }
+    if (value.spacing2 !== undefined) {
+      if (!isFiniteNumber(value.spacing2) || value.spacing2 <= 0) {
+        issues.push({
+          path: `${path}.spacing2`,
+          code: 'PATTERN_SPACING_INVALID',
+          message: 'spacing2 must be a finite number > 0 (mm) when provided.',
+        });
+        ok = false;
+      } else {
+        spacing2 = value.spacing2;
+      }
+    }
+    if (count2 !== undefined && count2 > 1 && spacing2 === undefined) {
+      issues.push({
+        path: `${path}.spacing2`,
+        code: 'PATTERN_SPACING_INVALID',
+        message: 'spacing2 (> 0) is required when count2 >= 2.',
+      });
+      ok = false;
+    }
+  }
+
+  if (!ok) {
+    return undefined;
+  }
+
+  const operation: HeadlessPatternOperation = {
+    type: 'PATTERN',
+    patternType: value.patternType as HeadlessPatternMode,
+    sourceFeatureIds,
+    count: value.count as number,
+  };
+  if (value.featureId !== undefined) operation.featureId = value.featureId as string;
+  if (value.name !== undefined) operation.name = value.name as string;
+  if (axis !== undefined) operation.axis = axis;
+  if (totalAngle !== undefined) operation.totalAngle = totalAngle;
+  if (value.isEqualSpacing !== undefined) operation.isEqualSpacing = value.isEqualSpacing as boolean;
+  if (direction !== undefined) operation.direction = direction;
+  if (spacing !== undefined) operation.spacing = spacing;
+  if (direction2 !== undefined) operation.direction2 = direction2;
+  if (count2 !== undefined) operation.count2 = count2;
+  if (spacing2 !== undefined) operation.spacing2 = spacing2;
+  if (value.isReversed2 !== undefined) operation.isReversed2 = value.isReversed2 as boolean;
+  if (value.isReversed !== undefined) operation.isReversed = value.isReversed as boolean;
+  if (skippedInstances !== undefined) operation.skippedInstances = skippedInstances;
+  if (value.mergeSolids !== undefined) operation.mergeSolids = value.mergeSolids as boolean;
+  return operation;
+}
+
 /**
  * 純 TypeScript Runtime Validator（無外部依賴、嚴格模式零 any）。
  * 驗證 AI Command JSON 並於合法時回傳完整型別化副本。
@@ -3870,11 +4262,13 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     operation = validateLoftOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'SWEEP') {
     operation = validateSweepOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'PATTERN') {
+    operation = validatePatternOperation(input.operation, 'operation', issues);
   } else {
     issues.push({
       path: 'operation.type',
       code: 'UNSUPPORTED_OPERATION',
-      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP.`,
+      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN.`,
     });
   }
 

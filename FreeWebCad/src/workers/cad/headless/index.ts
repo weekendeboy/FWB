@@ -90,6 +90,10 @@ export {
   sweepAdapter,
 } from './adapters/sweepAdapter';
 export {
+  PATTERN_EVIDENCE_GATE_RULES,
+  patternAdapter,
+} from './adapters/patternAdapter';
+export {
   buildHeadlessSketchFeature,
   buildSketchEntitiesFromProfile,
   resolveHeadlessSketchPlane,

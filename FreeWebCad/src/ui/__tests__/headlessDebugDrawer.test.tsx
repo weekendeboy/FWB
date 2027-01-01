@@ -49,6 +49,7 @@ const REQUIRED_DRAWER_TEST_IDS = [
   'headless-btn-batch',
   'headless-btn-rollback',
   'headless-btn-sync',
+  'headless-btn-pattern-example',
   'headless-btn-asm-example',
   'headless-btn-asm-schema',
   'headless-view-iso',

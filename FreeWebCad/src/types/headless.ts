@@ -441,6 +441,60 @@ export interface HeadlessSweepOperation {
   mergeSolids?: boolean;
 }
 
+export type HeadlessPatternMode = 'POLAR' | 'LINEAR';
+
+export type HeadlessPatternNamedAxis = 'axis-x' | 'axis-y' | 'axis-z';
+
+export interface HeadlessPatternAxisSpec {
+  /** 旋轉軸起點 (mm)，預設 { x: 0, y: 0, z: 0 } */
+  origin?: Vector3D;
+  /** 旋轉軸方向向量（非零） */
+  direction: Vector3D;
+}
+
+export type HeadlessPatternAxisInput = HeadlessPatternNamedAxis | HeadlessPatternAxisSpec;
+
+export type HeadlessPatternDirectionInput = HeadlessPatternNamedAxis | Vector3D;
+
+/** 引用前序特徵之 ID 字串，或批次步驟輸出 { "$ref": "<commandId>.featureId" } */
+export type HeadlessPatternTargetRef = string | HeadlessRefExpression;
+
+export interface HeadlessPatternOperation {
+  type: 'PATTERN';
+  featureId?: string;
+  name?: string;
+  /** 陣列類型：'POLAR'（環狀陣列）或 'LINEAR'（線性陣列） */
+  patternType: HeadlessPatternMode;
+  /** 要複製的前序特徵 ID 或 $ref 清單（至少 1 項） */
+  sourceFeatureIds: HeadlessPatternTargetRef[];
+  /** 實例總數（含原始種子，必須為整數 >= 2） */
+  count: number;
+  /** POLAR 模式旋轉軸（預設 'axis-y'） */
+  axis?: HeadlessPatternAxisInput;
+  /** POLAR 模式總角度 deg（預設 360，範圍 0 < totalAngle <= 360） */
+  totalAngle?: number;
+  /** POLAR 模式是否等角度分佈（預設 true） */
+  isEqualSpacing?: boolean;
+  /** LINEAR 模式方向 1（預設 'axis-x' = { x: 1, y: 0, z: 0 }） */
+  direction?: HeadlessPatternDirectionInput;
+  /** LINEAR 模式方向 1 間距 (mm，必須 > 0) */
+  spacing?: number;
+  /** LINEAR 模式選填第二方向 */
+  direction2?: HeadlessPatternDirectionInput;
+  /** LINEAR 模式選填第二方向實例數（整數 >= 1） */
+  count2?: number;
+  /** LINEAR 模式選填第二方向間距 (mm，count2 >= 2 時必須 > 0) */
+  spacing2?: number;
+  /** LINEAR 模式是否反轉方向 2（預設 false） */
+  isReversed2?: boolean;
+  /** 是否反轉陣列方向（預設 false） */
+  isReversed?: boolean;
+  /** 要跳過之實例索引鍵（格式 "i" 或 "i,j"） */
+  skippedInstances?: string[];
+  /** 是否與基底實體合併（預設 true） */
+  mergeSolids?: boolean;
+}
+
 /** Part Headless 幾何操作聯合型別 */
 export type HeadlessOperation =
   | HeadlessFilletOperation
@@ -453,7 +507,8 @@ export type HeadlessOperation =
   | HeadlessHoleOperation
   | HeadlessDraftOperation
   | HeadlessLoftOperation
-  | HeadlessSweepOperation;
+  | HeadlessSweepOperation
+  | HeadlessPatternOperation;
 
 /** 步驟間引用前步結果之 $ref 表達式，例如 { "$ref": "step1.instanceId" } */
 export interface HeadlessRefExpression {
@@ -617,6 +672,9 @@ export const HEADLESS_ERROR_CODES = [
   'LOFT_KERNEL_FAILED',
   'SWEEP_PATH_INVALID',
   'SWEEP_KERNEL_FAILED',
+  'PATTERN_PARAMS_INVALID',
+  'PATTERN_SOURCE_NOT_FOUND',
+  'PATTERN_KERNEL_FAILED',
 ] as const;
 
 export type HeadlessErrorCode = (typeof HEADLESS_ERROR_CODES)[number];

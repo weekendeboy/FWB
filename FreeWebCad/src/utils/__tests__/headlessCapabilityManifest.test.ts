@@ -162,6 +162,14 @@ describe('Headless Capability Manifest & Window API consistency', () => {
     const filletCheck = validateAICommand({ ...manifest.examples.partFillet, mode: 'PREVIEW' });
     expect(filletCheck.valid, JSON.stringify(filletCheck)).toBe(true);
 
+    const patternCheck = validateAICommand({ ...manifest.examples.partPattern, mode: 'PREVIEW' });
+    expect(patternCheck.valid, JSON.stringify(patternCheck)).toBe(true);
+
+    for (const cmd of manifest.examples.partPatternBatch.commands) {
+      const check = validateAICommand({ ...cmd, mode: 'PREVIEW' });
+      expect(check.valid, `partPatternBatch ${String(cmd.commandId)}: ${JSON.stringify(check)}`).toBe(true);
+    }
+
     // 2. Every assemblyBatch command passes validateAssemblyCommand (after resolving $ref placeholders for schema shape)
     const { bridge } = createMockBridge();
     bridge.asm.resetRevision();

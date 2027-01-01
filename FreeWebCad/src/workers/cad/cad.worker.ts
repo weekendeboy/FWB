@@ -61,6 +61,7 @@ import {
   type HeadlessAuditLogEntry,
   type HeadlessBatchOptions,
   type HeadlessBatchResult,
+  type HeadlessErrorCode,
   type HeadlessModelInspection,
   type HeadlessModelInspectionOptions,
   type HeadlessRevisionId,
@@ -814,17 +815,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
         ok: false;
         failedStepIndex?: number;
         error: {
-          code:
-            | 'SCHEMA_VALIDATION_ERROR'
-            | 'REVISION_CONFLICT'
-            | 'BODY_NOT_FOUND'
-            | 'BASE_SOLID_MISSING'
-            | 'TOPO_REF_MISSING'
-            | 'TOPO_REF_AMBIGUOUS'
-            | 'PRECHECK_FAILED'
-            | 'KERNEL_EXECUTION_FAILED'
-            | 'EVIDENCE_GATE_FAILED'
-            | 'ROLLBACK_FAILED';
+          code: HeadlessErrorCode;
           message: string;
           issues?: Array<{ path: string; code: string; message: string }>;
           details?: Record<string, unknown>;
@@ -885,17 +876,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
           ok: false,
           failedStepIndex: batchResult.failedStepIndex,
           error: {
-            code: err.code as
-              | 'SCHEMA_VALIDATION_ERROR'
-              | 'REVISION_CONFLICT'
-              | 'BODY_NOT_FOUND'
-              | 'BASE_SOLID_MISSING'
-              | 'TOPO_REF_MISSING'
-              | 'TOPO_REF_AMBIGUOUS'
-              | 'PRECHECK_FAILED'
-              | 'KERNEL_EXECUTION_FAILED'
-              | 'EVIDENCE_GATE_FAILED'
-              | 'ROLLBACK_FAILED',
+            code: err.code,
             message: err.message,
             ...(err.issues ? { issues: err.issues } : {}),
             ...(err.details ? { details: err.details } : {}),

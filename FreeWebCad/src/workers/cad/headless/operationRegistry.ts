@@ -8,6 +8,7 @@ import type { HeadlessErrorCode, HeadlessOperation } from '../../../types/headle
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import type { TopoSubShapeRef } from '../../../types/tnp';
 import type { OCCTScope } from '../OCCTScope';
+import type { FeatureToolItem } from '../operations/makeTransform';
 import type { EvidenceGateRules } from './brepEvidence';
 import type { ResolveSemanticSelectorsResult } from './semanticTopoResolver';
 import { chamferAdapter } from './adapters/chamferAdapter';
@@ -17,6 +18,7 @@ import { grooveAdapter } from './adapters/grooveAdapter';
 import { holeAdapter } from './adapters/holeAdapter';
 import { loftAdapter } from './adapters/loftAdapter';
 import { padAdapter } from './adapters/padAdapter';
+import { patternAdapter } from './adapters/patternAdapter';
 import { pocketAdapter } from './adapters/pocketAdapter';
 import { revolveAdapter } from './adapters/revolveAdapter';
 import { sweepAdapter } from './adapters/sweepAdapter';
@@ -30,9 +32,14 @@ export interface HeadlessResolveTargetsContext<
   baseShape: TBaseShape;
   baseFeatureId: string;
   operation: TOp;
+  bodyFeatures?: readonly FeatureNode[];
+  getFeatureTool?: (featureId: string) => FeatureToolItem | undefined;
+  getFeatureShape?: (featureId: string) => TopoDS_Shape | undefined;
 }
 
-export interface HeadlessResolveTargetsResult extends ResolveSemanticSelectorsResult {
+export interface HeadlessResolveTargetsResult
+  extends Omit<ResolveSemanticSelectorsResult, 'errorCode'> {
+  errorCode?: HeadlessErrorCode;
   /** 附屬具名拓撲參照（如 CHAMFER 雙距離模式之 refFace、PAD 之 supportFace） */
   namedRefs?: Record<string, TopoSubShapeRef>;
 }
@@ -49,6 +56,9 @@ export interface HeadlessPreviewContext<
   namedRefs?: Record<string, TopoSubShapeRef>;
   /** 由 TransactionEngine 持有並於 finally 自動 dispose() */
   scope: OCCTScope;
+  bodyFeatures?: readonly FeatureNode[];
+  getFeatureTool?: (featureId: string) => FeatureToolItem | undefined;
+  getFeatureShape?: (featureId: string) => TopoDS_Shape | undefined;
 }
 
 export type HeadlessPreviewResult =
@@ -74,6 +84,7 @@ export interface HeadlessBuildFeatureContext<
   namedRefs?: Record<string, TopoSubShapeRef>;
   oc?: OpenCascadeInstance;
   baseShape?: TBaseShape;
+  bodyFeatures?: readonly FeatureNode[];
 }
 
 export type HeadlessBuildFeatureResult =
@@ -155,6 +166,9 @@ function wrapAdapter<
         baseShape: context.baseShape as TBaseShape,
         baseFeatureId: context.baseFeatureId,
         operation: context.operation,
+        ...(context.bodyFeatures ? { bodyFeatures: context.bodyFeatures } : {}),
+        ...(context.getFeatureTool ? { getFeatureTool: context.getFeatureTool } : {}),
+        ...(context.getFeatureShape ? { getFeatureShape: context.getFeatureShape } : {}),
       });
     },
     preview(context) {
@@ -180,6 +194,9 @@ function wrapAdapter<
         resolvedRefs: context.resolvedRefs,
         ...(context.namedRefs ? { namedRefs: context.namedRefs } : {}),
         scope: context.scope,
+        ...(context.bodyFeatures ? { bodyFeatures: context.bodyFeatures } : {}),
+        ...(context.getFeatureTool ? { getFeatureTool: context.getFeatureTool } : {}),
+        ...(context.getFeatureShape ? { getFeatureShape: context.getFeatureShape } : {}),
       });
     },
     buildFeature(context) {
@@ -198,6 +215,7 @@ function wrapAdapter<
         ...(context.namedRefs ? { namedRefs: context.namedRefs } : {}),
         ...(context.oc ? { oc: context.oc } : {}),
         ...(context.baseShape !== undefined ? { baseShape: context.baseShape as TBaseShape } : {}),
+        ...(context.bodyFeatures ? { bodyFeatures: context.bodyFeatures } : {}),
       });
     },
   };
@@ -251,5 +269,6 @@ export function createDefaultOperationRegistry(): HeadlessOperationRegistry {
   registry.register(draftAdapter);
   registry.register(loftAdapter);
   registry.register(sweepAdapter);
+  registry.register(patternAdapter);
   return registry;
 }

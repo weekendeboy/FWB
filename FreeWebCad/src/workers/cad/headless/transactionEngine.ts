@@ -115,7 +115,184 @@ const KNOWN_OPERATION_TYPES = new Set<string>([
   'DRAFT',
   'LOFT',
   'SWEEP',
+  'PATTERN',
 ]);
+
+type RefPathToken = string | number;
+
+function isRefExpressionObject(value: unknown): value is { $ref: string } {
+  if (!isPlainObject(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === 1 && keys[0] === '$ref';
+}
+
+function tokenizeBatchRefPath(ref: string): RefPathToken[] | null {
+  const trimmed = ref.trim();
+  if (!trimmed) return null;
+  const tokens: RefPathToken[] = [];
+  let i = 0;
+
+  while (i < trimmed.length) {
+    if (trimmed[i] === '.') {
+      i += 1;
+      if (i >= trimmed.length) return null;
+      continue;
+    }
+    if (trimmed[i] === '[') {
+      const closeIdx = trimmed.indexOf(']', i + 1);
+      if (closeIdx === -1) return null;
+      const rawIndex = trimmed.slice(i + 1, closeIdx).trim();
+      if (!/^\d+$/.test(rawIndex)) return null;
+      tokens.push(Number(rawIndex));
+      i = closeIdx + 1;
+      continue;
+    }
+    let end = i;
+    while (end < trimmed.length && trimmed[end] !== '.' && trimmed[end] !== '[') {
+      end += 1;
+    }
+    const segment = trimmed.slice(i, end).trim();
+    if (!segment) return null;
+    tokens.push(segment);
+    i = end;
+  }
+
+  return tokens.length > 0 ? tokens : null;
+}
+
+function readBatchRefByTokens(
+  root: unknown,
+  tokens: readonly RefPathToken[]
+): { found: boolean; value: unknown } {
+  let cursor: unknown = root;
+  for (const token of tokens) {
+    if (typeof token === 'number') {
+      if (!Array.isArray(cursor) || token < 0 || token >= cursor.length) {
+        return { found: false, value: undefined };
+      }
+      cursor = cursor[token];
+    } else {
+      if (!isPlainObject(cursor) || !Object.prototype.hasOwnProperty.call(cursor, token)) {
+        return { found: false, value: undefined };
+      }
+      cursor = cursor[token];
+    }
+  }
+  return { found: cursor !== undefined, value: cursor };
+}
+
+function resolveBatchStepRefs(
+  value: unknown,
+  stepResultsById: ReadonlyMap<string, HeadlessTransactionResult>,
+  stepResultsList: readonly HeadlessTransactionResult[],
+  currentPath = ''
+): { ok: true; value: unknown } | { ok: false; error: HeadlessError } {
+  if (isRefExpressionObject(value)) {
+    const rawRef = value.$ref;
+    if (typeof rawRef !== 'string' || rawRef.trim().length === 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'REF_RESOLUTION_ERROR',
+          message: `$ref at "${currentPath || '$'}" must be a non-empty string.`,
+          details: { path: currentPath || '$', ref: rawRef },
+        },
+      };
+    }
+
+    const tokens = tokenizeBatchRefPath(rawRef);
+    if (!tokens || typeof tokens[0] !== 'string') {
+      return {
+        ok: false,
+        error: {
+          code: 'REF_RESOLUTION_ERROR',
+          message: `Invalid $ref syntax "${rawRef}" at "${currentPath || '$'}".`,
+          details: { path: currentPath || '$', ref: rawRef },
+        },
+      };
+    }
+
+    let targetStep: HeadlessTransactionResult | undefined;
+    let remainingTokens: RefPathToken[];
+    if (tokens[0] === 'steps' && typeof tokens[1] === 'number') {
+      targetStep = stepResultsList[tokens[1]];
+      remainingTokens = tokens.slice(2);
+    } else {
+      targetStep = stepResultsById.get(tokens[0]);
+      remainingTokens = tokens.slice(1);
+    }
+
+    if (!targetStep) {
+      return {
+        ok: false,
+        error: {
+          code: 'REF_RESOLUTION_ERROR',
+          message: `Failed to resolve $ref "${rawRef}": step "${String(tokens[0])}" not found in prior completed steps.`,
+          details: {
+            path: currentPath || '$',
+            ref: rawRef,
+            availableStepIds: Array.from(stepResultsById.keys()),
+          },
+        },
+      };
+    }
+
+    if (remainingTokens.length === 0) {
+      return {
+        ok: true,
+        value: structuredClone(targetStep.data ?? targetStep),
+      };
+    }
+
+    const fromData = targetStep.data
+      ? readBatchRefByTokens(targetStep.data, remainingTokens)
+      : { found: false, value: undefined };
+    const resolved = fromData.found
+      ? fromData
+      : readBatchRefByTokens(targetStep as unknown, remainingTokens);
+
+    if (!resolved.found) {
+      return {
+        ok: false,
+        error: {
+          code: 'REF_RESOLUTION_ERROR',
+          message: `Failed to resolve $ref "${rawRef}": path did not match any value on step "${targetStep.commandId}".`,
+          details: {
+            path: currentPath || '$',
+            ref: rawRef,
+            stepCommandId: targetStep.commandId,
+          },
+        },
+      };
+    }
+
+    return { ok: true, value: structuredClone(resolved.value) };
+  }
+
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      const childPath = currentPath ? `${currentPath}[${i}]` : `[${i}]`;
+      const res = resolveBatchStepRefs(value[i], stepResultsById, stepResultsList, childPath);
+      if (!res.ok) return res;
+      out.push(res.value);
+    }
+    return { ok: true, value: out };
+  }
+
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      const childPath = currentPath ? `${currentPath}.${k}` : k;
+      const res = resolveBatchStepRefs(v, stepResultsById, stepResultsList, childPath);
+      if (!res.ok) return res;
+      out[k] = res.value;
+    }
+    return { ok: true, value: out };
+  }
+
+  return { ok: true, value };
+}
 
 function nowMs(): number {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
@@ -642,6 +819,13 @@ export class HeadlessTransactionEngine {
   }
 
   public execute(rawCommand: unknown): HeadlessTransactionResult {
+    return this.executeWithAuditMode(rawCommand);
+  }
+
+  private executeWithAuditMode(
+    rawCommand: unknown,
+    auditActionOverride?: 'PREVIEW' | 'COMMIT'
+  ): HeadlessTransactionResult {
     const startMs = nowMs();
     const rawMeta = extractRawMeta(rawCommand);
     const result = this.executeInternal(rawCommand);
@@ -649,7 +833,7 @@ export class HeadlessTransactionEngine {
     const evidenceSummary = summarizeEvidenceForAudit(result.evidence);
 
     this.auditLog.append({
-      action: result.mode,
+      action: auditActionOverride ?? result.mode,
       ...(result.commandId ? { commandId: result.commandId } : {}),
       ...(rawMeta.operationType ? { operationType: rawMeta.operationType } : {}),
       baseRevision: result.baseRevision,
@@ -668,6 +852,8 @@ export class HeadlessTransactionEngine {
    * 批次執行多筆 Headless 指令：
    * - autoChainRevision（預設 true）：自動將後續指令之 baseRevision 串接為前一步成功 COMMIT 之 newRevision（首步仍嚴格核對目前版本）。
    * - atomic（預設 true）：任一步驟失敗即自動 rollbackTo(startRevision) 並將 rolledBack 設為 true，完整寫入 audit log。
+   * - 支援步驟間 { "$ref": "<commandId>.<fieldPath>" } 引用（例如 PATTERN.sourceFeatureIds 引用前步 featureId）。
+   * - 若整批皆為 PREVIEW（且步驟數 >= 2），採沙盒循序執行並於結束後無副作用還原至 startRevision。
    */
   public executeBatch(
     commands: readonly unknown[],
@@ -689,92 +875,205 @@ export class HeadlessTransactionEngine {
       };
     }
 
+    const isAllPreviewBatch =
+      commands.length > 1 &&
+      commands.every((step) => isPlainObject(step) && step.mode === 'PREVIEW');
+    const previewCheckpoint = isAllPreviewBatch ? revManager.createCheckpoint() : null;
+    const previewStartDoc = isAllPreviewBatch ? revManager.getCurrentDocument() : null;
+
     let expectedRevision = startRevision;
     let firstFailedIndex: number | undefined;
     let firstError: HeadlessError | undefined;
+    const completedById = new Map<string, HeadlessTransactionResult>();
 
-    for (let i = 0; i < commands.length; i += 1) {
-      const rawStep = commands[i];
-      const stepCommand =
-        autoChainRevision && i > 0 && isPlainObject(rawStep)
-          ? { ...rawStep, baseRevision: expectedRevision }
-          : rawStep;
+    try {
+      for (let i = 0; i < commands.length; i += 1) {
+        const rawStep = commands[i];
 
-      const stepResult = this.execute(stepCommand);
-      results.push(stepResult);
-
-      if (!stepResult.ok) {
-        if (firstFailedIndex === undefined) {
-          firstFailedIndex = i;
-          firstError = stepResult.error;
-        }
-
-        if (atomic) {
-          const currentRevision = revManager.getCurrentRevision();
-          if (currentRevision !== startRevision) {
-            const rb = this.rollbackTo(startRevision);
-            if (!rb.ok) {
-              return {
-                ok: false,
-                startRevision,
-                finalRevision: revManager.getCurrentRevision(),
-                rolledBack: false,
-                failedStepIndex: i,
-                results,
-                error: {
-                  code: 'ROLLBACK_FAILED',
-                  message: `${stepResult.error?.message ?? 'Batch step failed.'} | Batch rollback failed: ${rb.error?.message ?? 'unknown error'}`,
-                },
-              };
+        const refRes = resolveBatchStepRefs(rawStep, completedById, results);
+        if (!refRes.ok) {
+          const meta = extractRawMeta(rawStep);
+          const failedStep: HeadlessTransactionResult = {
+            ok: false,
+            mode: isAllPreviewBatch ? 'PREVIEW' : meta.mode,
+            commandId: meta.commandId,
+            baseRevision: isAllPreviewBatch ? startRevision : meta.baseRevision,
+            newRevision: isAllPreviewBatch ? startRevision : revManager.getCurrentRevision(),
+            error: refRes.error,
+            rolledBack: false,
+          };
+          results.push(failedStep);
+          this.auditLog.append({
+            action: failedStep.mode,
+            ...(failedStep.commandId ? { commandId: failedStep.commandId } : {}),
+            ...(meta.operationType ? { operationType: meta.operationType } : {}),
+            baseRevision: failedStep.baseRevision,
+            newRevision: failedStep.newRevision,
+            ok: false,
+            rolledBack: false,
+            errorCode: refRes.error.code,
+            durationMs: 0,
+          });
+          if (firstFailedIndex === undefined) {
+            firstFailedIndex = i;
+            firstError = refRes.error;
+          }
+          if (atomic) {
+            if (!isAllPreviewBatch) {
+              const currentRevision = revManager.getCurrentRevision();
+              if (currentRevision !== startRevision) {
+                const rb = this.rollbackTo(startRevision);
+                if (!rb.ok) {
+                  return {
+                    ok: false,
+                    startRevision,
+                    finalRevision: revManager.getCurrentRevision(),
+                    rolledBack: false,
+                    failedStepIndex: i,
+                    results,
+                    error: {
+                      code: 'ROLLBACK_FAILED',
+                      message: `${refRes.error.message} | Batch rollback failed: ${rb.error?.message ?? 'unknown error'}`,
+                    },
+                  };
+                }
+                return {
+                  ok: false,
+                  startRevision,
+                  finalRevision: rb.revision,
+                  rolledBack: true,
+                  failedStepIndex: i,
+                  results,
+                  error: refRes.error,
+                };
+              }
             }
             return {
               ok: false,
               startRevision,
-              finalRevision: rb.revision,
-              rolledBack: true,
+              finalRevision: startRevision,
+              rolledBack: isAllPreviewBatch,
               failedStepIndex: i,
               results,
-              ...(stepResult.error ? { error: stepResult.error } : {}),
+              error: refRes.error,
             };
           }
-
-          return {
-            ok: false,
-            startRevision,
-            finalRevision: startRevision,
-            rolledBack: stepResult.rolledBack,
-            failedStepIndex: i,
-            results,
-            ...(stepResult.error ? { error: stepResult.error } : {}),
-          };
+          continue;
         }
-        continue;
+
+        const resolvedStep = refRes.value;
+        let stepCommand: unknown = resolvedStep;
+        if (isPlainObject(resolvedStep)) {
+          const nextObj: Record<string, unknown> = { ...resolvedStep };
+          if (autoChainRevision && i > 0) {
+            nextObj.baseRevision = expectedRevision;
+          }
+          if (isAllPreviewBatch) {
+            nextObj.mode = i < commands.length - 1 ? 'COMMIT' : 'PREVIEW';
+          }
+          stepCommand = nextObj;
+        }
+
+        const rawStepResult = isAllPreviewBatch
+          ? this.executeWithAuditMode(stepCommand, 'PREVIEW')
+          : this.execute(stepCommand);
+
+        const reportedResult: HeadlessTransactionResult = isAllPreviewBatch
+          ? {
+              ...rawStepResult,
+              mode: 'PREVIEW',
+              baseRevision: startRevision,
+              newRevision: startRevision,
+              rolledBack: false,
+            }
+          : rawStepResult;
+        results.push(reportedResult);
+
+        if (!rawStepResult.ok) {
+          if (firstFailedIndex === undefined) {
+            firstFailedIndex = i;
+            firstError = rawStepResult.error;
+          }
+
+          if (atomic) {
+            if (!isAllPreviewBatch) {
+              const currentRevision = revManager.getCurrentRevision();
+              if (currentRevision !== startRevision) {
+                const rb = this.rollbackTo(startRevision);
+                if (!rb.ok) {
+                  return {
+                    ok: false,
+                    startRevision,
+                    finalRevision: revManager.getCurrentRevision(),
+                    rolledBack: false,
+                    failedStepIndex: i,
+                    results,
+                    error: {
+                      code: 'ROLLBACK_FAILED',
+                      message: `${rawStepResult.error?.message ?? 'Batch step failed.'} | Batch rollback failed: ${rb.error?.message ?? 'unknown error'}`,
+                    },
+                  };
+                }
+                return {
+                  ok: false,
+                  startRevision,
+                  finalRevision: rb.revision,
+                  rolledBack: true,
+                  failedStepIndex: i,
+                  results,
+                  ...(rawStepResult.error ? { error: rawStepResult.error } : {}),
+                };
+              }
+            }
+
+            return {
+              ok: false,
+              startRevision,
+              finalRevision: startRevision,
+              rolledBack: isAllPreviewBatch ? true : rawStepResult.rolledBack,
+              failedStepIndex: i,
+              results,
+              ...(rawStepResult.error ? { error: rawStepResult.error } : {}),
+            };
+          }
+          continue;
+        }
+
+        if (rawStepResult.commandId) {
+          completedById.set(rawStepResult.commandId, rawStepResult);
+        }
+        if (rawStepResult.mode === 'COMMIT') {
+          expectedRevision = rawStepResult.newRevision;
+        }
       }
 
-      if (stepResult.mode === 'COMMIT') {
-        expectedRevision = stepResult.newRevision;
+      if (firstFailedIndex !== undefined) {
+        return {
+          ok: false,
+          startRevision,
+          finalRevision: isAllPreviewBatch ? startRevision : revManager.getCurrentRevision(),
+          rolledBack: false,
+          failedStepIndex: firstFailedIndex,
+          results,
+          ...(firstError ? { error: firstError } : {}),
+        };
       }
-    }
 
-    if (firstFailedIndex !== undefined) {
       return {
-        ok: false,
+        ok: true,
         startRevision,
-        finalRevision: revManager.getCurrentRevision(),
+        finalRevision: isAllPreviewBatch ? startRevision : revManager.getCurrentRevision(),
         rolledBack: false,
-        failedStepIndex: firstFailedIndex,
         results,
-        ...(firstError ? { error: firstError } : {}),
       };
+    } finally {
+      if (isAllPreviewBatch && previewCheckpoint && previewStartDoc) {
+        revManager.restoreCheckpoint(previewCheckpoint);
+        this.rollbackDagToDocument(previewStartDoc);
+        this.previewCache.clear();
+        this.revisionEvidenceCache.clear();
+      }
     }
-
-    return {
-      ok: true,
-      startRevision,
-      finalRevision: revManager.getCurrentRevision(),
-      rolledBack: false,
-      results,
-    };
   }
 
   private executeInternal(rawCommand: unknown): HeadlessTransactionResult {
@@ -910,6 +1209,9 @@ export class HeadlessTransactionEngine {
         baseShape,
         baseFeatureId,
         operation: cmd.operation,
+        bodyFeatures: targetBody.features,
+        getFeatureTool: (id) => this.dagEngine.getFeatureTool(id),
+        getFeatureShape: (id) => this.shapeRegistry.get(id),
       });
       if (!resolved.ok) {
         return {
@@ -936,7 +1238,14 @@ export class HeadlessTransactionEngine {
 
     // 8. 依 mode 分流執行
     if (cmd.mode === 'PREVIEW') {
-      return this.executeAdapterPreview(adapter, cmd, baseShape, beforeEvidence, resolvedPayload);
+      return this.executeAdapterPreview(
+        adapter,
+        cmd,
+        baseShape,
+        beforeEvidence,
+        resolvedPayload,
+        targetBody.features
+      );
     }
 
     return this.executeAdapterCommit(
@@ -957,7 +1266,8 @@ export class HeadlessTransactionEngine {
     cmd: AICommandEnvelope,
     baseShape: TopoDS_Shape | null,
     beforeEvidence: BRepEvidenceReport,
-    resolved: ResolvedTargetPayload
+    resolved: ResolvedTargetPayload,
+    bodyFeatures?: PartBody['features']
   ): HeadlessTransactionResult {
     const scope = new OCCTScope();
     try {
@@ -969,6 +1279,9 @@ export class HeadlessTransactionEngine {
         resolvedRefs: resolved.refs,
         ...(resolved.namedRefs ? { namedRefs: resolved.namedRefs } : {}),
         scope,
+        ...(bodyFeatures ? { bodyFeatures } : {}),
+        getFeatureTool: (id) => this.dagEngine.getFeatureTool(id),
+        getFeatureShape: (id) => this.shapeRegistry.get(id),
       });
 
       if (!previewResult.ok) {
@@ -1079,6 +1392,7 @@ export class HeadlessTransactionEngine {
       ...(resolved.namedRefs ? { namedRefs: resolved.namedRefs } : {}),
       oc: this.oc,
       baseShape,
+      bodyFeatures: nextBody.features,
     });
     if (!buildResult.ok) {
       return {

@@ -123,6 +123,11 @@ export interface HeadlessCapabilityManifest {
     partFillet: Record<string, unknown>;
     partLoft: Record<string, unknown>;
     partSweep: Record<string, unknown>;
+    partPattern: Record<string, unknown>;
+    partPatternBatch: {
+      commands: Array<Record<string, unknown>>;
+      options: { atomic: boolean; autoChainRevision: boolean };
+    };
     assemblyBatch: AssemblyBatchExamplePayload;
   };
 }
@@ -168,6 +173,9 @@ const ERROR_CODE_DESCRIPTIONS: Record<HeadlessErrorCode, string> = {
   LOFT_KERNEL_FAILED: 'OCCT BRepOffsetAPI_ThruSections failed to build a valid loft shape.',
   SWEEP_PATH_INVALID: 'SWEEP path is missing, disconnected, degenerate, or missing required binormal vector.',
   SWEEP_KERNEL_FAILED: 'OCCT BRepOffsetAPI_MakePipeShell failed to build a valid swept solid.',
+  PATTERN_PARAMS_INVALID: 'PATTERN parameters (count, totalAngle, spacing, axis, or direction) are invalid.',
+  PATTERN_SOURCE_NOT_FOUND: 'PATTERN sourceFeatureIds entry does not exist, is suppressed, or has no solid/tool body.',
+  PATTERN_KERNEL_FAILED: 'OCCT pattern transform or boolean union/cut failed to build a valid result.',
 };
 
 const WINDOW_PART_API_DOCS: Record<string, ManifestWindowApiMethodDoc> = {
@@ -811,6 +819,63 @@ function buildCachedManifest(): HeadlessCapabilityManifest {
           orientationMode: 'FRENET',
           transitionMode: 'ROUND_CORNER',
         },
+      },
+      partPattern: {
+        schemaVersion: '1.0',
+        commandId: 'ex-pattern-polar-6x',
+        baseRevision: 'rev-2',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'PATTERN',
+          name: 'PolarHolePattern6x',
+          patternType: 'POLAR',
+          sourceFeatureIds: ['pocket-1'],
+          count: 6,
+        },
+      },
+      partPatternBatch: {
+        options: { atomic: true, autoChainRevision: true },
+        commands: [
+          {
+            schemaVersion: '1.0',
+            commandId: 'step1_flange',
+            baseRevision: 'rev-0',
+            mode: 'COMMIT',
+            operation: {
+              type: 'PAD',
+              name: 'FlangeBase',
+              plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+              profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 40 },
+              depth: 10,
+            },
+          },
+          {
+            schemaVersion: '1.0',
+            commandId: 'step2_hole',
+            baseRevision: 'rev-1',
+            mode: 'COMMIT',
+            operation: {
+              type: 'POCKET',
+              name: 'BoltHoleSeed',
+              plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+              profile: { kind: 'CIRCLE', center: { x: 26, y: 0 }, radius: 5 },
+              isThroughAll: true,
+            },
+          },
+          {
+            schemaVersion: '1.0',
+            commandId: 'step3_polar_6x',
+            baseRevision: 'rev-2',
+            mode: 'COMMIT',
+            operation: {
+              type: 'PATTERN',
+              name: 'BoltHoles6x',
+              patternType: 'POLAR',
+              sourceFeatureIds: [{ $ref: 'step2_hole.featureId' }],
+              count: 6,
+            },
+          },
+        ],
       },
       assemblyBatch: createBasePlatePadCoincidentExample('rev-0'),
     },

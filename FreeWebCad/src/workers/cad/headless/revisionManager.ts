@@ -183,4 +183,40 @@ export class RevisionManager {
       document: cloneDocument(snapshot),
     };
   }
+
+  public createCheckpoint(): {
+    snapshots: Map<HeadlessRevisionId, DocumentTree>;
+    history: RevisionSnapshotMeta[];
+    currentRevision: HeadlessRevisionId;
+    nextSeq: number;
+  } {
+    const snapshots = new Map<HeadlessRevisionId, DocumentTree>();
+    for (const [rev, doc] of this.snapshots.entries()) {
+      snapshots.set(rev, cloneDocument(doc));
+    }
+    return {
+      snapshots,
+      history: this.history.map((meta) => ({ ...meta })),
+      currentRevision: this.currentRevision,
+      nextSeq: this.nextSeq,
+    };
+  }
+
+  public restoreCheckpoint(checkpoint: {
+    snapshots: Map<HeadlessRevisionId, DocumentTree>;
+    history: RevisionSnapshotMeta[];
+    currentRevision: HeadlessRevisionId;
+    nextSeq: number;
+  }): void {
+    this.snapshots.clear();
+    for (const [rev, doc] of checkpoint.snapshots.entries()) {
+      this.snapshots.set(rev, cloneDocument(doc));
+    }
+    this.history.length = 0;
+    for (const meta of checkpoint.history) {
+      this.history.push({ ...meta });
+    }
+    this.currentRevision = checkpoint.currentRevision;
+    this.nextSeq = checkpoint.nextSeq;
+  }
 }

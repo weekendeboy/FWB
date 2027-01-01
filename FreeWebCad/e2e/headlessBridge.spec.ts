@@ -244,6 +244,20 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
       const padCommit = await api.commit(manifest.examples.partPad);
       const filletPreview = await api.preview(manifest.examples.partFillet);
 
+      // Part pattern batch example: all-PREVIEW on rev-0 (no side-effect), then COMMIT
+      await api.init();
+      const patternBatchPreview = await api.executeBatch(
+        manifest.examples.partPatternBatch.commands.map((cmd: Record<string, unknown>) => ({
+          ...cmd,
+          mode: 'PREVIEW',
+        })),
+        { atomic: true, autoChainRevision: true }
+      );
+      const patternBatchCommit = await api.executeBatch(manifest.examples.partPatternBatch.commands, {
+        atomic: true,
+        autoChainRevision: true,
+      });
+
       // Assembly examples: preview standalone commands (incl. position-only initialTransform)
       api.asm.resetRevision();
       const asmCmds = manifest.examples.assemblyBatch.commands as Array<Record<string, unknown>>;
@@ -279,6 +293,18 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
         padPreview: { ok: padPreview.ok, mode: padPreview.mode, rev: padPreview.newRevision, error: padPreview.error },
         padCommit: { ok: padCommit.ok, rev: padCommit.newRevision, error: padCommit.error },
         filletPreview: { ok: filletPreview.ok, mode: filletPreview.mode, rev: filletPreview.newRevision, error: filletPreview.error },
+        patternBatchPreview: {
+          ok: patternBatchPreview.ok,
+          finalRevision: patternBatchPreview.finalRevision,
+          lastMode: patternBatchPreview.results[patternBatchPreview.results.length - 1]?.mode,
+          error: patternBatchPreview.error,
+        },
+        patternBatchCommit: {
+          ok: patternBatchCommit.ok,
+          finalRevision: patternBatchCommit.finalRevision,
+          solidCount: patternBatchCommit.results[patternBatchCommit.results.length - 1]?.evidence?.solidCount,
+          error: patternBatchCommit.error,
+        },
         asmPreviews,
         posOnlyPreview: {
           ok: posOnlyPreview.ok,
@@ -297,6 +323,12 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     expect(results.filletPreview.ok, JSON.stringify(results.filletPreview.error)).toBe(true);
     expect(results.filletPreview.mode).toBe('PREVIEW');
     expect(results.filletPreview.rev).toBe('rev-1');
+    expect(results.patternBatchPreview.ok, JSON.stringify(results.patternBatchPreview.error)).toBe(true);
+    expect(results.patternBatchPreview.finalRevision).toBe('rev-0');
+    expect(results.patternBatchPreview.lastMode).toBe('PREVIEW');
+    expect(results.patternBatchCommit.ok, JSON.stringify(results.patternBatchCommit.error)).toBe(true);
+    expect(results.patternBatchCommit.finalRevision).toBe('rev-3');
+    expect(results.patternBatchCommit.solidCount).toBe(1);
 
     expect(results.asmPreviews.length).toBeGreaterThanOrEqual(4);
     for (const item of results.asmPreviews) {

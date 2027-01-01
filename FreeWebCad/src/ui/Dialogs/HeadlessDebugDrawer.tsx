@@ -424,6 +424,16 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
     setJsonInput(JSON.stringify(example, null, 2));
   }, [revision]);
 
+  const handleLoadPartPatternExample = useCallback(() => {
+    const bridge = getBridge();
+    const manifest = bridge ? bridge.manifest() : buildCapabilityManifest();
+    const batch = manifest.examples.partPatternBatch;
+    const commands = batch.commands.map((cmd, idx) =>
+      idx === 0 ? { ...cmd, baseRevision: revision } : cmd
+    );
+    setJsonInput(JSON.stringify({ ...batch, commands }, null, 2));
+  }, [revision]);
+
   const handleInspect = useCallback(() => {
     void runAction(async (bridge) => {
       const res = await bridge.inspect();
@@ -840,6 +850,16 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
             title="載入沿路徑掃掠 SWEEP 範例 JSON"
           >
             掃掠範例
+          </button>
+          <button
+            type="button"
+            data-testid="headless-btn-pattern-example"
+            disabled={isBusy}
+            onClick={handleLoadPartPatternExample}
+            className="px-2 py-0.5 rounded bg-emerald-900/70 hover:bg-emerald-800/80 disabled:opacity-50 border border-emerald-600/60 text-emerald-100 text-[11px] font-medium cursor-pointer"
+            title="載入環狀陣列 PATTERN 批次範例 JSON"
+          >
+            陣列範例
           </button>
           <button
             type="button"

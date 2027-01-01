@@ -379,7 +379,7 @@ describe('Headless Command Schema & Runtime Validator', () => {
     ]);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.exclusiveMinimum).toBe(0);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.maximum).toBe(360);
-    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(11);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(12);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.SemanticTopoSelector.oneOf).toHaveLength(3);
   });
 
@@ -1890,7 +1890,7 @@ describe('RevisionManager', () => {
 });
 
 describe('HeadlessOperationRegistry', () => {
-  it('registers all 11 default adapters including loftAdapter and sweepAdapter and exposes lookup helpers', () => {
+  it('registers all 12 default adapters including loftAdapter, sweepAdapter, and patternAdapter and exposes lookup helpers', () => {
     const registry = createDefaultOperationRegistry();
 
     expect(registry.listTypes()).toEqual([
@@ -1905,6 +1905,7 @@ describe('HeadlessOperationRegistry', () => {
       'DRAFT',
       'LOFT',
       'SWEEP',
+      'PATTERN',
     ]);
     expect(registry.has('FILLET')).toBe(true);
     expect(registry.has('CHAMFER')).toBe(true);
@@ -1917,6 +1918,7 @@ describe('HeadlessOperationRegistry', () => {
     expect(registry.has('DRAFT')).toBe(true);
     expect(registry.has('LOFT')).toBe(true);
     expect(registry.has('SWEEP')).toBe(true);
+    expect(registry.has('PATTERN')).toBe(true);
     expect(registry.has('UNKNOWN')).toBe(false);
     expect(registry.get('UNKNOWN')).toBeUndefined();
 
@@ -2029,6 +2031,7 @@ describe('HeadlessOperationRegistry', () => {
       'DRAFT',
       'LOFT',
       'SWEEP',
+      'PATTERN',
     ]);
 
     const overridden = registry.get('FILLET');
