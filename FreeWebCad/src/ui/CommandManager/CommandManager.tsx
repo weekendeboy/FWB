@@ -211,8 +211,8 @@ export const CommandManager: React.FC = () => {
                 className={`${
                   isTablet
                     ? isPortrait
-                      ? 'px-2 min-h-[44px] flex items-center whitespace-nowrap shrink-0'
-                      : 'px-3 min-h-[44px] flex items-center whitespace-nowrap shrink-0'
+                      ? 'px-2 min-w-[44px] min-h-[44px] flex items-center justify-center whitespace-nowrap shrink-0'
+                      : 'px-3 min-w-[44px] min-h-[44px] flex items-center justify-center whitespace-nowrap shrink-0'
                     : 'px-3 py-1'
                 } text-xs font-medium rounded-t transition-colors ${
                   activeRibbonTab === tab.id

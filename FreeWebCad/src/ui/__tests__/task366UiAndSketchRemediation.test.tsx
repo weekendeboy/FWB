@@ -264,6 +264,15 @@ describe('Task 3.66 UI & Sketch Tool Residual Risk Remediation', () => {
     );
     expect(mixedSections.map((s) => s.refId)).toEqual(['sk-2', 'sk-3', 'sk-4']);
 
+    // Case B2: after confirming sk-3 it remains single-selected -> still preselect all 3 unconsumed sketches in order
+    const postConfirmSelected = resolveDefaultLoftSections(
+      [sk1, sk2, sk3],
+      [sk1, sk2, sk3],
+      mapAll,
+      ['sk-3']
+    );
+    expect(postConfirmSelected.map((s) => s.refId)).toEqual(['sk-1', 'sk-2', 'sk-3']);
+
     // Case C: LoftSectionOrderList renders resolved sections in exact forward order [草圖1, 草圖2, 草圖3]
     const html = renderToStaticMarkup(
       <LoftSectionOrderList

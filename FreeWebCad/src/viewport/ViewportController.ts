@@ -629,11 +629,8 @@ export class ViewportController {
       return;
     }
 
-    // 選項 A 多點觸控追蹤（僅 touch；2D 草圖模式由 SketchOverlay 接管，不登記 3D 導覽觸控）
+    // 選項 A 多點觸控追蹤（僅 touch；草圖模式保留雙指縮放／平移，單指旋轉由 onPointerMove 擋除）
     if (e.pointerType === 'touch') {
-      if (useSketchStore.getState().isSketching) {
-        return;
-      }
       this.touchPointerSeq += 1;
       this.touchPointerGen.set(e.pointerId, this.touchPointerSeq);
       this.activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });

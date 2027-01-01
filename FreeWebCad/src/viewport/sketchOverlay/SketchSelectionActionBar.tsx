@@ -122,12 +122,20 @@ export const SketchSelectionActionBar: React.FC<SketchSelectionActionBarProps> =
   }, [selectedEntityIds, entities, constraints]);
 
   const anchorStyle = useMemo<React.CSSProperties | null>(() => {
+    const isDimensionTool =
+      activeTool === 'SMART_DIMENSION' ||
+      activeTool === 'DISTANCE' ||
+      activeTool === 'DISTANCE_X' ||
+      activeTool === 'DISTANCE_Y' ||
+      activeTool === 'ANGLE' ||
+      activeTool === 'DIAMETER' ||
+      activeTool === 'ARC_LENGTH';
     if (
       !isSketching ||
       selectedEntityIds.length === 0 ||
       isDragging ||
       activeDimensionInput !== null ||
-      activeTool === 'SMART_DIMENSION' ||
+      isDimensionTool ||
       (isTouch && isLeftDrawerOpen)
     ) {
       return null;
