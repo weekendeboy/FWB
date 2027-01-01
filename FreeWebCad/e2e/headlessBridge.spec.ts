@@ -241,7 +241,14 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
       // Part examples: preview Batch 1 reference geometry on rev-0, preview PAD on rev-0, commit PAD to rev-1, preview FILLET/SPLIT/MIRROR on rev-1
       await api.init();
       const b1Previews = [] as Array<{ key: string; ok: boolean; mode: string; rev: string; error?: string }>;
-      for (const key of ['partDatumPlane', 'partDatumLine', 'partDatumPoint', 'partHelix'] as const) {
+      for (const key of [
+        'partDatumPlane',
+        'partDatumLine',
+        'partDatumPoint',
+        'partHelix',
+        'partMeasure',
+        'partGlobalVariable',
+      ] as const) {
         const res = await api.preview(manifest.examples[key]);
         b1Previews.push({
           key,
@@ -256,6 +263,10 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
       const filletPreview = await api.preview(manifest.examples.partFillet);
       const splitPreview = await api.preview({ ...manifest.examples.partSplit, baseRevision: 'rev-1' });
       const mirrorPreview = await api.preview({ ...manifest.examples.partMirror, baseRevision: 'rev-1' });
+      const draftAnalysisPreview = await api.preview({
+        ...manifest.examples.partDraftAnalysis,
+        baseRevision: 'rev-1',
+      });
 
       // Part pattern batch example: all-PREVIEW on rev-0 (no side-effect), then COMMIT
       await api.init();
@@ -302,6 +313,15 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
         },
       });
 
+      const asmClearancePreview = await api.preview({
+        ...manifest.examples.asmCheckClearance,
+        baseRevision: api.asm.getRevision(),
+      });
+      const asmExplodePreview = await api.preview({
+        ...manifest.examples.asmExplode,
+        baseRevision: api.asm.getRevision(),
+      });
+
       return {
         b1Previews,
         padPreview: { ok: padPreview.ok, mode: padPreview.mode, rev: padPreview.newRevision, error: padPreview.error },
@@ -309,6 +329,12 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
         filletPreview: { ok: filletPreview.ok, mode: filletPreview.mode, rev: filletPreview.newRevision, error: filletPreview.error },
         splitPreview: { ok: splitPreview.ok, mode: splitPreview.mode, rev: splitPreview.newRevision, error: splitPreview.error },
         mirrorPreview: { ok: mirrorPreview.ok, mode: mirrorPreview.mode, rev: mirrorPreview.newRevision, error: mirrorPreview.error },
+        draftAnalysisPreview: {
+          ok: draftAnalysisPreview.ok,
+          mode: draftAnalysisPreview.mode,
+          rev: draftAnalysisPreview.newRevision,
+          error: draftAnalysisPreview.error,
+        },
         patternBatchPreview: {
           ok: patternBatchPreview.ok,
           finalRevision: patternBatchPreview.finalRevision,
@@ -322,6 +348,18 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
           error: patternBatchCommit.error,
         },
         asmPreviews,
+        asmClearancePreview: {
+          ok: asmClearancePreview.ok,
+          mode: asmClearancePreview.mode,
+          rev: asmClearancePreview.newRevision,
+          error: asmClearancePreview.error,
+        },
+        asmExplodePreview: {
+          ok: asmExplodePreview.ok,
+          mode: asmExplodePreview.mode,
+          rev: asmExplodePreview.newRevision,
+          error: asmExplodePreview.error,
+        },
         posOnlyPreview: {
           ok: posOnlyPreview.ok,
           mode: posOnlyPreview.mode,
@@ -350,6 +388,9 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     expect(results.mirrorPreview.ok, JSON.stringify(results.mirrorPreview.error)).toBe(true);
     expect(results.mirrorPreview.mode).toBe('PREVIEW');
     expect(results.mirrorPreview.rev).toBe('rev-1');
+    expect(results.draftAnalysisPreview.ok, JSON.stringify(results.draftAnalysisPreview.error)).toBe(true);
+    expect(results.draftAnalysisPreview.mode).toBe('PREVIEW');
+    expect(results.draftAnalysisPreview.rev).toBe('rev-1');
     expect(results.patternBatchPreview.ok, JSON.stringify(results.patternBatchPreview.error)).toBe(true);
     expect(results.patternBatchPreview.finalRevision).toBe('rev-0');
     expect(results.patternBatchPreview.lastMode).toBe('PREVIEW');
@@ -362,6 +403,10 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
       expect(item.ok, `${item.commandId}: ${item.error ?? ''}`).toBe(true);
       expect(item.mode).toBe('PREVIEW');
     }
+    expect(results.asmClearancePreview.ok, JSON.stringify(results.asmClearancePreview.error)).toBe(true);
+    expect(results.asmClearancePreview.mode).toBe('PREVIEW');
+    expect(results.asmExplodePreview.ok, JSON.stringify(results.asmExplodePreview.error)).toBe(true);
+    expect(results.asmExplodePreview.mode).toBe('PREVIEW');
 
     expect(results.posOnlyPreview.ok, JSON.stringify(results.posOnlyPreview.error)).toBe(true);
     expect(results.posOnlyPreview.mode).toBe('PREVIEW');

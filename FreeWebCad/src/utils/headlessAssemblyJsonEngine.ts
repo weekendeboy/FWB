@@ -24,6 +24,7 @@ import type {
   AssemblySubAssemblyNode,
   ComponentPatternNode,
   ExplodedView,
+  ExplodeStep,
   MateAlignment,
   MateTarget,
   MateType,
@@ -34,8 +35,12 @@ import type { DocumentTree } from '../types/document';
 import type {
   AIAssemblyCommandEnvelope,
   HeadlessAsmAddMateOperation,
+  HeadlessAsmCheckClearanceOperation,
   HeadlessAsmCheckInterferenceOperation,
   HeadlessAsmCreateOperation,
+  HeadlessAsmExplodeAction,
+  HeadlessAsmExplodeOperation,
+  HeadlessAsmExplodeStepInput,
   HeadlessAsmExportOperation,
   HeadlessAsmExtremeBy,
   HeadlessAsmFixOperation,
@@ -81,6 +86,7 @@ import {
   transformPointByMatrix,
 } from './assemblyMath';
 import { getDefaultDatumPlanes } from './datumPlanes';
+import { evaluateExplodedView } from './explodedView';
 import type { WindowFwcHeadlessAssemblyAPI } from './headlessAssemblyBridge';
 
 export const ASSEMBLY_OPERATION_TYPES: readonly HeadlessAssemblyOperationType[] = [
@@ -92,13 +98,24 @@ export const ASSEMBLY_OPERATION_TYPES: readonly HeadlessAssemblyOperationType[] 
   'ASM_FIX',
   'ASM_SNAPSHOT',
   'ASM_CHECK_INTERFERENCE',
+  'ASM_CHECK_CLEARANCE',
+  'ASM_EXPLODE',
   'ASM_EXPORT',
 ] as const;
+
+const ASM_EXPLODE_ACTIONS: readonly HeadlessAsmExplodeAction[] = [
+  'UPSERT',
+  'SET_PROGRESS',
+  'ACTIVATE',
+  'REMOVE',
+  'EVALUATE',
+];
 
 const READ_ONLY_ASM_OPERATIONS = new Set<HeadlessAssemblyOperationType>([
   'ASM_QUERY_ENTITIES',
   'ASM_SNAPSHOT',
   'ASM_CHECK_INTERFERENCE',
+  'ASM_CHECK_CLEARANCE',
   'ASM_EXPORT',
 ]);
 
@@ -336,6 +353,53 @@ export const ASSEMBLY_COMMAND_JSON_SCHEMA = {
             fuzzyToleranceMm: { type: 'number' },
             includeMesh: { type: 'boolean' },
             timeoutMs: { type: 'number' },
+          },
+        },
+        {
+          type: 'object',
+          required: ['type'],
+          properties: {
+            type: { const: 'ASM_CHECK_CLEARANCE' },
+            scope: {
+              oneOf: [{ const: 'all' }, { type: 'array', items: { type: 'string', minLength: 1 } }],
+            },
+            minClearance: { type: 'number', minimum: 0 },
+            fuzzyToleranceMm: { type: 'number', exclusiveMinimum: 0 },
+            timeoutMs: { type: 'number', minimum: 0 },
+          },
+        },
+        {
+          type: 'object',
+          required: ['type', 'action'],
+          properties: {
+            type: { const: 'ASM_EXPLODE' },
+            action: {
+              type: 'string',
+              enum: ['UPSERT', 'SET_PROGRESS', 'ACTIVATE', 'REMOVE', 'EVALUATE'],
+            },
+            viewId: { type: ['string', 'null'] },
+            name: { type: 'string', minLength: 1 },
+            steps: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                required: ['instanceIds', 'translation'],
+                properties: {
+                  stepId: { type: 'string', minLength: 1 },
+                  name: { type: 'string', minLength: 1 },
+                  instanceIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+                  translation: { $ref: '#/definitions/Vector3D' },
+                  radialOrigin: { $ref: '#/definitions/Vector3D' },
+                  radialAxis: { $ref: '#/definitions/Vector3D' },
+                  radialDistance: { type: 'number' },
+                  rotationAxis: { $ref: '#/definitions/Vector3D' },
+                  rotationAngleDeg: { type: 'number' },
+                },
+              },
+            },
+            activate: { type: 'boolean' },
+            progress: { type: 'number', minimum: 0, maximum: 1 },
           },
         },
         {
@@ -1553,6 +1617,276 @@ function validateAssemblyOperation(
     return op;
   }
 
+  if (type === 'ASM_CHECK_CLEARANCE') {
+    checkAllowedKeys(
+      raw,
+      new Set(['type', 'scope', 'minClearance', 'fuzzyToleranceMm', 'timeoutMs']),
+      'operation',
+      issues
+    );
+    let scope: 'all' | string[] | undefined;
+    if (raw.scope !== undefined) {
+      if (raw.scope === 'all') {
+        scope = 'all';
+      } else if (Array.isArray(raw.scope) && raw.scope.every(isNonEmptyString)) {
+        scope = [...raw.scope];
+      } else {
+        issues.push({
+          path: 'operation.scope',
+          code: 'INVALID_SCOPE',
+          message: 'scope must be "all" or an array of non-empty instanceId strings.',
+        });
+      }
+    }
+    if (raw.minClearance !== undefined && (!isFiniteNumber(raw.minClearance) || raw.minClearance < 0)) {
+      issues.push({
+        path: 'operation.minClearance',
+        code: 'INVALID_NUMBER',
+        message: 'minClearance must be a non-negative finite number.',
+      });
+    }
+    if (
+      raw.fuzzyToleranceMm !== undefined &&
+      (!isFiniteNumber(raw.fuzzyToleranceMm) || raw.fuzzyToleranceMm <= 0)
+    ) {
+      issues.push({
+        path: 'operation.fuzzyToleranceMm',
+        code: 'INVALID_NUMBER',
+        message: 'fuzzyToleranceMm must be a positive finite number.',
+      });
+    }
+    if (raw.timeoutMs !== undefined && (!isFiniteNumber(raw.timeoutMs) || raw.timeoutMs < 0)) {
+      issues.push({
+        path: 'operation.timeoutMs',
+        code: 'INVALID_NUMBER',
+        message: 'timeoutMs must be a non-negative finite number.',
+      });
+    }
+    const op: HeadlessAsmCheckClearanceOperation = {
+      type: 'ASM_CHECK_CLEARANCE',
+      ...(scope !== undefined ? { scope } : {}),
+      ...(isFiniteNumber(raw.minClearance) ? { minClearance: raw.minClearance } : {}),
+      ...(isFiniteNumber(raw.fuzzyToleranceMm) ? { fuzzyToleranceMm: raw.fuzzyToleranceMm } : {}),
+      ...(isFiniteNumber(raw.timeoutMs) ? { timeoutMs: raw.timeoutMs } : {}),
+    };
+    return op;
+  }
+
+  if (type === 'ASM_EXPLODE') {
+    checkAllowedKeys(
+      raw,
+      new Set(['type', 'action', 'viewId', 'name', 'steps', 'activate', 'progress']),
+      'operation',
+      issues
+    );
+    if (!isOneOf(raw.action, ASM_EXPLODE_ACTIONS)) {
+      issues.push({
+        path: 'operation.action',
+        code: 'INVALID_ENUM',
+        message: `action must be one of: ${ASM_EXPLODE_ACTIONS.join(', ')}.`,
+      });
+      return undefined;
+    }
+    const action = raw.action;
+
+    if (raw.viewId !== undefined && raw.viewId !== null && !isNonEmptyString(raw.viewId)) {
+      issues.push({
+        path: 'operation.viewId',
+        code: 'INVALID_STRING',
+        message: 'viewId must be a non-empty string or null.',
+      });
+    }
+    if (raw.name !== undefined && !isNonEmptyString(raw.name)) {
+      issues.push({
+        path: 'operation.name',
+        code: 'INVALID_STRING',
+        message: 'name must be a non-empty string.',
+      });
+    }
+    if (raw.activate !== undefined && typeof raw.activate !== 'boolean') {
+      issues.push({
+        path: 'operation.activate',
+        code: 'INVALID_TYPE',
+        message: 'activate must be a boolean.',
+      });
+    }
+    if (raw.progress !== undefined && (!isFiniteNumber(raw.progress) || raw.progress < 0 || raw.progress > 1)) {
+      issues.push({
+        path: 'operation.progress',
+        code: 'INVALID_NUMBER',
+        message: 'progress must be a finite number between 0 and 1.',
+      });
+    }
+
+    let steps: HeadlessAsmExplodeStepInput[] | undefined;
+    if (raw.steps !== undefined) {
+      if (!Array.isArray(raw.steps) || raw.steps.length === 0) {
+        issues.push({
+          path: 'operation.steps',
+          code: 'INVALID_ARRAY',
+          message: 'steps must be a non-empty array of explode step objects.',
+        });
+      } else {
+        steps = [];
+        const stepAllowedKeys = new Set([
+          'stepId',
+          'name',
+          'instanceIds',
+          'translation',
+          'radialOrigin',
+          'radialAxis',
+          'radialDistance',
+          'rotationAxis',
+          'rotationAngleDeg',
+        ]);
+        for (let i = 0; i < raw.steps.length; i += 1) {
+          const st = raw.steps[i];
+          const stPath = `operation.steps[${i}]`;
+          if (!isPlainObject(st)) {
+            issues.push({
+              path: stPath,
+              code: 'INVALID_TYPE',
+              message: 'Each explode step must be an object.',
+            });
+            continue;
+          }
+          checkAllowedKeys(st, stepAllowedKeys, stPath, issues);
+          if (st.stepId !== undefined && !isNonEmptyString(st.stepId)) {
+            issues.push({
+              path: `${stPath}.stepId`,
+              code: 'INVALID_STRING',
+              message: 'stepId must be a non-empty string.',
+            });
+          }
+          if (st.name !== undefined && !isNonEmptyString(st.name)) {
+            issues.push({
+              path: `${stPath}.name`,
+              code: 'INVALID_STRING',
+              message: 'name must be a non-empty string.',
+            });
+          }
+          let instanceIds: string[] | undefined;
+          if (!Array.isArray(st.instanceIds) || st.instanceIds.length === 0 || !st.instanceIds.every(isNonEmptyString)) {
+            issues.push({
+              path: `${stPath}.instanceIds`,
+              code: 'INVALID_ARRAY',
+              message: 'instanceIds must be a non-empty array of non-empty strings.',
+            });
+          } else {
+            instanceIds = [...st.instanceIds];
+          }
+          const translation = validateVector3(st.translation, `${stPath}.translation`, issues, false);
+          let radialOrigin: Vector3D | undefined;
+          if (st.radialOrigin !== undefined) {
+            radialOrigin = validateVector3(st.radialOrigin, `${stPath}.radialOrigin`, issues, false);
+          }
+          let radialAxis: Vector3D | undefined;
+          if (st.radialAxis !== undefined) {
+            radialAxis = validateVector3(st.radialAxis, `${stPath}.radialAxis`, issues, true);
+          }
+          if (st.radialDistance !== undefined && !isFiniteNumber(st.radialDistance)) {
+            issues.push({
+              path: `${stPath}.radialDistance`,
+              code: 'INVALID_NUMBER',
+              message: 'radialDistance must be a finite number.',
+            });
+          }
+          let rotationAxis: Vector3D | undefined;
+          if (st.rotationAxis !== undefined) {
+            rotationAxis = validateVector3(st.rotationAxis, `${stPath}.rotationAxis`, issues, true);
+          }
+          if (st.rotationAngleDeg !== undefined && !isFiniteNumber(st.rotationAngleDeg)) {
+            issues.push({
+              path: `${stPath}.rotationAngleDeg`,
+              code: 'INVALID_NUMBER',
+              message: 'rotationAngleDeg must be a finite number.',
+            });
+          }
+          if (instanceIds && translation) {
+            steps.push({
+              ...(isNonEmptyString(st.stepId) ? { stepId: st.stepId } : {}),
+              ...(isNonEmptyString(st.name) ? { name: st.name } : {}),
+              instanceIds,
+              translation,
+              ...(radialOrigin ? { radialOrigin } : {}),
+              ...(radialAxis ? { radialAxis } : {}),
+              ...(isFiniteNumber(st.radialDistance) ? { radialDistance: st.radialDistance } : {}),
+              ...(rotationAxis ? { rotationAxis } : {}),
+              ...(isFiniteNumber(st.rotationAngleDeg) ? { rotationAngleDeg: st.rotationAngleDeg } : {}),
+            });
+          }
+        }
+      }
+    }
+
+    if (action === 'UPSERT') {
+      if (!steps || steps.length === 0) {
+        issues.push({
+          path: 'operation.steps',
+          code: 'REQUIRED_FIELD',
+          message: 'ASM_EXPLODE UPSERT requires a non-empty steps array.',
+        });
+      }
+      if (raw.viewId === null) {
+        issues.push({
+          path: 'operation.viewId',
+          code: 'INVALID_STRING',
+          message: 'ASM_EXPLODE UPSERT viewId cannot be null.',
+        });
+      }
+    } else if (action === 'SET_PROGRESS') {
+      if (!isFiniteNumber(raw.progress)) {
+        issues.push({
+          path: 'operation.progress',
+          code: 'REQUIRED_FIELD',
+          message: 'ASM_EXPLODE SET_PROGRESS requires progress in [0, 1].',
+        });
+      }
+      if (raw.viewId === null) {
+        issues.push({
+          path: 'operation.viewId',
+          code: 'INVALID_STRING',
+          message: 'ASM_EXPLODE SET_PROGRESS viewId cannot be null.',
+        });
+      }
+    } else if (action === 'ACTIVATE') {
+      if (raw.viewId === undefined) {
+        issues.push({
+          path: 'operation.viewId',
+          code: 'REQUIRED_FIELD',
+          message: 'ASM_EXPLODE ACTIVATE requires viewId (string or null).',
+        });
+      }
+    } else if (action === 'REMOVE') {
+      if (!isNonEmptyString(raw.viewId)) {
+        issues.push({
+          path: 'operation.viewId',
+          code: 'REQUIRED_NON_EMPTY_STRING',
+          message: 'ASM_EXPLODE REMOVE requires a non-empty viewId string.',
+        });
+      }
+    } else if (action === 'EVALUATE') {
+      if (raw.viewId === null) {
+        issues.push({
+          path: 'operation.viewId',
+          code: 'INVALID_STRING',
+          message: 'ASM_EXPLODE EVALUATE viewId cannot be null.',
+        });
+      }
+    }
+
+    const op: HeadlessAsmExplodeOperation = {
+      type: 'ASM_EXPLODE',
+      action,
+      ...(raw.viewId !== undefined ? { viewId: raw.viewId as string | null } : {}),
+      ...(isNonEmptyString(raw.name) ? { name: raw.name } : {}),
+      ...(steps !== undefined ? { steps } : {}),
+      ...(typeof raw.activate === 'boolean' ? { activate: raw.activate } : {}),
+      ...(isFiniteNumber(raw.progress) ? { progress: raw.progress } : {}),
+    };
+    return op;
+  }
+
   if (type === 'ASM_EXPORT') {
     checkAllowedKeys(
       raw,
@@ -2373,7 +2707,9 @@ export class HeadlessAssemblyJsonEngine {
       };
     }
 
-    const isReadOnly = READ_ONLY_ASM_OPERATIONS.has(cmd.operation.type);
+    const isReadOnly =
+      READ_ONLY_ASM_OPERATIONS.has(cmd.operation.type) ||
+      (cmd.operation.type === 'ASM_EXPLODE' && cmd.operation.action === 'EVALUATE');
     const shouldRollbackAfterPreview = cmd.mode === 'PREVIEW' && !isReadOnly && opts.sandboxPreview;
     const beforeSnap = !isReadOnly ? captureAssemblyStoreSnapshot() : null;
     const prevStatusMessage = !isReadOnly ? useUIStore.getState().statusMessage : '';
@@ -2837,6 +3173,16 @@ export class HeadlessAssemblyJsonEngine {
               totalPartCount: bom.totalPartCount,
               rows: bom.rows,
             },
+            explodedView: {
+              activeExplodedViewId: state.activeExplodedViewId,
+              explodeProgress: state.explodeProgress,
+              viewCount: Object.keys(state.explodedViews).length,
+              views: Object.values(state.explodedViews).map((v) => ({
+                viewId: v.viewId,
+                name: v.name,
+                stepCount: v.steps.length,
+              })),
+            },
           },
         };
       }
@@ -2853,6 +3199,333 @@ export class HeadlessAssemblyJsonEngine {
         return {
           ok: true,
           data: report as unknown as Record<string, unknown>,
+        };
+      }
+
+      case 'ASM_CHECK_CLEARANCE': {
+        const state = useAssemblyStore.getState();
+        if (Array.isArray(op.scope)) {
+          for (const id of op.scope) {
+            if (!state.instances[id]) {
+              return {
+                ok: false,
+                error: {
+                  code: 'INSTANCE_NOT_FOUND',
+                  message: `Assembly instance "${id}" was not found.`,
+                },
+              };
+            }
+          }
+        }
+        const thresholdMm = op.minClearance ?? 0;
+        const queryClearanceMm = thresholdMm > 0 ? thresholdMm : 1.0;
+        const report = await this.asm.checkInterference({
+          scope: op.scope,
+          minClearance: queryClearanceMm,
+          fuzzyToleranceMm: op.fuzzyToleranceMm,
+          includeMesh: false,
+          timeoutMs: op.timeoutMs,
+        });
+        let minClearanceMm = Infinity;
+        let violationsCount = 0;
+        const pairs = report.pairs.map((p) => {
+          const clearanceMm =
+            p.classification === 'INTERFERENCE' ? 0 : (p.clearanceMm ?? 0);
+          const violatesClearance =
+            p.classification === 'INTERFERENCE' ||
+            p.classification === 'ERROR' ||
+            (thresholdMm > 0 && clearanceMm < thresholdMm - 1e-6);
+          if (violatesClearance) violationsCount += 1;
+          if (clearanceMm < minClearanceMm) minClearanceMm = clearanceMm;
+          return {
+            instance1Id: p.instance1Id,
+            instance2Id: p.instance2Id,
+            classification: p.classification,
+            hasCollision: p.hasCollision,
+            clearanceMm,
+            violatesClearance,
+            ...(p.volumeMm3 > 0 ? { volumeMm3: p.volumeMm3 } : {}),
+            ...(p.closestPoint1 ? { closestPoint1: p.closestPoint1 } : {}),
+            ...(p.closestPoint2 ? { closestPoint2: p.closestPoint2 } : {}),
+          };
+        });
+        return {
+          ok: true,
+          data: {
+            minClearanceMm: Number.isFinite(minClearanceMm) ? minClearanceMm : null,
+            thresholdMm,
+            passed: violationsCount === 0,
+            pairCount: pairs.length,
+            violationsCount,
+            interferenceCount: report.interferenceCount,
+            touchingCount: report.touchingCount,
+            elapsedMs: report.elapsedMs,
+            pairs,
+          },
+        };
+      }
+
+      case 'ASM_EXPLODE': {
+        const state = useAssemblyStore.getState();
+
+        if (op.action === 'UPSERT') {
+          const rawSteps = op.steps ?? [];
+          if (rawSteps.length === 0) {
+            return {
+              ok: false,
+              error: {
+                code: 'EXPLODE_PARAMS_INVALID',
+                message: 'ASM_EXPLODE UPSERT requires at least one step.',
+              },
+            };
+          }
+
+          const seenStepIds = new Set<string>();
+          const builtSteps: ExplodeStep[] = [];
+          for (let i = 0; i < rawSteps.length; i += 1) {
+            const st = rawSteps[i];
+            const stepId = st.stepId?.trim() || `step-${i + 1}`;
+            if (seenStepIds.has(stepId)) {
+              return {
+                ok: false,
+                error: {
+                  code: 'EXPLODE_PARAMS_INVALID',
+                  message: `Duplicate explode stepId "${stepId}".`,
+                  details: { stepId },
+                },
+              };
+            }
+            seenStepIds.add(stepId);
+
+            if (st.radialDistance !== undefined && !st.radialOrigin) {
+              return {
+                ok: false,
+                error: {
+                  code: 'EXPLODE_PARAMS_INVALID',
+                  message: `Step "${stepId}" specifies radialDistance without radialOrigin.`,
+                  details: { stepId },
+                },
+              };
+            }
+            if (st.rotationAngleDeg !== undefined && !st.rotationAxis) {
+              return {
+                ok: false,
+                error: {
+                  code: 'EXPLODE_PARAMS_INVALID',
+                  message: `Step "${stepId}" specifies rotationAngleDeg without rotationAxis.`,
+                  details: { stepId },
+                },
+              };
+            }
+
+            const dedupInstances: string[] = [];
+            const seenInst = new Set<string>();
+            for (const instId of st.instanceIds) {
+              if (!state.instances[instId]) {
+                return {
+                  ok: false,
+                  error: {
+                    code: 'INSTANCE_NOT_FOUND',
+                    message: `Assembly instance "${instId}" not found for explode step "${stepId}".`,
+                    details: { instanceId: instId, stepId },
+                  },
+                };
+              }
+              if (!seenInst.has(instId)) {
+                seenInst.add(instId);
+                dedupInstances.push(instId);
+              }
+            }
+
+            builtSteps.push({
+              stepId,
+              name: st.name?.trim() || `Step ${i + 1}`,
+              instanceIds: dedupInstances,
+              translation: { ...st.translation },
+              ...(st.radialOrigin ? { radialOrigin: { ...st.radialOrigin } } : {}),
+              ...(st.radialAxis ? { radialAxis: { ...st.radialAxis } } : {}),
+              ...(st.radialDistance !== undefined ? { radialDistance: st.radialDistance } : {}),
+              ...(st.rotationAxis ? { rotationAxis: { ...st.rotationAxis } } : {}),
+              ...(st.rotationAngleDeg !== undefined
+                ? { rotationAngleDeg: st.rotationAngleDeg }
+                : {}),
+            });
+          }
+
+          const existingCount = Object.keys(state.explodedViews).length;
+          const viewId =
+            typeof op.viewId === 'string' && op.viewId.trim().length > 0
+              ? op.viewId.trim()
+              : `explode-view-${existingCount + 1}`;
+          const view: ExplodedView = {
+            viewId,
+            name: op.name?.trim() || `Exploded View ${existingCount + 1}`,
+            steps: builtSteps,
+          };
+
+          state.upsertExplodedView(view);
+          if (op.activate !== false) {
+            useAssemblyStore.getState().setActiveExplodedView(viewId);
+          }
+          if (op.progress !== undefined) {
+            useAssemblyStore.getState().setExplodeProgress(op.progress);
+          }
+
+          const nextState = useAssemblyStore.getState();
+          const evalProgress = op.progress ?? nextState.explodeProgress;
+          const evaluation = evaluateExplodedView(nextState.instances, view, evalProgress);
+          return {
+            ok: true,
+            data: {
+              action: 'UPSERT',
+              viewId,
+              name: view.name,
+              stepCount: view.steps.length,
+              activeExplodedViewId: nextState.activeExplodedViewId,
+              explodeProgress: nextState.explodeProgress,
+              viewCount: Object.keys(nextState.explodedViews).length,
+              affectedInstanceIds: Object.keys(evaluation.renderMatrices),
+              trailCount: evaluation.trails.length,
+            },
+          };
+        }
+
+        if (op.action === 'SET_PROGRESS') {
+          const targetViewId =
+            typeof op.viewId === 'string' && op.viewId.trim().length > 0
+              ? op.viewId.trim()
+              : state.activeExplodedViewId;
+          if (!targetViewId || !state.explodedViews[targetViewId]) {
+            return {
+              ok: false,
+              error: {
+                code: 'EXPLODE_VIEW_NOT_FOUND',
+                message: targetViewId
+                  ? `Exploded view "${targetViewId}" not found.`
+                  : 'No active exploded view to set progress on.',
+                details: { viewId: targetViewId },
+              },
+            };
+          }
+          const progress = op.progress ?? 0;
+          if (!Number.isFinite(progress) || progress < 0 || progress > 1) {
+            return {
+              ok: false,
+              error: {
+                code: 'EXPLODE_PARAMS_INVALID',
+                message: 'progress must be between 0 and 1.',
+              },
+            };
+          }
+          if (state.activeExplodedViewId !== targetViewId) {
+            state.setActiveExplodedView(targetViewId);
+          }
+          useAssemblyStore.getState().setExplodeProgress(progress);
+          const nextState = useAssemblyStore.getState();
+          const view = nextState.explodedViews[targetViewId];
+          const evaluation = evaluateExplodedView(nextState.instances, view, nextState.explodeProgress);
+          return {
+            ok: true,
+            data: {
+              action: 'SET_PROGRESS',
+              viewId: targetViewId,
+              explodeProgress: nextState.explodeProgress,
+              activeExplodedViewId: nextState.activeExplodedViewId,
+              affectedInstanceIds: Object.keys(evaluation.renderMatrices),
+              trailCount: evaluation.trails.length,
+            },
+          };
+        }
+
+        if (op.action === 'ACTIVATE') {
+          const targetViewId = op.viewId ?? null;
+          if (targetViewId !== null && !state.explodedViews[targetViewId]) {
+            return {
+              ok: false,
+              error: {
+                code: 'EXPLODE_VIEW_NOT_FOUND',
+                message: `Exploded view "${targetViewId}" not found.`,
+                details: { viewId: targetViewId },
+              },
+            };
+          }
+          state.setActiveExplodedView(targetViewId);
+          if (targetViewId === null) {
+            useAssemblyStore.getState().setExplodeProgress(0);
+          } else if (op.progress !== undefined) {
+            useAssemblyStore.getState().setExplodeProgress(op.progress);
+          }
+          const nextState = useAssemblyStore.getState();
+          return {
+            ok: true,
+            data: {
+              action: 'ACTIVATE',
+              activeExplodedViewId: nextState.activeExplodedViewId,
+              explodeProgress: nextState.explodeProgress,
+              viewCount: Object.keys(nextState.explodedViews).length,
+            },
+          };
+        }
+
+        if (op.action === 'REMOVE') {
+          const targetViewId = typeof op.viewId === 'string' ? op.viewId.trim() : '';
+          if (!targetViewId || !state.explodedViews[targetViewId]) {
+            return {
+              ok: false,
+              error: {
+                code: 'EXPLODE_VIEW_NOT_FOUND',
+                message: `Exploded view "${targetViewId}" not found.`,
+                details: { viewId: targetViewId },
+              },
+            };
+          }
+          state.removeExplodedView(targetViewId);
+          const nextState = useAssemblyStore.getState();
+          return {
+            ok: true,
+            data: {
+              action: 'REMOVE',
+              viewId: targetViewId,
+              removed: true,
+              activeExplodedViewId: nextState.activeExplodedViewId,
+              explodeProgress: nextState.explodeProgress,
+              remainingViewCount: Object.keys(nextState.explodedViews).length,
+            },
+          };
+        }
+
+        // EVALUATE (read-only)
+        const targetViewId =
+          typeof op.viewId === 'string' && op.viewId.trim().length > 0
+            ? op.viewId.trim()
+            : state.activeExplodedViewId;
+        if (!targetViewId || !state.explodedViews[targetViewId]) {
+          return {
+            ok: false,
+            error: {
+              code: 'EXPLODE_VIEW_NOT_FOUND',
+              message: targetViewId
+                ? `Exploded view "${targetViewId}" not found.`
+                : 'No active exploded view to evaluate.',
+              details: { viewId: targetViewId },
+            },
+          };
+        }
+        const view = state.explodedViews[targetViewId];
+        const evalProgress = op.progress ?? state.explodeProgress;
+        const evaluation = evaluateExplodedView(state.instances, view, evalProgress);
+        return {
+          ok: true,
+          data: {
+            action: 'EVALUATE',
+            viewId: view.viewId,
+            name: view.name,
+            progress: evalProgress,
+            stepCount: view.steps.length,
+            affectedInstanceCount: Object.keys(evaluation.renderMatrices).length,
+            renderMatrices: evaluation.renderMatrices,
+            trails: evaluation.trails,
+          },
         };
       }
 

@@ -53,6 +53,12 @@ import {
   type HeadlessOperationAdapter,
   type HeadlessOperationRegistry,
 } from './operationRegistry';
+import {
+  executeClearanceQuery,
+  executeDraftAnalysisQuery,
+  executeMeasureQuery,
+} from './queryEngine';
+import { evaluateGlobalVariableOperation } from './globalVariableHelper';
 import { HeadlessAuditLog, summarizeEvidenceForAudit } from './auditLog';
 import {
   exportVerifiedGLB,
@@ -134,6 +140,10 @@ const KNOWN_OPERATION_TYPES = new Set<string>([
   'BOOLEAN',
   'SPLIT',
   'MIRROR',
+  'MEASURE',
+  'CLEARANCE',
+  'DRAFT_ANALYSIS',
+  'GLOBAL_VARIABLE',
   'EXPORT',
   'EDIT_FEATURE',
   'SUPPRESS',
@@ -1186,6 +1196,67 @@ export class HeadlessTransactionEngine {
         },
         rolledBack: false,
       };
+    }
+
+    if (cmd.operation.type === 'MEASURE') {
+      return executeMeasureQuery(
+        {
+          oc: this.oc,
+          targetBody,
+          currentRevision,
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          mode: cmd.mode,
+          resolveBaseSolid: (body) => this.resolveBaseSolid(body),
+          getFeatureShape: (id) => this.shapeRegistry.get(id),
+          getFeatureTool: (id) => this.dagEngine.getFeatureTool(id),
+        },
+        cmd.operation
+      );
+    }
+
+    if (cmd.operation.type === 'CLEARANCE') {
+      return executeClearanceQuery(
+        {
+          oc: this.oc,
+          targetBody,
+          currentRevision,
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          mode: cmd.mode,
+          resolveBaseSolid: (body) => this.resolveBaseSolid(body),
+          getFeatureShape: (id) => this.shapeRegistry.get(id),
+          getFeatureTool: (id) => this.dagEngine.getFeatureTool(id),
+        },
+        cmd.operation
+      );
+    }
+
+    if (cmd.operation.type === 'DRAFT_ANALYSIS') {
+      return executeDraftAnalysisQuery(
+        {
+          oc: this.oc,
+          targetBody,
+          currentRevision,
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          mode: cmd.mode,
+          resolveBaseSolid: (body) => this.resolveBaseSolid(body),
+          getFeatureShape: (id) => this.shapeRegistry.get(id),
+          getFeatureTool: (id) => this.dagEngine.getFeatureTool(id),
+        },
+        cmd.operation
+      );
+    }
+
+    if (cmd.operation.type === 'GLOBAL_VARIABLE') {
+      return this.executeGlobalVariableOperation(
+        revManager,
+        prevDoc,
+        targetBody,
+        currentRevision,
+        cmd
+      );
     }
 
     if (cmd.operation.type === 'EXPORT') {
@@ -2400,6 +2471,201 @@ export class HeadlessTransactionEngine {
       featureId: targetFeatureId,
       evidence: afterEvidence,
       data: lifecycleData,
+      rolledBack: false,
+    };
+  }
+
+  private executeGlobalVariableOperation(
+    revManager: RevisionManager,
+    prevDoc: DocumentTree,
+    targetBody: PartBody,
+    currentRevision: HeadlessRevisionId,
+    cmd: AICommandEnvelope
+  ): HeadlessTransactionResult {
+    const op = cmd.operation;
+    if (op.type !== 'GLOBAL_VARIABLE') {
+      return {
+        ok: false,
+        mode: cmd.mode,
+        commandId: cmd.commandId,
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        error: {
+          code: 'PRECHECK_FAILED',
+          message: `Unexpected operation type "${op.type}" in executeGlobalVariableOperation.`,
+        },
+        rolledBack: false,
+      };
+    }
+
+    const applied = evaluateGlobalVariableOperation(prevDoc, op);
+    if (!applied.ok) {
+      return {
+        ok: false,
+        mode: cmd.mode,
+        commandId: cmd.commandId,
+        operationType: 'GLOBAL_VARIABLE',
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        error: {
+          code: applied.code,
+          message: applied.message,
+          ...(applied.details ? { details: applied.details } : {}),
+        },
+        rolledBack: false,
+      };
+    }
+
+    // Read-only actions (LIST / EVALUATE) never mutate document or advance revision
+    if (!applied.mutatesDocument || !applied.nextDoc) {
+      return {
+        ok: true,
+        mode: cmd.mode,
+        commandId: cmd.commandId,
+        operationType: 'GLOBAL_VARIABLE',
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        data: applied.data,
+        rolledBack: false,
+      };
+    }
+
+    const nextDoc = applied.nextDoc;
+    const needsDagRebuild = applied.affectedSketchIds.length > 0;
+    const nextBody = nextDoc.bodies.find((b) => b.id === targetBody.id) ?? nextDoc.bodies[0];
+
+    const failAndRestore = (
+      code: HeadlessErrorCode,
+      message: string,
+      details?: Record<string, unknown>
+    ): HeadlessTransactionResult => {
+      const rb = needsDagRebuild ? this.rollbackDagToDocument(prevDoc) : { ok: true as const };
+      const isCommit = cmd.mode === 'COMMIT';
+      if (!rb.ok) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: 'GLOBAL_VARIABLE',
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          error: {
+            code: 'ROLLBACK_FAILED',
+            message: `${message} | Rollback failed: ${rb.message}`,
+            ...(details ? { details } : {}),
+          },
+          rolledBack: false,
+        };
+      }
+      return {
+        ok: false,
+        mode: cmd.mode,
+        commandId: cmd.commandId,
+        operationType: 'GLOBAL_VARIABLE',
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        error: {
+          code,
+          message,
+          ...(details ? { details } : {}),
+        },
+        rolledBack: isCommit && needsDagRebuild,
+      };
+    };
+
+    let afterEvidence: BRepEvidenceReport | undefined;
+    if (needsDagRebuild) {
+      const beforeSolid = this.resolveBaseSolid(targetBody);
+      const beforeEvidence = beforeSolid
+        ? this.getOrExtractBaseEvidence(currentRevision, targetBody.id, beforeSolid.shape)
+        : undefined;
+      try {
+        this.dagEngine.recomputeDocument(nextDoc, this.oc, { skipTessellation: true });
+      } catch (err) {
+        return failAndRestore('KERNEL_EXECUTION_FAILED', formatErrorMessage(err));
+      }
+
+      const meta = this.dagEngine.getLastRecomputeMetadata();
+      for (const body of nextDoc.bodies) {
+        for (const feat of body.features) {
+          if (feat.isSuppressed) continue;
+          const featError = meta?.featureErrors?.[feat.id];
+          const pauseReason = meta?.pausedFeatureIds?.[feat.id];
+          const featStatus = meta?.featureStatuses?.[feat.id];
+          if (featError || pauseReason || featStatus === 'FAILED') {
+            return failAndRestore(
+              'KERNEL_EXECUTION_FAILED',
+              featError ??
+                (pauseReason
+                  ? `Feature "${feat.id}" paused due to failed upstream "${pauseReason}".`
+                  : `Feature "${feat.id}" failed during DAG rebuild after variable update.`),
+              { failedFeatureId: feat.id }
+            );
+          }
+        }
+      }
+      const newTipSolid = nextBody ? this.resolveBaseSolid(nextBody) : null;
+      if (newTipSolid) {
+        afterEvidence = extractBRepEvidence(this.oc, newTipSolid.shape, {
+          beforeEvidence,
+          operationType: 'GLOBAL_VARIABLE',
+        });
+      }
+    }
+
+    if (cmd.mode === 'PREVIEW') {
+      if (needsDagRebuild) {
+        const rb = this.rollbackDagToDocument(prevDoc);
+        if (!rb.ok) {
+          return {
+            ok: false,
+            mode: 'PREVIEW',
+            commandId: cmd.commandId,
+            operationType: 'GLOBAL_VARIABLE',
+            baseRevision: cmd.baseRevision,
+            newRevision: currentRevision,
+            error: {
+              code: 'ROLLBACK_FAILED',
+              message: `Preview sandbox restoration failed: ${rb.message}`,
+            },
+            rolledBack: false,
+          };
+        }
+      }
+      return {
+        ok: true,
+        mode: 'PREVIEW',
+        commandId: cmd.commandId,
+        operationType: 'GLOBAL_VARIABLE',
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        previewId: this.createPreviewId(currentRevision),
+        ...(afterEvidence ? { evidence: afterEvidence } : {}),
+        data: applied.data,
+        rolledBack: false,
+      };
+    }
+
+    const committedMeta = revManager.commitNext(cmd.baseRevision, nextDoc, cmd.commandId);
+    if (afterEvidence && nextBody) {
+      const newTipSolid = this.resolveBaseSolid(nextBody);
+      this.revisionEvidenceCache.set(committedMeta.revision, {
+        bodyId: nextBody.id,
+        tipShapeRef: newTipSolid?.shape ?? null,
+        evidence: createBaselineEvidenceFromReport(afterEvidence),
+      });
+    }
+    this.previewCache.clear();
+
+    return {
+      ok: true,
+      mode: 'COMMIT',
+      commandId: cmd.commandId,
+      operationType: 'GLOBAL_VARIABLE',
+      baseRevision: cmd.baseRevision,
+      newRevision: committedMeta.revision,
+      ...(afterEvidence ? { evidence: afterEvidence } : {}),
+      data: applied.data,
       rolledBack: false,
     };
   }

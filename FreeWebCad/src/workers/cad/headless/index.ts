@@ -138,6 +138,18 @@ export {
   type HeadlessWcadExportResult,
 } from './exportVerified';
 export {
+  executeClearanceQuery,
+  executeDraftAnalysisQuery,
+  executeMeasureQuery,
+  type HeadlessQueryExecutionContext,
+} from './queryEngine';
+export {
+  evaluateGlobalVariableOperation,
+  validateGlobalVariableName,
+  type GlobalVariableApplyResult,
+  type GlobalVariableRecord,
+} from './globalVariableHelper';
+export {
   HeadlessTransactionEngine,
   type HeadlessRollbackResult,
   type HeadlessTransactionEngineOptions,

@@ -379,7 +379,7 @@ describe('Headless Command Schema & Runtime Validator', () => {
     ]);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.exclusiveMinimum).toBe(0);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.maximum).toBe(360);
-    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(25);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(29);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.SemanticTopoSelector.oneOf).toHaveLength(3);
   });
 
@@ -1890,7 +1890,7 @@ describe('RevisionManager', () => {
 });
 
 describe('HeadlessOperationRegistry', () => {
-  it('registers all 25 default adapters including Batch 1/2, EXPORT, and feature lifecycle adapters', () => {
+  it('registers all 29 default adapters including Batch 1-4, EXPORT, and feature lifecycle adapters', () => {
     const registry = createDefaultOperationRegistry();
 
     expect(registry.listTypes()).toEqual([
@@ -1914,6 +1914,10 @@ describe('HeadlessOperationRegistry', () => {
       'BOOLEAN',
       'SPLIT',
       'MIRROR',
+      'MEASURE',
+      'CLEARANCE',
+      'DRAFT_ANALYSIS',
+      'GLOBAL_VARIABLE',
       'EXPORT',
       'EDIT_FEATURE',
       'SUPPRESS',
@@ -2066,6 +2070,10 @@ describe('HeadlessOperationRegistry', () => {
       'BOOLEAN',
       'SPLIT',
       'MIRROR',
+      'MEASURE',
+      'CLEARANCE',
+      'DRAFT_ANALYSIS',
+      'GLOBAL_VARIABLE',
       'EXPORT',
       'EDIT_FEATURE',
       'SUPPRESS',

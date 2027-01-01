@@ -5,6 +5,8 @@ import type {
   HeadlessBooleanOperation,
   HeadlessBooleanOpType,
   HeadlessChamferOperation,
+  HeadlessClearanceOperation,
+  HeadlessClearanceTarget,
   HeadlessCommandMode,
   HeadlessDatumLineMode,
   HeadlessDatumLineOperation,
@@ -14,13 +16,18 @@ import type {
   HeadlessDatumPointOperation,
   HeadlessDefaultPlaneId,
   HeadlessDeleteFeatureOperation,
+  HeadlessDraftAnalysisOperation,
   HeadlessDraftOperation,
+  HeadlessDraftPullDirectionSpec,
   HeadlessEditFeatureOperation,
   HeadlessExportDelivery,
   HeadlessExportFormat,
   HeadlessExportOperation,
   HeadlessFeatureTargetRef,
   HeadlessFilletOperation,
+  HeadlessGlobalVariableAction,
+  HeadlessGlobalVariableEntryInput,
+  HeadlessGlobalVariableOperation,
   HeadlessGrooveOperation,
   HeadlessHelixDefinitionMode,
   HeadlessHelixOperation,
@@ -31,6 +38,9 @@ import type {
   HeadlessLoftOperationMode,
   HeadlessLoftSectionSpec,
   HeadlessLoftSectionTransform,
+  HeadlessMeasureMode,
+  HeadlessMeasureOperation,
+  HeadlessMeasureTarget,
   HeadlessMirrorOperation,
   HeadlessOperation,
   HeadlessPadOperation,
@@ -501,6 +511,52 @@ const MIRROR_ALLOWED_KEYS = new Set([
   'sourceFeatureIds',
   'mergeSolids',
 ]);
+const MEASURE_MODES: readonly HeadlessMeasureMode[] = ['AUTO', 'DISTANCE', 'ANGLE', 'PROPERTIES'];
+const MEASURE_ALLOWED_KEYS = new Set(['type', 'targets', 'measureType']);
+const MEASURE_TOPO_TARGET_KEYS = new Set(['kind', 'selector', 'featureId']);
+const MEASURE_PLANE_TARGET_KEYS = new Set(['kind', 'planeId']);
+const MEASURE_LINE_TARGET_KEYS = new Set(['kind', 'lineId']);
+const MEASURE_POINT_TARGET_KEYS = new Set(['kind', 'pointId']);
+const MEASURE_POINT3D_TARGET_KEYS = new Set(['kind', 'point']);
+
+const CLEARANCE_ALLOWED_KEYS = new Set([
+  'type',
+  'featureIds',
+  'targetA',
+  'targetB',
+  'minClearance',
+  'fuzzyToleranceMm',
+]);
+const CLEARANCE_SOLID_TARGET_KEYS = new Set(['kind', 'featureId']);
+const CLEARANCE_TOPO_TARGET_KEYS = new Set(['kind', 'selector', 'featureId']);
+
+const DRAFT_ANALYSIS_ALLOWED_KEYS = new Set([
+  'type',
+  'pullDirection',
+  'reversePullDirection',
+  'minDraftAngleDeg',
+  'faces',
+  'featureId',
+  'angleToleranceDeg',
+]);
+const GLOBAL_VARIABLE_ACTIONS: readonly HeadlessGlobalVariableAction[] = [
+  'SET',
+  'BATCH_SET',
+  'DELETE',
+  'LIST',
+  'EVALUATE',
+];
+const GLOBAL_VARIABLE_UNITS = ['mm', 'deg'] as const;
+const GLOBAL_VARIABLE_ALLOWED_KEYS = new Set([
+  'type',
+  'action',
+  'name',
+  'expression',
+  'unit',
+  'description',
+  'variables',
+]);
+const GLOBAL_VARIABLE_ENTRY_KEYS = new Set(['name', 'expression', 'unit', 'description']);
 const RECTANGLE_PROFILE_KEYS = new Set(['kind', 'center', 'width', 'height']);
 const CIRCLE_PROFILE_KEYS = new Set(['kind', 'center', 'radius']);
 const POLYGON_PROFILE_KEYS = new Set(['kind', 'points']);
@@ -1716,6 +1772,167 @@ export const AI_COMMAND_JSON_SCHEMA = {
         mergeSolids: { type: 'boolean', default: true },
       },
     },
+    HeadlessMeasureTarget: {
+      oneOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'selector'],
+          properties: {
+            kind: { type: 'string', const: 'TOPO' },
+            selector: { $ref: '#/definitions/SemanticTopoSelector' },
+            featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'planeId'],
+          properties: {
+            kind: { type: 'string', const: 'DATUM_PLANE' },
+            planeId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'lineId'],
+          properties: {
+            kind: { type: 'string', const: 'DATUM_LINE' },
+            lineId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'pointId'],
+          properties: {
+            kind: { type: 'string', const: 'DATUM_POINT' },
+            pointId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'point'],
+          properties: {
+            kind: { type: 'string', const: 'POINT3D' },
+            point: { $ref: '#/definitions/Vector3D' },
+          },
+        },
+      ],
+    },
+    HeadlessMeasureOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'targets'],
+      properties: {
+        type: { type: 'string', const: 'MEASURE' },
+        targets: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 2,
+          items: { $ref: '#/definitions/HeadlessMeasureTarget' },
+        },
+        measureType: {
+          type: 'string',
+          enum: [...MEASURE_MODES],
+          default: 'AUTO',
+        },
+      },
+    },
+    HeadlessClearanceTarget: {
+      oneOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'featureId'],
+          properties: {
+            kind: { type: 'string', const: 'FEATURE_SOLID' },
+            featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'selector'],
+          properties: {
+            kind: { type: 'string', const: 'TOPO' },
+            selector: { $ref: '#/definitions/SemanticTopoSelector' },
+            featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+          },
+        },
+      ],
+    },
+    HeadlessClearanceOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type'],
+      properties: {
+        type: { type: 'string', const: 'CLEARANCE' },
+        featureIds: {
+          type: 'array',
+          minItems: 2,
+          items: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        },
+        targetA: { $ref: '#/definitions/HeadlessClearanceTarget' },
+        targetB: { $ref: '#/definitions/HeadlessClearanceTarget' },
+        minClearance: { type: 'number', minimum: 0, default: 0 },
+        fuzzyToleranceMm: { type: 'number', exclusiveMinimum: 0, default: 0.0001 },
+      },
+    },
+    HeadlessDraftPullDirectionSpec: {
+      oneOf: [
+        { $ref: '#/definitions/HeadlessAxisRef' },
+        { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+      ],
+    },
+    HeadlessDraftAnalysisOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'pullDirection'],
+      properties: {
+        type: { type: 'string', const: 'DRAFT_ANALYSIS' },
+        pullDirection: { $ref: '#/definitions/HeadlessDraftPullDirectionSpec' },
+        reversePullDirection: { type: 'boolean', default: false },
+        minDraftAngleDeg: { type: 'number', minimum: 0, exclusiveMaximum: 90, default: 1 },
+        faces: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/SemanticTopoSelector' },
+        },
+        featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        angleToleranceDeg: { type: 'number', minimum: 0, exclusiveMaximum: 45, default: 0.05 },
+      },
+    },
+    HeadlessGlobalVariableOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'action'],
+      properties: {
+        type: { type: 'string', const: 'GLOBAL_VARIABLE' },
+        action: { type: 'string', enum: ['SET', 'BATCH_SET', 'DELETE', 'LIST', 'EVALUATE'] },
+        name: { type: 'string', minLength: 1 },
+        expression: { type: 'string', minLength: 1 },
+        unit: { type: 'string', enum: ['mm', 'deg'], default: 'mm' },
+        description: { type: 'string' },
+        variables: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['name', 'expression'],
+            properties: {
+              name: { type: 'string', minLength: 1 },
+              expression: { type: 'string', minLength: 1 },
+              unit: { type: 'string', enum: ['mm', 'deg'] },
+              description: { type: 'string' },
+            },
+          },
+        },
+      },
+    },
     HeadlessOperation: {
       oneOf: [
         { $ref: '#/definitions/HeadlessFilletOperation' },
@@ -1738,6 +1955,10 @@ export const AI_COMMAND_JSON_SCHEMA = {
         { $ref: '#/definitions/HeadlessBooleanOperation' },
         { $ref: '#/definitions/HeadlessSplitOperation' },
         { $ref: '#/definitions/HeadlessMirrorOperation' },
+        { $ref: '#/definitions/HeadlessMeasureOperation' },
+        { $ref: '#/definitions/HeadlessClearanceOperation' },
+        { $ref: '#/definitions/HeadlessDraftAnalysisOperation' },
+        { $ref: '#/definitions/HeadlessGlobalVariableOperation' },
         { $ref: '#/definitions/HeadlessExportOperation' },
         { $ref: '#/definitions/HeadlessEditFeatureOperation' },
         { $ref: '#/definitions/HeadlessSuppressOperation' },
@@ -5732,6 +5953,526 @@ function validateMirrorOperation(
   return op;
 }
 
+function validateMeasureTarget(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessMeasureTarget | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: 'Measure target must be an object.' });
+    return undefined;
+  }
+  const before = issues.length;
+  if (value.kind === 'TOPO') {
+    rejectUnknownKeys(value, MEASURE_TOPO_TARGET_KEYS, path, issues);
+    const selector = validateSelector(value.selector, `${path}.selector`, issues);
+    let featureId: HeadlessFeatureTargetRef | undefined;
+    if (value.featureId !== undefined) {
+      featureId = validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues);
+    }
+    if (issues.length > before || !selector) return undefined;
+    return { kind: 'TOPO', selector, ...(featureId !== undefined ? { featureId } : {}) };
+  }
+  if (value.kind === 'DATUM_PLANE') {
+    rejectUnknownKeys(value, MEASURE_PLANE_TARGET_KEYS, path, issues);
+    const planeId = validateFeatureTargetRef(value.planeId, `${path}.planeId`, issues);
+    if (issues.length > before || !planeId) return undefined;
+    return { kind: 'DATUM_PLANE', planeId };
+  }
+  if (value.kind === 'DATUM_LINE') {
+    rejectUnknownKeys(value, MEASURE_LINE_TARGET_KEYS, path, issues);
+    const lineId = validateFeatureTargetRef(value.lineId, `${path}.lineId`, issues);
+    if (issues.length > before || !lineId) return undefined;
+    return { kind: 'DATUM_LINE', lineId };
+  }
+  if (value.kind === 'DATUM_POINT') {
+    rejectUnknownKeys(value, MEASURE_POINT_TARGET_KEYS, path, issues);
+    const pointId = validateFeatureTargetRef(value.pointId, `${path}.pointId`, issues);
+    if (issues.length > before || !pointId) return undefined;
+    return { kind: 'DATUM_POINT', pointId };
+  }
+  if (value.kind === 'POINT3D') {
+    rejectUnknownKeys(value, MEASURE_POINT3D_TARGET_KEYS, path, issues);
+    const point = validateVector3(value.point, `${path}.point`, issues, false);
+    if (issues.length > before || !point) return undefined;
+    return { kind: 'POINT3D', point };
+  }
+  issues.push({
+    path: `${path}.kind`,
+    code: 'INVALID_ENUM',
+    message: 'Measure target kind must be one of: TOPO, DATUM_PLANE, DATUM_LINE, DATUM_POINT, POINT3D.',
+  });
+  return undefined;
+}
+
+function validateMeasureOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessMeasureOperation | undefined {
+  rejectUnknownKeys(value, MEASURE_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const targets: HeadlessMeasureTarget[] = [];
+  if (!Array.isArray(value.targets) || value.targets.length < 1 || value.targets.length > 2) {
+    issues.push({
+      path: `${path}.targets`,
+      code: 'INVALID_ARRAY',
+      message: 'targets must be an array with 1 or 2 measure targets.',
+    });
+  } else {
+    for (let i = 0; i < value.targets.length; i += 1) {
+      const t = validateMeasureTarget(value.targets[i], `${path}.targets[${i}]`, issues);
+      if (t) targets.push(t);
+    }
+  }
+
+  let measureType: HeadlessMeasureMode | undefined;
+  if (value.measureType !== undefined) {
+    if (!isOneOf(value.measureType, MEASURE_MODES)) {
+      issues.push({
+        path: `${path}.measureType`,
+        code: 'INVALID_ENUM',
+        message: `measureType must be one of: ${MEASURE_MODES.join(', ')}.`,
+      });
+    } else {
+      measureType = value.measureType;
+    }
+  }
+
+  if (
+    (measureType === 'DISTANCE' || measureType === 'ANGLE') &&
+    Array.isArray(value.targets) &&
+    value.targets.length !== 2
+  ) {
+    issues.push({
+      path: `${path}.targets`,
+      code: 'INVALID_ARRAY',
+      message: `measureType "${measureType}" requires exactly 2 targets.`,
+    });
+  }
+
+  if (issues.length > before || targets.length < 1 || targets.length > 2) return undefined;
+  const typedTargets: [HeadlessMeasureTarget] | [HeadlessMeasureTarget, HeadlessMeasureTarget] =
+    targets.length === 1 ? [targets[0]] : [targets[0], targets[1]];
+  return {
+    type: 'MEASURE',
+    targets: typedTargets,
+    ...(measureType !== undefined ? { measureType } : {}),
+  };
+}
+
+function validateClearanceTarget(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessClearanceTarget | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: 'Clearance target must be an object.' });
+    return undefined;
+  }
+  const before = issues.length;
+  if (value.kind === 'FEATURE_SOLID') {
+    rejectUnknownKeys(value, CLEARANCE_SOLID_TARGET_KEYS, path, issues);
+    const featureId = validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues);
+    if (issues.length > before || !featureId) return undefined;
+    return { kind: 'FEATURE_SOLID', featureId };
+  }
+  if (value.kind === 'TOPO') {
+    rejectUnknownKeys(value, CLEARANCE_TOPO_TARGET_KEYS, path, issues);
+    const selector = validateSelector(value.selector, `${path}.selector`, issues);
+    let featureId: HeadlessFeatureTargetRef | undefined;
+    if (value.featureId !== undefined) {
+      featureId = validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues);
+    }
+    if (issues.length > before || !selector) return undefined;
+    return { kind: 'TOPO', selector, ...(featureId !== undefined ? { featureId } : {}) };
+  }
+  issues.push({
+    path: `${path}.kind`,
+    code: 'INVALID_ENUM',
+    message: 'Clearance target kind must be FEATURE_SOLID or TOPO.',
+  });
+  return undefined;
+}
+
+function validateClearanceOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessClearanceOperation | undefined {
+  rejectUnknownKeys(value, CLEARANCE_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  let featureIds: HeadlessFeatureTargetRef[] | undefined;
+  if (value.featureIds !== undefined) {
+    if (!Array.isArray(value.featureIds) || value.featureIds.length < 2) {
+      issues.push({
+        path: `${path}.featureIds`,
+        code: 'INVALID_ARRAY',
+        message: 'featureIds must contain at least 2 feature references.',
+      });
+    } else {
+      featureIds = [];
+      for (let i = 0; i < value.featureIds.length; i += 1) {
+        const ref = validateFeatureTargetRef(value.featureIds[i], `${path}.featureIds[${i}]`, issues);
+        if (ref) featureIds.push(ref);
+      }
+    }
+  }
+
+  let targetA: HeadlessClearanceTarget | undefined;
+  let targetB: HeadlessClearanceTarget | undefined;
+  if (value.targetA !== undefined || value.targetB !== undefined) {
+    if (value.featureIds !== undefined) {
+      issues.push({
+        path,
+        code: 'CONFLICTING_FIELDS',
+        message: 'Specify either featureIds OR targetA/targetB, not both.',
+      });
+    }
+    if (value.targetA === undefined || value.targetB === undefined) {
+      issues.push({
+        path,
+        code: 'REQUIRED_FIELD',
+        message: 'Both targetA and targetB must be provided together.',
+      });
+    } else {
+      targetA = validateClearanceTarget(value.targetA, `${path}.targetA`, issues);
+      targetB = validateClearanceTarget(value.targetB, `${path}.targetB`, issues);
+    }
+  }
+
+  if (
+    value.minClearance !== undefined &&
+    (!isFiniteNumber(value.minClearance) || value.minClearance < 0)
+  ) {
+    issues.push({
+      path: `${path}.minClearance`,
+      code: 'INVALID_NUMBER',
+      message: 'minClearance must be a finite number >= 0.',
+    });
+  }
+
+  if (
+    value.fuzzyToleranceMm !== undefined &&
+    (!isFiniteNumber(value.fuzzyToleranceMm) || value.fuzzyToleranceMm <= 0)
+  ) {
+    issues.push({
+      path: `${path}.fuzzyToleranceMm`,
+      code: 'INVALID_NUMBER',
+      message: 'fuzzyToleranceMm must be a finite number > 0.',
+    });
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessClearanceOperation = { type: 'CLEARANCE' };
+  if (featureIds !== undefined) op.featureIds = featureIds;
+  if (targetA !== undefined) op.targetA = targetA;
+  if (targetB !== undefined) op.targetB = targetB;
+  if (value.minClearance !== undefined) op.minClearance = value.minClearance as number;
+  if (value.fuzzyToleranceMm !== undefined) op.fuzzyToleranceMm = value.fuzzyToleranceMm as number;
+  return op;
+}
+
+function validateDraftPullDirectionSpec(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessDraftPullDirectionSpec | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: 'pullDirection must be an object.' });
+    return undefined;
+  }
+  if (value.kind === 'AXIS_VECTOR' || value.kind === 'DATUM_LINE' || value.kind === 'EDGE') {
+    return validateAxisRef(value, path, issues);
+  }
+  if (value.kind === 'DEFAULT_PLANE' || value.kind === 'DATUM_PLANE' || value.kind === 'FACE') {
+    return validateSketchPlaneSpec(value, path, issues);
+  }
+  issues.push({
+    path: `${path}.kind`,
+    code: 'INVALID_ENUM',
+    message:
+      'pullDirection.kind must be one of: AXIS_VECTOR, DATUM_LINE, EDGE, DEFAULT_PLANE, DATUM_PLANE, FACE.',
+  });
+  return undefined;
+}
+
+function validateDraftAnalysisOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessDraftAnalysisOperation | undefined {
+  rejectUnknownKeys(value, DRAFT_ANALYSIS_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const pullDirection = validateDraftPullDirectionSpec(
+    value.pullDirection,
+    `${path}.pullDirection`,
+    issues
+  );
+
+  if (value.reversePullDirection !== undefined && typeof value.reversePullDirection !== 'boolean') {
+    issues.push({
+      path: `${path}.reversePullDirection`,
+      code: 'INVALID_TYPE',
+      message: 'reversePullDirection must be a boolean.',
+    });
+  }
+
+  if (
+    value.minDraftAngleDeg !== undefined &&
+    (!isFiniteNumber(value.minDraftAngleDeg) ||
+      value.minDraftAngleDeg < 0 ||
+      value.minDraftAngleDeg >= 90)
+  ) {
+    issues.push({
+      path: `${path}.minDraftAngleDeg`,
+      code: 'INVALID_NUMBER',
+      message: 'minDraftAngleDeg must be a finite number in [0, 90).',
+    });
+  }
+
+  if (
+    value.angleToleranceDeg !== undefined &&
+    (!isFiniteNumber(value.angleToleranceDeg) ||
+      value.angleToleranceDeg < 0 ||
+      value.angleToleranceDeg >= 45)
+  ) {
+    issues.push({
+      path: `${path}.angleToleranceDeg`,
+      code: 'INVALID_NUMBER',
+      message: 'angleToleranceDeg must be a finite number in [0, 45).',
+    });
+  }
+
+  let faces: SemanticTopoSelector[] | undefined;
+  if (value.faces !== undefined) {
+    if (!Array.isArray(value.faces) || value.faces.length === 0) {
+      issues.push({
+        path: `${path}.faces`,
+        code: 'INVALID_ARRAY',
+        message: 'faces must be a non-empty array of FACE selectors when provided.',
+      });
+    } else {
+      faces = [];
+      for (let i = 0; i < value.faces.length; i += 1) {
+        const sel = validateSelector(value.faces[i], `${path}.faces[${i}]`, issues);
+        if (sel) {
+          if (sel.subType !== 'FACE') {
+            issues.push({
+              path: `${path}.faces[${i}].subType`,
+              code: 'INVALID_SUBTYPE',
+              message: 'DRAFT_ANALYSIS.faces selectors must have subType "FACE".',
+            });
+          } else {
+            faces.push(sel);
+          }
+        }
+      }
+    }
+  }
+
+  let featureId: HeadlessFeatureTargetRef | undefined;
+  if (value.featureId !== undefined) {
+    featureId = validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues);
+  }
+
+  if (issues.length > before || !pullDirection) return undefined;
+  const op: HeadlessDraftAnalysisOperation = {
+    type: 'DRAFT_ANALYSIS',
+    pullDirection,
+  };
+  if (value.reversePullDirection !== undefined) {
+    op.reversePullDirection = value.reversePullDirection as boolean;
+  }
+  if (value.minDraftAngleDeg !== undefined) {
+    op.minDraftAngleDeg = value.minDraftAngleDeg as number;
+  }
+  if (faces !== undefined) op.faces = faces;
+  if (featureId !== undefined) op.featureId = featureId;
+  if (value.angleToleranceDeg !== undefined) {
+    op.angleToleranceDeg = value.angleToleranceDeg as number;
+  }
+  return op;
+}
+
+function validateGlobalVariableOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessGlobalVariableOperation | undefined {
+  rejectUnknownKeys(value, GLOBAL_VARIABLE_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  if (
+    typeof value.action !== 'string' ||
+    !GLOBAL_VARIABLE_ACTIONS.includes(value.action as HeadlessGlobalVariableAction)
+  ) {
+    issues.push({
+      path: `${path}.action`,
+      code: 'INVALID_ENUM',
+      message: `action must be one of: ${GLOBAL_VARIABLE_ACTIONS.join(', ')}.`,
+    });
+    return undefined;
+  }
+  const action = value.action as HeadlessGlobalVariableAction;
+
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({
+      path: `${path}.name`,
+      code: 'INVALID_STRING',
+      message: 'name must be a non-empty string.',
+    });
+  }
+  if (value.expression !== undefined && !isNonEmptyString(value.expression)) {
+    issues.push({
+      path: `${path}.expression`,
+      code: 'INVALID_STRING',
+      message: 'expression must be a non-empty string.',
+    });
+  }
+  if (
+    value.unit !== undefined &&
+    (typeof value.unit !== 'string' ||
+      !(GLOBAL_VARIABLE_UNITS as readonly string[]).includes(value.unit))
+  ) {
+    issues.push({
+      path: `${path}.unit`,
+      code: 'INVALID_ENUM',
+      message: 'unit must be "mm" or "deg".',
+    });
+  }
+  if (value.description !== undefined && typeof value.description !== 'string') {
+    issues.push({
+      path: `${path}.description`,
+      code: 'INVALID_TYPE',
+      message: 'description must be a string.',
+    });
+  }
+
+  let variables: HeadlessGlobalVariableEntryInput[] | undefined;
+  if (value.variables !== undefined) {
+    if (!Array.isArray(value.variables) || value.variables.length === 0) {
+      issues.push({
+        path: `${path}.variables`,
+        code: 'INVALID_ARRAY',
+        message: 'variables must be a non-empty array of variable entries.',
+      });
+    } else {
+      variables = [];
+      for (let i = 0; i < value.variables.length; i += 1) {
+        const entry = value.variables[i];
+        const entryPath = `${path}.variables[${i}]`;
+        if (!isPlainObject(entry)) {
+          issues.push({
+            path: entryPath,
+            code: 'INVALID_TYPE',
+            message: 'Each variable entry must be an object.',
+          });
+          continue;
+        }
+        rejectUnknownKeys(entry, GLOBAL_VARIABLE_ENTRY_KEYS, entryPath, issues);
+        if (!isNonEmptyString(entry.name)) {
+          issues.push({
+            path: `${entryPath}.name`,
+            code: 'REQUIRED_FIELD',
+            message: 'Variable entry name must be a non-empty string.',
+          });
+        }
+        if (!isNonEmptyString(entry.expression)) {
+          issues.push({
+            path: `${entryPath}.expression`,
+            code: 'REQUIRED_FIELD',
+            message: 'Variable entry expression must be a non-empty string.',
+          });
+        }
+        if (
+          entry.unit !== undefined &&
+          (typeof entry.unit !== 'string' ||
+            !(GLOBAL_VARIABLE_UNITS as readonly string[]).includes(entry.unit))
+        ) {
+          issues.push({
+            path: `${entryPath}.unit`,
+            code: 'INVALID_ENUM',
+            message: 'Variable entry unit must be "mm" or "deg".',
+          });
+        }
+        if (entry.description !== undefined && typeof entry.description !== 'string') {
+          issues.push({
+            path: `${entryPath}.description`,
+            code: 'INVALID_TYPE',
+            message: 'Variable entry description must be a string.',
+          });
+        }
+        if (isNonEmptyString(entry.name) && isNonEmptyString(entry.expression)) {
+          const parsedEntry: HeadlessGlobalVariableEntryInput = {
+            name: entry.name,
+            expression: entry.expression,
+          };
+          if (entry.unit === 'mm' || entry.unit === 'deg') parsedEntry.unit = entry.unit;
+          if (typeof entry.description === 'string') parsedEntry.description = entry.description;
+          variables.push(parsedEntry);
+        }
+      }
+    }
+  }
+
+  if (action === 'SET') {
+    if (!isNonEmptyString(value.name)) {
+      issues.push({
+        path: `${path}.name`,
+        code: 'REQUIRED_FIELD',
+        message: 'GLOBAL_VARIABLE SET requires a non-empty name.',
+      });
+    }
+    if (!isNonEmptyString(value.expression)) {
+      issues.push({
+        path: `${path}.expression`,
+        code: 'REQUIRED_FIELD',
+        message: 'GLOBAL_VARIABLE SET requires a non-empty expression.',
+      });
+    }
+  } else if (action === 'BATCH_SET') {
+    if (!variables || variables.length === 0) {
+      issues.push({
+        path: `${path}.variables`,
+        code: 'REQUIRED_FIELD',
+        message: 'GLOBAL_VARIABLE BATCH_SET requires a non-empty variables array.',
+      });
+    }
+  } else if (action === 'DELETE') {
+    if (!isNonEmptyString(value.name)) {
+      issues.push({
+        path: `${path}.name`,
+        code: 'REQUIRED_FIELD',
+        message: 'GLOBAL_VARIABLE DELETE requires a non-empty name.',
+      });
+    }
+  } else if (action === 'EVALUATE') {
+    if (!isNonEmptyString(value.expression)) {
+      issues.push({
+        path: `${path}.expression`,
+        code: 'REQUIRED_FIELD',
+        message: 'GLOBAL_VARIABLE EVALUATE requires a non-empty expression.',
+      });
+    }
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessGlobalVariableOperation = {
+    type: 'GLOBAL_VARIABLE',
+    action,
+  };
+  if (isNonEmptyString(value.name)) op.name = value.name;
+  if (isNonEmptyString(value.expression)) op.expression = value.expression;
+  if (value.unit === 'mm' || value.unit === 'deg') op.unit = value.unit;
+  if (typeof value.description === 'string') op.description = value.description;
+  if (variables !== undefined) op.variables = variables;
+  return op;
+}
+
 /**
  * 純 TypeScript Runtime Validator（無外部依賴、嚴格模式零 any）。
  * 驗證 AI Command JSON 並於合法時回傳完整型別化副本。
@@ -5849,6 +6590,14 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     operation = validateSplitOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'MIRROR') {
     operation = validateMirrorOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'MEASURE') {
+    operation = validateMeasureOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'CLEARANCE') {
+    operation = validateClearanceOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'DRAFT_ANALYSIS') {
+    operation = validateDraftAnalysisOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'GLOBAL_VARIABLE') {
+    operation = validateGlobalVariableOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'EXPORT') {
     operation = validateExportOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'EDIT_FEATURE') {
@@ -5863,7 +6612,7 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     issues.push({
       path: 'operation.type',
       code: 'UNSUPPORTED_OPERATION',
-      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN, DATUM_PLANE, DATUM_LINE, DATUM_POINT, HELIX, RIB, BOOLEAN, SPLIT, MIRROR, EXPORT, EDIT_FEATURE, SUPPRESS, UNSUPPRESS, DELETE_FEATURE.`,
+      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN, DATUM_PLANE, DATUM_LINE, DATUM_POINT, HELIX, RIB, BOOLEAN, SPLIT, MIRROR, MEASURE, CLEARANCE, DRAFT_ANALYSIS, GLOBAL_VARIABLE, EXPORT, EDIT_FEATURE, SUPPRESS, UNSUPPRESS, DELETE_FEATURE.`,
     });
   }
 

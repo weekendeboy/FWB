@@ -702,6 +702,93 @@ export interface HeadlessMirrorOperation {
   mergeSolids?: boolean;
 }
 
+export type HeadlessMeasureMode = 'AUTO' | 'DISTANCE' | 'ANGLE' | 'PROPERTIES';
+
+export type HeadlessMeasureTarget =
+  | {
+      kind: 'TOPO';
+      selector: SemanticTopoSelector;
+      featureId?: HeadlessFeatureTargetRef;
+    }
+  | {
+      kind: 'DATUM_PLANE';
+      planeId: HeadlessFeatureTargetRef;
+    }
+  | {
+      kind: 'DATUM_LINE';
+      lineId: HeadlessFeatureTargetRef;
+    }
+  | {
+      kind: 'DATUM_POINT';
+      pointId: HeadlessFeatureTargetRef;
+    }
+  | {
+      kind: 'POINT3D';
+      point: Vector3D;
+    };
+
+export interface HeadlessMeasureOperation {
+  type: 'MEASURE';
+  targets: [HeadlessMeasureTarget] | [HeadlessMeasureTarget, HeadlessMeasureTarget];
+  measureType?: HeadlessMeasureMode;
+}
+
+export type HeadlessClearanceTarget =
+  | {
+      kind: 'FEATURE_SOLID';
+      featureId: HeadlessFeatureTargetRef;
+    }
+  | {
+      kind: 'TOPO';
+      selector: SemanticTopoSelector;
+      featureId?: HeadlessFeatureTargetRef;
+    };
+
+export interface HeadlessClearanceOperation {
+  type: 'CLEARANCE';
+  featureIds?: HeadlessFeatureTargetRef[];
+  targetA?: HeadlessClearanceTarget;
+  targetB?: HeadlessClearanceTarget;
+  minClearance?: number;
+  fuzzyToleranceMm?: number;
+}
+
+export type HeadlessDraftPullDirectionSpec = HeadlessAxisRef | HeadlessSketchPlaneSpec;
+
+export interface HeadlessDraftAnalysisOperation {
+  type: 'DRAFT_ANALYSIS';
+  pullDirection: HeadlessDraftPullDirectionSpec;
+  reversePullDirection?: boolean;
+  minDraftAngleDeg?: number;
+  faces?: SemanticTopoSelector[];
+  featureId?: HeadlessFeatureTargetRef;
+  angleToleranceDeg?: number;
+}
+
+export type HeadlessGlobalVariableAction =
+  | 'SET'
+  | 'BATCH_SET'
+  | 'DELETE'
+  | 'LIST'
+  | 'EVALUATE';
+
+export interface HeadlessGlobalVariableEntryInput {
+  name: string;
+  expression: string;
+  unit?: 'mm' | 'deg';
+  description?: string;
+}
+
+export interface HeadlessGlobalVariableOperation {
+  type: 'GLOBAL_VARIABLE';
+  action: HeadlessGlobalVariableAction;
+  name?: string;
+  expression?: string;
+  unit?: 'mm' | 'deg';
+  description?: string;
+  variables?: HeadlessGlobalVariableEntryInput[];
+}
+
 /** Part Headless 幾何操作聯合型別 */
 export type HeadlessOperation =
   | HeadlessFilletOperation
@@ -724,6 +811,10 @@ export type HeadlessOperation =
   | HeadlessBooleanOperation
   | HeadlessSplitOperation
   | HeadlessMirrorOperation
+  | HeadlessMeasureOperation
+  | HeadlessClearanceOperation
+  | HeadlessDraftAnalysisOperation
+  | HeadlessGlobalVariableOperation
   | HeadlessExportOperation
   | HeadlessEditFeatureOperation
   | HeadlessSuppressOperation
@@ -836,6 +927,14 @@ export interface HeadlessAsmCheckInterferenceOperation {
   timeoutMs?: number;
 }
 
+export interface HeadlessAsmCheckClearanceOperation {
+  type: 'ASM_CHECK_CLEARANCE';
+  scope?: 'all' | string[];
+  minClearance?: number;
+  fuzzyToleranceMm?: number;
+  timeoutMs?: number;
+}
+
 export interface HeadlessAsmExportOperation {
   type: 'ASM_EXPORT';
   format: HeadlessExportFormat;
@@ -843,6 +942,35 @@ export interface HeadlessAsmExportOperation {
   filename?: string;
   delivery?: HeadlessExportDelivery;
   download?: boolean;
+}
+
+export type HeadlessAsmExplodeAction =
+  | 'UPSERT'
+  | 'SET_PROGRESS'
+  | 'ACTIVATE'
+  | 'REMOVE'
+  | 'EVALUATE';
+
+export interface HeadlessAsmExplodeStepInput {
+  stepId?: string;
+  name?: string;
+  instanceIds: string[];
+  translation: Vector3D;
+  radialOrigin?: Vector3D;
+  radialAxis?: Vector3D;
+  radialDistance?: number;
+  rotationAxis?: Vector3D;
+  rotationAngleDeg?: number;
+}
+
+export interface HeadlessAsmExplodeOperation {
+  type: 'ASM_EXPLODE';
+  action: HeadlessAsmExplodeAction;
+  viewId?: string | null;
+  name?: string;
+  steps?: HeadlessAsmExplodeStepInput[];
+  activate?: boolean;
+  progress?: number;
 }
 
 export type HeadlessAssemblyOperation =
@@ -854,6 +982,8 @@ export type HeadlessAssemblyOperation =
   | HeadlessAsmFixOperation
   | HeadlessAsmSnapshotOperation
   | HeadlessAsmCheckInterferenceOperation
+  | HeadlessAsmCheckClearanceOperation
+  | HeadlessAsmExplodeOperation
   | HeadlessAsmExportOperation;
 
 export type HeadlessAssemblyOperationType = HeadlessAssemblyOperation['type'];
@@ -921,6 +1051,17 @@ export const HEADLESS_ERROR_CODES = [
   'SPLIT_KERNEL_FAILED',
   'MIRROR_PARAMS_INVALID',
   'MIRROR_KERNEL_FAILED',
+  'MEASURE_TARGETS_INVALID',
+  'MEASURE_KERNEL_FAILED',
+  'CLEARANCE_TARGETS_INVALID',
+  'CLEARANCE_KERNEL_FAILED',
+  'DRAFT_ANALYSIS_PARAMS_INVALID',
+  'DRAFT_ANALYSIS_FAILED',
+  'EXPLODE_PARAMS_INVALID',
+  'EXPLODE_VIEW_NOT_FOUND',
+  'VARIABLE_NAME_INVALID',
+  'VARIABLE_NOT_FOUND',
+  'VARIABLE_EXPRESSION_INVALID',
 ] as const;
 
 export type HeadlessErrorCode = (typeof HEADLESS_ERROR_CODES)[number];

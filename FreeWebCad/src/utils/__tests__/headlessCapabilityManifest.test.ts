@@ -185,10 +185,24 @@ describe('Headless Capability Manifest & Window API consistency', () => {
       'partBoolean',
       'partSplit',
       'partMirror',
+      'partMeasure',
+      'partClearance',
+      'partDraftAnalysis',
+      'partGlobalVariable',
     ] as const) {
       const check = validateAICommand({ ...manifest.examples[key], mode: 'PREVIEW' });
       expect(check.valid, `${key}: ${JSON.stringify(check)}`).toBe(true);
     }
+    const asmClearanceCheck = validateAssemblyCommand({
+      ...manifest.examples.asmCheckClearance,
+      mode: 'PREVIEW',
+    });
+    expect(asmClearanceCheck.valid, JSON.stringify(asmClearanceCheck)).toBe(true);
+    const asmExplodeCheck = validateAssemblyCommand({
+      ...manifest.examples.asmExplode,
+      mode: 'PREVIEW',
+    });
+    expect(asmExplodeCheck.valid, JSON.stringify(asmExplodeCheck)).toBe(true);
     const asmExportCheck = validateAssemblyCommand({ ...manifest.examples.asmExport, mode: 'PREVIEW' });
     expect(asmExportCheck.valid, JSON.stringify(asmExportCheck)).toBe(true);
 
@@ -278,6 +292,11 @@ describe('Headless Capability Manifest & Window API consistency', () => {
     expect(snapPreviewRes.mode).toBe('PREVIEW');
     expect(snapPreviewRes.newRevision).toBe('rev-0');
 
+    const explodePreviewRes = await bridge.preview(manifest.examples.asmExplode);
+    expect(explodePreviewRes.ok, JSON.stringify(explodePreviewRes)).toBe(true);
+    expect(explodePreviewRes.mode).toBe('PREVIEW');
+    expect(explodePreviewRes.newRevision).toBe('rev-0');
+
     // 6. All Part manifest examples also succeed via bridge.preview()
     for (const key of [
       'partPad',
@@ -290,6 +309,10 @@ describe('Headless Capability Manifest & Window API consistency', () => {
       'partBoolean',
       'partSplit',
       'partMirror',
+      'partMeasure',
+      'partClearance',
+      'partDraftAnalysis',
+      'partGlobalVariable',
     ] as const) {
       const prev = await bridge.preview(manifest.examples[key]);
       expect(prev.ok, `${key} preview failed`).toBe(true);

@@ -140,6 +140,12 @@ export interface HeadlessCapabilityManifest {
     partBoolean: Record<string, unknown>;
     partSplit: Record<string, unknown>;
     partMirror: Record<string, unknown>;
+    partMeasure: Record<string, unknown>;
+    partClearance: Record<string, unknown>;
+    partDraftAnalysis: Record<string, unknown>;
+    partGlobalVariable: Record<string, unknown>;
+    asmCheckClearance: Record<string, unknown>;
+    asmExplode: Record<string, unknown>;
     asmExport: Record<string, unknown>;
     assemblyBatch: AssemblyBatchExamplePayload;
   };
@@ -160,12 +166,18 @@ export interface HeadlessCapabilityManifestSummary {
 
 type JsonSchemaNode = Record<string, unknown>;
 
-const READ_ONLY_PART_OPS = new Set<string>(['EXPORT']);
+const READ_ONLY_PART_OPS = new Set<string>([
+  'MEASURE',
+  'CLEARANCE',
+  'DRAFT_ANALYSIS',
+  'EXPORT',
+]);
 
 const READ_ONLY_ASM_OPS = new Set<string>([
   'ASM_QUERY_ENTITIES',
   'ASM_SNAPSHOT',
   'ASM_CHECK_INTERFERENCE',
+  'ASM_CHECK_CLEARANCE',
   'ASM_EXPORT',
 ]);
 
@@ -208,6 +220,17 @@ const ERROR_CODE_DESCRIPTIONS: Record<HeadlessErrorCode, string> = {
   SPLIT_KERNEL_FAILED: 'OCCT split/slice body operation failed.',
   MIRROR_PARAMS_INVALID: 'MIRROR plane or sourceFeatureIds invalid.',
   MIRROR_KERNEL_FAILED: 'OCCT mirror transform/fusion failed.',
+  MEASURE_TARGETS_INVALID: 'MEASURE targets invalid or incompatible with measureType.',
+  MEASURE_KERNEL_FAILED: 'OCCT BRepExtrema or geometric property measurement failed.',
+  CLEARANCE_TARGETS_INVALID: 'CLEARANCE requires at least 2 valid distinct solids or targets.',
+  CLEARANCE_KERNEL_FAILED: 'OCCT clearance/interference distance evaluation failed.',
+  DRAFT_ANALYSIS_PARAMS_INVALID: 'DRAFT_ANALYSIS pullDirection or angle threshold invalid.',
+  DRAFT_ANALYSIS_FAILED: 'OCCT surface draft angle analysis failed.',
+  EXPLODE_PARAMS_INVALID: 'ASM_EXPLODE step parameters or progress invalid.',
+  EXPLODE_VIEW_NOT_FOUND: 'Target exploded viewId not found or none active.',
+  VARIABLE_NAME_INVALID: 'Global variable name invalid or conflicts with reserved keyword.',
+  VARIABLE_NOT_FOUND: 'Target global variable does not exist.',
+  VARIABLE_EXPRESSION_INVALID: 'Global variable expression syntax, cycle, or reference error.',
 };
 
 const WINDOW_PART_API_DOCS: Record<string, ManifestWindowApiMethodDoc> = {
@@ -893,6 +916,76 @@ function buildCachedManifest(): HeadlessCapabilityManifest {
           type: 'MIRROR',
           mirrorPlane: { kind: 'DEFAULT_PLANE', planeId: 'plane-right' },
           mergeSolids: true,
+        },
+      },
+      partMeasure: {
+        schemaVersion: '1.0',
+        commandId: 'ex-measure-dist',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'MEASURE',
+          measureType: 'DISTANCE',
+          targets: [
+            { kind: 'POINT3D', point: { x: 0, y: 0, z: 0 } },
+            { kind: 'POINT3D', point: { x: 30, y: 40, z: 0 } },
+          ],
+        },
+      },
+      partClearance: {
+        schemaVersion: '1.0',
+        commandId: 'ex-clearance',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'CLEARANCE',
+          minClearance: 2,
+        },
+      },
+      partDraftAnalysis: {
+        schemaVersion: '1.0',
+        commandId: 'ex-draft-analysis',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'DRAFT_ANALYSIS',
+          pullDirection: { kind: 'AXIS_VECTOR', direction: { x: 0, y: 1, z: 0 } },
+          minDraftAngleDeg: 2,
+        },
+      },
+      partGlobalVariable: {
+        schemaVersion: '1.0',
+        commandId: 'ex-global-var',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'GLOBAL_VARIABLE',
+          action: 'SET',
+          name: 'Width',
+          expression: '80',
+          unit: 'mm',
+        },
+      },
+      asmCheckClearance: {
+        schemaVersion: '1.0',
+        commandId: 'ex-asm-clearance',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'ASM_CHECK_CLEARANCE',
+          scope: 'all',
+          minClearance: 2,
+        },
+      },
+      asmExplode: {
+        schemaVersion: '1.0',
+        commandId: 'ex-asm-explode',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'ASM_EXPLODE',
+          action: 'ACTIVATE',
+          viewId: null,
         },
       },
       asmExport: {

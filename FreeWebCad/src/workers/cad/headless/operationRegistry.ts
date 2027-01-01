@@ -5,10 +5,14 @@
 
 import type { FeatureNode } from '../../../types/features';
 import type {
+  HeadlessClearanceOperation,
   HeadlessDeleteFeatureOperation,
+  HeadlessDraftAnalysisOperation,
   HeadlessEditFeatureOperation,
   HeadlessErrorCode,
   HeadlessExportOperation,
+  HeadlessGlobalVariableOperation,
+  HeadlessMeasureOperation,
   HeadlessOperation,
   HeadlessSuppressOperation,
   HeadlessUnsuppressOperation,
@@ -66,6 +70,14 @@ function createTransactionHandledAdapter<TOp extends HeadlessOperation>(
   };
 }
 
+export const measureAdapter =
+  createTransactionHandledAdapter<HeadlessMeasureOperation>('MEASURE');
+export const clearanceAdapter =
+  createTransactionHandledAdapter<HeadlessClearanceOperation>('CLEARANCE');
+export const draftAnalysisAdapter =
+  createTransactionHandledAdapter<HeadlessDraftAnalysisOperation>('DRAFT_ANALYSIS');
+export const globalVariableAdapter =
+  createTransactionHandledAdapter<HeadlessGlobalVariableOperation>('GLOBAL_VARIABLE');
 export const exportAdapter = createTransactionHandledAdapter<HeadlessExportOperation>('EXPORT');
 export const editFeatureAdapter =
   createTransactionHandledAdapter<HeadlessEditFeatureOperation>('EDIT_FEATURE');
@@ -374,6 +386,10 @@ export function createDefaultOperationRegistry(): HeadlessOperationRegistry {
   registry.register(booleanAdapter);
   registry.register(splitAdapter);
   registry.register(mirrorAdapter);
+  registry.register(measureAdapter);
+  registry.register(clearanceAdapter);
+  registry.register(draftAnalysisAdapter);
+  registry.register(globalVariableAdapter);
   registry.register(exportAdapter);
   registry.register(editFeatureAdapter);
   registry.register(suppressAdapter);
