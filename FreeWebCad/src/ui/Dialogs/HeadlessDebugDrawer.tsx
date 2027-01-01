@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { HeadlessBatchResult, HeadlessTransactionResult } from '../../types/headless';
 import type { HeadlessCameraView, WindowFwcHeadlessAPI } from '../../types/headlessBridge';
 import { createBasePlatePadCoincidentExample } from '../../utils/headlessAssemblyExamples';
@@ -185,6 +185,41 @@ function formatJsonOutput(value: unknown): string {
   }
 }
 
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) {
+    return false;
+  }
+  let copied = false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch {
+    copied = false;
+  }
+  if (!copied && typeof document !== 'undefined') {
+    try {
+      const helper = document.createElement('textarea');
+      helper.value = text;
+      helper.setAttribute('readonly', 'true');
+      helper.style.position = 'fixed';
+      helper.style.opacity = '0';
+      document.body.appendChild(helper);
+      helper.select();
+      copied = document.execCommand('copy');
+      document.body.removeChild(helper);
+    } catch {
+      copied = false;
+    }
+  }
+  return copied;
+}
+
+function formatByteSize(bytes: number): string {
+  return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+}
+
 function parseBatchPayload(
   parsed: unknown
 ): {
@@ -223,7 +258,33 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
   const [revision, setRevision] = useState<string>('-');
   const [kernelReady, setKernelReady] = useState<boolean>(false);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [outputCopyStatus, setOutputCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const manifestCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const outputCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const manifestSummary = useMemo(() => getCapabilityManifestSummary(), []);
+  const outputByteLength = useMemo(
+    () => (jsonOutput ? new TextEncoder().encode(jsonOutput).length : 0),
+    [jsonOutput]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (manifestCopyTimerRef.current !== null) {
+        clearTimeout(manifestCopyTimerRef.current);
+      }
+      if (outputCopyTimerRef.current !== null) {
+        clearTimeout(outputCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (outputCopyTimerRef.current !== null) {
+      clearTimeout(outputCopyTimerRef.current);
+      outputCopyTimerRef.current = null;
+    }
+    setOutputCopyStatus('idle');
+  }, [jsonOutput]);
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -299,35 +360,33 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
   const handleCopyManifest = useCallback(async () => {
     const bridge = getBridge();
     const text = bridge ? JSON.stringify(bridge.manifest(), null, 2) : serializeCapabilityManifest(true);
-    let copied = false;
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        copied = true;
-      }
-    } catch {
-      copied = false;
-    }
-    if (!copied && typeof document !== 'undefined') {
-      try {
-        const helper = document.createElement('textarea');
-        helper.value = text;
-        helper.setAttribute('readonly', 'true');
-        helper.style.position = 'fixed';
-        helper.style.opacity = '0';
-        document.body.appendChild(helper);
-        helper.select();
-        copied = document.execCommand('copy');
-        document.body.removeChild(helper);
-      } catch {
-        copied = false;
-      }
-    }
+    const copied = await copyTextToClipboard(text);
     setCopyStatus(copied ? 'copied' : 'failed');
     setStepSummaries([]);
     setJsonOutput(text);
-    setTimeout(() => setCopyStatus('idle'), 2000);
+    if (manifestCopyTimerRef.current !== null) {
+      clearTimeout(manifestCopyTimerRef.current);
+    }
+    manifestCopyTimerRef.current = setTimeout(() => {
+      manifestCopyTimerRef.current = null;
+      setCopyStatus('idle');
+    }, 2000);
   }, []);
+
+  const handleCopyOutput = useCallback(async () => {
+    if (!jsonOutput) {
+      return;
+    }
+    const copied = await copyTextToClipboard(jsonOutput);
+    setOutputCopyStatus(copied ? 'copied' : 'failed');
+    if (outputCopyTimerRef.current !== null) {
+      clearTimeout(outputCopyTimerRef.current);
+    }
+    outputCopyTimerRef.current = setTimeout(() => {
+      outputCopyTimerRef.current = null;
+      setOutputCopyStatus('idle');
+    }, 2000);
+  }, [jsonOutput]);
 
   const handleAsmSchema = useCallback(() => {
     const bridge = getBridge();
@@ -836,13 +895,57 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
           </div>
         )}
 
-        {/* JSON output */}
-        <pre
-          data-testid="headless-json-output"
-          className="w-full max-h-52 overflow-auto p-2 rounded bg-slate-950 border border-slate-800 text-slate-200 font-mono text-[11px] leading-snug whitespace-pre-wrap break-words"
+        {/* JSON output / Inspect report */}
+        <div
+          data-testid="headless-output-section"
+          className="rounded bg-slate-950 border border-slate-800 overflow-hidden"
         >
-          {jsonOutput}
-        </pre>
+          <div className="flex items-center justify-between gap-2 px-2 py-1.5 border-b border-slate-800/80 bg-slate-900/70">
+            <div className="min-w-0 flex items-center gap-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 truncate">
+                執行結果 / Inspect JSON
+              </span>
+              {outputByteLength > 0 && (
+                <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                  {formatByteSize(outputByteLength)}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {outputCopyStatus !== 'idle' && (
+                <span
+                  data-testid="headless-output-copy-status"
+                  className={`text-[10px] font-mono ${
+                    outputCopyStatus === 'copied' ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {outputCopyStatus === 'copied' ? 'Copied JSON' : 'Copy failed'}
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="headless-btn-copy-output"
+                disabled={!jsonOutput}
+                onClick={() => {
+                  void handleCopyOutput();
+                }}
+                className="shrink-0 px-2.5 py-1 rounded bg-sky-700/80 hover:bg-sky-600/80 disabled:opacity-40 disabled:cursor-not-allowed border border-sky-500/60 text-sky-50 text-[11px] font-medium cursor-pointer"
+              >
+                {outputCopyStatus === 'copied'
+                  ? '已複製'
+                  : outputCopyStatus === 'failed'
+                    ? '複製失敗'
+                    : '複製報告 JSON'}
+              </button>
+            </div>
+          </div>
+          <pre
+            data-testid="headless-json-output"
+            className="w-full max-h-52 overflow-auto p-2 text-slate-200 font-mono text-[11px] leading-snug whitespace-pre-wrap break-words"
+          >
+            {jsonOutput}
+          </pre>
+        </div>
       </div>
     </aside>
   );

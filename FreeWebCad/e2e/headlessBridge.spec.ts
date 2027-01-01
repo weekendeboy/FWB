@@ -125,7 +125,9 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
 
   test('Test 2: DOM-only Agent full loop via ?headless=1 drawer (no window.fwcHeadless calls)', async ({
     page,
+    context,
   }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -141,10 +143,12 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
       return JSON.parse(text ?? '{}') as Record<string, unknown>;
     };
 
-    // 0. Manifest summary visible + copy button outputs compact manifest
+    // 0. Manifest summary visible + output copy initially disabled + manifest copy outputs compact manifest
+    await expect(page.getByTestId('headless-btn-copy-output')).toBeDisabled();
     await expect(page.getByTestId('headless-manifest-summary')).toContainText('bottom-center (0,0,0)');
     await page.getByTestId('headless-btn-copy-manifest').click();
     await expect(output).toContainText('"manifestVersion": "1.0"');
+    await expect(page.getByTestId('headless-btn-copy-output')).toBeEnabled();
 
     // 1. Schema button displays compact manifest
     await page.getByTestId('headless-btn-schema').click();
@@ -162,13 +166,24 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     expect(commitJson.ok).toBe(true);
     expect(commitJson.newRevision).toBe('rev-1');
 
-    // 4. Inspect (6 faces)
+    // 4. Inspect (6 faces) + one-click copy full report JSON to clipboard
     await page.getByTestId('headless-btn-inspect').click();
-    await expect(output).toContainText('"faceCount": 6', { timeout: 30_000 });
+    await expect(output).toContainText('"truncatedFaces": false', { timeout: 30_000 });
+    await expect(output).toContainText('"faceCount": 6');
+    const fullInspectText = (await output.textContent()) ?? '';
+    await page.getByTestId('headless-btn-copy-output').click();
+    await expect(page.getByTestId('headless-btn-copy-output')).toContainText('已複製');
+    await expect(page.getByTestId('headless-output-copy-status')).toContainText('Copied JSON');
+    const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
+    expect(clipboardText).toBe(fullInspectText);
+    const copiedInspectJson = JSON.parse(clipboardText) as { part?: { faceCount?: number }; faceCount?: number };
+    expect(copiedInspectJson.part?.faceCount ?? copiedInspectJson.faceCount).toBe(6);
+    await expect(output).toHaveText(fullInspectText);
 
-    // 5. Sync to 3D viewport
+    // 5. Sync to 3D viewport (also verifies stale copy status clears on new output)
     await page.getByTestId('headless-btn-sync').click();
     await expect(output).toContainText('"synced": true', { timeout: 30_000 });
+    await expect(page.getByTestId('headless-output-copy-status')).toHaveCount(0);
     const syncJson = await readJsonOutput();
     expect(syncJson.ok).toBe(true);
     expect(syncJson.synced).toBe(true);

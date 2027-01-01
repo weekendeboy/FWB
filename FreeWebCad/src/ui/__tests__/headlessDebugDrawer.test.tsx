@@ -26,6 +26,7 @@ vi.mock('zustand', async (importOriginal) => {
 });
 
 import {
+  copyTextToClipboard,
   extractHeadlessStepSummaries,
   HeadlessDebugDrawer,
   parseRollbackTarget,
@@ -57,6 +58,8 @@ const REQUIRED_DRAWER_TEST_IDS = [
   'headless-view-bottom',
   'headless-view-left',
   'headless-view-right',
+  'headless-output-section',
+  'headless-btn-copy-output',
   'headless-json-output',
 ] as const;
 
@@ -145,6 +148,69 @@ describe('HeadlessDebugDrawer helpers & markup', () => {
     const html = renderToStaticMarkup(<HeadlessDebugDrawer defaultOpen />);
     for (const id of REQUIRED_DRAWER_TEST_IDS) {
       expect(html, `missing data-testid="${id}"`).toContain(`data-testid="${id}"`);
+    }
+  });
+
+  it('renders output copy button disabled when output JSON is empty', () => {
+    const html = renderToStaticMarkup(<HeadlessDebugDrawer defaultOpen />);
+    expect(html).toMatch(/data-testid="headless-btn-copy-output"[^>]*disabled=""/);
+    expect(html).toContain('複製報告 JSON');
+  });
+
+  it('copies text via navigator.clipboard and falls back cleanly on error or empty input', async () => {
+    const originalNavigator = globalThis.navigator;
+    const originalDocument = globalThis.document;
+    try {
+      expect(await copyTextToClipboard('')).toBe(false);
+
+      const writeText = vi.fn(async () => undefined);
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { clipboard: { writeText } },
+      });
+      expect(await copyTextToClipboard('{"ok":true}')).toBe(true);
+      expect(writeText).toHaveBeenCalledWith('{"ok":true}');
+
+      // Fallback path when clipboard API rejects
+      const failingWriteText = vi.fn(async () => {
+        throw new Error('denied');
+      });
+      const fakeTextarea = {
+        value: '',
+        style: {} as Record<string, string>,
+        setAttribute: vi.fn(),
+        select: vi.fn(),
+      };
+      const execCommand = vi.fn(() => true);
+      const appendChild = vi.fn();
+      const removeChild = vi.fn();
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { clipboard: { writeText: failingWriteText } },
+      });
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          createElement: vi.fn(() => fakeTextarea),
+          body: { appendChild, removeChild },
+          execCommand,
+        },
+      });
+      expect(await copyTextToClipboard('{"faceCount":6}')).toBe(true);
+      expect(fakeTextarea.value).toBe('{"faceCount":6}');
+      expect(fakeTextarea.select).toHaveBeenCalledOnce();
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(appendChild).toHaveBeenCalledWith(fakeTextarea);
+      expect(removeChild).toHaveBeenCalledWith(fakeTextarea);
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: originalNavigator,
+      });
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: originalDocument,
+      });
     }
   });
 
