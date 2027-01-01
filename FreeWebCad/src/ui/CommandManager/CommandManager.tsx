@@ -340,12 +340,6 @@ export const CommandManager: React.FC = () => {
             />
             <RibbonButton
               isTablet={isTablet}
-              label="螺紋孔精靈"
-              icon={<HoleWizardIcon className="w-6 h-6" />}
-              onClick={() => handleOpenFeature('HOLE', '螺紋孔精靈 (Hole Wizard)')}
-            />
-            <RibbonButton
-              isTablet={isTablet}
               label="旋轉填料"
               icon={<RevolveBossIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('REVOLVE', '旋轉填料 (Revolve Boss)')}
@@ -355,6 +349,31 @@ export const CommandManager: React.FC = () => {
               label="旋轉切除"
               icon={<RevolveCutIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('GROOVE', '旋轉切除 (Groove / Revolve Cut)')}
+            />
+            <RibbonButton
+              isTablet={isTablet}
+              label="圓角"
+              icon={<Fillet3DIcon className="w-6 h-6" />}
+              onClick={() => handleOpenFeature('FILLET', '圓角 (Fillet)')}
+            />
+            <RibbonButton
+              isTablet={isTablet}
+              label="倒角"
+              icon={<Chamfer3DIcon className="w-6 h-6" />}
+              onClick={() => handleOpenFeature('CHAMFER', '倒角 (Chamfer)')}
+            />
+            <RibbonButton
+              isTablet={isTablet}
+              label="薄殼"
+              icon={<Shell3DIcon className="w-6 h-6" />}
+              onClick={() => handleOpenFeature('THICK_SOLID', '薄殼 (Shell)')}
+            />
+            <RibbonDivider />
+            <RibbonButton
+              isTablet={isTablet}
+              label="螺紋孔精靈"
+              icon={<HoleWizardIcon className="w-6 h-6" />}
+              onClick={() => handleOpenFeature('HOLE', '螺紋孔精靈 (Hole Wizard)')}
             />
             <RibbonButton
               isTablet={isTablet}
@@ -387,25 +406,6 @@ export const CommandManager: React.FC = () => {
               onClick={() =>
                 handleOpenFeature('LOFT', '放樣除料 (Loft Cut)', { operation: 'SUBTRACT' })
               }
-            />
-            <RibbonDivider />
-            <RibbonButton
-              isTablet={isTablet}
-              label="圓角"
-              icon={<Fillet3DIcon className="w-6 h-6" />}
-              onClick={() => handleOpenFeature('FILLET', '圓角 (Fillet)')}
-            />
-            <RibbonButton
-              isTablet={isTablet}
-              label="倒角"
-              icon={<Chamfer3DIcon className="w-6 h-6" />}
-              onClick={() => handleOpenFeature('CHAMFER', '倒角 (Chamfer)')}
-            />
-            <RibbonButton
-              isTablet={isTablet}
-              label="薄殼"
-              icon={<Shell3DIcon className="w-6 h-6" />}
-              onClick={() => handleOpenFeature('THICK_SOLID', '薄殼 (Shell)')}
             />
             <RibbonButton
               isTablet={isTablet}

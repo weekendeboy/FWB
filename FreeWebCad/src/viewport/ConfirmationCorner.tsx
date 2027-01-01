@@ -69,7 +69,7 @@ export const ConfirmationCorner: React.FC = () => {
     ? 'fixed z-50 flex items-center bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-lg p-1 shadow-2xl space-x-1.5 font-sans'
     : isTablet
     ? isPortrait
-      ? 'absolute top-14 right-2 z-20 flex items-center bg-slate-900/95 border border-slate-700/80 rounded-lg p-1 shadow-2xl space-x-1 font-sans safe-area-pr'
+      ? 'absolute top-[64px] right-2 z-20 flex items-center bg-slate-900/95 border border-slate-700/80 rounded-lg p-1 shadow-2xl space-x-1 font-sans safe-area-pr'
       : 'absolute top-2.5 right-2.5 z-20 flex items-center bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-lg p-1 shadow-2xl space-x-1.5 font-sans safe-area-pr'
     : 'absolute top-3 right-5 z-20 flex items-center bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-lg p-1 shadow-2xl space-x-1.5 font-sans';
 

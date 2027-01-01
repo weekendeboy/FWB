@@ -362,6 +362,23 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
             setRevision(res.finalRevision);
           }
           setStepSummaries(extractHeadlessStepSummaries(res));
+          if (mode === 'COMMIT' && res.ok) {
+            let autoSync: Record<string, unknown>;
+            try {
+              const syncRes = await bridge.syncToViewport();
+              autoSync = syncRes as unknown as Record<string, unknown>;
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('fwc-zoom-fit'));
+              }
+            } catch (syncErr) {
+              autoSync = {
+                ok: false,
+                error: syncErr instanceof Error ? syncErr.message : String(syncErr),
+              };
+            }
+            setJsonOutput(formatJsonOutput({ ...res, autoSync }));
+            return;
+          }
           setJsonOutput(formatJsonOutput(res));
         });
         return;
@@ -386,6 +403,23 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
           setRevision(res.newRevision);
         }
         setStepSummaries(extractHeadlessStepSummaries(res));
+        if (mode === 'COMMIT' && res.ok) {
+          let autoSync: Record<string, unknown>;
+          try {
+            const syncRes = await bridge.syncToViewport();
+            autoSync = syncRes as unknown as Record<string, unknown>;
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('fwc-zoom-fit'));
+            }
+          } catch (syncErr) {
+            autoSync = {
+              ok: false,
+              error: syncErr instanceof Error ? syncErr.message : String(syncErr),
+            };
+          }
+          setJsonOutput(formatJsonOutput({ ...res, autoSync }));
+          return;
+        }
         setJsonOutput(formatJsonOutput(res));
       });
     },
@@ -431,6 +465,27 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
         setRevision(res.finalRevision);
       }
       setStepSummaries(extractHeadlessStepSummaries(res));
+      const didCommit =
+        res.ok &&
+        Array.isArray(res.results) &&
+        res.results.some((item) => item && item.mode === 'COMMIT' && item.ok);
+      if (didCommit) {
+        let autoSync: Record<string, unknown>;
+        try {
+          const syncRes = await bridge.syncToViewport();
+          autoSync = syncRes as unknown as Record<string, unknown>;
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('fwc-zoom-fit'));
+          }
+        } catch (syncErr) {
+          autoSync = {
+            ok: false,
+            error: syncErr instanceof Error ? syncErr.message : String(syncErr),
+          };
+        }
+        setJsonOutput(formatJsonOutput({ ...res, autoSync }));
+        return;
+      }
       setJsonOutput(formatJsonOutput(res));
     });
   }, [jsonInput, runAction]);

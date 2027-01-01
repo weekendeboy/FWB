@@ -138,6 +138,18 @@ export function useDimensionInteraction({
   const activeTouchPointersRef = useRef<Set<number>>(new Set());
   const isMultiTouchPassThroughRef = useRef<boolean>(false);
   const lastPenActiveMsRef = useRef<number>(-Infinity);
+  const lastEditorCloseAtRef = useRef<number>(-Infinity);
+  const wasEditorOpenRef = useRef<boolean>(false);
+
+  // 追蹤尺寸編輯彈窗關閉時間，防止關閉瞬間誤點標籤重開編輯器
+  const activeDimensionInput = useSketchStore((s) => s.activeDimensionInput);
+  useEffect(() => {
+    const isOpen = Boolean(activeDimensionInput);
+    if (wasEditorOpenRef.current && !isOpen) {
+      lastEditorCloseAtRef.current = performance.now();
+    }
+    wasEditorOpenRef.current = isOpen;
+  }, [activeDimensionInput]);
 
   // 畫布尺寸
   const [dimensions, setDimensions] = useState<{ width: number; height: number }>({
@@ -515,6 +527,7 @@ export function useDimensionInteraction({
       if (!targetEl || targetEl.tagName !== 'CANVAS') return;
       if (targetEl === canvasRef.current) return; // 已由 SmartDimensionOverlay 自身處理
       if (useSketchStore.getState().activeDimensionInput) return;
+      if (performance.now() - lastEditorCloseAtRef.current < 350) return;
 
       const rect = container.getBoundingClientRect();
       const sx = e.clientX - rect.left;
@@ -834,14 +847,31 @@ export function useDimensionInteraction({
     if (activeTool === 'SMART_DIMENSION') {
       const currentTarget = findHoverTarget(sx, sy, e.pointerType);
 
-      // 檢查是否選取第二個實體
-      const isDifferentTarget =
-        currentTarget &&
-        target1 &&
-        (currentTarget.entityId !== target1.entityId ||
-          (currentTarget.subIndex !== undefined &&
-            target1.subIndex !== undefined &&
-            currentTarget.subIndex !== target1.subIndex));
+      // 若已選定兩個目標進入放置狀態，點擊一律執行放置（避免附近圖元吃掉點擊而無反應）
+      const canSelectSecondTarget = !target2;
+      const isSameEntityRef =
+        !currentTarget ||
+        !target1 ||
+        (currentTarget.entityId === target1.entityId &&
+          (currentTarget.subIndex === undefined ||
+            target1.subIndex === undefined ||
+            currentTarget.subIndex === target1.subIndex));
+
+      let isCoincidentPoint = false;
+      if (!isSameEntityRef && target1 && currentTarget && target1.type === 'POINT' && currentTarget.type === 'POINT') {
+        const p1 = resolveTargetCoords(target1, entities);
+        const p2 = resolveTargetCoords(currentTarget, entities);
+        if (p1 && p2 && Math.hypot(p1.x - p2.x, p1.y - p2.y) <= 1e-4) {
+          isCoincidentPoint = true;
+        }
+      }
+
+      if (canSelectSecondTarget && !isSameEntityRef && isCoincidentPoint) {
+        setStatusMessage('智慧型尺寸：與第一點重合，請點選其他參照點或線段');
+        return;
+      }
+
+      const isDifferentTarget = canSelectSecondTarget && !isSameEntityRef && !isCoincidentPoint;
 
       if (isDifferentTarget) {
         if (target1.type === 'LINE' && currentTarget.type === 'LINE') {
@@ -970,6 +1000,9 @@ export function useDimensionInteraction({
       dimGestureRef.current = null;
       setDraggingDim(null);
       if (!wasDragging) {
+        if (performance.now() - lastEditorCloseAtRef.current < 350) {
+          return;
+        }
         const canvas = canvasRef.current;
         const rect = canvas?.getBoundingClientRect();
         const sx = rect ? e.clientX - rect.left : gesture.startX;

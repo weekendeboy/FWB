@@ -28,6 +28,7 @@ export const HeadsUpViewToolbar: React.FC = () => {
     visibleItems,
     toggleVisibleItem,
     layoutMode,
+    isLeftDrawerOpen,
   } = useUIStore();
   const isTablet = isTabletLayout(layoutMode);
   const isPortrait = layoutMode === 'TABLET_PORTRAIT';
@@ -69,7 +70,11 @@ export const HeadsUpViewToolbar: React.FC = () => {
       className={
         isTablet
           ? isPortrait
-            ? 'absolute top-2.5 left-2 z-10 flex items-center bg-slate-900/90 border border-slate-700/80 rounded-full px-1 py-0.5 shadow-xl space-x-0.5 text-slate-300 max-w-[calc(100%-16px)] overflow-x-auto no-scrollbar'
+            ? `absolute top-2.5 z-10 flex items-center bg-slate-900/90 border border-slate-700/80 rounded-full px-1 py-0.5 shadow-xl space-x-0.5 text-slate-300 overflow-x-auto no-scrollbar ${
+                isLeftDrawerOpen
+                  ? 'left-[calc(min(296px,52vw)+8px)] max-w-[calc(100%-min(296px,52vw)-16px)]'
+                  : 'left-2 max-w-[calc(100%-16px)]'
+              }`
             : 'absolute top-2.5 left-1/2 -translate-x-1/2 z-10 flex items-center bg-slate-900/85 backdrop-blur-md border border-slate-700/80 rounded-full px-1.5 py-1 shadow-xl space-x-1 text-slate-300 max-w-[calc(100%-24px)]'
           : 'absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center bg-slate-900/80 backdrop-blur-md border border-slate-700/80 rounded-full px-2 py-1 shadow-xl space-x-1 text-slate-300'
       }

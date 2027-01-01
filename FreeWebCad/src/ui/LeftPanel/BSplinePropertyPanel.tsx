@@ -7,7 +7,7 @@
  * 2. 雙向即時綁定：選取 B-Spline 時修改參數立即推入 Undo 快照並更新畫布與求解器。
  */
 
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, X, Spline, ShieldAlert } from 'lucide-react';
 import { useSketchStore } from '../../store/useSketchStore';
 import { useUIStore } from '../../store/useUIStore';
@@ -33,6 +33,21 @@ export const BSplinePropertyPanel: React.FC = () => {
     return null;
   }, [entities, selectedEntityIds]);
 
+  const [poleDrafts, setPoleDrafts] = useState<Array<{ x: string; y: string }>>([]);
+
+  useEffect(() => {
+    if (!selectedBSpline) {
+      setPoleDrafts([]);
+      return;
+    }
+    setPoleDrafts(
+      selectedBSpline.poles.map((p) => ({
+        x: String(Number(p.x.toFixed(4))),
+        y: String(Number(p.y.toFixed(4))),
+      }))
+    );
+  }, [selectedBSpline]);
+
   const degree = selectedBSpline ? selectedBSpline.degree : 3;
   const poles = selectedBSpline ? selectedBSpline.poles : [];
   const periodic = selectedBSpline ? Boolean(selectedBSpline.periodic) : false;
@@ -44,6 +59,28 @@ export const BSplinePropertyPanel: React.FC = () => {
     pushSketchSnapshot();
     updateEntity(selectedBSpline.id, updates);
     solveSketch().catch(() => {});
+  };
+
+  const commitPoleCoord = (idx: number, axis: 'x' | 'y', raw: string) => {
+    if (!selectedBSpline || idx < 0 || idx >= selectedBSpline.poles.length) return;
+    const parsed = Number(raw.trim());
+    if (!Number.isFinite(parsed)) {
+      setPoleDrafts((prev) =>
+        prev.map((d, i) =>
+          i === idx
+            ? { ...d, [axis]: String(Number(selectedBSpline.poles[idx][axis].toFixed(4))) }
+            : d
+        )
+      );
+      return;
+    }
+    if (Math.abs(parsed - selectedBSpline.poles[idx][axis]) < 1e-6) {
+      return;
+    }
+    const nextPoles = selectedBSpline.poles.map((p, i) =>
+      i === idx ? { ...p, [axis]: parsed } : { ...p }
+    );
+    handleUpdate({ poles: nextPoles });
   };
 
   const handleConfirm = () => {
@@ -155,22 +192,70 @@ export const BSplinePropertyPanel: React.FC = () => {
           </div>
         </div>
 
-        {/* 控制點清單 */}
+        {/* 控制點清單（支援精確 X/Y 座標輸入） */}
         {selectedBSpline && poles.length > 0 && (
           <div className="border border-slate-750 rounded p-2.5 bg-slate-800/80 space-y-2">
             <div className="text-[11px] font-semibold text-slate-300 mb-1 flex items-center justify-between">
               <span>控制點座標 (Control Points)</span>
               <span className="text-[10px] text-slate-500 font-mono">X / Y (mm)</span>
             </div>
-            <div className="max-h-40 overflow-y-auto space-y-1 pr-1 font-mono text-[11px]">
-              {poles.map((pole, idx) => (
-                <div key={idx} className="flex items-center justify-between bg-slate-900/60 px-2 py-0.5 rounded border border-slate-800">
-                  <span className="text-slate-400">P{idx}</span>
-                  <span className="text-slate-200">
-                    ({pole.x.toFixed(2)}, {pole.y.toFixed(2)})
-                  </span>
-                </div>
-              ))}
+            <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1 font-mono text-[11px]">
+              {poles.map((pole, idx) => {
+                const draft = poleDrafts[idx] ?? {
+                  x: String(Number(pole.x.toFixed(4))),
+                  y: String(Number(pole.y.toFixed(4))),
+                };
+                return (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-[28px_1fr_1fr] items-center gap-1.5 bg-slate-900/60 px-2 py-1 rounded border border-slate-800"
+                  >
+                    <span className="text-slate-400">P{idx}</span>
+                    <input
+                      type="number"
+                      step="any"
+                      data-testid={`bspline-pole-x-${idx}`}
+                      aria-label={`控制點 P${idx} X 座標`}
+                      value={draft.x}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPoleDrafts((prev) =>
+                          prev.map((d, i) => (i === idx ? { ...d, x: val } : d))
+                        );
+                      }}
+                      onBlur={(e) => commitPoleCoord(idx, 'x', e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          commitPoleCoord(idx, 'x', e.currentTarget.value);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      className="w-full min-w-0 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 focus:outline-none focus:border-blue-500"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      data-testid={`bspline-pole-y-${idx}`}
+                      aria-label={`控制點 P${idx} Y 座標`}
+                      value={draft.y}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPoleDrafts((prev) =>
+                          prev.map((d, i) => (i === idx ? { ...d, y: val } : d))
+                        );
+                      }}
+                      onBlur={(e) => commitPoleCoord(idx, 'y', e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          commitPoleCoord(idx, 'y', e.currentTarget.value);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      className="w-full min-w-0 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -179,7 +264,7 @@ export const BSplinePropertyPanel: React.FC = () => {
         <div className="bg-slate-800/40 border border-slate-750/60 rounded p-2 text-[11px] text-slate-400 flex items-start space-x-1.5">
           <ShieldAlert className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
           <span>
-            SolidWorks 風格控制多邊形 B-Spline (Style Spline)：連續單擊建立控制頂點，雙擊或按 Enter 結束繪製。
+            SolidWorks 風格控制多邊形 B-Spline (Style Spline)：連續單擊建立控制頂點，點回起點自動閉合，雙擊或按 Enter 結束繪製。
           </span>
         </div>
       </div>

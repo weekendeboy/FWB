@@ -537,7 +537,12 @@ export const AI_COMMAND_JSON_SCHEMA = {
         type: { type: 'string', const: 'THICK_SOLID' },
         featureId: { type: 'string', minLength: 1 },
         name: { type: 'string', minLength: 1 },
-        thickness: { type: 'number', exclusiveMinimum: 0 },
+        thickness: {
+          type: 'number',
+          not: { const: 0 },
+          description:
+            'Non-zero wall thickness in mm. Positive values follow isOutward (default false = inward); negative values force inward shelling using |thickness|.',
+        },
         openingFaces: {
           type: 'array',
           minItems: 1,
@@ -1825,11 +1830,11 @@ function validateThickSolidOperation(
     ok = false;
   }
 
-  if (!isFiniteNumber(value.thickness) || value.thickness <= 0) {
+  if (!isFiniteNumber(value.thickness) || value.thickness === 0) {
     issues.push({
       path: `${path}.thickness`,
       code: 'INVALID_NUMBER',
-      message: 'thickness must be a finite number greater than 0.',
+      message: 'thickness must be a finite non-zero number.',
     });
     ok = false;
   }

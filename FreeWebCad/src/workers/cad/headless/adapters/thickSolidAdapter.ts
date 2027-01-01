@@ -66,14 +66,16 @@ export const thickSolidAdapter: HeadlessOperationAdapter<HeadlessThickSolidOpera
   },
 
   preview({ oc, baseShape, operation, resolvedRefs, scope }) {
-    if (!Number.isFinite(operation.thickness) || operation.thickness <= 0) {
+    if (!Number.isFinite(operation.thickness) || operation.thickness === 0) {
       return {
         ok: false,
         code: 'PRECHECK_FAILED',
-        message: `ThickSolid thickness must be a finite number greater than 0 (got ${String(operation.thickness)}).`,
+        message: `ThickSolid thickness must be a finite non-zero number (got ${String(operation.thickness)}).`,
       };
     }
 
+    const absThickness = Math.abs(operation.thickness);
+    const effectiveIsOutward = operation.thickness < 0 ? false : Boolean(operation.isOutward);
     const clonedBase = cloneShapeWithoutTriangulation(oc, baseShape, scope);
 
     let previewSolid: TopoDS_Shape;
@@ -82,9 +84,9 @@ export const thickSolidAdapter: HeadlessOperationAdapter<HeadlessThickSolidOpera
         oc,
         {
           baseShape: clonedBase,
-          thickness: operation.thickness,
+          thickness: absThickness,
           openingFaces: structuredClone(resolvedRefs),
-          ...(operation.isOutward !== undefined ? { isOutward: operation.isOutward } : {}),
+          isOutward: effectiveIsOutward,
         },
         scope
       );
@@ -105,6 +107,8 @@ export const thickSolidAdapter: HeadlessOperationAdapter<HeadlessThickSolidOpera
 
   buildFeature({ commandId, baseFeatureId, operation, resolvedRefs }) {
     const featureId = operation.featureId ?? `thick-solid-${commandId}`;
+    const absThickness = Math.abs(operation.thickness);
+    const effectiveIsOutward = operation.thickness < 0 ? false : Boolean(operation.isOutward);
     const newFeature: ThickSolidFeature = {
       id: featureId,
       name: operation.name ?? `Shell_${featureId}`,
@@ -112,9 +116,9 @@ export const thickSolidAdapter: HeadlessOperationAdapter<HeadlessThickSolidOpera
       isVisible: true,
       isSuppressed: false,
       parentFeatureId: baseFeatureId,
-      thickness: operation.thickness,
+      thickness: absThickness,
       openingFaces: structuredClone(resolvedRefs),
-      ...(operation.isOutward !== undefined ? { isOutward: operation.isOutward } : {}),
+      isOutward: effectiveIsOutward,
     };
 
     return {

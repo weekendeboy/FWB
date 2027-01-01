@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import { Point2D, SketchEntity } from '../../types/sketch';
+import { evaluateBSpline } from '../../utils/bsplineMath';
 import { SketchPlaneDefinition, project2Dto3D } from '../../utils/sketchPlaneMath';
 
 /**
@@ -31,6 +32,7 @@ export function computeSketchBoundingBox(
   let maxY = -Infinity;
 
   const expandPt = (x: number, y: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
     if (y < minY) minY = y;
@@ -43,10 +45,7 @@ export function computeSketchBoundingBox(
     } else if (ent.type === 'LINE') {
       expandPt(ent.start.x, ent.start.y);
       expandPt(ent.end.x, ent.end.y);
-    } else if (ent.type === 'CIRCLE') {
-      expandPt(ent.center.x - ent.radius, ent.center.y - ent.radius);
-      expandPt(ent.center.x + ent.radius, ent.center.y + ent.radius);
-    } else if (ent.type === 'ARC') {
+    } else if (ent.type === 'CIRCLE' || ent.type === 'ARC') {
       expandPt(ent.center.x - ent.radius, ent.center.y - ent.radius);
       expandPt(ent.center.x + ent.radius, ent.center.y + ent.radius);
     } else if (ent.type === 'SLOT') {
@@ -55,6 +54,37 @@ export function computeSketchBoundingBox(
       expandPt(ent.center1.x + r, ent.center1.y + r);
       expandPt(ent.center2.x - r, ent.center2.y - r);
       expandPt(ent.center2.x + r, ent.center2.y + r);
+    } else if (ent.type === 'BSPLINE') {
+      for (const p of ent.poles) {
+        expandPt(p.x, p.y);
+      }
+      if (ent.poles.length >= 2) {
+        const steps = Math.max(16, ent.poles.length * 6);
+        for (let i = 0; i <= steps; i++) {
+          const sample = evaluateBSpline(ent, i / steps);
+          expandPt(sample.x, sample.y);
+        }
+      }
+    } else if (ent.type === 'ELLIPSE' || ent.type === 'ARC_OF_ELLIPSE' || ent.type === 'HYPERBOLA' || ent.type === 'ARC_OF_HYPERBOLA') {
+      const r = Math.max(ent.majorRadius, ent.minorRadius);
+      expandPt(ent.center.x - r, ent.center.y - r);
+      expandPt(ent.center.x + r, ent.center.y + r);
+    } else if (ent.type === 'PARABOLA') {
+      const f = Math.abs(ent.focalLength);
+      const r = Math.max(f * 2, 10);
+      expandPt(ent.vertex.x - r, ent.vertex.y - r);
+      expandPt(ent.vertex.x + r, ent.vertex.y + r);
+    } else if (ent.type === 'ARC_OF_PARABOLA') {
+      const f = ent.focalLength;
+      const cosR = Math.cos(ent.rotation);
+      const sinR = Math.sin(ent.rotation);
+      const steps = 16;
+      for (let i = 0; i <= steps; i++) {
+        const t = ent.startParam + ((ent.endParam - ent.startParam) * i) / steps;
+        const lx = Math.abs(f) > 1e-6 ? (t * t) / (4 * f) : 0;
+        const ly = t;
+        expandPt(ent.vertex.x + lx * cosR - ly * sinR, ent.vertex.y + lx * sinR + ly * cosR);
+      }
     }
   }
 

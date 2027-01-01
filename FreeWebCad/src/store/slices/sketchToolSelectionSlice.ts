@@ -30,7 +30,7 @@ export const createSketchToolSelectionSlice: SketchSlice<SketchToolSelectionSlic
   snapEnabled: getStoredPreference('fwc_sketch_snapEnabled', true),
   showGrid: getStoredPreference('fwc_sketch_showGrid', true),
   gridSnapEnabled: getStoredPreference('fwc_sketch_gridSnapEnabled', false),
-  gridSize: getStoredPreference('fwc_sketch_gridSize', 10),
+  gridSize: getStoredPreference('fwc_sketch_gridSize', 1),
   autoConstraintsEnabled: getStoredPreference('fwc_sketch_autoConstraintsEnabled', true),
   activeSnap: null,
   activeDimensionInput: null,

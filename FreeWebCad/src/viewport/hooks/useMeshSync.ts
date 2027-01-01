@@ -467,7 +467,8 @@ export function useMeshSync({
     (activePropertyManager?.featureType === 'LINEAR_PATTERN' ||
       activePropertyManager?.featureType === 'CIRCULAR_PATTERN' ||
       activePropertyManager?.featureType === 'MIRRORED' ||
-      activePropertyManager?.featureType === 'MOVE_BODY');
+      activePropertyManager?.featureType === 'MOVE_BODY' ||
+      activePropertyManager?.featureType === 'THICK_SOLID');
 
   useEffect(() => {
     const previewRenderer = previewRendererRef.current;

@@ -59,6 +59,49 @@ export function evaluateBSpline(bspline: SketchBSplineEntity, t: number): Point2
   const p = Math.max(1, bspline.degree);
   const poles = bspline.poles;
   const N = poles.length;
+  const hasExplicitFlat =
+    (bspline.knots && bspline.mults && bspline.knots.length === bspline.mults.length) ||
+    (bspline.knots && bspline.knots.length === N + p + 1);
+
+  if (bspline.periodic && !hasExplicitFlat && N >= 2) {
+    const effP = Math.max(1, Math.min(p, N - 1));
+    const clampedT = Math.max(0, Math.min(1, t));
+    const u = effP + clampedT * N;
+    const k = Math.min(N + effP - 1, Math.max(effP, Math.floor(u)));
+
+    const d: { x: number; y: number; w: number }[] = [];
+    for (let i = 0; i <= effP; i++) {
+      const rawIdx = k - effP + i;
+      const wrappedIdx = ((rawIdx % N) + N) % N;
+      const w =
+        bspline.weights && bspline.weights[wrappedIdx] !== undefined
+          ? bspline.weights[wrappedIdx]
+          : 1;
+      d.push({
+        x: poles[wrappedIdx].x * w,
+        y: poles[wrappedIdx].y * w,
+        w,
+      });
+    }
+
+    for (let r = 1; r <= effP; r++) {
+      for (let m = effP; m >= r; m--) {
+        const knotIdx = k - effP + m;
+        const denom = effP + 1 - r;
+        const alpha = denom > 1e-12 ? (u - knotIdx) / denom : 0;
+        d[m] = {
+          x: (1 - alpha) * d[m - 1].x + alpha * d[m].x,
+          y: (1 - alpha) * d[m - 1].y + alpha * d[m].y,
+          w: (1 - alpha) * d[m - 1].w + alpha * d[m].w,
+        };
+      }
+    }
+
+    const res = d[effP];
+    const wSafe = Math.abs(res.w) > 1e-12 ? res.w : 1;
+    return { x: res.x / wSafe, y: res.y / wSafe };
+  }
+
   const U = getFlatKnotVector(bspline);
 
   const uMin = U[p];

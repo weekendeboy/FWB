@@ -59,6 +59,14 @@ export class BSplineTool {
     entity?: SketchBSplineEntity;
     polesCount?: number;
   } {
+    // 點回起點 P0（>=3 點）時自動閉合為週期性 B-Spline 閉環
+    if (this.poles.length >= 3) {
+      const first = this.poles[0];
+      if (Math.hypot(pt.x - first.x, pt.y - first.y) <= 0.1) {
+        return this.finish(true);
+      }
+    }
+
     // 檢查若點擊位置與上一點幾乎重合，視為結束
     if (this.poles.length > 0) {
       const last = this.poles[this.poles.length - 1];
@@ -106,7 +114,7 @@ export class BSplineTool {
     return { finished: false };
   }
 
-  finish(): {
+  finish(forceClosed = false): {
     finished: boolean;
     entity?: SketchBSplineEntity;
   } {
@@ -115,17 +123,28 @@ export class BSplineTool {
       return { finished: false };
     }
 
-    const deg = Math.max(1, Math.min(this.degree, this.poles.length - 1));
+    let finalPoles = this.poles;
+    let isPeriodic = forceClosed && this.poles.length >= 3;
+    if (!isPeriodic && this.poles.length >= 4) {
+      const first = this.poles[0];
+      const last = this.poles[this.poles.length - 1];
+      if (Math.hypot(last.x - first.x, last.y - first.y) <= 0.1) {
+        isPeriodic = true;
+        finalPoles = this.poles.slice(0, -1);
+      }
+    }
+
+    const deg = Math.max(1, Math.min(this.degree, finalPoles.length - 1));
 
     const entity: SketchBSplineEntity = {
       id: generateId('bspline'),
       type: 'BSPLINE',
       degree: deg,
-      poles: this.poles.map((p) => ({
+      poles: finalPoles.map((p) => ({
         x: Number(p.x.toFixed(4)),
         y: Number(p.y.toFixed(4)),
       })),
-      periodic: false,
+      periodic: isPeriodic,
       isConstruction: this.isConstruction,
       showControlPolygon: true,
     };

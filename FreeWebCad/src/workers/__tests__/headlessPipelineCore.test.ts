@@ -349,7 +349,7 @@ describe('Headless Command Schema & Runtime Validator', () => {
       'thickness',
       'openingFaces',
     ]);
-    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessThickSolidOperation.properties.thickness.exclusiveMinimum).toBe(0);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessThickSolidOperation.properties.thickness.not).toEqual({ const: 0 });
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessPadOperation.required).toEqual([
       'type',
       'plane',
@@ -927,9 +927,22 @@ describe('Headless Command Schema & Runtime Validator', () => {
         openingFaces: [{ kind: 'LOCAL_INDEX', subType: 'FACE', localIndex: 0 }],
       },
     });
-    expect(negThickness.valid).toBe(false);
-    if (!negThickness.valid) {
-      expect(negThickness.issues.some((i) => i.path === 'operation.thickness')).toBe(true);
+    expect(negThickness.valid).toBe(true);
+
+    const zeroThickness = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-shell-zero',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: {
+        type: 'THICK_SOLID',
+        thickness: 0,
+        openingFaces: [{ kind: 'LOCAL_INDEX', subType: 'FACE', localIndex: 0 }],
+      },
+    });
+    expect(zeroThickness.valid).toBe(false);
+    if (!zeroThickness.valid) {
+      expect(zeroThickness.issues.some((i) => i.path === 'operation.thickness')).toBe(true);
     }
 
     const emptyFaces = validateAICommand({

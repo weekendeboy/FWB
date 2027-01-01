@@ -592,6 +592,9 @@ export function handleDimensionPlacement(ctx: DimensionPlacementContext): boolea
     if (pt1 && pt2) {
       const dx = Math.abs(pt2.x - pt1.x);
       const dy = Math.abs(pt2.y - pt1.y);
+      if (Math.hypot(dx, dy) <= 1e-4) {
+        return false;
+      }
       const midX = (pt1.x + pt2.x) / 2;
       const midY = (pt1.y + pt2.y) / 2;
       // 直接以落點 pt 推導水平/垂直/對齊，避免觸控無 hover pointermove 時永遠落回 DISTANCE 斜距
