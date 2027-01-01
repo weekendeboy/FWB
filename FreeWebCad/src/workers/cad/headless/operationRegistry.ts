@@ -6,6 +6,7 @@
 import type { FeatureNode } from '../../../types/features';
 import type {
   HeadlessClearanceOperation,
+  HeadlessCoreCavityOperation,
   HeadlessDeleteFeatureOperation,
   HeadlessDraftAnalysisOperation,
   HeadlessEditFeatureOperation,
@@ -14,6 +15,8 @@ import type {
   HeadlessGlobalVariableOperation,
   HeadlessMeasureOperation,
   HeadlessOperation,
+  HeadlessPartingLineOperation,
+  HeadlessPartingSurfaceOperation,
   HeadlessSketchOperation,
   HeadlessSuppressOperation,
   HeadlessUnsuppressOperation,
@@ -46,6 +49,16 @@ import { ribAdapter } from './adapters/ribAdapter';
 import { booleanAdapter } from './adapters/booleanAdapter';
 import { splitAdapter } from './adapters/splitAdapter';
 import { mirrorAdapter } from './adapters/mirrorAdapter';
+import {
+  surfaceExtrudeAdapter,
+  surfaceFillAdapter,
+  surfaceLoftAdapter,
+  surfaceOffsetAdapter,
+  surfaceRevolveAdapter,
+  surfaceSewAdapter,
+  surfaceSweepAdapter,
+  surfaceTrimAdapter,
+} from './adapters/surfaceAdapters';
 
 function createTransactionHandledAdapter<TOp extends HeadlessOperation>(
   type: TOp['type']
@@ -77,6 +90,12 @@ export const clearanceAdapter =
   createTransactionHandledAdapter<HeadlessClearanceOperation>('CLEARANCE');
 export const draftAnalysisAdapter =
   createTransactionHandledAdapter<HeadlessDraftAnalysisOperation>('DRAFT_ANALYSIS');
+export const partingLineAdapter =
+  createTransactionHandledAdapter<HeadlessPartingLineOperation>('PARTING_LINE');
+export const partingSurfaceAdapter =
+  createTransactionHandledAdapter<HeadlessPartingSurfaceOperation>('PARTING_SURFACE');
+export const coreCavityAdapter =
+  createTransactionHandledAdapter<HeadlessCoreCavityOperation>('CORE_CAVITY');
 export const globalVariableAdapter =
   createTransactionHandledAdapter<HeadlessGlobalVariableOperation>('GLOBAL_VARIABLE');
 export const sketchAdapter =
@@ -196,6 +215,8 @@ export interface HeadlessOperationAdapter<
   readonly requiresBaseSolid?: boolean;
   /** 是否產出 3D 實體並更新 Body tipFeatureId（預設 true；參考幾何與曲線設為 false） */
   readonly producesSolid?: boolean;
+  /** 依指令參數動態決定是否產出實體（例如 SURFACE_SEW.tryFormSolid === true） */
+  producesSolidForOperation?(operation: TOp): boolean;
   readonly evidenceGateRules?: EvidenceGateRules;
   getValidationIntent?(operation: TOp): GeometryValidationIntent | undefined;
   resolveTargets(
@@ -233,6 +254,16 @@ function wrapAdapter<
     type: expectedType,
     requiresBaseSolid,
     producesSolid,
+    ...(adapter.producesSolidForOperation
+      ? {
+          producesSolidForOperation(operation) {
+            if (!isMatchingOperation<TOp>(operation, expectedType)) {
+              return producesSolid;
+            }
+            return adapter.producesSolidForOperation?.(operation) ?? producesSolid;
+          },
+        }
+      : {}),
     ...(adapter.evidenceGateRules ? { evidenceGateRules: adapter.evidenceGateRules } : {}),
     ...(adapter.getValidationIntent
       ? {
@@ -392,6 +423,17 @@ export function createDefaultOperationRegistry(): HeadlessOperationRegistry {
   registry.register(measureAdapter);
   registry.register(clearanceAdapter);
   registry.register(draftAnalysisAdapter);
+  registry.register(surfaceExtrudeAdapter);
+  registry.register(surfaceRevolveAdapter);
+  registry.register(surfaceSweepAdapter);
+  registry.register(surfaceLoftAdapter);
+  registry.register(surfaceFillAdapter);
+  registry.register(surfaceSewAdapter);
+  registry.register(surfaceTrimAdapter);
+  registry.register(surfaceOffsetAdapter);
+  registry.register(partingLineAdapter);
+  registry.register(partingSurfaceAdapter);
+  registry.register(coreCavityAdapter);
   registry.register(globalVariableAdapter);
   registry.register(sketchAdapter);
   registry.register(exportAdapter);

@@ -56,15 +56,15 @@ export interface ManifestCoordinates {
 
 export interface ManifestOperationParamDoc {
   type: string;
-  required: boolean;
+  required?: boolean;
   default?: string | number | boolean;
   enum?: Array<string | number | boolean>;
 }
 
 export interface ManifestOperationDoc {
   type: string;
-  domain: 'part' | 'assembly';
-  modeBehavior: 'mutates-revision' | 'read-only' | 'depends-on-mode';
+  domain?: 'part' | 'assembly';
+  modeBehavior?: 'mutates-revision' | 'read-only' | 'depends-on-mode';
   note?: string;
   required: string[];
   params: Record<string, ManifestOperationParamDoc>;
@@ -145,6 +145,17 @@ export interface HeadlessCapabilityManifest {
     partDraftAnalysis: Record<string, unknown>;
     partGlobalVariable: Record<string, unknown>;
     partSketch: Record<string, unknown>;
+    partSurfaceExtrude: Record<string, unknown>;
+    partSurfaceRevolve: Record<string, unknown>;
+    partSurfaceSweep: Record<string, unknown>;
+    partSurfaceLoft: Record<string, unknown>;
+    partSurfaceFill: Record<string, unknown>;
+    partSurfaceSew: Record<string, unknown>;
+    partSurfaceTrim: Record<string, unknown>;
+    partSurfaceOffset: Record<string, unknown>;
+    partPartingLine: Record<string, unknown>;
+    partPartingSurface: Record<string, unknown>;
+    partCoreCavity: Record<string, unknown>;
     asmCheckClearance: Record<string, unknown>;
     asmExplode: Record<string, unknown>;
     asmExport: Record<string, unknown>;
@@ -171,6 +182,9 @@ const READ_ONLY_PART_OPS = new Set<string>([
   'MEASURE',
   'CLEARANCE',
   'DRAFT_ANALYSIS',
+  'PARTING_LINE',
+  'PARTING_SURFACE',
+  'CORE_CAVITY',
   'EXPORT',
 ]);
 
@@ -184,115 +198,120 @@ const READ_ONLY_ASM_OPS = new Set<string>([
 
 /** 編譯期窮盡檢查：新增 HeadlessErrorCode 若未補說明會直接觸發 tsc 錯誤 */
 const ERROR_CODE_DESCRIPTIONS: Record<HeadlessErrorCode, string> = {
-  SCHEMA_VALIDATION_ERROR: 'Envelope or operation failed schema validation.',
-  REVISION_CONFLICT: 'baseRevision mismatches current session revision.',
-  BODY_NOT_FOUND: 'Target bodyId not found in document.',
-  BASE_SOLID_MISSING: 'No active solid shape available (run PAD/REVOLVE first).',
-  TOPO_REF_MISSING: 'Selector matched zero sub-shapes.',
-  TOPO_REF_AMBIGUOUS: 'Selector matched multiple sub-shapes when unique target required.',
-  PRECHECK_FAILED: 'Pre-execution precondition failed.',
-  KERNEL_EXECUTION_FAILED: 'OCCT kernel execution failed.',
-  EVIDENCE_GATE_FAILED: 'Post-operation B-Rep evidence gate failed.',
-  ROLLBACK_FAILED: 'Failed to restore target revision.',
-  INSTANCE_NOT_FOUND: 'Assembly instanceId not found.',
-  MATE_NOT_FOUND: 'Assembly mateId not found.',
-  MATE_CONFLICT: 'Proposed mate conflicts with existing constraints.',
-  REF_RESOLUTION_ERROR: '$ref path could not be resolved from prior batch outputs.',
-  LOFT_SECTIONS_INVALID: 'LOFT cross-sections or transforms invalid.',
-  LOFT_KERNEL_FAILED: 'OCCT ThruSections loft failed.',
-  SWEEP_PATH_INVALID: 'SWEEP path or binormal specification invalid.',
-  SWEEP_KERNEL_FAILED: 'OCCT MakePipeShell sweep failed.',
-  PATTERN_PARAMS_INVALID: 'PATTERN parameters invalid.',
-  PATTERN_SOURCE_NOT_FOUND: 'PATTERN sourceFeatureIds missing or suppressed.',
-  PATTERN_KERNEL_FAILED: 'OCCT pattern transform or boolean failed.',
-  FEATURE_NOT_FOUND: 'Target featureId not found in active body.',
-  FEATURE_HAS_DEPENDENTS: 'Feature is referenced downstream (set cascade:true to delete).',
-  EDIT_PARAMS_INVALID: 'EDIT_FEATURE params rejected or forbidden key supplied.',
-  EXPORT_FAILED: 'Part or assembly export verification or encoding failed.',
-  DATUM_PARAMS_INVALID: 'Datum plane/line/point parameters invalid.',
-  DATUM_REF_NOT_FOUND: 'Referenced datum or topology entity missing or suppressed.',
-  HELIX_PARAMS_INVALID: 'HELIX curve parameters invalid.',
-  HELIX_KERNEL_FAILED: 'OCCT helix curve construction failed.',
-  RIB_PARAMS_INVALID: 'RIB sketch or thickness parameters invalid.',
-  RIB_KERNEL_FAILED: 'OCCT rib extrusion/fusion failed.',
-  BOOLEAN_TARGET_NOT_FOUND: 'BOOLEAN target or tool body feature missing.',
-  BOOLEAN_KERNEL_FAILED: 'OCCT multi-body boolean failed.',
-  SPLIT_TOOLS_INVALID: 'SPLIT cutting tools or keptBodyIndices invalid.',
-  SPLIT_KERNEL_FAILED: 'OCCT split/slice body operation failed.',
-  MIRROR_PARAMS_INVALID: 'MIRROR plane or sourceFeatureIds invalid.',
-  MIRROR_KERNEL_FAILED: 'OCCT mirror transform/fusion failed.',
-  MEASURE_TARGETS_INVALID: 'MEASURE targets invalid or incompatible with measureType.',
-  MEASURE_KERNEL_FAILED: 'OCCT BRepExtrema or geometric property measurement failed.',
-  CLEARANCE_TARGETS_INVALID: 'CLEARANCE requires at least 2 valid distinct solids or targets.',
-  CLEARANCE_KERNEL_FAILED: 'OCCT clearance/interference distance evaluation failed.',
-  DRAFT_ANALYSIS_PARAMS_INVALID: 'DRAFT_ANALYSIS pullDirection or angle threshold invalid.',
-  DRAFT_ANALYSIS_FAILED: 'OCCT surface draft angle analysis failed.',
-  EXPLODE_PARAMS_INVALID: 'ASM_EXPLODE step parameters or progress invalid.',
-  EXPLODE_VIEW_NOT_FOUND: 'Target exploded viewId not found or none active.',
-  VARIABLE_NAME_INVALID: 'Global variable name invalid or conflicts with reserved keyword.',
-  VARIABLE_NOT_FOUND: 'Target global variable does not exist.',
-  VARIABLE_EXPRESSION_INVALID: 'Global variable expression syntax, cycle, or reference error.',
-  SKETCH_NOT_FOUND: 'Target sketch feature was not found or is suppressed.',
-  SKETCH_PARAMS_INVALID: 'Sketch entities, constraints, or action parameters are invalid.',
-  SKETCH_SOLVE_FAILED: 'PlaneGCS sketch constraint solver failed or sketch is over-constrained.',
+  SCHEMA_VALIDATION_ERROR: 'Invalid schema.',
+  REVISION_CONFLICT: 'baseRevision mismatch.',
+  BODY_NOT_FOUND: 'bodyId missing.',
+  BASE_SOLID_MISSING: 'No active solid.',
+  TOPO_REF_MISSING: 'No matching sub-shape.',
+  TOPO_REF_AMBIGUOUS: 'Multiple sub-shapes matched.',
+  PRECHECK_FAILED: 'Precondition failed.',
+  KERNEL_EXECUTION_FAILED: 'OCCT kernel failed.',
+  EVIDENCE_GATE_FAILED: 'B-Rep evidence gate failed.',
+  ROLLBACK_FAILED: 'Failed to restore revision.',
+  INSTANCE_NOT_FOUND: 'instanceId not found.',
+  MATE_NOT_FOUND: 'mateId not found.',
+  MATE_CONFLICT: 'Mate conflict.',
+  REF_RESOLUTION_ERROR: '$ref path unresolved.',
+  LOFT_SECTIONS_INVALID: 'LOFT sections invalid.',
+  LOFT_KERNEL_FAILED: 'OCCT loft failed.',
+  SWEEP_PATH_INVALID: 'SWEEP path invalid.',
+  SWEEP_KERNEL_FAILED: 'OCCT sweep failed.',
+  PATTERN_PARAMS_INVALID: 'PATTERN params invalid.',
+  PATTERN_SOURCE_NOT_FOUND: 'PATTERN source missing.',
+  PATTERN_KERNEL_FAILED: 'OCCT pattern failed.',
+  FEATURE_NOT_FOUND: 'featureId not found.',
+  FEATURE_HAS_DEPENDENTS: 'Feature has dependents (cascade:true).',
+  EDIT_PARAMS_INVALID: 'EDIT_FEATURE params invalid.',
+  EXPORT_FAILED: 'Export failed.',
+  DATUM_PARAMS_INVALID: 'Datum params invalid.',
+  DATUM_REF_NOT_FOUND: 'Datum ref missing.',
+  HELIX_PARAMS_INVALID: 'HELIX params invalid.',
+  HELIX_KERNEL_FAILED: 'OCCT helix failed.',
+  RIB_PARAMS_INVALID: 'RIB params invalid.',
+  RIB_KERNEL_FAILED: 'OCCT rib failed.',
+  BOOLEAN_TARGET_NOT_FOUND: 'BOOLEAN target missing.',
+  BOOLEAN_KERNEL_FAILED: 'OCCT boolean failed.',
+  SPLIT_TOOLS_INVALID: 'SPLIT tools invalid.',
+  SPLIT_KERNEL_FAILED: 'OCCT split failed.',
+  MIRROR_PARAMS_INVALID: 'MIRROR params invalid.',
+  MIRROR_KERNEL_FAILED: 'OCCT mirror failed.',
+  MEASURE_TARGETS_INVALID: 'MEASURE targets invalid.',
+  MEASURE_KERNEL_FAILED: 'OCCT measure failed.',
+  CLEARANCE_TARGETS_INVALID: 'CLEARANCE targets invalid.',
+  CLEARANCE_KERNEL_FAILED: 'OCCT clearance failed.',
+  DRAFT_ANALYSIS_PARAMS_INVALID: 'DRAFT_ANALYSIS params invalid.',
+  DRAFT_ANALYSIS_FAILED: 'OCCT draft analysis failed.',
+  EXPLODE_PARAMS_INVALID: 'ASM_EXPLODE params invalid.',
+  EXPLODE_VIEW_NOT_FOUND: 'Exploded viewId not found.',
+  VARIABLE_NAME_INVALID: 'Global variable name invalid.',
+  VARIABLE_NOT_FOUND: 'Global variable missing.',
+  VARIABLE_EXPRESSION_INVALID: 'Global variable expression invalid.',
+  SKETCH_NOT_FOUND: 'Sketch missing/suppressed.',
+  SKETCH_PARAMS_INVALID: 'Sketch params invalid.',
+  SKETCH_SOLVE_FAILED: 'PlaneGCS solve failed.',
+  SURFACE_PARAMS_INVALID: 'Surface params invalid.',
+  SURFACE_NOT_FOUND: 'Surface ref missing.',
+  SURFACE_KERNEL_FAILED: 'OCCT surface failed.',
+  MOLD_PARAMS_INVALID: 'Mold params invalid.',
+  MOLD_KERNEL_FAILED: 'OCCT mold failed.',
 };
 
 const WINDOW_PART_API_DOCS: Record<string, ManifestWindowApiMethodDoc> = {
   version: { signature: 'readonly "1.0"', summary: 'Contract version.' },
-  manifest: { signature: 'manifest(): HeadlessCapabilityManifest', summary: 'Clone capability manifest.' },
-  whenReady: { signature: 'whenReady(timeoutMs?): Promise<boolean>', summary: 'Wait for CAD WASM worker.' },
-  isReady: { signature: 'isReady(): boolean', summary: 'Check CAD worker readiness.' },
-  getSchema: { signature: 'getSchema(): JsonSchemaDraft07', summary: 'Clone Part JSON Schema.' },
-  createBlankDocument: { signature: 'createBlankDocument(name?): DocumentTree', summary: 'Blank MMGS DocumentTree.' },
-  init: { signature: 'init(doc?): Promise<{revision,inspection}>', summary: 'Init Part session at rev-0.' },
-  inspect: { signature: 'inspect(bodyId?,options?): Promise<HeadlessModelInspection|null>', summary: 'Inspect Part topology.' },
-  snapshot: { signature: 'snapshot(options?): Promise<HeadlessStateSnapshot>', summary: 'Read-only Part/Asm snapshot.' },
-  execute: { signature: 'execute(envelope): Promise<HeadlessTransactionResult>', summary: 'Run Part or ASM command.' },
-  preview: { signature: 'preview(envelope): Promise<HeadlessTransactionResult>', summary: 'Force PREVIEW mode.' },
-  commit: { signature: 'commit(envelope): Promise<HeadlessTransactionResult>', summary: 'Force COMMIT mode.' },
-  executeBatch: { signature: 'executeBatch(commands[],options?): Promise<HeadlessBatchResult>', summary: 'Atomic batch with $ref.' },
-  rollback: { signature: 'rollback(targetRevision): Promise<HeadlessRollbackResult>', summary: 'Restore target revision.' },
-  getAuditLog: { signature: 'getAuditLog(): Promise<readonly HeadlessAuditLogEntry[]>', summary: 'Part session audit log.' },
-  exportSTEP: { signature: 'exportSTEP(bodyId?): Promise<Uint8Array>', summary: 'Verified Part STEP bytes.' },
-  exportSTL: { signature: 'exportSTL(bodyId?,linearDeflection?): Promise<Uint8Array>', summary: 'Verified Part STL bytes.' },
-  exportWCAD: { signature: 'exportWCAD(bodyId?,options?): Promise<Uint8Array>', summary: 'Part .wcad archive bytes.' },
-  syncToViewport: { signature: 'syncToViewport(options?): Promise<SyncToViewportResult>', summary: 'Project Part to 3D UI.' },
-  setCameraView: { signature: 'setCameraView(view,options?): Promise<void>', summary: 'Set 3D camera orientation.' },
-  lastReport: { signature: 'lastReport(): HeadlessLastReport | null', summary: 'Clone latest report.' },
+  manifest: { signature: 'manifest(): HeadlessCapabilityManifest', summary: 'Clone manifest.' },
+  whenReady: { signature: 'whenReady(timeoutMs?): Promise<boolean>', summary: 'Await worker.' },
+  isReady: { signature: 'isReady(): boolean', summary: 'Worker ready?' },
+  getSchema: { signature: 'getSchema(): JsonSchemaDraft07', summary: 'Part JSON Schema.' },
+  createBlankDocument: { signature: 'createBlankDocument(name?): DocumentTree', summary: 'Blank doc.' },
+  init: { signature: 'init(doc?): Promise<{revision,inspection}>', summary: 'Init rev-0.' },
+  inspect: { signature: 'inspect(bodyId?,options?): Promise<HeadlessModelInspection|null>', summary: 'Inspect topo.' },
+  snapshot: { signature: 'snapshot(options?): Promise<HeadlessStateSnapshot>', summary: 'State snapshot.' },
+  execute: { signature: 'execute(envelope): Promise<HeadlessTransactionResult>', summary: 'Run command.' },
+  preview: { signature: 'preview(envelope): Promise<HeadlessTransactionResult>', summary: 'Force PREVIEW.' },
+  commit: { signature: 'commit(envelope): Promise<HeadlessTransactionResult>', summary: 'Force COMMIT.' },
+  executeBatch: { signature: 'executeBatch(commands[],options?): Promise<HeadlessBatchResult>', summary: 'Atomic batch.' },
+  rollback: { signature: 'rollback(targetRevision): Promise<HeadlessRollbackResult>', summary: 'Restore rev.' },
+  getAuditLog: { signature: 'getAuditLog(): Promise<readonly HeadlessAuditLogEntry[]>', summary: 'Audit log.' },
+  exportSTEP: { signature: 'exportSTEP(bodyId?): Promise<Uint8Array>', summary: 'STEP bytes.' },
+  exportSTL: { signature: 'exportSTL(bodyId?,linearDeflection?): Promise<Uint8Array>', summary: 'STL bytes.' },
+  exportWCAD: { signature: 'exportWCAD(bodyId?,options?): Promise<Uint8Array>', summary: '.wcad bytes.' },
+  syncToViewport: { signature: 'syncToViewport(options?): Promise<SyncToViewportResult>', summary: 'Sync 3D UI.' },
+  setCameraView: { signature: 'setCameraView(view,options?): Promise<void>', summary: 'Set camera.' },
+  lastReport: { signature: 'lastReport(): HeadlessLastReport | null', summary: 'Latest report.' },
 };
 
 const WINDOW_ASM_API_DOCS: Record<string, ManifestWindowApiMethodDoc> = {
-  execute: { signature: 'asm.execute(envelope): Promise<HeadlessTransactionResult>', summary: 'Run single ASM_* envelope.' },
-  executeBatch: { signature: 'asm.executeBatch(commands[],options?): Promise<HeadlessBatchResult>', summary: 'Atomic ASM_* batch.' },
-  rollback: { signature: 'asm.rollback(targetRevision): HeadlessRollbackResult', summary: 'Restore ASM revision.' },
-  getRevision: { signature: 'asm.getRevision(): string', summary: 'Current ASM revision.' },
-  resetRevision: { signature: 'asm.resetRevision(): void', summary: 'Reset ASM history to rev-0.' },
-  getSchema: { signature: 'asm.getSchema(): JsonSchemaDraft07', summary: 'Clone ASM JSON Schema.' },
-  createAssembly: { signature: 'asm.createAssembly(name?): {ok,assemblyId,name}', summary: 'Reset active assembly.' },
-  insertComponent: { signature: 'asm.insertComponent(params): Promise<InsertComponentResult>', summary: 'Insert primitive/doc/existing.' },
-  queryEntities: { signature: 'asm.queryEntities(params): HeadlessAsmQueriedEntity[]', summary: 'Query instance entities.' },
-  addMate: { signature: 'asm.addMate(params): Promise<AddMateTransactionResult>', summary: 'Add and solve mate.' },
-  removeMate: { signature: 'asm.removeMate(mateId): Promise<AssemblyDofReport>', summary: 'Remove mate and solve DOF.' },
-  toggleFix: { signature: 'asm.toggleFix(instanceId,fixed?): Promise<AssemblyDofReport>', summary: 'Fix or float component.' },
-  getDofReport: { signature: 'asm.getDofReport(params?): Promise<AssemblyDofReport>', summary: 'Solve assembly DOF.' },
-  checkInterference: { signature: 'asm.checkInterference(params?): Promise<AssemblyInterferenceReport>', summary: 'Check clearance/interference.' },
-  getMassProperties: { signature: 'asm.getMassProperties(density?): AssemblyMassPropertiesReport', summary: 'Mass/volume/CoM report.' },
-  getBom: { signature: 'asm.getBom(mode?): AssemblyBomReport', summary: 'Assembly Bill of Materials.' },
-  getStateSnapshot: { signature: 'asm.getStateSnapshot(): {...}', summary: 'Snapshot instances & mates.' },
-  setSectionPlanes: { signature: 'asm.setSectionPlanes(planes[]): {ok,activeCount}', summary: 'Set section planes.' },
-  setExplodedView: { signature: 'asm.setExplodedView(view): {ok,viewId}', summary: 'Set exploded view.' },
-  setExplodeProgress: { signature: 'asm.setExplodeProgress(progress): {ok,progress}', summary: 'Scrub explosion 0..1.' },
-  exportWCASM: { signature: 'asm.exportWCASM(): Uint8Array', summary: 'Export .wcasm bytes.' },
-  loadWCASM: { signature: 'asm.loadWCASM(bytes,options?): Promise<{...}>', summary: 'Load .wcasm package.' },
-  exportStepAssembly: { signature: 'asm.exportStepAssembly(schema?): Promise<string>', summary: 'Export STEP text.' },
-  importStepAssembly: { signature: 'asm.importStepAssembly(stepText): {...}', summary: 'Import STEP assembly.' },
-  importFCStdAssembly: { signature: 'asm.importFCStdAssembly(zipBytes): {...}', summary: 'Import .FCStd assembly.' },
-  createSubAssembly: { signature: 'asm.createSubAssembly(params): AssemblySubAssemblyNode', summary: 'Create sub-assembly.' },
-  setSubAssemblyMode: { signature: 'asm.setSubAssemblyMode(id,mode): {ok}', summary: 'Rigid/flexible mode.' },
-  setInstanceLoadState: { signature: 'asm.setInstanceLoadState(id,loadState): {ok}', summary: 'Resolved/light/suppressed.' },
-  addPattern: { signature: 'asm.addPattern(pattern): {ok,drivenInstanceIds}', summary: 'Component pattern.' },
-  repairPrototypeTnp: { signature: 'asm.repairPrototypeTnp(idOrHash,catalog): CrossPartTnpRepairReport', summary: 'Repair cross-part TNP.' },
-  captureInspectionViews: { signature: 'asm.captureInspectionViews(params): Promise<CapturedInspectionView[]>', summary: 'Capture preset PNGs.' },
+  execute: { signature: 'asm.execute(envelope): Promise<HeadlessTransactionResult>', summary: 'Run ASM op.' },
+  executeBatch: { signature: 'asm.executeBatch(commands[],options?): Promise<HeadlessBatchResult>', summary: 'ASM batch.' },
+  rollback: { signature: 'asm.rollback(targetRevision): HeadlessRollbackResult', summary: 'Restore rev.' },
+  getRevision: { signature: 'asm.getRevision(): string', summary: 'Current rev.' },
+  resetRevision: { signature: 'asm.resetRevision(): void', summary: 'Reset rev-0.' },
+  getSchema: { signature: 'asm.getSchema(): JsonSchemaDraft07', summary: 'ASM Schema.' },
+  createAssembly: { signature: 'asm.createAssembly(name?): {ok,assemblyId,name}', summary: 'Reset asm.' },
+  insertComponent: { signature: 'asm.insertComponent(params): Promise<InsertComponentResult>', summary: 'Insert part.' },
+  queryEntities: { signature: 'asm.queryEntities(params): HeadlessAsmQueriedEntity[]', summary: 'Query refs.' },
+  addMate: { signature: 'asm.addMate(params): Promise<AddMateTransactionResult>', summary: 'Add mate.' },
+  removeMate: { signature: 'asm.removeMate(mateId): Promise<AssemblyDofReport>', summary: 'Remove mate.' },
+  toggleFix: { signature: 'asm.toggleFix(instanceId,fixed?): Promise<AssemblyDofReport>', summary: 'Fix/float.' },
+  getDofReport: { signature: 'asm.getDofReport(params?): Promise<AssemblyDofReport>', summary: 'Solve DOF.' },
+  checkInterference: { signature: 'asm.checkInterference(params?): Promise<AssemblyInterferenceReport>', summary: 'Clearance.' },
+  getMassProperties: { signature: 'asm.getMassProperties(density?): AssemblyMassPropertiesReport', summary: 'Mass props.' },
+  getBom: { signature: 'asm.getBom(mode?): AssemblyBomReport', summary: 'BOM.' },
+  getStateSnapshot: { signature: 'asm.getStateSnapshot(): {...}', summary: 'Snapshot.' },
+  setSectionPlanes: { signature: 'asm.setSectionPlanes(planes[]): {ok,activeCount}', summary: 'Sections.' },
+  setExplodedView: { signature: 'asm.setExplodedView(view): {ok,viewId}', summary: 'Explode view.' },
+  setExplodeProgress: { signature: 'asm.setExplodeProgress(progress): {ok,progress}', summary: 'Explode 0..1.' },
+  exportWCASM: { signature: 'asm.exportWCASM(): Uint8Array', summary: '.wcasm bytes.' },
+  loadWCASM: { signature: 'asm.loadWCASM(bytes,options?): Promise<{...}>', summary: 'Load .wcasm.' },
+  exportStepAssembly: { signature: 'asm.exportStepAssembly(schema?): Promise<string>', summary: 'Export STEP.' },
+  importStepAssembly: { signature: 'asm.importStepAssembly(stepText): {...}', summary: 'Import STEP.' },
+  importFCStdAssembly: { signature: 'asm.importFCStdAssembly(zipBytes): {...}', summary: 'Import FCStd.' },
+  createSubAssembly: { signature: 'asm.createSubAssembly(params): AssemblySubAssemblyNode', summary: 'Sub-asm.' },
+  setSubAssemblyMode: { signature: 'asm.setSubAssemblyMode(id,mode): {ok}', summary: 'Rigid/flex.' },
+  setInstanceLoadState: { signature: 'asm.setInstanceLoadState(id,loadState): {ok}', summary: 'Load state.' },
+  addPattern: { signature: 'asm.addPattern(pattern): {ok,drivenInstanceIds}', summary: 'Pattern.' },
+  repairPrototypeTnp: { signature: 'asm.repairPrototypeTnp(idOrHash,catalog): CrossPartTnpRepairReport', summary: 'Repair TNP.' },
+  captureInspectionViews: { signature: 'asm.captureInspectionViews(params): Promise<CapturedInspectionView[]>', summary: 'Preset PNGs.' },
 };
 
 function isRecord(value: unknown): value is JsonSchemaNode {
@@ -324,7 +343,10 @@ function compactSchemaType(node: unknown): string {
     return node.oneOf.map((item) => compactSchemaType(item)).join(' | ');
   }
   if (Array.isArray(node.allOf)) {
-    return node.allOf.map((item) => compactSchemaType(item)).join(' & ');
+    return node.allOf
+      .map((item) => compactSchemaType(item))
+      .filter((t) => t !== 'object')
+      .join(' & ') || 'object';
   }
   if (node.type === 'array') {
     const itemType = compactSchemaType(node.items);
@@ -370,7 +392,7 @@ function buildOperationDocFromSchema(
     if (key === 'type' || !isRecord(rawProp)) continue;
     const entry: ManifestOperationParamDoc = {
       type: compactSchemaType(rawProp),
-      required: requiredSet.has(key),
+      ...(requiredSet.has(key) ? { required: true } : {}),
     };
     if (
       typeof rawProp.default === 'string' ||
@@ -404,19 +426,12 @@ function buildOperationDocFromSchema(
     variants = { sourceKinds: sourceVariants };
   }
 
-  const modeBehavior: ManifestOperationDoc['modeBehavior'] =
-    domain === 'assembly'
-      ? READ_ONLY_ASM_OPS.has(opType)
-        ? 'read-only'
-        : 'depends-on-mode'
-      : READ_ONLY_PART_OPS.has(opType)
-        ? 'read-only'
-        : 'depends-on-mode';
+  const isReadOnly =
+    domain === 'assembly' ? READ_ONLY_ASM_OPS.has(opType) : READ_ONLY_PART_OPS.has(opType);
 
   return {
     type: opType,
-    domain,
-    modeBehavior,
+    ...(isReadOnly ? { modeBehavior: 'read-only' as const } : {}),
     required: requiredList,
     params,
     ...(variants ? { variants } : {}),
@@ -540,8 +555,6 @@ function buildCachedManifest(): HeadlessCapabilityManifest {
       'AI_COMMAND_JSON_SCHEMA',
       'ASSEMBLY_COMMAND_JSON_SCHEMA',
       'HEADLESS_ERROR_CODES',
-      'DEFAULT_DATUM_PLANES',
-      'PartShapeCache.createAssemblyPrimitiveShape',
     ],
     coordinates: {
       handedness: 'right-handed',
@@ -559,27 +572,27 @@ function buildCachedManifest(): HeadlessCapabilityManifest {
         {
           kind: 'box',
           origin: 'bottom-center (0, 0, 0)',
-          params: { width: 'X span (mm)', height: 'Y span (mm)', depth: 'Z span (mm)' },
+          params: { width: 'X', height: 'Y', depth: 'Z' },
           bounds: 'X:[-w/2,+w/2], Y:[0,h], Z:[-d/2,+d/2]',
         },
         {
           kind: 'cylinder',
           origin: 'bottom-center (0, 0, 0)',
-          axis: '+Y (0, 1, 0)',
-          params: { radius: 'radius (mm)', height: 'Y height (mm)' },
+          axis: '+Y',
+          params: { radius: 'mm', height: 'Y' },
           bounds: 'X:[-r,+r], Y:[0,h], Z:[-r,+r]',
         },
         {
           kind: 'plateWithHole',
           origin: 'bottom-center (0, 0, 0)',
-          axis: 'hole axis +Y through full thickness',
+          axis: '+Y through',
           params: {
-            width: 'X span (mm)',
-            height: 'Z span (mm)',
-            thickness: 'Y span (mm)',
+            width: 'X',
+            height: 'Z',
+            thickness: 'Y',
             holeRadius: 'mm',
-            holeOffsetX: 'mm (default 0)',
-            holeOffsetZ: 'mm (default 0)',
+            holeOffsetX: 'mm',
+            holeOffsetZ: 'mm',
           },
           bounds: 'X:[-w/2,+w/2], Y:[0,thickness], Z:[-height/2,+height/2]',
         },
@@ -589,21 +602,21 @@ function buildCachedManifest(): HeadlessCapabilityManifest {
       required: [...AI_COMMAND_JSON_SCHEMA.required],
       optional: ['bodyId', 'previewId'],
       modes: ['PREVIEW', 'COMMIT'],
-      previewSemantics: 'PREVIEW validates and computes evidence without mutating state or advancing revision.',
-      batchFormat: '{ commands: Envelope[], options?: { atomic?: true, autoChainRevision?: true } }',
-      refSyntax: '{ "$ref": "<commandId>.<fieldPath>" } (e.g. "step1_plate.instanceId", "step3_query.entities[0].target")',
+      previewSemantics: 'PREVIEW validates without mutating state/revision.',
+      batchFormat: '{commands:Envelope[],options?:{atomic?:true,autoChainRevision?:true}}',
+      refSyntax: '{"$ref":"<commandId>.<path>"}',
     },
     selectors: {
       kinds: {
-        PERSISTENT_ID: '{ kind, subType: "FACE"|"EDGE"|"VERTEX", persistentId }',
-        LOCAL_INDEX: '{ kind, subType, localIndex: int>=0, sourceFeatureId? }',
-        GEOMETRY_QUERY: '{ kind, subType, query: SemanticGeometryQuery, cardinality?, expectedCount? }',
+        PERSISTENT_ID: '{kind,subType,persistentId}',
+        LOCAL_INDEX: '{kind,subType,localIndex,sourceFeatureId?}',
+        GEOMETRY_QUERY: '{kind,subType,query,cardinality?,expectedCount?}',
       },
       geometryQueryFields: Object.keys(queryProps),
-      tolerances: 'directionToleranceDeg/normalToleranceDeg default 5 deg (0..180).',
+      tolerances: 'direction/normal tol default 5 deg (0..180).',
       assemblyTargetFormats: [
-        'Queried target: { instanceId, instancePath, partId, subShapeRef, cachedLocalDatum? }',
-        'Semantic target: { instanceId, selector: SemanticTopoSelector }',
+        '{instanceId,instancePath,partId,subShapeRef}',
+        '{instanceId,selector:SemanticTopoSelector}',
       ],
     },
     sharedTypes: {
@@ -999,6 +1012,134 @@ function buildCachedManifest(): HeadlessCapabilityManifest {
             { type: 'DISTANCE', targets: [{ entityId: 'l1' }], value: 60 },
             { type: 'DISTANCE', targets: [{ entityId: 'l2' }], value: 30 },
           ],
+        },
+      },
+      partSurfaceExtrude: {
+        schemaVersion: '1.0',
+        commandId: 'ex-s-ext',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'SURFACE_EXTRUDE',
+          plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+          profile: { kind: 'ENTITIES', entities: [{ type: 'LINE', start: { x: 0, y: 0 }, end: { x: 40, y: 0 } }] },
+          depth: 20,
+        },
+      },
+      partSurfaceRevolve: {
+        schemaVersion: '1.0',
+        commandId: 'ex-s-rev',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'SURFACE_REVOLVE',
+          plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+          profile: { kind: 'ENTITIES', entities: [{ type: 'LINE', start: { x: 10, y: 0 }, end: { x: 10, y: 20 } }] },
+          axis: { kind: 'LINE_2D', start: { x: 0, y: 0 }, end: { x: 0, y: 20 } },
+          angle: 180,
+        },
+      },
+      partSurfaceSweep: {
+        schemaVersion: '1.0',
+        commandId: 'ex-s-swp',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'SURFACE_SWEEP',
+          profilePlane: { kind: 'DEFAULT_PLANE', planeId: 'plane-right' },
+          profile: { kind: 'ENTITIES', entities: [{ type: 'LINE', start: { x: -5, y: 0 }, end: { x: 5, y: 0 } }] },
+          path: { kind: 'SKETCH', plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' }, entities: [{ type: 'LINE', start: { x: 0, y: 0 }, end: { x: 30, y: 0 } }] },
+        },
+      },
+      partSurfaceLoft: {
+        schemaVersion: '1.0',
+        commandId: 'ex-s-lft',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'SURFACE_LOFT',
+          sections: [
+            { plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' }, profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 10 } },
+            { plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top', offset: 20 }, profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 6 } },
+          ],
+        },
+      },
+      partSurfaceFill: {
+        schemaVersion: '1.0',
+        commandId: 'ex-s-fil',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'SURFACE_FILL',
+          boundaries: [
+            { edgeRef: { kind: 'EDGE', selector: { kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 0 } } },
+            { edgeRef: { kind: 'EDGE', selector: { kind: 'LOCAL_INDEX', subType: 'EDGE', localIndex: 1 } } },
+          ],
+        },
+      },
+      partSurfaceSew: {
+        schemaVersion: '1.0',
+        commandId: 'ex-s-sew',
+        baseRevision: 'rev-2',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'SURFACE_SEW',
+          surfaceFeatureIds: ['surf-1', 'surf-2'],
+          tolerance: 0.1,
+          tryFormSolid: false,
+        },
+      },
+      partSurfaceTrim: {
+        schemaVersion: '1.0',
+        commandId: 'ex-s-trm',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'SURFACE_TRIM',
+          targetSurfaceFeatureId: 'surf-1',
+          tool: { kind: 'DEFAULT_PLANE', planeId: 'plane-right' },
+        },
+      },
+      partSurfaceOffset: {
+        schemaVersion: '1.0',
+        commandId: 'ex-s-off',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'SURFACE_OFFSET',
+          targetFaces: [{ kind: 'LOCAL_INDEX', subType: 'FACE', localIndex: 0 }],
+          offsetDistance: 2,
+        },
+      },
+      partPartingLine: {
+        schemaVersion: '1.0',
+        commandId: 'ex-p-line',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'PARTING_LINE',
+          pullDirection: { kind: 'AXIS_VECTOR', direction: { x: 0, y: 1, z: 0 } },
+        },
+      },
+      partPartingSurface: {
+        schemaVersion: '1.0',
+        commandId: 'ex-p-surf',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'PARTING_SURFACE',
+          pullDirection: { kind: 'AXIS_VECTOR', direction: { x: 0, y: 1, z: 0 } },
+          mode: 'PLANAR',
+        },
+      },
+      partCoreCavity: {
+        schemaVersion: '1.0',
+        commandId: 'ex-c-cav',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'CORE_CAVITY',
+          pullDirection: { kind: 'AXIS_VECTOR', direction: { x: 0, y: 1, z: 0 } },
         },
       },
       asmCheckClearance: {

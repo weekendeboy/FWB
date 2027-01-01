@@ -906,6 +906,172 @@ export interface HeadlessSketchOperation {
   allowOverConstrained?: boolean;
 }
 
+export type HeadlessSurfaceContinuity = 'C0' | 'G1' | 'G2';
+
+export type HeadlessSurfaceEdgeRef =
+  | {
+      kind: 'EDGE';
+      selector: SemanticTopoSelector;
+      featureId?: HeadlessFeatureTargetRef;
+    }
+  | {
+      kind: 'SKETCH_ENTITY';
+      sketchId: HeadlessFeatureTargetRef;
+      entityId: string;
+    };
+
+export interface HeadlessSurfaceExtrudeOperation {
+  type: 'SURFACE_EXTRUDE';
+  featureId?: string;
+  sketchId?: string;
+  name?: string;
+  plane?: HeadlessSketchPlaneSpec;
+  profile: HeadlessSketchProfile;
+  depth: number;
+  depth2?: number;
+  isSymmetric?: boolean;
+  isReversed?: boolean;
+  draftAngle?: number;
+}
+
+export interface HeadlessSurfaceRevolveOperation {
+  type: 'SURFACE_REVOLVE';
+  featureId?: string;
+  sketchId?: string;
+  name?: string;
+  plane?: HeadlessSketchPlaneSpec;
+  profile: HeadlessSketchProfile;
+  axis: HeadlessRevolveAxisSpec;
+  angle?: number;
+  isReversed?: boolean;
+}
+
+export interface HeadlessSurfaceSweepOperation {
+  type: 'SURFACE_SWEEP';
+  featureId?: string;
+  profileSketchId?: string;
+  name?: string;
+  profilePlane: HeadlessSketchPlaneSpec;
+  profile: HeadlessSketchProfile;
+  path: HeadlessSweepPathSpec;
+  orientationMode?: HeadlessSweepOrientationMode;
+  binormalVector?: Vector3D;
+  transitionMode?: HeadlessSweepTransitionMode;
+  twistAngleDeg?: number;
+  autoAlignProfile?: boolean;
+  flipNormal?: boolean;
+}
+
+export interface HeadlessSurfaceLoftOperation {
+  type: 'SURFACE_LOFT';
+  featureId?: string;
+  name?: string;
+  sections: HeadlessLoftSectionSpec[];
+  isRuled?: boolean;
+  isClosed?: boolean;
+  seamlessClosed?: boolean;
+  useSmoothing?: boolean;
+  stationDensity?: number;
+  tolerance?: number;
+}
+
+export interface HeadlessSurfaceFillBoundaryInput {
+  edgeRef: HeadlessSurfaceEdgeRef;
+  continuity?: HeadlessSurfaceContinuity;
+  supportFace?: SemanticTopoSelector;
+}
+
+export interface HeadlessSurfaceFillOperation {
+  type: 'SURFACE_FILL';
+  featureId?: string;
+  name?: string;
+  boundaries: HeadlessSurfaceFillBoundaryInput[];
+  passingPoints?: Vector3D[];
+  degree?: number;
+  nbPtsOnCur?: number;
+  nbIter?: number;
+}
+
+export interface HeadlessSurfaceSewOperation {
+  type: 'SURFACE_SEW';
+  featureId?: string;
+  name?: string;
+  surfaceFeatureIds: HeadlessFeatureTargetRef[];
+  tolerance?: number;
+  tryFormSolid?: boolean;
+}
+
+export type HeadlessSurfaceTrimToolSpec =
+  | { kind: 'SURFACE'; surfaceFeatureId: HeadlessFeatureTargetRef }
+  | { kind: 'DEFAULT_PLANE'; planeId: HeadlessDefaultPlaneId; offset?: number; reversed?: boolean }
+  | { kind: 'DATUM_PLANE'; planeId: HeadlessFeatureTargetRef; offset?: number; reversed?: boolean }
+  | { kind: 'SKETCH'; plane: HeadlessSketchPlaneSpec; profile: HeadlessSketchProfile };
+
+export interface HeadlessSurfaceTrimOperation {
+  type: 'SURFACE_TRIM';
+  featureId?: string;
+  name?: string;
+  targetSurfaceFeatureId: HeadlessFeatureTargetRef;
+  tool: HeadlessSurfaceTrimToolSpec;
+  keepSeedPoint?: Vector3D;
+  keepRegionIndex?: number;
+  isReversed?: boolean;
+}
+
+export interface HeadlessSurfaceOffsetOperation {
+  type: 'SURFACE_OFFSET';
+  featureId?: string;
+  name?: string;
+  sourceFeatureId?: HeadlessFeatureTargetRef;
+  targetFaces: SemanticTopoSelector[];
+  offsetDistance: number;
+  isReversed?: boolean;
+}
+
+export interface HeadlessPartingLineOperation {
+  type: 'PARTING_LINE';
+  featureId?: HeadlessFeatureTargetRef;
+  pullDirection: HeadlessDraftPullDirectionSpec;
+  reversePullDirection?: boolean;
+  angleToleranceDeg?: number;
+  edgeTargets?: SemanticTopoSelector[];
+}
+
+export type HeadlessPartingSurfaceMode = 'AUTO_PARTING_LINE' | 'PLANAR' | 'RULED_EXTEND';
+
+export interface HeadlessPartingSurfaceOperation {
+  type: 'PARTING_SURFACE';
+  featureId?: HeadlessFeatureTargetRef;
+  name?: string;
+  mode?: HeadlessPartingSurfaceMode;
+  pullDirection?: HeadlessDraftPullDirectionSpec;
+  reversePullDirection?: boolean;
+  partingPlane?: HeadlessSketchPlaneSpec;
+  edgeTargets?: SemanticTopoSelector[];
+  extensionDistance?: number;
+  angleToleranceDeg?: number;
+}
+
+export interface HeadlessMoldBlockMargin {
+  x?: number;
+  y?: number;
+  z?: number;
+  uniform?: number;
+}
+
+export interface HeadlessCoreCavityOperation {
+  type: 'CORE_CAVITY';
+  featureId?: HeadlessFeatureTargetRef;
+  name?: string;
+  pullDirection: HeadlessDraftPullDirectionSpec;
+  reversePullDirection?: boolean;
+  partingPlane?: HeadlessSketchPlaneSpec;
+  partingElevation?: number;
+  edgeTargets?: SemanticTopoSelector[];
+  blockMargin?: HeadlessMoldBlockMargin;
+  angleToleranceDeg?: number;
+}
+
 /** Part Headless 幾何操作聯合型別 */
 export type HeadlessOperation =
   | HeadlessFilletOperation
@@ -933,6 +1099,17 @@ export type HeadlessOperation =
   | HeadlessDraftAnalysisOperation
   | HeadlessGlobalVariableOperation
   | HeadlessSketchOperation
+  | HeadlessSurfaceExtrudeOperation
+  | HeadlessSurfaceRevolveOperation
+  | HeadlessSurfaceSweepOperation
+  | HeadlessSurfaceLoftOperation
+  | HeadlessSurfaceFillOperation
+  | HeadlessSurfaceSewOperation
+  | HeadlessSurfaceTrimOperation
+  | HeadlessSurfaceOffsetOperation
+  | HeadlessPartingLineOperation
+  | HeadlessPartingSurfaceOperation
+  | HeadlessCoreCavityOperation
   | HeadlessExportOperation
   | HeadlessEditFeatureOperation
   | HeadlessSuppressOperation
@@ -1183,6 +1360,11 @@ export const HEADLESS_ERROR_CODES = [
   'SKETCH_NOT_FOUND',
   'SKETCH_PARAMS_INVALID',
   'SKETCH_SOLVE_FAILED',
+  'SURFACE_PARAMS_INVALID',
+  'SURFACE_NOT_FOUND',
+  'SURFACE_KERNEL_FAILED',
+  'MOLD_PARAMS_INVALID',
+  'MOLD_KERNEL_FAILED',
 ] as const;
 
 export type HeadlessErrorCode = (typeof HEADLESS_ERROR_CODES)[number];

@@ -189,6 +189,17 @@ describe('Headless Capability Manifest & Window API consistency', () => {
       'partClearance',
       'partDraftAnalysis',
       'partGlobalVariable',
+      'partSurfaceExtrude',
+      'partSurfaceRevolve',
+      'partSurfaceSweep',
+      'partSurfaceLoft',
+      'partSurfaceFill',
+      'partSurfaceSew',
+      'partSurfaceTrim',
+      'partSurfaceOffset',
+      'partPartingLine',
+      'partPartingSurface',
+      'partCoreCavity',
     ] as const) {
       const check = validateAICommand({ ...manifest.examples[key], mode: 'PREVIEW' });
       expect(check.valid, `${key}: ${JSON.stringify(check)}`).toBe(true);

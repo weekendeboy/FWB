@@ -58,6 +58,11 @@ import {
   executeDraftAnalysisQuery,
   executeMeasureQuery,
 } from './queryEngine';
+import {
+  executeCoreCavityQuery,
+  executePartingLineQuery,
+  executePartingSurfaceQuery,
+} from './moldEngine';
 import { evaluateGlobalVariableOperation } from './globalVariableHelper';
 import {
   evaluateSketchOperation,
@@ -148,6 +153,17 @@ const KNOWN_OPERATION_TYPES = new Set<string>([
   'MEASURE',
   'CLEARANCE',
   'DRAFT_ANALYSIS',
+  'SURFACE_EXTRUDE',
+  'SURFACE_REVOLVE',
+  'SURFACE_SWEEP',
+  'SURFACE_LOFT',
+  'SURFACE_FILL',
+  'SURFACE_SEW',
+  'SURFACE_TRIM',
+  'SURFACE_OFFSET',
+  'PARTING_LINE',
+  'PARTING_SURFACE',
+  'CORE_CAVITY',
   'GLOBAL_VARIABLE',
   'SKETCH',
   'EXPORT',
@@ -1261,6 +1277,54 @@ export class HeadlessTransactionEngine {
       );
     }
 
+    if (cmd.operation.type === 'PARTING_LINE') {
+      return executePartingLineQuery(
+        {
+          oc: this.oc,
+          targetBody,
+          currentRevision,
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          mode: cmd.mode,
+          resolveBaseSolid: (body) => this.resolveBaseSolid(body),
+          getFeatureShape: (id) => this.shapeRegistry.get(id),
+        },
+        cmd.operation
+      );
+    }
+
+    if (cmd.operation.type === 'PARTING_SURFACE') {
+      return executePartingSurfaceQuery(
+        {
+          oc: this.oc,
+          targetBody,
+          currentRevision,
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          mode: cmd.mode,
+          resolveBaseSolid: (body) => this.resolveBaseSolid(body),
+          getFeatureShape: (id) => this.shapeRegistry.get(id),
+        },
+        cmd.operation
+      );
+    }
+
+    if (cmd.operation.type === 'CORE_CAVITY') {
+      return executeCoreCavityQuery(
+        {
+          oc: this.oc,
+          targetBody,
+          currentRevision,
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          mode: cmd.mode,
+          resolveBaseSolid: (body) => this.resolveBaseSolid(body),
+          getFeatureShape: (id) => this.shapeRegistry.get(id),
+        },
+        cmd.operation
+      );
+    }
+
     if (cmd.operation.type === 'GLOBAL_VARIABLE') {
       return this.executeGlobalVariableOperation(
         revManager,
@@ -1437,7 +1501,8 @@ export class HeadlessTransactionEngine {
         };
       }
 
-      const producesSolid = adapter.producesSolid ?? true;
+      const producesSolid =
+        adapter.producesSolidForOperation?.(cmd.operation) ?? adapter.producesSolid ?? true;
       if (!producesSolid) {
         const previewId = this.createPreviewId(cmd.baseRevision);
         const commandHash = computeCommandHash(cmd);
@@ -1625,7 +1690,8 @@ export class HeadlessTransactionEngine {
       };
     }
 
-    const producesSolid = adapter.producesSolid ?? true;
+    const producesSolid =
+      adapter.producesSolidForOperation?.(cmd.operation) ?? adapter.producesSolid ?? true;
     nextBody.features.push(...featuresToAppend);
     if (producesSolid) {
       nextBody.tipFeatureId = featureId;
@@ -1722,6 +1788,15 @@ export class HeadlessTransactionEngine {
           return failWithRollback(
             'HELIX_KERNEL_FAILED',
             `Committed HELIX feature "${featureId}" produced no valid wire in ShapeRegistry.`,
+            beforeEvidence
+          );
+        }
+      } else if (cmd.operation.type.startsWith('SURFACE_')) {
+        const surfShape = this.shapeRegistry.get(featureId);
+        if (!surfShape || surfShape.IsNull()) {
+          return failWithRollback(
+            'SURFACE_KERNEL_FAILED',
+            `Committed ${cmd.operation.type} feature "${featureId}" produced no valid shape in ShapeRegistry.`,
             beforeEvidence
           );
         }

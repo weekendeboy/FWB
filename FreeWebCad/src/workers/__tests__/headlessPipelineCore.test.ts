@@ -375,7 +375,7 @@ describe('Headless Command Schema & Runtime Validator', () => {
     ]);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.exclusiveMinimum).toBe(0);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.maximum).toBe(360);
-    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(30);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(41);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.SemanticTopoSelector.oneOf).toHaveLength(3);
   });
 
@@ -1913,6 +1913,17 @@ describe('HeadlessOperationRegistry', () => {
       'MEASURE',
       'CLEARANCE',
       'DRAFT_ANALYSIS',
+      'SURFACE_EXTRUDE',
+      'SURFACE_REVOLVE',
+      'SURFACE_SWEEP',
+      'SURFACE_LOFT',
+      'SURFACE_FILL',
+      'SURFACE_SEW',
+      'SURFACE_TRIM',
+      'SURFACE_OFFSET',
+      'PARTING_LINE',
+      'PARTING_SURFACE',
+      'CORE_CAVITY',
       'GLOBAL_VARIABLE',
       'SKETCH',
       'EXPORT',
@@ -2070,6 +2081,17 @@ describe('HeadlessOperationRegistry', () => {
       'MEASURE',
       'CLEARANCE',
       'DRAFT_ANALYSIS',
+      'SURFACE_EXTRUDE',
+      'SURFACE_REVOLVE',
+      'SURFACE_SWEEP',
+      'SURFACE_LOFT',
+      'SURFACE_FILL',
+      'SURFACE_SEW',
+      'SURFACE_TRIM',
+      'SURFACE_OFFSET',
+      'PARTING_LINE',
+      'PARTING_SURFACE',
+      'CORE_CAVITY',
       'GLOBAL_VARIABLE',
       'SKETCH',
       'EXPORT',

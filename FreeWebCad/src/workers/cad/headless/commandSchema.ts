@@ -72,6 +72,23 @@ import type {
   HeadlessSplitOperation,
   HeadlessSplitToolSpec,
   HeadlessSuppressOperation,
+  HeadlessCoreCavityOperation,
+  HeadlessMoldBlockMargin,
+  HeadlessPartingLineOperation,
+  HeadlessPartingSurfaceMode,
+  HeadlessPartingSurfaceOperation,
+  HeadlessSurfaceContinuity,
+  HeadlessSurfaceEdgeRef,
+  HeadlessSurfaceExtrudeOperation,
+  HeadlessSurfaceFillBoundaryInput,
+  HeadlessSurfaceFillOperation,
+  HeadlessSurfaceLoftOperation,
+  HeadlessSurfaceOffsetOperation,
+  HeadlessSurfaceRevolveOperation,
+  HeadlessSurfaceSewOperation,
+  HeadlessSurfaceSweepOperation,
+  HeadlessSurfaceTrimOperation,
+  HeadlessSurfaceTrimToolSpec,
   HeadlessSweepOperation,
   HeadlessSweepOperationMode,
   HeadlessSweepOrientationMode,
@@ -666,6 +683,137 @@ const SKETCH_CONSTRAINT_UPDATE_KEYS = new Set([
   'targets',
   'circleDistanceMode',
   'direction',
+]);
+const SURFACE_CONTINUITIES: readonly HeadlessSurfaceContinuity[] = ['C0', 'G1', 'G2'];
+const PARTING_SURFACE_MODES: readonly HeadlessPartingSurfaceMode[] = [
+  'AUTO_PARTING_LINE',
+  'PLANAR',
+  'RULED_EXTEND',
+];
+const SURFACE_EXTRUDE_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'sketchId',
+  'name',
+  'plane',
+  'profile',
+  'depth',
+  'depth2',
+  'isSymmetric',
+  'isReversed',
+  'draftAngle',
+]);
+const SURFACE_REVOLVE_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'sketchId',
+  'name',
+  'plane',
+  'profile',
+  'axis',
+  'angle',
+  'isReversed',
+]);
+const SURFACE_SWEEP_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'profileSketchId',
+  'name',
+  'profilePlane',
+  'profile',
+  'path',
+  'orientationMode',
+  'binormalVector',
+  'transitionMode',
+  'twistAngleDeg',
+  'autoAlignProfile',
+  'flipNormal',
+]);
+const SURFACE_LOFT_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'sections',
+  'isRuled',
+  'isClosed',
+  'seamlessClosed',
+  'useSmoothing',
+  'stationDensity',
+  'tolerance',
+]);
+const SURFACE_EDGE_REF_TOPO_KEYS = new Set(['kind', 'selector', 'featureId']);
+const SURFACE_EDGE_REF_SKETCH_KEYS = new Set(['kind', 'sketchId', 'entityId']);
+const SURFACE_FILL_BOUNDARY_KEYS = new Set(['edgeRef', 'continuity', 'supportFace']);
+const SURFACE_FILL_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'boundaries',
+  'passingPoints',
+  'degree',
+  'nbPtsOnCur',
+  'nbIter',
+]);
+const SURFACE_SEW_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'surfaceFeatureIds',
+  'tolerance',
+  'tryFormSolid',
+]);
+const SURFACE_TRIM_SURFACE_TOOL_KEYS = new Set(['kind', 'surfaceFeatureId']);
+const SURFACE_TRIM_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'targetSurfaceFeatureId',
+  'tool',
+  'keepSeedPoint',
+  'keepRegionIndex',
+  'isReversed',
+]);
+const SURFACE_OFFSET_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'sourceFeatureId',
+  'targetFaces',
+  'offsetDistance',
+  'isReversed',
+]);
+const PARTING_LINE_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'pullDirection',
+  'reversePullDirection',
+  'angleToleranceDeg',
+  'edgeTargets',
+]);
+const PARTING_SURFACE_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'mode',
+  'pullDirection',
+  'reversePullDirection',
+  'partingPlane',
+  'edgeTargets',
+  'extensionDistance',
+  'angleToleranceDeg',
+]);
+const MOLD_BLOCK_MARGIN_KEYS = new Set(['x', 'y', 'z', 'uniform']);
+const CORE_CAVITY_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'pullDirection',
+  'reversePullDirection',
+  'partingPlane',
+  'partingElevation',
+  'edgeTargets',
+  'blockMargin',
+  'angleToleranceDeg',
 ]);
 const RECTANGLE_PROFILE_KEYS = new Set(['kind', 'center', 'width', 'height']);
 const CIRCLE_PROFILE_KEYS = new Set(['kind', 'center', 'radius']);
@@ -2133,6 +2281,181 @@ export const AI_COMMAND_JSON_SCHEMA = {
         allowOverConstrained: { type: 'boolean', default: false },
       },
     },
+    HeadlessSurfaceExtrudeOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'profile', 'depth'],
+      properties: {
+        type: { type: 'string', const: 'SURFACE_EXTRUDE' },
+        featureId: { type: 'string', minLength: 1 },
+        sketchId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        plane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        profile: { $ref: '#/definitions/HeadlessSketchProfile' },
+        depth: { type: 'number', exclusiveMinimum: 0 },
+        depth2: { type: 'number', exclusiveMinimum: 0 },
+        isSymmetric: { type: 'boolean', default: false },
+        isReversed: { type: 'boolean', default: false },
+        draftAngle: { type: 'number' },
+      },
+    },
+    HeadlessSurfaceRevolveOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'profile', 'axis'],
+      properties: {
+        type: { type: 'string', const: 'SURFACE_REVOLVE' },
+        featureId: { type: 'string', minLength: 1 },
+        sketchId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        plane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        profile: { $ref: '#/definitions/HeadlessSketchProfile' },
+        axis: { $ref: '#/definitions/HeadlessRevolveAxisSpec' },
+        angle: { type: 'number', exclusiveMinimum: 0, maximum: 360, default: 360 },
+        isReversed: { type: 'boolean', default: false },
+      },
+    },
+    HeadlessSurfaceSweepOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'profilePlane', 'profile', 'path'],
+      properties: {
+        type: { type: 'string', const: 'SURFACE_SWEEP' },
+        featureId: { type: 'string', minLength: 1 },
+        profileSketchId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        profilePlane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        profile: { $ref: '#/definitions/HeadlessSketchProfile' },
+        path: { $ref: '#/definitions/HeadlessSweepPathSpec' },
+        orientationMode: { type: 'string', enum: ['STANDARD', 'FRENET', 'FIXED', 'BINORMAL'], default: 'STANDARD' },
+        binormalVector: { $ref: '#/definitions/Vector3D' },
+        transitionMode: { type: 'string', enum: ['TRANSFORMED', 'RIGHT_CORNER', 'ROUND_CORNER'], default: 'TRANSFORMED' },
+        twistAngleDeg: { type: 'number' },
+        autoAlignProfile: { type: 'boolean' },
+        flipNormal: { type: 'boolean' },
+      },
+    },
+    HeadlessSurfaceLoftOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'sections'],
+      properties: {
+        type: { type: 'string', const: 'SURFACE_LOFT' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        sections: { type: 'array', minItems: 2, items: { $ref: '#/definitions/HeadlessLoftSectionSpec' } },
+        isRuled: { type: 'boolean', default: false },
+        isClosed: { type: 'boolean', default: false },
+        seamlessClosed: { type: 'boolean', default: false },
+        useSmoothing: { type: 'boolean', default: false },
+        stationDensity: { type: 'integer', minimum: 2 },
+        tolerance: { type: 'number', exclusiveMinimum: 0 },
+      },
+    },
+    HeadlessSurfaceFillOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'boundaries'],
+      properties: {
+        type: { type: 'string', const: 'SURFACE_FILL' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        boundaries: { type: 'array', minItems: 2, items: { type: 'object' } },
+        passingPoints: { type: 'array', items: { $ref: '#/definitions/Vector3D' } },
+        degree: { type: 'integer', minimum: 2, maximum: 8 },
+        nbPtsOnCur: { type: 'integer', minimum: 2 },
+        nbIter: { type: 'integer', minimum: 1 },
+      },
+    },
+    HeadlessSurfaceSewOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'surfaceFeatureIds'],
+      properties: {
+        type: { type: 'string', const: 'SURFACE_SEW' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        surfaceFeatureIds: { type: 'array', minItems: 1, items: { $ref: '#/definitions/HeadlessPatternTargetRef' } },
+        tolerance: { type: 'number', exclusiveMinimum: 0 },
+        tryFormSolid: { type: 'boolean', default: false },
+      },
+    },
+    HeadlessSurfaceTrimOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'targetSurfaceFeatureId', 'tool'],
+      properties: {
+        type: { type: 'string', const: 'SURFACE_TRIM' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        targetSurfaceFeatureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        tool: { type: 'object' },
+        keepSeedPoint: { $ref: '#/definitions/Vector3D' },
+        keepRegionIndex: { type: 'integer', minimum: 0 },
+        isReversed: { type: 'boolean', default: false },
+      },
+    },
+    HeadlessSurfaceOffsetOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'targetFaces', 'offsetDistance'],
+      properties: {
+        type: { type: 'string', const: 'SURFACE_OFFSET' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        sourceFeatureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        targetFaces: { type: 'array', minItems: 1, items: { $ref: '#/definitions/SemanticTopoSelector' } },
+        offsetDistance: { type: 'number' },
+        isReversed: { type: 'boolean', default: false },
+      },
+    },
+    HeadlessPartingLineOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'pullDirection'],
+      properties: {
+        type: { type: 'string', const: 'PARTING_LINE' },
+        featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        pullDirection: { type: 'object' },
+        reversePullDirection: { type: 'boolean', default: false },
+        angleToleranceDeg: { type: 'number', minimum: 0, maximum: 45 },
+        edgeTargets: { type: 'array', minItems: 1, items: { $ref: '#/definitions/SemanticTopoSelector' } },
+      },
+    },
+    HeadlessPartingSurfaceOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type'],
+      properties: {
+        type: { type: 'string', const: 'PARTING_SURFACE' },
+        featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        name: { type: 'string', minLength: 1 },
+        mode: { type: 'string', enum: [...PARTING_SURFACE_MODES], default: 'AUTO_PARTING_LINE' },
+        pullDirection: { type: 'object' },
+        reversePullDirection: { type: 'boolean', default: false },
+        partingPlane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        edgeTargets: { type: 'array', minItems: 1, items: { $ref: '#/definitions/SemanticTopoSelector' } },
+        extensionDistance: { type: 'number', exclusiveMinimum: 0, default: 20 },
+        angleToleranceDeg: { type: 'number', minimum: 0, maximum: 45 },
+      },
+    },
+    HeadlessCoreCavityOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'pullDirection'],
+      properties: {
+        type: { type: 'string', const: 'CORE_CAVITY' },
+        featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        name: { type: 'string', minLength: 1 },
+        pullDirection: { type: 'object' },
+        reversePullDirection: { type: 'boolean', default: false },
+        partingPlane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        partingElevation: { type: 'number' },
+        edgeTargets: { type: 'array', minItems: 1, items: { $ref: '#/definitions/SemanticTopoSelector' } },
+        blockMargin: { type: 'object' },
+        angleToleranceDeg: { type: 'number', minimum: 0, maximum: 45 },
+      },
+    },
     HeadlessOperation: {
       oneOf: [
         { $ref: '#/definitions/HeadlessFilletOperation' },
@@ -2160,6 +2483,17 @@ export const AI_COMMAND_JSON_SCHEMA = {
         { $ref: '#/definitions/HeadlessDraftAnalysisOperation' },
         { $ref: '#/definitions/HeadlessGlobalVariableOperation' },
         { $ref: '#/definitions/HeadlessSketchOperation' },
+        { $ref: '#/definitions/HeadlessSurfaceExtrudeOperation' },
+        { $ref: '#/definitions/HeadlessSurfaceRevolveOperation' },
+        { $ref: '#/definitions/HeadlessSurfaceSweepOperation' },
+        { $ref: '#/definitions/HeadlessSurfaceLoftOperation' },
+        { $ref: '#/definitions/HeadlessSurfaceFillOperation' },
+        { $ref: '#/definitions/HeadlessSurfaceSewOperation' },
+        { $ref: '#/definitions/HeadlessSurfaceTrimOperation' },
+        { $ref: '#/definitions/HeadlessSurfaceOffsetOperation' },
+        { $ref: '#/definitions/HeadlessPartingLineOperation' },
+        { $ref: '#/definitions/HeadlessPartingSurfaceOperation' },
+        { $ref: '#/definitions/HeadlessCoreCavityOperation' },
         { $ref: '#/definitions/HeadlessExportOperation' },
         { $ref: '#/definitions/HeadlessEditFeatureOperation' },
         { $ref: '#/definitions/HeadlessSuppressOperation' },
@@ -7246,6 +7580,1015 @@ function validateSketchOperation(
   return op;
 }
 
+function validateOptionalPositiveNum(
+  val: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): number | undefined {
+  if (val === undefined) return undefined;
+  if (!isFiniteNumber(val) || val <= 0) {
+    issues.push({
+      path,
+      code: 'INVALID_NUMBER',
+      message: `${path} must be a finite number > 0.`,
+    });
+    return undefined;
+  }
+  return val;
+}
+
+function validateOptionalBoolField(
+  val: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): boolean | undefined {
+  if (val === undefined) return undefined;
+  if (typeof val !== 'boolean') {
+    issues.push({
+      path,
+      code: 'INVALID_TYPE',
+      message: `${path} must be a boolean.`,
+    });
+    return undefined;
+  }
+  return val;
+}
+
+function validateOptionalStringField(
+  val: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): string | undefined {
+  if (val === undefined) return undefined;
+  if (!isNonEmptyString(val)) {
+    issues.push({
+      path,
+      code: 'INVALID_STRING',
+      message: `${path} must be a non-empty string.`,
+    });
+    return undefined;
+  }
+  return val.trim();
+}
+
+function validateTypedSelectors(
+  raw: unknown,
+  expectedSubType: 'FACE' | 'EDGE',
+  path: string,
+  issues: HeadlessValidationIssue[],
+  required: boolean
+): SemanticTopoSelector[] | undefined {
+  if (raw === undefined) {
+    if (required) {
+      issues.push({
+        path,
+        code: 'INVALID_ARRAY',
+        message: `${path} must be a non-empty array of ${expectedSubType} selectors.`,
+      });
+    }
+    return undefined;
+  }
+  if (!Array.isArray(raw) || raw.length === 0) {
+    issues.push({
+      path,
+      code: 'INVALID_ARRAY',
+      message: `${path} must be a non-empty array of ${expectedSubType} selectors.`,
+    });
+    return undefined;
+  }
+  const out: SemanticTopoSelector[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const sel = validateSelector(raw[i], `${path}[${i}]`, issues);
+    if (sel) {
+      if (sel.subType !== expectedSubType) {
+        issues.push({
+          path: `${path}[${i}].subType`,
+          code: 'INVALID_SUBTYPE',
+          message: `${path}[${i}] must have subType "${expectedSubType}".`,
+        });
+      } else {
+        out.push(sel);
+      }
+    }
+  }
+  return out;
+}
+
+function validateSurfaceExtrudeOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSurfaceExtrudeOperation | undefined {
+  rejectUnknownKeys(value, SURFACE_EXTRUDE_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId = validateOptionalStringField(value.featureId, `${path}.featureId`, issues);
+  const sketchId = validateOptionalStringField(value.sketchId, `${path}.sketchId`, issues);
+  const name = validateOptionalStringField(value.name, `${path}.name`, issues);
+  const plane =
+    value.plane !== undefined
+      ? validateSketchPlaneSpec(value.plane, `${path}.plane`, issues)
+      : undefined;
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+
+  if (!isFiniteNumber(value.depth) || value.depth <= 0) {
+    issues.push({
+      path: `${path}.depth`,
+      code: 'INVALID_NUMBER',
+      message: 'SURFACE_EXTRUDE depth must be a finite number > 0.',
+    });
+  }
+  const depth2 = validateOptionalPositiveNum(value.depth2, `${path}.depth2`, issues);
+  const isSymmetric = validateOptionalBoolField(value.isSymmetric, `${path}.isSymmetric`, issues);
+  const isReversed = validateOptionalBoolField(value.isReversed, `${path}.isReversed`, issues);
+  if (
+    value.draftAngle !== undefined &&
+    (!isFiniteNumber(value.draftAngle) || Math.abs(value.draftAngle) >= 85)
+  ) {
+    issues.push({
+      path: `${path}.draftAngle`,
+      code: 'INVALID_NUMBER',
+      message: 'SURFACE_EXTRUDE draftAngle must be a finite number in (-85, 85).',
+    });
+  }
+
+  if (issues.length > before || !profile) return undefined;
+  const op: HeadlessSurfaceExtrudeOperation = {
+    type: 'SURFACE_EXTRUDE',
+    profile,
+    depth: value.depth as number,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (sketchId !== undefined) op.sketchId = sketchId;
+  if (name !== undefined) op.name = name;
+  if (plane !== undefined) op.plane = plane;
+  if (depth2 !== undefined) op.depth2 = depth2;
+  if (isSymmetric !== undefined) op.isSymmetric = isSymmetric;
+  if (isReversed !== undefined) op.isReversed = isReversed;
+  if (value.draftAngle !== undefined) op.draftAngle = value.draftAngle as number;
+  return op;
+}
+
+function validateSurfaceRevolveOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSurfaceRevolveOperation | undefined {
+  rejectUnknownKeys(value, SURFACE_REVOLVE_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId = validateOptionalStringField(value.featureId, `${path}.featureId`, issues);
+  const sketchId = validateOptionalStringField(value.sketchId, `${path}.sketchId`, issues);
+  const name = validateOptionalStringField(value.name, `${path}.name`, issues);
+  const plane =
+    value.plane !== undefined
+      ? validateSketchPlaneSpec(value.plane, `${path}.plane`, issues)
+      : undefined;
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  const axis = validateRevolveAxisSpec(value.axis, `${path}.axis`, issues);
+  if (
+    value.angle !== undefined &&
+    (!isFiniteNumber(value.angle) || value.angle <= 0 || value.angle > 360)
+  ) {
+    issues.push({
+      path: `${path}.angle`,
+      code: 'INVALID_NUMBER',
+      message: 'SURFACE_REVOLVE angle must be a finite number in (0, 360].',
+    });
+  }
+  const isReversed = validateOptionalBoolField(value.isReversed, `${path}.isReversed`, issues);
+
+  if (issues.length > before || !profile || !axis) return undefined;
+  const op: HeadlessSurfaceRevolveOperation = {
+    type: 'SURFACE_REVOLVE',
+    profile,
+    axis,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (sketchId !== undefined) op.sketchId = sketchId;
+  if (name !== undefined) op.name = name;
+  if (plane !== undefined) op.plane = plane;
+  if (value.angle !== undefined) op.angle = value.angle as number;
+  if (isReversed !== undefined) op.isReversed = isReversed;
+  return op;
+}
+
+function validateSurfaceSweepOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSurfaceSweepOperation | undefined {
+  rejectUnknownKeys(value, SURFACE_SWEEP_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId = validateOptionalStringField(value.featureId, `${path}.featureId`, issues);
+  const profileSketchId = validateOptionalStringField(
+    value.profileSketchId,
+    `${path}.profileSketchId`,
+    issues
+  );
+  const name = validateOptionalStringField(value.name, `${path}.name`, issues);
+  const profilePlane = validateSketchPlaneSpec(value.profilePlane, `${path}.profilePlane`, issues);
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  const sweepPath = validateSweepPathSpec(value.path, `${path}.path`, issues);
+
+  let orientationMode: HeadlessSweepOrientationMode | undefined;
+  if (value.orientationMode !== undefined) {
+    if (!isOneOf(value.orientationMode, SWEEP_ORIENTATION_MODES)) {
+      issues.push({
+        path: `${path}.orientationMode`,
+        code: 'INVALID_ENUM',
+        message: `orientationMode must be one of: ${SWEEP_ORIENTATION_MODES.join(', ')}.`,
+      });
+    } else {
+      orientationMode = value.orientationMode;
+    }
+  }
+  const binormalVector =
+    value.binormalVector !== undefined
+      ? validateVector3(value.binormalVector, `${path}.binormalVector`, issues, true)
+      : undefined;
+  if (orientationMode === 'BINORMAL' && value.binormalVector === undefined) {
+    issues.push({
+      path: `${path}.binormalVector`,
+      code: 'MISSING_REQUIRED',
+      message: 'SURFACE_SWEEP with orientationMode "BINORMAL" requires binormalVector.',
+    });
+  }
+  let transitionMode: HeadlessSweepTransitionMode | undefined;
+  if (value.transitionMode !== undefined) {
+    if (!isOneOf(value.transitionMode, SWEEP_TRANSITION_MODES)) {
+      issues.push({
+        path: `${path}.transitionMode`,
+        code: 'INVALID_ENUM',
+        message: `transitionMode must be one of: ${SWEEP_TRANSITION_MODES.join(', ')}.`,
+      });
+    } else {
+      transitionMode = value.transitionMode;
+    }
+  }
+  if (value.twistAngleDeg !== undefined && !isFiniteNumber(value.twistAngleDeg)) {
+    issues.push({
+      path: `${path}.twistAngleDeg`,
+      code: 'INVALID_NUMBER',
+      message: 'SURFACE_SWEEP twistAngleDeg must be a finite number.',
+    });
+  }
+  const autoAlignProfile = validateOptionalBoolField(
+    value.autoAlignProfile,
+    `${path}.autoAlignProfile`,
+    issues
+  );
+  const flipNormal = validateOptionalBoolField(value.flipNormal, `${path}.flipNormal`, issues);
+
+  if (issues.length > before || !profilePlane || !profile || !sweepPath) return undefined;
+  const op: HeadlessSurfaceSweepOperation = {
+    type: 'SURFACE_SWEEP',
+    profilePlane,
+    profile,
+    path: sweepPath,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (profileSketchId !== undefined) op.profileSketchId = profileSketchId;
+  if (name !== undefined) op.name = name;
+  if (orientationMode !== undefined) op.orientationMode = orientationMode;
+  if (binormalVector !== undefined) op.binormalVector = binormalVector;
+  if (transitionMode !== undefined) op.transitionMode = transitionMode;
+  if (value.twistAngleDeg !== undefined) op.twistAngleDeg = value.twistAngleDeg as number;
+  if (autoAlignProfile !== undefined) op.autoAlignProfile = autoAlignProfile;
+  if (flipNormal !== undefined) op.flipNormal = flipNormal;
+  return op;
+}
+
+function validateSurfaceLoftOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSurfaceLoftOperation | undefined {
+  rejectUnknownKeys(value, SURFACE_LOFT_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId = validateOptionalStringField(value.featureId, `${path}.featureId`, issues);
+  const name = validateOptionalStringField(value.name, `${path}.name`, issues);
+  const isRuled = validateOptionalBoolField(value.isRuled, `${path}.isRuled`, issues);
+  const isClosed = validateOptionalBoolField(value.isClosed, `${path}.isClosed`, issues);
+  const seamlessClosed = validateOptionalBoolField(
+    value.seamlessClosed,
+    `${path}.seamlessClosed`,
+    issues
+  );
+  const useSmoothing = validateOptionalBoolField(
+    value.useSmoothing,
+    `${path}.useSmoothing`,
+    issues
+  );
+  const tolerance = validateOptionalPositiveNum(value.tolerance, `${path}.tolerance`, issues);
+
+  if (
+    value.stationDensity !== undefined &&
+    (!isFiniteNumber(value.stationDensity) ||
+      !Number.isInteger(value.stationDensity) ||
+      value.stationDensity < 2)
+  ) {
+    issues.push({
+      path: `${path}.stationDensity`,
+      code: 'INVALID_NUMBER',
+      message: 'SURFACE_LOFT stationDensity must be an integer >= 2.',
+    });
+  }
+
+  const sections: HeadlessSurfaceLoftOperation['sections'] = [];
+  const minSections = isClosed === true ? 3 : 2;
+  if (!Array.isArray(value.sections) || value.sections.length < minSections) {
+    issues.push({
+      path: `${path}.sections`,
+      code: 'INVALID_ARRAY',
+      message: `SURFACE_LOFT requires at least ${minSections} sections.`,
+    });
+  } else {
+    for (let i = 0; i < value.sections.length; i += 1) {
+      const sPath = `${path}.sections[${i}]`;
+      const rawSec = value.sections[i];
+      if (!isPlainObject(rawSec)) {
+        issues.push({
+          path: sPath,
+          code: 'INVALID_TYPE',
+          message: `${sPath} must be an object.`,
+        });
+        continue;
+      }
+      rejectUnknownKeys(rawSec, LOFT_SECTION_ALLOWED_KEYS, sPath, issues);
+      const sketchId = validateOptionalStringField(rawSec.sketchId, `${sPath}.sketchId`, issues);
+      const plane = validateSketchPlaneSpec(rawSec.plane, `${sPath}.plane`, issues);
+      const profile = validateSketchProfile(rawSec.profile, `${sPath}.profile`, issues);
+      const transform =
+        rawSec.transform !== undefined
+          ? validateLoftSectionTransform(rawSec.transform, `${sPath}.transform`, issues)
+          : undefined;
+      if (plane && profile) {
+        const entry: HeadlessSurfaceLoftOperation['sections'][number] = { plane, profile };
+        if (sketchId !== undefined) entry.sketchId = sketchId;
+        if (transform !== undefined) entry.transform = transform;
+        sections.push(entry);
+      }
+    }
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessSurfaceLoftOperation = {
+    type: 'SURFACE_LOFT',
+    sections,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (name !== undefined) op.name = name;
+  if (isRuled !== undefined) op.isRuled = isRuled;
+  if (isClosed !== undefined) op.isClosed = isClosed;
+  if (seamlessClosed !== undefined) op.seamlessClosed = seamlessClosed;
+  if (useSmoothing !== undefined) op.useSmoothing = useSmoothing;
+  if (value.stationDensity !== undefined) op.stationDensity = value.stationDensity as number;
+  if (tolerance !== undefined) op.tolerance = tolerance;
+  return op;
+}
+
+function validateSurfaceEdgeRef(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSurfaceEdgeRef | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: `${path} must be an object.` });
+    return undefined;
+  }
+  if (value.kind === 'EDGE') {
+    rejectUnknownKeys(value, SURFACE_EDGE_REF_TOPO_KEYS, path, issues);
+    const before = issues.length;
+    const selector = validateSelector(value.selector, `${path}.selector`, issues);
+    if (selector && selector.subType !== 'EDGE') {
+      issues.push({
+        path: `${path}.selector.subType`,
+        code: 'INVALID_SUBTYPE',
+        message: `${path}.selector must have subType "EDGE".`,
+      });
+    }
+    const featureId =
+      value.featureId !== undefined
+        ? validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues)
+        : undefined;
+    if (issues.length > before || !selector) return undefined;
+    return featureId !== undefined
+      ? { kind: 'EDGE', selector, featureId }
+      : { kind: 'EDGE', selector };
+  }
+  if (value.kind === 'SKETCH_ENTITY') {
+    rejectUnknownKeys(value, SURFACE_EDGE_REF_SKETCH_KEYS, path, issues);
+    const before = issues.length;
+    const sketchId = validateFeatureTargetRef(value.sketchId, `${path}.sketchId`, issues);
+    const entityId = validateOptionalStringField(value.entityId, `${path}.entityId`, issues);
+    if (!entityId) {
+      issues.push({
+        path: `${path}.entityId`,
+        code: 'MISSING_REQUIRED',
+        message: `${path}.entityId must be a non-empty string.`,
+      });
+    }
+    if (issues.length > before || !sketchId || !entityId) return undefined;
+    return { kind: 'SKETCH_ENTITY', sketchId, entityId };
+  }
+  issues.push({
+    path: `${path}.kind`,
+    code: 'INVALID_ENUM',
+    message: `${path}.kind must be "EDGE" or "SKETCH_ENTITY".`,
+  });
+  return undefined;
+}
+
+function validateSurfaceFillOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSurfaceFillOperation | undefined {
+  rejectUnknownKeys(value, SURFACE_FILL_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId = validateOptionalStringField(value.featureId, `${path}.featureId`, issues);
+  const name = validateOptionalStringField(value.name, `${path}.name`, issues);
+
+  const boundaries: HeadlessSurfaceFillBoundaryInput[] = [];
+  if (!Array.isArray(value.boundaries) || value.boundaries.length < 2) {
+    issues.push({
+      path: `${path}.boundaries`,
+      code: 'INVALID_ARRAY',
+      message: 'SURFACE_FILL requires at least 2 boundary entries.',
+    });
+  } else {
+    for (let i = 0; i < value.boundaries.length; i += 1) {
+      const bPath = `${path}.boundaries[${i}]`;
+      const raw = value.boundaries[i];
+      if (!isPlainObject(raw)) {
+        issues.push({ path: bPath, code: 'INVALID_TYPE', message: `${bPath} must be an object.` });
+        continue;
+      }
+      rejectUnknownKeys(raw, SURFACE_FILL_BOUNDARY_KEYS, bPath, issues);
+      const edgeRef = validateSurfaceEdgeRef(raw.edgeRef, `${bPath}.edgeRef`, issues);
+      let continuity: HeadlessSurfaceContinuity | undefined;
+      if (raw.continuity !== undefined) {
+        if (!isOneOf(raw.continuity, SURFACE_CONTINUITIES)) {
+          issues.push({
+            path: `${bPath}.continuity`,
+            code: 'INVALID_ENUM',
+            message: `continuity must be one of: ${SURFACE_CONTINUITIES.join(', ')}.`,
+          });
+        } else {
+          continuity = raw.continuity;
+        }
+      }
+      let supportFace: SemanticTopoSelector | undefined;
+      if (raw.supportFace !== undefined) {
+        const sf = validateSelector(raw.supportFace, `${bPath}.supportFace`, issues);
+        if (sf && sf.subType !== 'FACE') {
+          issues.push({
+            path: `${bPath}.supportFace.subType`,
+            code: 'INVALID_SUBTYPE',
+            message: `${bPath}.supportFace must have subType "FACE".`,
+          });
+        } else if (sf) {
+          supportFace = sf;
+        }
+      }
+      if (edgeRef) {
+        const entry: HeadlessSurfaceFillBoundaryInput = { edgeRef };
+        if (continuity !== undefined) entry.continuity = continuity;
+        if (supportFace !== undefined) entry.supportFace = supportFace;
+        boundaries.push(entry);
+      }
+    }
+  }
+
+  let passingPoints: HeadlessSurfaceFillOperation['passingPoints'];
+  if (value.passingPoints !== undefined) {
+    if (!Array.isArray(value.passingPoints)) {
+      issues.push({
+        path: `${path}.passingPoints`,
+        code: 'INVALID_ARRAY',
+        message: 'SURFACE_FILL passingPoints must be an array of Vector3D.',
+      });
+    } else {
+      passingPoints = [];
+      for (let i = 0; i < value.passingPoints.length; i += 1) {
+        const pt = validateVector3(value.passingPoints[i], `${path}.passingPoints[${i}]`, issues, false);
+        if (pt) passingPoints.push(pt);
+      }
+    }
+  }
+
+  if (
+    value.degree !== undefined &&
+    (!isFiniteNumber(value.degree) || !Number.isInteger(value.degree) || value.degree < 2 || value.degree > 8)
+  ) {
+    issues.push({
+      path: `${path}.degree`,
+      code: 'INVALID_NUMBER',
+      message: 'SURFACE_FILL degree must be an integer in [2, 8].',
+    });
+  }
+  if (
+    value.nbPtsOnCur !== undefined &&
+    (!isFiniteNumber(value.nbPtsOnCur) || !Number.isInteger(value.nbPtsOnCur) || value.nbPtsOnCur < 2)
+  ) {
+    issues.push({
+      path: `${path}.nbPtsOnCur`,
+      code: 'INVALID_NUMBER',
+      message: 'SURFACE_FILL nbPtsOnCur must be an integer >= 2.',
+    });
+  }
+  if (
+    value.nbIter !== undefined &&
+    (!isFiniteNumber(value.nbIter) || !Number.isInteger(value.nbIter) || value.nbIter < 1)
+  ) {
+    issues.push({
+      path: `${path}.nbIter`,
+      code: 'INVALID_NUMBER',
+      message: 'SURFACE_FILL nbIter must be an integer >= 1.',
+    });
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessSurfaceFillOperation = {
+    type: 'SURFACE_FILL',
+    boundaries,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (name !== undefined) op.name = name;
+  if (passingPoints !== undefined) op.passingPoints = passingPoints;
+  if (value.degree !== undefined) op.degree = value.degree as number;
+  if (value.nbPtsOnCur !== undefined) op.nbPtsOnCur = value.nbPtsOnCur as number;
+  if (value.nbIter !== undefined) op.nbIter = value.nbIter as number;
+  return op;
+}
+
+function validateSurfaceSewOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSurfaceSewOperation | undefined {
+  rejectUnknownKeys(value, SURFACE_SEW_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId = validateOptionalStringField(value.featureId, `${path}.featureId`, issues);
+  const name = validateOptionalStringField(value.name, `${path}.name`, issues);
+  const tolerance = validateOptionalPositiveNum(value.tolerance, `${path}.tolerance`, issues);
+  const tryFormSolid = validateOptionalBoolField(value.tryFormSolid, `${path}.tryFormSolid`, issues);
+
+  const surfaceFeatureIds: HeadlessFeatureTargetRef[] = [];
+  if (!Array.isArray(value.surfaceFeatureIds) || value.surfaceFeatureIds.length === 0) {
+    issues.push({
+      path: `${path}.surfaceFeatureIds`,
+      code: 'INVALID_ARRAY',
+      message: 'SURFACE_SEW requires a non-empty surfaceFeatureIds array.',
+    });
+  } else {
+    for (let i = 0; i < value.surfaceFeatureIds.length; i += 1) {
+      const ref = validateFeatureTargetRef(
+        value.surfaceFeatureIds[i],
+        `${path}.surfaceFeatureIds[${i}]`,
+        issues
+      );
+      if (ref !== undefined) surfaceFeatureIds.push(ref);
+    }
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessSurfaceSewOperation = {
+    type: 'SURFACE_SEW',
+    surfaceFeatureIds,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (name !== undefined) op.name = name;
+  if (tolerance !== undefined) op.tolerance = tolerance;
+  if (tryFormSolid !== undefined) op.tryFormSolid = tryFormSolid;
+  return op;
+}
+
+function validateSurfaceTrimTool(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSurfaceTrimToolSpec | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: `${path} must be an object.` });
+    return undefined;
+  }
+  const before = issues.length;
+  if (value.kind === 'SURFACE') {
+    rejectUnknownKeys(value, SURFACE_TRIM_SURFACE_TOOL_KEYS, path, issues);
+    const surfaceFeatureId = validateFeatureTargetRef(
+      value.surfaceFeatureId,
+      `${path}.surfaceFeatureId`,
+      issues
+    );
+    if (issues.length > before || surfaceFeatureId === undefined) return undefined;
+    return { kind: 'SURFACE', surfaceFeatureId };
+  }
+  if (value.kind === 'DEFAULT_PLANE') {
+    rejectUnknownKeys(value, DATUM_PLANE_SPEC_KEYS, path, issues);
+    if (!isOneOf(value.planeId, DEFAULT_PLANE_IDS)) {
+      issues.push({
+        path: `${path}.planeId`,
+        code: 'INVALID_ENUM',
+        message: `planeId must be one of: ${DEFAULT_PLANE_IDS.join(', ')}.`,
+      });
+    }
+    if (value.offset !== undefined && !isFiniteNumber(value.offset)) {
+      issues.push({
+        path: `${path}.offset`,
+        code: 'INVALID_NUMBER',
+        message: 'offset must be a finite number.',
+      });
+    }
+    const reversed = validateOptionalBoolField(value.reversed, `${path}.reversed`, issues);
+    if (issues.length > before) return undefined;
+    const out: HeadlessSurfaceTrimToolSpec = {
+      kind: 'DEFAULT_PLANE',
+      planeId: value.planeId as HeadlessDefaultPlaneId,
+    };
+    if (value.offset !== undefined) out.offset = value.offset as number;
+    if (reversed !== undefined) out.reversed = reversed;
+    return out;
+  }
+  if (value.kind === 'DATUM_PLANE') {
+    rejectUnknownKeys(value, DATUM_PLANE_SPEC_KEYS, path, issues);
+    const planeId = validateFeatureTargetRef(value.planeId, `${path}.planeId`, issues);
+    if (value.offset !== undefined && !isFiniteNumber(value.offset)) {
+      issues.push({
+        path: `${path}.offset`,
+        code: 'INVALID_NUMBER',
+        message: 'offset must be a finite number.',
+      });
+    }
+    const reversed = validateOptionalBoolField(value.reversed, `${path}.reversed`, issues);
+    if (issues.length > before || planeId === undefined) return undefined;
+    const out: HeadlessSurfaceTrimToolSpec = { kind: 'DATUM_PLANE', planeId };
+    if (value.offset !== undefined) out.offset = value.offset as number;
+    if (reversed !== undefined) out.reversed = reversed;
+    return out;
+  }
+  if (value.kind === 'SKETCH') {
+    rejectUnknownKeys(value, SPLIT_SKETCH_TOOL_KEYS, path, issues);
+    const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
+    const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+    if (issues.length > before || !plane || !profile) return undefined;
+    return { kind: 'SKETCH', plane, profile };
+  }
+  issues.push({
+    path: `${path}.kind`,
+    code: 'INVALID_ENUM',
+    message: `${path}.kind must be one of: SURFACE, DEFAULT_PLANE, DATUM_PLANE, SKETCH.`,
+  });
+  return undefined;
+}
+
+function validateSurfaceTrimOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSurfaceTrimOperation | undefined {
+  rejectUnknownKeys(value, SURFACE_TRIM_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId = validateOptionalStringField(value.featureId, `${path}.featureId`, issues);
+  const name = validateOptionalStringField(value.name, `${path}.name`, issues);
+  const targetSurfaceFeatureId = validateFeatureTargetRef(
+    value.targetSurfaceFeatureId,
+    `${path}.targetSurfaceFeatureId`,
+    issues
+  );
+  const tool = validateSurfaceTrimTool(value.tool, `${path}.tool`, issues);
+  const keepSeedPoint =
+    value.keepSeedPoint !== undefined
+      ? validateVector3(value.keepSeedPoint, `${path}.keepSeedPoint`, issues, false)
+      : undefined;
+  if (
+    value.keepRegionIndex !== undefined &&
+    (!isFiniteNumber(value.keepRegionIndex) ||
+      !Number.isInteger(value.keepRegionIndex) ||
+      value.keepRegionIndex < 0)
+  ) {
+    issues.push({
+      path: `${path}.keepRegionIndex`,
+      code: 'INVALID_NUMBER',
+      message: 'SURFACE_TRIM keepRegionIndex must be a non-negative integer.',
+    });
+  }
+  const isReversed = validateOptionalBoolField(value.isReversed, `${path}.isReversed`, issues);
+
+  if (issues.length > before || targetSurfaceFeatureId === undefined || !tool) return undefined;
+  const op: HeadlessSurfaceTrimOperation = {
+    type: 'SURFACE_TRIM',
+    targetSurfaceFeatureId,
+    tool,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (name !== undefined) op.name = name;
+  if (keepSeedPoint !== undefined) op.keepSeedPoint = keepSeedPoint;
+  if (value.keepRegionIndex !== undefined) op.keepRegionIndex = value.keepRegionIndex as number;
+  if (isReversed !== undefined) op.isReversed = isReversed;
+  return op;
+}
+
+function validateSurfaceOffsetOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSurfaceOffsetOperation | undefined {
+  rejectUnknownKeys(value, SURFACE_OFFSET_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId = validateOptionalStringField(value.featureId, `${path}.featureId`, issues);
+  const name = validateOptionalStringField(value.name, `${path}.name`, issues);
+  const sourceFeatureId =
+    value.sourceFeatureId !== undefined
+      ? validateFeatureTargetRef(value.sourceFeatureId, `${path}.sourceFeatureId`, issues)
+      : undefined;
+  const targetFaces = validateTypedSelectors(
+    value.targetFaces,
+    'FACE',
+    `${path}.targetFaces`,
+    issues,
+    true
+  );
+  if (!isFiniteNumber(value.offsetDistance)) {
+    issues.push({
+      path: `${path}.offsetDistance`,
+      code: 'INVALID_NUMBER',
+      message: 'SURFACE_OFFSET offsetDistance must be a finite number.',
+    });
+  }
+  const isReversed = validateOptionalBoolField(value.isReversed, `${path}.isReversed`, issues);
+
+  if (issues.length > before || !targetFaces) return undefined;
+  const op: HeadlessSurfaceOffsetOperation = {
+    type: 'SURFACE_OFFSET',
+    targetFaces,
+    offsetDistance: value.offsetDistance as number,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (name !== undefined) op.name = name;
+  if (sourceFeatureId !== undefined) op.sourceFeatureId = sourceFeatureId;
+  if (isReversed !== undefined) op.isReversed = isReversed;
+  return op;
+}
+
+function validatePartingLineOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessPartingLineOperation | undefined {
+  rejectUnknownKeys(value, PARTING_LINE_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId =
+    value.featureId !== undefined
+      ? validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues)
+      : undefined;
+  const pullDirection = validateDraftPullDirectionSpec(
+    value.pullDirection,
+    `${path}.pullDirection`,
+    issues
+  );
+  const reversePullDirection = validateOptionalBoolField(
+    value.reversePullDirection,
+    `${path}.reversePullDirection`,
+    issues
+  );
+  if (
+    value.angleToleranceDeg !== undefined &&
+    (!isFiniteNumber(value.angleToleranceDeg) ||
+      value.angleToleranceDeg < 0 ||
+      value.angleToleranceDeg >= 45)
+  ) {
+    issues.push({
+      path: `${path}.angleToleranceDeg`,
+      code: 'INVALID_NUMBER',
+      message: 'angleToleranceDeg must be a finite number in [0, 45).',
+    });
+  }
+  const edgeTargets = validateTypedSelectors(
+    value.edgeTargets,
+    'EDGE',
+    `${path}.edgeTargets`,
+    issues,
+    false
+  );
+
+  if (issues.length > before || !pullDirection) return undefined;
+  const op: HeadlessPartingLineOperation = {
+    type: 'PARTING_LINE',
+    pullDirection,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (reversePullDirection !== undefined) op.reversePullDirection = reversePullDirection;
+  if (value.angleToleranceDeg !== undefined) {
+    op.angleToleranceDeg = value.angleToleranceDeg as number;
+  }
+  if (edgeTargets !== undefined) op.edgeTargets = edgeTargets;
+  return op;
+}
+
+function validatePartingSurfaceOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessPartingSurfaceOperation | undefined {
+  rejectUnknownKeys(value, PARTING_SURFACE_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId =
+    value.featureId !== undefined
+      ? validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues)
+      : undefined;
+  const name = validateOptionalStringField(value.name, `${path}.name`, issues);
+  let mode: HeadlessPartingSurfaceMode | undefined;
+  if (value.mode !== undefined) {
+    if (!isOneOf(value.mode, PARTING_SURFACE_MODES)) {
+      issues.push({
+        path: `${path}.mode`,
+        code: 'INVALID_ENUM',
+        message: `mode must be one of: ${PARTING_SURFACE_MODES.join(', ')}.`,
+      });
+    } else {
+      mode = value.mode;
+    }
+  }
+  const pullDirection =
+    value.pullDirection !== undefined
+      ? validateDraftPullDirectionSpec(value.pullDirection, `${path}.pullDirection`, issues)
+      : undefined;
+  const reversePullDirection = validateOptionalBoolField(
+    value.reversePullDirection,
+    `${path}.reversePullDirection`,
+    issues
+  );
+  const partingPlane =
+    value.partingPlane !== undefined
+      ? validateSketchPlaneSpec(value.partingPlane, `${path}.partingPlane`, issues)
+      : undefined;
+  const edgeTargets = validateTypedSelectors(
+    value.edgeTargets,
+    'EDGE',
+    `${path}.edgeTargets`,
+    issues,
+    false
+  );
+  const extensionDistance = validateOptionalPositiveNum(
+    value.extensionDistance,
+    `${path}.extensionDistance`,
+    issues
+  );
+  if (
+    value.angleToleranceDeg !== undefined &&
+    (!isFiniteNumber(value.angleToleranceDeg) ||
+      value.angleToleranceDeg < 0 ||
+      value.angleToleranceDeg >= 45)
+  ) {
+    issues.push({
+      path: `${path}.angleToleranceDeg`,
+      code: 'INVALID_NUMBER',
+      message: 'angleToleranceDeg must be a finite number in [0, 45).',
+    });
+  }
+  if ((mode ?? 'AUTO_PARTING_LINE') === 'PLANAR' && !partingPlane && !pullDirection) {
+    issues.push({
+      path: `${path}.partingPlane`,
+      code: 'MISSING_REQUIRED',
+      message: 'PARTING_SURFACE PLANAR mode requires partingPlane or pullDirection.',
+    });
+  }
+  if ((mode ?? 'AUTO_PARTING_LINE') !== 'PLANAR' && !pullDirection && !partingPlane) {
+    issues.push({
+      path: `${path}.pullDirection`,
+      code: 'MISSING_REQUIRED',
+      message: 'PARTING_SURFACE requires pullDirection or partingPlane.',
+    });
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessPartingSurfaceOperation = { type: 'PARTING_SURFACE' };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (name !== undefined) op.name = name;
+  if (mode !== undefined) op.mode = mode;
+  if (pullDirection !== undefined) op.pullDirection = pullDirection;
+  if (reversePullDirection !== undefined) op.reversePullDirection = reversePullDirection;
+  if (partingPlane !== undefined) op.partingPlane = partingPlane;
+  if (edgeTargets !== undefined) op.edgeTargets = edgeTargets;
+  if (extensionDistance !== undefined) op.extensionDistance = extensionDistance;
+  if (value.angleToleranceDeg !== undefined) {
+    op.angleToleranceDeg = value.angleToleranceDeg as number;
+  }
+  return op;
+}
+
+function validateMoldBlockMargin(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessMoldBlockMargin | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: `${path} must be an object.` });
+    return undefined;
+  }
+  rejectUnknownKeys(value, MOLD_BLOCK_MARGIN_KEYS, path, issues);
+  const before = issues.length;
+  const uniform = validateOptionalPositiveNum(value.uniform, `${path}.uniform`, issues);
+  const x = validateOptionalPositiveNum(value.x, `${path}.x`, issues);
+  const y = validateOptionalPositiveNum(value.y, `${path}.y`, issues);
+  const z = validateOptionalPositiveNum(value.z, `${path}.z`, issues);
+  if (issues.length > before) return undefined;
+  const out: HeadlessMoldBlockMargin = {};
+  if (uniform !== undefined) out.uniform = uniform;
+  if (x !== undefined) out.x = x;
+  if (y !== undefined) out.y = y;
+  if (z !== undefined) out.z = z;
+  return out;
+}
+
+function validateCoreCavityOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessCoreCavityOperation | undefined {
+  rejectUnknownKeys(value, CORE_CAVITY_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  const featureId =
+    value.featureId !== undefined
+      ? validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues)
+      : undefined;
+  const name = validateOptionalStringField(value.name, `${path}.name`, issues);
+  const pullDirection = validateDraftPullDirectionSpec(
+    value.pullDirection,
+    `${path}.pullDirection`,
+    issues
+  );
+  const reversePullDirection = validateOptionalBoolField(
+    value.reversePullDirection,
+    `${path}.reversePullDirection`,
+    issues
+  );
+  const partingPlane =
+    value.partingPlane !== undefined
+      ? validateSketchPlaneSpec(value.partingPlane, `${path}.partingPlane`, issues)
+      : undefined;
+  if (value.partingElevation !== undefined && !isFiniteNumber(value.partingElevation)) {
+    issues.push({
+      path: `${path}.partingElevation`,
+      code: 'INVALID_NUMBER',
+      message: 'CORE_CAVITY partingElevation must be a finite number.',
+    });
+  }
+  const edgeTargets = validateTypedSelectors(
+    value.edgeTargets,
+    'EDGE',
+    `${path}.edgeTargets`,
+    issues,
+    false
+  );
+  const blockMargin =
+    value.blockMargin !== undefined
+      ? validateMoldBlockMargin(value.blockMargin, `${path}.blockMargin`, issues)
+      : undefined;
+  if (
+    value.angleToleranceDeg !== undefined &&
+    (!isFiniteNumber(value.angleToleranceDeg) ||
+      value.angleToleranceDeg < 0 ||
+      value.angleToleranceDeg >= 45)
+  ) {
+    issues.push({
+      path: `${path}.angleToleranceDeg`,
+      code: 'INVALID_NUMBER',
+      message: 'angleToleranceDeg must be a finite number in [0, 45).',
+    });
+  }
+
+  if (issues.length > before || !pullDirection) return undefined;
+  const op: HeadlessCoreCavityOperation = {
+    type: 'CORE_CAVITY',
+    pullDirection,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (name !== undefined) op.name = name;
+  if (reversePullDirection !== undefined) op.reversePullDirection = reversePullDirection;
+  if (partingPlane !== undefined) op.partingPlane = partingPlane;
+  if (value.partingElevation !== undefined) {
+    op.partingElevation = value.partingElevation as number;
+  }
+  if (edgeTargets !== undefined) op.edgeTargets = edgeTargets;
+  if (blockMargin !== undefined) op.blockMargin = blockMargin;
+  if (value.angleToleranceDeg !== undefined) {
+    op.angleToleranceDeg = value.angleToleranceDeg as number;
+  }
+  return op;
+}
+
 /**
  * 純 TypeScript Runtime Validator（無外部依賴、嚴格模式零 any）。
  * 驗證 AI Command JSON 並於合法時回傳完整型別化副本。
@@ -7373,6 +8716,28 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     operation = validateGlobalVariableOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'SKETCH') {
     operation = validateSketchOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SURFACE_EXTRUDE') {
+    operation = validateSurfaceExtrudeOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SURFACE_REVOLVE') {
+    operation = validateSurfaceRevolveOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SURFACE_SWEEP') {
+    operation = validateSurfaceSweepOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SURFACE_LOFT') {
+    operation = validateSurfaceLoftOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SURFACE_FILL') {
+    operation = validateSurfaceFillOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SURFACE_SEW') {
+    operation = validateSurfaceSewOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SURFACE_TRIM') {
+    operation = validateSurfaceTrimOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SURFACE_OFFSET') {
+    operation = validateSurfaceOffsetOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'PARTING_LINE') {
+    operation = validatePartingLineOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'PARTING_SURFACE') {
+    operation = validatePartingSurfaceOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'CORE_CAVITY') {
+    operation = validateCoreCavityOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'EXPORT') {
     operation = validateExportOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'EDIT_FEATURE') {
@@ -7387,7 +8752,7 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     issues.push({
       path: 'operation.type',
       code: 'UNSUPPORTED_OPERATION',
-      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN, DATUM_PLANE, DATUM_LINE, DATUM_POINT, HELIX, RIB, BOOLEAN, SPLIT, MIRROR, MEASURE, CLEARANCE, DRAFT_ANALYSIS, GLOBAL_VARIABLE, SKETCH, EXPORT, EDIT_FEATURE, SUPPRESS, UNSUPPRESS, DELETE_FEATURE.`,
+      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN, DATUM_PLANE, DATUM_LINE, DATUM_POINT, HELIX, RIB, BOOLEAN, SPLIT, MIRROR, MEASURE, CLEARANCE, DRAFT_ANALYSIS, GLOBAL_VARIABLE, SKETCH, SURFACE_EXTRUDE, SURFACE_REVOLVE, SURFACE_SWEEP, SURFACE_LOFT, SURFACE_FILL, SURFACE_SEW, SURFACE_TRIM, SURFACE_OFFSET, PARTING_LINE, PARTING_SURFACE, CORE_CAVITY, EXPORT, EDIT_FEATURE, SUPPRESS, UNSUPPRESS, DELETE_FEATURE.`,
     });
   }
 
