@@ -515,6 +515,38 @@ export class PlaneGCSSolver {
                     }
                   }
                 }
+
+                // 若預調理移動了含 MIDPOINT 約束之線段（例如中心矩形對角線），同步更新未固定之中點初值，防止求解器為消除中點殘差而拉偏垂直高度
+                for (const mCons of Object.values(compCons)) {
+                  if (mCons.type !== 'MIDPOINT' || mCons.targets.length < 2) continue;
+                  const ptTarget = mCons.targets.find(
+                    (t) => conditionedEntities[t.entityId]?.type === 'POINT'
+                  );
+                  const lnTarget = mCons.targets.find(
+                    (t) => conditionedEntities[t.entityId]?.type === 'LINE'
+                  );
+                  if (!ptTarget || !lnTarget) continue;
+                  const ptId = ptTarget.entityId;
+                  const isFixedOrOrigin = Object.values(compCons).some(
+                    (fc) =>
+                      (fc.type === 'FIXED' && fc.targets.some((ft) => ft.entityId === ptId)) ||
+                      (fc.type === 'COINCIDENT' &&
+                        fc.targets.some((ft) => ft.entityId === 'origin') &&
+                        fc.targets.some((ft) => ft.entityId === ptId))
+                  );
+                  if (isFixedOrOrigin) continue;
+                  const ln = conditionedEntities[lnTarget.entityId] as SketchLineEntity;
+                  const ptEnt = conditionedEntities[ptId];
+                  if (ptEnt?.type === 'POINT') {
+                    conditionedEntities[ptId] = {
+                      ...ptEnt,
+                      position: {
+                        x: (ln.start.x + ln.end.x) * 0.5,
+                        y: (ln.start.y + ln.end.y) * 0.5,
+                      },
+                    };
+                  }
+                }
               }
             }
           }

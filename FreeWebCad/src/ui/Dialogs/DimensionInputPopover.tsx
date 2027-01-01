@@ -33,7 +33,6 @@ export const DimensionInputPopover: React.FC = () => {
     updateConstraint,
     updateConstraintValue,
     setDimensionOffset,
-    scaleSketchOnFirstDrivingDimension,
     toggleConstraintDriving,
     removeConstraint,
     solveSketch,
@@ -329,25 +328,11 @@ export const DimensionInputPopover: React.FC = () => {
     }
 
     setErrorMessage(null);
-    // 優先嘗試首個驅動尺寸等比例縮放全草圖 (P2-01, U-2D-05)
-    const isScaled = scaleSketchOnFirstDrivingDimension(
+    updateConstraintValue(
       constraintId,
       res.value,
-      currentConstraint?.value
+      targetIsFormula ? targetValue.trim() : undefined
     );
-    if (!isScaled) {
-      updateConstraintValue(
-        constraintId,
-        res.value,
-        targetIsFormula ? targetValue.trim() : undefined
-      );
-    } else if (targetIsFormula) {
-      updateConstraintValue(
-        constraintId,
-        res.value,
-        targetValue.trim()
-      );
-    }
     if (isTablet) {
       closeNumericKeypad();
     }
