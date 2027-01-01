@@ -4,7 +4,13 @@ import type {
   HeadlessChamferOperation,
   HeadlessCommandMode,
   HeadlessDefaultPlaneId,
+  HeadlessDeleteFeatureOperation,
   HeadlessDraftOperation,
+  HeadlessEditFeatureOperation,
+  HeadlessExportDelivery,
+  HeadlessExportFormat,
+  HeadlessExportOperation,
+  HeadlessFeatureTargetRef,
   HeadlessFilletOperation,
   HeadlessGrooveOperation,
   HeadlessHoleOperation,
@@ -29,12 +35,14 @@ import type {
   HeadlessSketchEntitySpec,
   HeadlessSketchPlaneSpec,
   HeadlessSketchProfile,
+  HeadlessSuppressOperation,
   HeadlessSweepOperation,
   HeadlessSweepOperationMode,
   HeadlessSweepOrientationMode,
   HeadlessSweepPathSpec,
   HeadlessSweepTransitionMode,
   HeadlessThickSolidOperation,
+  HeadlessUnsuppressOperation,
   HeadlessValidationIssue,
   HeadlessVariableFilletControlPoint,
   HeadlessVariableFilletEdgeSpec,
@@ -299,6 +307,28 @@ const PATTERN_ALLOWED_KEYS = new Set([
 const PATTERN_AXIS_SPEC_KEYS = new Set(['origin', 'direction']);
 const REF_EXPRESSION_KEYS = new Set(['$ref']);
 const SKIPPED_INSTANCE_KEY_REGEX = /^\d+(?:,\d+)?$/;
+
+const EXPORT_FORMATS: readonly HeadlessExportFormat[] = ['STEP', 'STL', 'OBJ', 'GLB'];
+const EXPORT_DELIVERIES: readonly HeadlessExportDelivery[] = [
+  'BASE64',
+  'DATA_URL',
+  'BLOB_URL',
+  'BOTH',
+];
+const EXPORT_ALLOWED_KEYS = new Set([
+  'type',
+  'format',
+  'featureId',
+  'filename',
+  'linearDeflection',
+  'delivery',
+  'download',
+]);
+const EDIT_FEATURE_ALLOWED_KEYS = new Set(['type', 'featureId', 'name', 'params']);
+const SUPPRESS_ALLOWED_KEYS = new Set(['type', 'featureId']);
+const UNSUPPRESS_ALLOWED_KEYS = new Set(['type', 'featureId']);
+const DELETE_FEATURE_ALLOWED_KEYS = new Set(['type', 'featureId', 'cascade']);
+const EDIT_FORBIDDEN_PARAM_KEYS = new Set(['id', 'type', 'mergeSolids']);
 
 const LINE_2D_AXIS_KEYS = new Set(['kind', 'start', 'end']);
 const MIN_AXIS_LENGTH_EPS = 1e-6;
@@ -1168,6 +1198,64 @@ export const AI_COMMAND_JSON_SCHEMA = {
         mergeSolids: { type: 'boolean', default: true },
       },
     },
+    HeadlessExportOperation: {
+      description: 'Read-only verified Part export (STEP, STL, OBJ, GLB) returning base64 and browser blobUrl.',
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'format'],
+      properties: {
+        type: { type: 'string', const: 'EXPORT' },
+        format: { type: 'string', enum: [...EXPORT_FORMATS] },
+        featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        filename: { type: 'string', minLength: 1 },
+        linearDeflection: { type: 'number', exclusiveMinimum: 0, default: 0.1 },
+        delivery: { type: 'string', enum: [...EXPORT_DELIVERIES], default: 'BOTH' },
+        download: { type: 'boolean', default: false },
+      },
+    },
+    HeadlessEditFeatureOperation: {
+      description: 'Edit existing Part feature parameters by featureId (or $ref) and rebuild via DAGEngine.',
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'featureId', 'params'],
+      properties: {
+        type: { type: 'string', const: 'EDIT_FEATURE' },
+        featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        name: { type: 'string', minLength: 1 },
+        params: { type: 'object', minProperties: 1 },
+      },
+    },
+    HeadlessSuppressOperation: {
+      description: 'Suppress a Part feature by featureId (or $ref) and recompute DAG.',
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'featureId'],
+      properties: {
+        type: { type: 'string', const: 'SUPPRESS' },
+        featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+      },
+    },
+    HeadlessUnsuppressOperation: {
+      description: 'Unsuppress a Part feature by featureId (or $ref) and recompute DAG.',
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'featureId'],
+      properties: {
+        type: { type: 'string', const: 'UNSUPPRESS' },
+        featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+      },
+    },
+    HeadlessDeleteFeatureOperation: {
+      description: 'Delete a Part feature by featureId (or $ref) with dependency check (cascade optional).',
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'featureId'],
+      properties: {
+        type: { type: 'string', const: 'DELETE_FEATURE' },
+        featureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        cascade: { type: 'boolean', default: false },
+      },
+    },
     HeadlessOperation: {
       oneOf: [
         { $ref: '#/definitions/HeadlessFilletOperation' },
@@ -1182,6 +1270,11 @@ export const AI_COMMAND_JSON_SCHEMA = {
         { $ref: '#/definitions/HeadlessLoftOperation' },
         { $ref: '#/definitions/HeadlessSweepOperation' },
         { $ref: '#/definitions/HeadlessPatternOperation' },
+        { $ref: '#/definitions/HeadlessExportOperation' },
+        { $ref: '#/definitions/HeadlessEditFeatureOperation' },
+        { $ref: '#/definitions/HeadlessSuppressOperation' },
+        { $ref: '#/definitions/HeadlessUnsuppressOperation' },
+        { $ref: '#/definitions/HeadlessDeleteFeatureOperation' },
       ],
     },
   },
@@ -4163,6 +4256,243 @@ function validatePatternOperation(
   return operation;
 }
 
+function validateFeatureTargetRef(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessFeatureTargetRef | undefined {
+  if (isNonEmptyString(value)) {
+    return value;
+  }
+  if (isPlainObject(value)) {
+    rejectUnknownKeys(value, REF_EXPRESSION_KEYS, path, issues);
+    if (!isNonEmptyString(value.$ref)) {
+      issues.push({
+        path: `${path}.$ref`,
+        code: 'INVALID_REF',
+        message: '$ref must be a non-empty string like "<commandId>.featureId".',
+      });
+      return undefined;
+    }
+    return { $ref: value.$ref };
+  }
+  issues.push({
+    path,
+    code: 'INVALID_TYPE',
+    message: 'featureId must be a non-empty string or { "$ref": string }.',
+  });
+  return undefined;
+}
+
+function assertAllNumbersFinite(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): void {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      issues.push({
+        path,
+        code: 'INVALID_NUMBER',
+        message: 'Numeric parameter value must be finite.',
+      });
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertAllNumbersFinite(value[i], `${path}[${i}]`, issues);
+    }
+    return;
+  }
+  if (isPlainObject(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      assertAllNumbersFinite(v, `${path}.${k}`, issues);
+    }
+  }
+}
+
+function validateExportOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessExportOperation | undefined {
+  rejectUnknownKeys(value, EXPORT_ALLOWED_KEYS, path, issues);
+  let ok = true;
+
+  if (!isOneOf(value.format, EXPORT_FORMATS)) {
+    issues.push({
+      path: `${path}.format`,
+      code: 'INVALID_ENUM',
+      message: `format must be one of: ${EXPORT_FORMATS.join(', ')}.`,
+    });
+    ok = false;
+  }
+
+  let featureId: HeadlessFeatureTargetRef | undefined;
+  if (value.featureId !== undefined) {
+    featureId = validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues);
+    if (!featureId) ok = false;
+  }
+
+  if (value.filename !== undefined && !isNonEmptyString(value.filename)) {
+    issues.push({
+      path: `${path}.filename`,
+      code: 'INVALID_STRING',
+      message: 'filename must be a non-empty string when provided.',
+    });
+    ok = false;
+  }
+
+  if (
+    value.linearDeflection !== undefined &&
+    (!isFiniteNumber(value.linearDeflection) || value.linearDeflection <= 0)
+  ) {
+    issues.push({
+      path: `${path}.linearDeflection`,
+      code: 'INVALID_NUMBER',
+      message: 'linearDeflection must be a finite number > 0.',
+    });
+    ok = false;
+  }
+
+  if (value.delivery !== undefined && !isOneOf(value.delivery, EXPORT_DELIVERIES)) {
+    issues.push({
+      path: `${path}.delivery`,
+      code: 'INVALID_ENUM',
+      message: `delivery must be one of: ${EXPORT_DELIVERIES.join(', ')}.`,
+    });
+    ok = false;
+  }
+
+  if (value.download !== undefined && typeof value.download !== 'boolean') {
+    issues.push({
+      path: `${path}.download`,
+      code: 'INVALID_TYPE',
+      message: 'download must be a boolean when provided.',
+    });
+    ok = false;
+  }
+
+  if (!ok) return undefined;
+
+  const op: HeadlessExportOperation = {
+    type: 'EXPORT',
+    format: value.format as HeadlessExportFormat,
+  };
+  if (featureId !== undefined) op.featureId = featureId;
+  if (value.filename !== undefined) op.filename = value.filename as string;
+  if (value.linearDeflection !== undefined) {
+    op.linearDeflection = value.linearDeflection as number;
+  }
+  if (value.delivery !== undefined) op.delivery = value.delivery as HeadlessExportDelivery;
+  if (value.download !== undefined) op.download = value.download as boolean;
+  return op;
+}
+
+function validateEditFeatureOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessEditFeatureOperation | undefined {
+  rejectUnknownKeys(value, EDIT_FEATURE_ALLOWED_KEYS, path, issues);
+  const issueCountBefore = issues.length;
+
+  const featureId = validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues);
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({
+      path: `${path}.name`,
+      code: 'INVALID_STRING',
+      message: 'name must be a non-empty string when provided.',
+    });
+  }
+
+  if (!isPlainObject(value.params) || Object.keys(value.params).length === 0) {
+    issues.push({
+      path: `${path}.params`,
+      code: 'INVALID_TYPE',
+      message: 'params must be a non-empty plain object of feature parameters.',
+    });
+  } else {
+    for (const k of Object.keys(value.params)) {
+      if (EDIT_FORBIDDEN_PARAM_KEYS.has(k)) {
+        issues.push({
+          path: `${path}.params.${k}`,
+          code: 'FORBIDDEN_PROPERTY',
+          message: `Property "${k}" cannot be modified via EDIT_FEATURE.`,
+        });
+      }
+    }
+    assertAllNumbersFinite(value.params, `${path}.params`, issues);
+  }
+
+  if (issues.length > issueCountBefore || !featureId || !isPlainObject(value.params)) {
+    return undefined;
+  }
+
+  const op: HeadlessEditFeatureOperation = {
+    type: 'EDIT_FEATURE',
+    featureId,
+    params: JSON.parse(JSON.stringify(value.params)) as Record<string, unknown>,
+  };
+  if (value.name !== undefined) op.name = value.name as string;
+  return op;
+}
+
+function validateSuppressOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSuppressOperation | undefined {
+  rejectUnknownKeys(value, SUPPRESS_ALLOWED_KEYS, path, issues);
+  const issueCountBefore = issues.length;
+  const featureId = validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues);
+  if (issues.length > issueCountBefore || !featureId) {
+    return undefined;
+  }
+  return { type: 'SUPPRESS', featureId };
+}
+
+function validateUnsuppressOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessUnsuppressOperation | undefined {
+  rejectUnknownKeys(value, UNSUPPRESS_ALLOWED_KEYS, path, issues);
+  const issueCountBefore = issues.length;
+  const featureId = validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues);
+  if (issues.length > issueCountBefore || !featureId) {
+    return undefined;
+  }
+  return { type: 'UNSUPPRESS', featureId };
+}
+
+function validateDeleteFeatureOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessDeleteFeatureOperation | undefined {
+  rejectUnknownKeys(value, DELETE_FEATURE_ALLOWED_KEYS, path, issues);
+  const issueCountBefore = issues.length;
+  const featureId = validateFeatureTargetRef(value.featureId, `${path}.featureId`, issues);
+  if (value.cascade !== undefined && typeof value.cascade !== 'boolean') {
+    issues.push({
+      path: `${path}.cascade`,
+      code: 'INVALID_TYPE',
+      message: 'cascade must be a boolean when provided.',
+    });
+  }
+  if (issues.length > issueCountBefore || !featureId) {
+    return undefined;
+  }
+  const op: HeadlessDeleteFeatureOperation = {
+    type: 'DELETE_FEATURE',
+    featureId,
+  };
+  if (value.cascade !== undefined) op.cascade = value.cascade as boolean;
+  return op;
+}
+
 /**
  * 純 TypeScript Runtime Validator（無外部依賴、嚴格模式零 any）。
  * 驗證 AI Command JSON 並於合法時回傳完整型別化副本。
@@ -4264,11 +4594,21 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     operation = validateSweepOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'PATTERN') {
     operation = validatePatternOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'EXPORT') {
+    operation = validateExportOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'EDIT_FEATURE') {
+    operation = validateEditFeatureOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SUPPRESS') {
+    operation = validateSuppressOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'UNSUPPRESS') {
+    operation = validateUnsuppressOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'DELETE_FEATURE') {
+    operation = validateDeleteFeatureOperation(input.operation, 'operation', issues);
   } else {
     issues.push({
       path: 'operation.type',
       code: 'UNSUPPORTED_OPERATION',
-      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN.`,
+      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN, EXPORT, EDIT_FEATURE, SUPPRESS, UNSUPPRESS, DELETE_FEATURE.`,
     });
   }
 

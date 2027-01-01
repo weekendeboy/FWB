@@ -673,4 +673,65 @@ describe('Assembly JSON Contract (HeadlessAssemblyJsonEngine & Bridge)', () => {
     });
     expect(badVal.valid).toBe(false);
   });
+
+  it('supports ASM_EXPORT for STEP, STL, OBJ, and GLB as read-only operation and rejects empty assembly', async () => {
+    const asm = createAnalyticalAssemblyApi();
+    const engine = createHeadlessAssemblyJsonEngine({ asm });
+
+    // Empty assembly fails cleanly
+    const emptyRes = await engine.execute({
+      schemaVersion: '1.0',
+      commandId: 'asm-exp-empty',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: { type: 'ASM_EXPORT', format: 'STL' },
+    });
+    expect(emptyRes.ok).toBe(false);
+    expect(emptyRes.error?.code).toBe('PRECHECK_FAILED');
+
+    const example = createBasePlatePadCoincidentExample('rev-0');
+    const batch = await engine.executeBatch(example.commands, example.options);
+    expect(batch.ok).toBe(true);
+    const revBefore = engine.getCurrentRevision();
+
+    // Inject mock resolved triangle meshes onto active prototypes for mesh exports
+    const state = useAssemblyStore.getState();
+    for (const proto of Object.values(state.prototypes)) {
+      state.registerPrototype({
+        ...proto,
+        meshPayload: {
+          featureId: proto.partId,
+          boundingBox: proto.boundingBox,
+          facePositions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+          faceNormals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+          faceIndices: new Uint32Array([0, 1, 2]),
+          faceIdMap: new Uint32Array([0]),
+          edgePositions: new Float32Array(0),
+          edgeIdMap: new Uint32Array(0),
+          vertexPositions: new Float32Array(0),
+        },
+      });
+    }
+
+    for (const format of ['STEP', 'STL', 'OBJ', 'GLB'] as const) {
+      const expRes = await engine.execute({
+        schemaVersion: '1.0',
+        commandId: `asm-exp-${format}`,
+        baseRevision: revBefore,
+        mode: 'COMMIT',
+        operation: {
+          type: 'ASM_EXPORT',
+          format,
+          delivery: 'DATA_URL',
+        },
+      });
+      expect(expRes.ok, JSON.stringify(expRes.error)).toBe(true);
+      expect(expRes.operationType).toBe('ASM_EXPORT');
+      expect(expRes.newRevision).toBe(revBefore); // read-only
+      expect(typeof expRes.data?.base64).toBe('string');
+      expect((expRes.data?.byteLength as number) > 0).toBe(true);
+      expect(typeof expRes.data?.dataUrl).toBe('string');
+      expect(expRes.data?.scope).toBe('assembly');
+    }
+  });
 });

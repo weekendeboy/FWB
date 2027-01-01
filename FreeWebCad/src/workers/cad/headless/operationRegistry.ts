@@ -4,7 +4,15 @@
  */
 
 import type { FeatureNode } from '../../../types/features';
-import type { HeadlessErrorCode, HeadlessOperation } from '../../../types/headless';
+import type {
+  HeadlessDeleteFeatureOperation,
+  HeadlessEditFeatureOperation,
+  HeadlessErrorCode,
+  HeadlessExportOperation,
+  HeadlessOperation,
+  HeadlessSuppressOperation,
+  HeadlessUnsuppressOperation,
+} from '../../../types/headless';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import type { TopoSubShapeRef } from '../../../types/tnp';
 import type { OCCTScope } from '../OCCTScope';
@@ -23,6 +31,40 @@ import { pocketAdapter } from './adapters/pocketAdapter';
 import { revolveAdapter } from './adapters/revolveAdapter';
 import { sweepAdapter } from './adapters/sweepAdapter';
 import { thickSolidAdapter } from './adapters/thickSolidAdapter';
+
+function createTransactionHandledAdapter<TOp extends HeadlessOperation>(
+  type: TOp['type']
+): HeadlessOperationAdapter<TOp, TopoDS_Shape | null> {
+  return {
+    type,
+    requiresBaseSolid: false,
+    resolveTargets: () => ({
+      ok: true,
+      refs: [],
+      outcomes: [],
+    }),
+    preview: () => ({
+      ok: false,
+      code: 'PRECHECK_FAILED',
+      message: `Operation "${type}" is executed by HeadlessTransactionEngine directly.`,
+    }),
+    buildFeature: () => ({
+      ok: false,
+      code: 'PRECHECK_FAILED',
+      message: `Operation "${type}" is executed by HeadlessTransactionEngine directly.`,
+    }),
+  };
+}
+
+export const exportAdapter = createTransactionHandledAdapter<HeadlessExportOperation>('EXPORT');
+export const editFeatureAdapter =
+  createTransactionHandledAdapter<HeadlessEditFeatureOperation>('EDIT_FEATURE');
+export const suppressAdapter =
+  createTransactionHandledAdapter<HeadlessSuppressOperation>('SUPPRESS');
+export const unsuppressAdapter =
+  createTransactionHandledAdapter<HeadlessUnsuppressOperation>('UNSUPPRESS');
+export const deleteFeatureAdapter =
+  createTransactionHandledAdapter<HeadlessDeleteFeatureOperation>('DELETE_FEATURE');
 
 export interface HeadlessResolveTargetsContext<
   TOp extends HeadlessOperation = HeadlessOperation,
@@ -270,5 +312,10 @@ export function createDefaultOperationRegistry(): HeadlessOperationRegistry {
   registry.register(loftAdapter);
   registry.register(sweepAdapter);
   registry.register(patternAdapter);
+  registry.register(exportAdapter);
+  registry.register(editFeatureAdapter);
+  registry.register(suppressAdapter);
+  registry.register(unsuppressAdapter);
+  registry.register(deleteFeatureAdapter);
   return registry;
 }

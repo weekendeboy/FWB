@@ -1,4 +1,5 @@
 import type * as Comlink from 'comlink';
+import { base64ToUint8Array } from '../io/mesh/meshExportWriters';
 import { WCADReader, type WCADPackage } from '../io/wcad/WCADReader';
 import { useCadStore } from '../store/useCadStore';
 import { useSketchStore } from '../store/useSketchStore';
@@ -140,6 +141,85 @@ function cloneJsonValue<T>(value: T): T {
   } catch {
     return value;
   }
+}
+
+function triggerBrowserFileDownload(href: string, filename: string): void {
+  if (typeof document === 'undefined' || !document.body) {
+    return;
+  }
+  const anchor = document.createElement('a');
+  anchor.href = href;
+  anchor.download = filename;
+  anchor.rel = 'noopener';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    document.body.removeChild(anchor);
+  }
+}
+
+function enrichExportResultForBrowser(result: HeadlessTransactionResult): HeadlessTransactionResult {
+  if (
+    !result.ok ||
+    (result.operationType !== 'EXPORT' && result.operationType !== 'ASM_EXPORT') ||
+    !result.data ||
+    typeof result.data.base64 !== 'string'
+  ) {
+    return result;
+  }
+
+  const base64 = result.data.base64;
+  const delivery =
+    typeof result.data.delivery === 'string' ? result.data.delivery : 'BOTH';
+  const mimeType =
+    typeof result.data.mimeType === 'string' ? result.data.mimeType : 'application/octet-stream';
+  const filename =
+    typeof result.data.filename === 'string' ? result.data.filename : 'export.bin';
+  const downloadRequested = result.data.downloadRequested === true;
+
+  let blobUrl: string | undefined;
+  const needsBlobUrl = delivery === 'BLOB_URL' || delivery === 'BOTH';
+  if (needsBlobUrl && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const bytes = base64ToUint8Array(base64);
+    const bufferCopy = bytes.slice().buffer;
+    const blob = new Blob([bufferCopy], { type: mimeType });
+    blobUrl = URL.createObjectURL(blob);
+  }
+
+  if (result.mode === 'COMMIT' && downloadRequested && typeof document !== 'undefined') {
+    const href =
+      blobUrl ??
+      (typeof result.data.dataUrl === 'string'
+        ? result.data.dataUrl
+        : `data:${mimeType};base64,${base64}`);
+    triggerBrowserFileDownload(href, filename);
+  }
+
+  if (!blobUrl) {
+    return result;
+  }
+
+  return {
+    ...result,
+    data: {
+      ...result.data,
+      blobUrl,
+    },
+  };
+}
+
+function enrichBatchExportResultsForBrowser(batch: HeadlessBatchResult): HeadlessBatchResult {
+  let changed = false;
+  const nextResults = batch.results.map((item) => {
+    const nextItem = enrichExportResultForBrowser(item);
+    if (nextItem !== item) {
+      changed = true;
+    }
+    return nextItem;
+  });
+  return changed ? { ...batch, results: nextResults } : batch;
 }
 
 function cloneSchema(): typeof AI_COMMAND_JSON_SCHEMA {
@@ -377,14 +457,16 @@ export function createHeadlessBrowserBridge(
 
   const execute = async (rawCommand: unknown): Promise<HeadlessTransactionResult> => {
     if (isAssemblyCommandInput(rawCommand)) {
-      return recordLastReport(await asmJsonEngine.execute(rawCommand));
+      return recordLastReport(
+        enrichExportResultForBrowser(await asmJsonEngine.execute(rawCommand))
+      );
     }
     const worker = await ensureReadyWorker();
     const fn = worker.executeHeadlessCommand;
     if (typeof fn !== 'function') {
       throw new Error('CAD worker does not expose executeHeadlessCommand RPC.');
     }
-    return recordLastReport(await fn(rawCommand));
+    return recordLastReport(enrichExportResultForBrowser(await fn(rawCommand)));
   };
 
   const inspect = async (
@@ -461,14 +543,16 @@ export function createHeadlessBrowserBridge(
       options?: HeadlessBatchOptions
     ): Promise<HeadlessBatchResult> {
       if (commands.some(isAssemblyCommandInput)) {
-        return recordLastReport(await asmJsonEngine.executeBatch(commands, options));
+        return recordLastReport(
+          enrichBatchExportResultsForBrowser(await asmJsonEngine.executeBatch(commands, options))
+        );
       }
       const worker = await ensureReadyWorker();
       const fn = worker.executeHeadlessBatch;
       if (typeof fn !== 'function') {
         throw new Error('CAD worker does not expose executeHeadlessBatch RPC.');
       }
-      return recordLastReport(await fn(commands, options));
+      return recordLastReport(enrichBatchExportResultsForBrowser(await fn(commands, options)));
     },
 
     async rollback(targetRevision: HeadlessRevisionId): Promise<HeadlessRollbackResult> {
@@ -668,9 +752,11 @@ export function createHeadlessBrowserBridge(
     asm: {
       ...baseAsmApi,
       execute: async (rawCommand: unknown) =>
-        recordLastReport(await asmJsonEngine.execute(rawCommand)),
+        recordLastReport(enrichExportResultForBrowser(await asmJsonEngine.execute(rawCommand))),
       executeBatch: async (commands: readonly unknown[], options?: HeadlessBatchOptions) =>
-        recordLastReport(await asmJsonEngine.executeBatch(commands, options)),
+        recordLastReport(
+          enrichBatchExportResultsForBrowser(await asmJsonEngine.executeBatch(commands, options))
+        ),
       rollback: (targetRevision: HeadlessRevisionId) =>
         recordLastReport(asmJsonEngine.rollback(targetRevision)),
       getRevision: () => asmJsonEngine.getCurrentRevision(),

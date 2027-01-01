@@ -106,8 +106,8 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     expect(result.manifestVersion).toBe('1.0');
     expect(result.manifestHasLastReportDoc).toBe(true);
     expect(result.manifestPartCount).toBeGreaterThanOrEqual(9);
-    expect(result.manifestAsmCount).toBeGreaterThanOrEqual(8);
-    expect(result.manifestBytes).toBeLessThan(25_000);
+    expect(result.manifestAsmCount).toBeGreaterThanOrEqual(9);
+    expect(result.manifestBytes).toBeLessThan(32_000);
     expect(result.previewMode).toBe('PREVIEW');
     expect(result.previewRevision).toBe('rev-0');
     expect(result.snapOk).toBe(true);
@@ -338,6 +338,191 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
 
     expect(results.posOnlyPreview.ok, JSON.stringify(results.posOnlyPreview.error)).toBe(true);
     expect(results.posOnlyPreview.mode).toBe('PREVIEW');
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('Test 4: EXPORT (STL/OBJ/GLB/STEP with blobUrl) + EDIT_FEATURE/SUPPRESS/UNSUPPRESS/DELETE_FEATURE + ASM_EXPORT', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+
+    const summary = await page.evaluate(
+      async ({ padCmd, filletCmd }) => {
+        const api = window.fwcHeadless;
+        if (!api) {
+          throw new Error('window.fwcHeadless is not mounted');
+        }
+        await api.whenReady(60_000);
+        await api.init();
+
+        const batch = await api.executeBatch([padCmd, filletCmd], {
+          atomic: true,
+          autoChainRevision: true,
+        });
+        if (!batch.ok) {
+          throw new Error(`Setup failed: ${batch.error?.message}`);
+        }
+
+        // 1. Part EXPORT across all 4 formats + fetch blobUrl
+        const exports: Record<
+          string,
+          { ok: boolean; rev: string; byteLength: number; blobSize: number; hasBlobUrl: boolean }
+        > = {};
+        for (const format of ['STL', 'OBJ', 'GLB', 'STEP'] as const) {
+          const res = await api.execute({
+            schemaVersion: '1.0',
+            commandId: `e2e-exp-${format}`,
+            baseRevision: 'rev-2',
+            mode: 'COMMIT',
+            operation: { type: 'EXPORT', format, delivery: 'BOTH' },
+          });
+          const blobUrl = res.data?.blobUrl as string | undefined;
+          let blobSize = 0;
+          if (blobUrl) {
+            const fetched = await fetch(blobUrl);
+            blobSize = (await fetched.arrayBuffer()).byteLength;
+          }
+          exports[format] = {
+            ok: res.ok,
+            rev: res.newRevision,
+            byteLength: (res.data?.byteLength as number) ?? 0,
+            blobSize,
+            hasBlobUrl: typeof blobUrl === 'string' && blobUrl.startsWith('blob:'),
+          };
+        }
+
+        // 2. EDIT_FEATURE PAD depth 20 -> 30
+        const editRes = await api.commit({
+          schemaVersion: '1.0',
+          commandId: 'e2e-edit-pad',
+          baseRevision: 'rev-2',
+          operation: {
+            type: 'EDIT_FEATURE',
+            featureId: 'pad-e2e-box',
+            params: { depth: 30 },
+          },
+        });
+
+        // 3. SUPPRESS + UNSUPPRESS fillet
+        const supRes = await api.commit({
+          schemaVersion: '1.0',
+          commandId: 'e2e-suppress-fillet',
+          baseRevision: editRes.newRevision,
+          operation: { type: 'SUPPRESS', featureId: 'fillet-e2e-r2' },
+        });
+        const unsupRes = await api.commit({
+          schemaVersion: '1.0',
+          commandId: 'e2e-unsuppress-fillet',
+          baseRevision: supRes.newRevision,
+          operation: { type: 'UNSUPPRESS', featureId: 'fillet-e2e-r2' },
+        });
+
+        // 4. DELETE_FEATURE leaf fillet
+        const delRes = await api.commit({
+          schemaVersion: '1.0',
+          commandId: 'e2e-delete-fillet',
+          baseRevision: unsupRes.newRevision,
+          operation: { type: 'DELETE_FEATURE', featureId: 'fillet-e2e-r2' },
+        });
+
+        // 5. Assembly create + 2 boxes + ASM_EXPORT GLB & STL
+        api.asm.resetRevision();
+        const asmBatch = await api.executeBatch(
+          [
+            {
+              schemaVersion: '1.0',
+              commandId: 'a0',
+              baseRevision: 'rev-0',
+              mode: 'COMMIT',
+              operation: { type: 'ASM_CREATE', name: 'E2EExportAsm' },
+            },
+            {
+              schemaVersion: '1.0',
+              commandId: 'a1',
+              baseRevision: 'rev-1',
+              mode: 'COMMIT',
+              operation: {
+                type: 'ASM_INSERT',
+                name: 'Box1',
+                fixed: true,
+                source: {
+                  kind: 'PRIMITIVE',
+                  spec: { kind: 'box', width: 20, height: 10, depth: 20 },
+                },
+              },
+            },
+            {
+              schemaVersion: '1.0',
+              commandId: 'a2',
+              baseRevision: 'rev-2',
+              mode: 'COMMIT',
+              operation: {
+                type: 'ASM_INSERT',
+                name: 'Box2',
+                initialTransform: {
+                  position: { x: 25, y: 0, z: 0 },
+                  rotation: { x: 0, y: 0, z: 0, w: 1 },
+                },
+                source: {
+                  kind: 'PRIMITIVE',
+                  spec: { kind: 'box', width: 10, height: 10, depth: 10 },
+                },
+              },
+            },
+            {
+              schemaVersion: '1.0',
+              commandId: 'a3',
+              baseRevision: 'rev-3',
+              mode: 'COMMIT',
+              operation: { type: 'ASM_EXPORT', format: 'GLB', delivery: 'BOTH' },
+            },
+          ],
+          { atomic: true, autoChainRevision: true }
+        );
+
+        const asmExpStep = asmBatch.results[3];
+        return {
+          exports,
+          editOk: editRes.ok,
+          editVol: editRes.evidence?.volume,
+          supVol: supRes.evidence?.volume,
+          unsupVol: unsupRes.evidence?.volume,
+          delOk: delRes.ok,
+          delVol: delRes.evidence?.volume,
+          asmOk: asmBatch.ok,
+          asmFinalRev: asmBatch.finalRevision,
+          asmExpOk: asmExpStep?.ok,
+          asmExpByteLength: asmExpStep?.data?.byteLength,
+          asmExpHasBlob: typeof asmExpStep?.data?.blobUrl === 'string',
+        };
+      },
+      { padCmd: PAD_BOX_COMMAND, filletCmd: FILLET_TOP_RIGHT_COMMAND }
+    );
+
+    for (const fmt of ['STL', 'OBJ', 'GLB', 'STEP']) {
+      const entry = summary.exports[fmt];
+      expect(entry.ok, fmt).toBe(true);
+      expect(entry.rev, fmt).toBe('rev-2');
+      expect(entry.byteLength, fmt).toBeGreaterThan(20);
+      expect(entry.hasBlobUrl, fmt).toBe(true);
+      expect(entry.blobSize, fmt).toBe(entry.byteLength);
+    }
+
+    expect(summary.editOk).toBe(true);
+    expect(summary.editVol).toBeGreaterThan(11_800);
+    expect(summary.editVol).toBeLessThan(12_000);
+    expect(summary.supVol).toBeCloseTo(12_000, 0);
+    expect(summary.unsupVol).toBeCloseTo(summary.editVol!, 1);
+    expect(summary.delOk).toBe(true);
+    expect(summary.delVol).toBeCloseTo(12_000, 0);
+    expect(summary.asmOk).toBe(true);
+    expect(summary.asmFinalRev).toBe('rev-3'); // ASM_EXPORT is read-only
+    expect(summary.asmExpOk).toBe(true);
+    expect(summary.asmExpByteLength).toBeGreaterThan(50);
+    expect(summary.asmExpHasBlob).toBe(true);
     expect(pageErrors).toEqual([]);
   });
 });

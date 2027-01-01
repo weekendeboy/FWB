@@ -170,6 +170,13 @@ describe('Headless Capability Manifest & Window API consistency', () => {
       expect(check.valid, `partPatternBatch ${String(cmd.commandId)}: ${JSON.stringify(check)}`).toBe(true);
     }
 
+    for (const key of ['partExport', 'partEditFeature', 'partSuppress', 'partDeleteFeature'] as const) {
+      const check = validateAICommand({ ...manifest.examples[key], mode: 'PREVIEW' });
+      expect(check.valid, `${key}: ${JSON.stringify(check)}`).toBe(true);
+    }
+    const asmExportCheck = validateAssemblyCommand({ ...manifest.examples.asmExport, mode: 'PREVIEW' });
+    expect(asmExportCheck.valid, JSON.stringify(asmExportCheck)).toBe(true);
+
     // 2. Every assemblyBatch command passes validateAssemblyCommand (after resolving $ref placeholders for schema shape)
     const { bridge } = createMockBridge();
     bridge.asm.resetRevision();
@@ -399,5 +406,69 @@ describe('Headless Capability Manifest & Window API consistency', () => {
     const srcPath = fileURLToPath(new URL('../headlessCapabilityManifest.ts', import.meta.url));
     const src = readFileSync(srcPath, 'utf8');
     expect(src).not.toMatch(/from\s+['"]opencascade\.js|from\s+['"]@salusoft89\/planegcs|operationRegistry/);
+  });
+
+  it('enriches EXPORT result with browser blobUrl when URL.createObjectURL is available', async () => {
+    const createObjectUrlSpy = vi.fn(() => 'blob:https://test.local/stl-123');
+    const originalCreateObjectUrl = URL.createObjectURL;
+    (URL as unknown as { createObjectURL?: typeof URL.createObjectURL }).createObjectURL =
+      createObjectUrlSpy;
+
+    try {
+      const worker = {
+        initHeadlessSession: vi.fn(async () => ({ revision: 'rev-0', inspection: null })),
+        inspectHeadlessModel: vi.fn(async () => null),
+        executeHeadlessCommand: vi.fn(async () => ({
+          ok: true,
+          mode: 'PREVIEW' as const,
+          commandId: 'exp-1',
+          operationType: 'EXPORT' as const,
+          baseRevision: 'rev-1',
+          newRevision: 'rev-1',
+          rolledBack: false,
+          data: {
+            scope: 'part',
+            format: 'STL',
+            filename: 'part.stl',
+            mimeType: 'model/stl',
+            byteLength: 4,
+            delivery: 'BOTH',
+            base64: 'AAAAAQ==',
+          },
+        })),
+        executeHeadlessBatch: vi.fn(),
+        rollbackHeadlessSession: vi.fn(),
+        getHeadlessAuditLog: vi.fn(async () => []),
+        exportHeadlessSTEP: vi.fn(),
+        exportHeadlessSTL: vi.fn(),
+        exportHeadlessWCAD: vi.fn(),
+      } as unknown as Required<HeadlessCADWorkerRPC>;
+
+      const bridge = createHeadlessBrowserBridge({
+        workerPool: {
+          isCADReady: () => true,
+          waitUntilCADReady: async () => true,
+          getCADWorker: () => worker,
+        },
+      });
+
+      const res = await bridge.preview({
+        schemaVersion: '1.0',
+        commandId: 'exp-1',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: { type: 'EXPORT', format: 'STL', delivery: 'BOTH' },
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.data?.blobUrl).toBe('blob:https://test.local/stl-123');
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalCreateObjectUrl) {
+        URL.createObjectURL = originalCreateObjectUrl;
+      } else {
+        delete (URL as unknown as { createObjectURL?: unknown }).createObjectURL;
+      }
+    }
   });
 });

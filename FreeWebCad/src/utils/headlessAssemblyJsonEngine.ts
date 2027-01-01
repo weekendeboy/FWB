@@ -36,6 +36,7 @@ import type {
   HeadlessAsmAddMateOperation,
   HeadlessAsmCheckInterferenceOperation,
   HeadlessAsmCreateOperation,
+  HeadlessAsmExportOperation,
   HeadlessAsmExtremeBy,
   HeadlessAsmFixOperation,
   HeadlessAsmInsertOperation,
@@ -53,6 +54,8 @@ import type {
   HeadlessCommandMode,
   HeadlessError,
   HeadlessErrorCode,
+  HeadlessExportDelivery,
+  HeadlessExportFormat,
   HeadlessRevisionId,
   HeadlessRollbackResult,
   HeadlessTransactionResult,
@@ -64,6 +67,13 @@ import type {
   SemanticTopoSelector,
 } from '../types/headless';
 import type { Matrix4x4, Placement, Vector3D } from '../types/math';
+import {
+  bytesToBase64,
+  type MeshExportEntry,
+  writeBinaryStlFromMeshEntries,
+  writeGlbFromMeshEntries,
+  writeObjFromMeshEntries,
+} from '../io/mesh/meshExportWriters';
 import { validateAICommand } from '../workers/cad/headless/commandSchema';
 import {
   clonePlacement,
@@ -82,13 +92,24 @@ export const ASSEMBLY_OPERATION_TYPES: readonly HeadlessAssemblyOperationType[] 
   'ASM_FIX',
   'ASM_SNAPSHOT',
   'ASM_CHECK_INTERFERENCE',
+  'ASM_EXPORT',
 ] as const;
 
 const READ_ONLY_ASM_OPERATIONS = new Set<HeadlessAssemblyOperationType>([
   'ASM_QUERY_ENTITIES',
   'ASM_SNAPSHOT',
   'ASM_CHECK_INTERFERENCE',
+  'ASM_EXPORT',
 ]);
+
+const ASM_EXPORT_FORMATS: readonly HeadlessExportFormat[] = ['STEP', 'STL', 'OBJ', 'GLB'];
+const ASM_EXPORT_DELIVERIES: readonly HeadlessExportDelivery[] = [
+  'BASE64',
+  'DATA_URL',
+  'BLOB_URL',
+  'BOTH',
+];
+const ASM_STEP_SCHEMAS = ['AP214', 'AP242'] as const;
 
 const COMMAND_MODES: readonly HeadlessCommandMode[] = ['PREVIEW', 'COMMIT'];
 
@@ -315,6 +336,18 @@ export const ASSEMBLY_COMMAND_JSON_SCHEMA = {
             fuzzyToleranceMm: { type: 'number' },
             includeMesh: { type: 'boolean' },
             timeoutMs: { type: 'number' },
+          },
+        },
+        {
+          type: 'object',
+          required: ['type', 'format'],
+          properties: {
+            type: { const: 'ASM_EXPORT' },
+            format: { type: 'string', enum: ['STEP', 'STL', 'OBJ', 'GLB'] },
+            schema: { type: 'string', enum: ['AP214', 'AP242'] },
+            filename: { type: 'string', minLength: 1 },
+            delivery: { type: 'string', enum: ['BASE64', 'DATA_URL', 'BLOB_URL', 'BOTH'] },
+            download: { type: 'boolean' },
           },
         },
       ],
@@ -1516,6 +1549,59 @@ function validateAssemblyOperation(
       ...(isFiniteNumber(raw.fuzzyToleranceMm) ? { fuzzyToleranceMm: raw.fuzzyToleranceMm } : {}),
       ...(typeof raw.includeMesh === 'boolean' ? { includeMesh: raw.includeMesh } : {}),
       ...(isFiniteNumber(raw.timeoutMs) ? { timeoutMs: raw.timeoutMs } : {}),
+    };
+    return op;
+  }
+
+  if (type === 'ASM_EXPORT') {
+    checkAllowedKeys(
+      raw,
+      new Set(['type', 'format', 'schema', 'filename', 'delivery', 'download']),
+      'operation',
+      issues
+    );
+    if (!isOneOf(raw.format, ASM_EXPORT_FORMATS)) {
+      issues.push({
+        path: 'operation.format',
+        code: 'INVALID_ENUM',
+        message: `format must be one of: ${ASM_EXPORT_FORMATS.join(', ')}.`,
+      });
+    }
+    if (raw.schema !== undefined && !isOneOf(raw.schema, ASM_STEP_SCHEMAS)) {
+      issues.push({
+        path: 'operation.schema',
+        code: 'INVALID_ENUM',
+        message: `schema must be one of: ${ASM_STEP_SCHEMAS.join(', ')}.`,
+      });
+    }
+    if (raw.filename !== undefined && !isNonEmptyString(raw.filename)) {
+      issues.push({
+        path: 'operation.filename',
+        code: 'INVALID_STRING',
+        message: 'filename must be a non-empty string.',
+      });
+    }
+    if (raw.delivery !== undefined && !isOneOf(raw.delivery, ASM_EXPORT_DELIVERIES)) {
+      issues.push({
+        path: 'operation.delivery',
+        code: 'INVALID_ENUM',
+        message: `delivery must be one of: ${ASM_EXPORT_DELIVERIES.join(', ')}.`,
+      });
+    }
+    if (raw.download !== undefined && typeof raw.download !== 'boolean') {
+      issues.push({
+        path: 'operation.download',
+        code: 'INVALID_TYPE',
+        message: 'download must be a boolean.',
+      });
+    }
+    const op: HeadlessAsmExportOperation = {
+      type: 'ASM_EXPORT',
+      format: isOneOf(raw.format, ASM_EXPORT_FORMATS) ? raw.format : 'STEP',
+      ...(isOneOf(raw.schema, ASM_STEP_SCHEMAS) ? { schema: raw.schema } : {}),
+      ...(isNonEmptyString(raw.filename) ? { filename: raw.filename.trim() } : {}),
+      ...(isOneOf(raw.delivery, ASM_EXPORT_DELIVERIES) ? { delivery: raw.delivery } : {}),
+      ...(typeof raw.download === 'boolean' ? { download: raw.download } : {}),
     };
     return op;
   }
@@ -2767,6 +2853,145 @@ export class HeadlessAssemblyJsonEngine {
         return {
           ok: true,
           data: report as unknown as Record<string, unknown>,
+        };
+      }
+
+      case 'ASM_EXPORT': {
+        const state = useAssemblyStore.getState();
+        const allInstances = Object.values(state.instances);
+        if (allInstances.length === 0) {
+          return {
+            ok: false,
+            error: {
+              code: 'PRECHECK_FAILED',
+              message: 'Cannot export empty assembly: insert at least one component first.',
+            },
+          };
+        }
+
+        const safeNameRaw = (state.assemblyName || 'assembly')
+          .trim()
+          .replace(/[^\w.-]+/g, '_');
+        const safeName = safeNameRaw.length > 0 ? safeNameRaw : 'assembly';
+        const delivery: HeadlessExportDelivery = op.delivery ?? 'BOTH';
+
+        let bytes: Uint8Array;
+        let mimeType: string;
+        let ext: string;
+        let triangleCount: number | undefined;
+        let vertexCount: number | undefined;
+        let exportedInstanceCount = allInstances.length;
+
+        if (op.format === 'STEP') {
+          let stepText: string;
+          try {
+            stepText = await this.asm.exportStepAssembly(op.schema ?? 'AP214');
+          } catch (err) {
+            return {
+              ok: false,
+              error: {
+                code: 'EXPORT_FAILED',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            };
+          }
+          if (!stepText || stepText.trim().length === 0) {
+            return {
+              ok: false,
+              error: {
+                code: 'EXPORT_FAILED',
+                message: 'Assembly STEP export produced empty output.',
+              },
+            };
+          }
+          bytes = new TextEncoder().encode(stepText);
+          mimeType = 'application/step';
+          ext = 'step';
+        } else {
+          const entries: MeshExportEntry[] = [];
+          for (const inst of allInstances) {
+            if (
+              inst.isVisible === false ||
+              inst.isSuppressed === true ||
+              inst.loadState === 'SUPPRESSED'
+            ) {
+              continue;
+            }
+            const proto = state.prototypes[inst.contentHash ?? inst.partDocumentId];
+            if (!proto?.meshPayload || proto.meshPayload.faceIndices.length === 0) {
+              continue;
+            }
+            entries.push({
+              name: inst.name || proto.name || inst.instanceId,
+              mesh: proto.meshPayload,
+              transformMatrix: inst.transformMatrix,
+              ...(inst.color ? { color: inst.color } : {}),
+            });
+          }
+
+          if (entries.length === 0) {
+            return {
+              ok: false,
+              error: {
+                code: 'EXPORT_FAILED',
+                message: `Cannot export assembly ${op.format}: no visible resolved component meshes found.`,
+              },
+            };
+          }
+          exportedInstanceCount = entries.length;
+
+          try {
+            if (op.format === 'STL') {
+              const stlBuf = writeBinaryStlFromMeshEntries(entries, safeName);
+              bytes = new Uint8Array(stlBuf);
+              mimeType = 'model/stl';
+              ext = 'stl';
+              triangleCount = bytes.byteLength >= 84 ? new DataView(stlBuf).getUint32(80, true) : 0;
+            } else if (op.format === 'OBJ') {
+              const objOut = writeObjFromMeshEntries(entries);
+              bytes = new TextEncoder().encode(objOut.text);
+              mimeType = 'text/plain';
+              ext = 'obj';
+              triangleCount = objOut.triangleCount;
+              vertexCount = objOut.vertexCount;
+            } else {
+              const glbOut = writeGlbFromMeshEntries(entries);
+              bytes = new Uint8Array(glbOut.buffer);
+              mimeType = 'model/gltf-binary';
+              ext = 'glb';
+              triangleCount = glbOut.triangleCount;
+              vertexCount = glbOut.vertexCount;
+            }
+          } catch (err) {
+            return {
+              ok: false,
+              error: {
+                code: 'EXPORT_FAILED',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            };
+          }
+        }
+
+        const base64 = bytesToBase64(bytes);
+        const filename = op.filename ?? `${safeName}.${ext}`;
+
+        return {
+          ok: true,
+          data: {
+            scope: 'assembly',
+            format: op.format,
+            filename,
+            mimeType,
+            byteLength: bytes.byteLength,
+            delivery,
+            base64,
+            ...(delivery === 'DATA_URL' ? { dataUrl: `data:${mimeType};base64,${base64}` } : {}),
+            instanceCount: exportedInstanceCount,
+            ...(triangleCount !== undefined ? { triangleCount } : {}),
+            ...(vertexCount !== undefined ? { vertexCount } : {}),
+            ...(op.download !== undefined ? { downloadRequested: op.download } : {}),
+          },
         };
       }
     }

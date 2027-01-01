@@ -30,6 +30,7 @@ import type {
 } from '../../../types/headless';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import type { TopoSubShapeRef } from '../../../types/tnp';
+import { bytesToBase64 } from '../../../io/mesh/meshExportWriters';
 import { DAGEngine } from '../DAGEngine';
 import { OCCTScope, isDeletableDeleted } from '../OCCTScope';
 import { ShapeRegistry } from '../ShapeRegistry';
@@ -41,12 +42,21 @@ import {
 } from './brepEvidence';
 import { validateAICommand } from './commandSchema';
 import {
+  applyFeatureParamEdits,
+  collectCascadeDeleteIds,
+  findExplicitDependentFeatures,
+  findLastActiveSolidFeatureId,
+  findSuppressedExplicitUpstreamIds,
+} from './featureLifecycleHelper';
+import {
   createDefaultOperationRegistry,
   type HeadlessOperationAdapter,
   type HeadlessOperationRegistry,
 } from './operationRegistry';
 import { HeadlessAuditLog, summarizeEvidenceForAudit } from './auditLog';
 import {
+  exportVerifiedGLB,
+  exportVerifiedOBJ,
   exportVerifiedSTEP,
   exportVerifiedSTL,
   exportVerifiedWCAD,
@@ -116,6 +126,11 @@ const KNOWN_OPERATION_TYPES = new Set<string>([
   'LOFT',
   'SWEEP',
   'PATTERN',
+  'EXPORT',
+  'EDIT_FEATURE',
+  'SUPPRESS',
+  'UNSUPPRESS',
+  'DELETE_FEATURE',
 ]);
 
 type RefPathToken = string | number;
@@ -1165,6 +1180,25 @@ export class HeadlessTransactionEngine {
       };
     }
 
+    if (cmd.operation.type === 'EXPORT') {
+      return this.executePartExportOperation(prevDoc, targetBody, currentRevision, cmd);
+    }
+
+    if (
+      cmd.operation.type === 'EDIT_FEATURE' ||
+      cmd.operation.type === 'SUPPRESS' ||
+      cmd.operation.type === 'UNSUPPRESS' ||
+      cmd.operation.type === 'DELETE_FEATURE'
+    ) {
+      return this.executeLifecycleOperation(
+        revManager,
+        prevDoc,
+        targetBody,
+        currentRevision,
+        cmd
+      );
+    }
+
     const requiresBaseSolid = adapter.requiresBaseSolid ?? true;
     const baseSolid = this.resolveBaseSolid(targetBody);
     if (requiresBaseSolid && !baseSolid) {
@@ -1631,6 +1665,615 @@ export class HeadlessTransactionEngine {
       ok: true,
       revision: restored.revision,
       ...(evidence ? { evidence } : {}),
+    };
+  }
+
+  private executePartExportOperation(
+    prevDoc: DocumentTree,
+    targetBody: PartBody,
+    currentRevision: HeadlessRevisionId,
+    cmd: AICommandEnvelope
+  ): HeadlessTransactionResult {
+    if (cmd.operation.type !== 'EXPORT') {
+      throw new Error('Expected EXPORT operation');
+    }
+    const op = cmd.operation;
+    if (typeof op.featureId === 'object') {
+      return {
+        ok: false,
+        mode: cmd.mode,
+        commandId: cmd.commandId,
+        operationType: 'EXPORT',
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        error: {
+          code: 'REF_RESOLUTION_ERROR',
+          message: `Unresolved $ref in EXPORT.featureId: "${op.featureId.$ref}".`,
+        },
+        rolledBack: false,
+      };
+    }
+
+    let targetFeatureId: string;
+    let targetShape: TopoDS_Shape | null;
+    if (op.featureId !== undefined) {
+      const feat = targetBody.features.find((f) => f.id === op.featureId);
+      if (!feat) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: 'EXPORT',
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          error: {
+            code: 'FEATURE_NOT_FOUND',
+            message: `Feature "${op.featureId}" was not found in body "${targetBody.id}".`,
+          },
+          rolledBack: false,
+        };
+      }
+      if (feat.isSuppressed) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: 'EXPORT',
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          error: {
+            code: 'BASE_SOLID_MISSING',
+            message: `Cannot export suppressed feature "${op.featureId}".`,
+          },
+          rolledBack: false,
+        };
+      }
+      const shape = this.shapeRegistry.get(feat.id);
+      if (!shape || shape.IsNull()) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: 'EXPORT',
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          error: {
+            code: 'BASE_SOLID_MISSING',
+            message: `No valid solid shape found in ShapeRegistry for feature "${op.featureId}".`,
+          },
+          rolledBack: false,
+        };
+      }
+      targetFeatureId = feat.id;
+      targetShape = shape;
+    } else {
+      const baseSolid = this.resolveBaseSolid(targetBody);
+      if (!baseSolid) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: 'EXPORT',
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          error: {
+            code: 'BASE_SOLID_MISSING',
+            message: `Cannot export ${op.format}: no valid solid shape found in body "${targetBody.id}".`,
+          },
+          rolledBack: false,
+        };
+      }
+      targetFeatureId = baseSolid.featureId;
+      targetShape = baseSolid.shape;
+    }
+
+    const baseNameRaw = (prevDoc.name || targetBody.name || 'part')
+      .trim()
+      .replace(/[^\w.-]+/g, '_');
+    const safeBaseName = baseNameRaw.length > 0 ? baseNameRaw : 'part';
+    const linearDeflection = op.linearDeflection ?? 0.1;
+    const delivery = op.delivery ?? 'BOTH';
+
+    let bytes: Uint8Array;
+    let mimeType: string;
+    let ext: string;
+    let evidence: BRepEvidenceReport;
+    let triangleCount: number | undefined;
+    let vertexCount: number | undefined;
+
+    if (op.format === 'STEP') {
+      const res = exportVerifiedSTEP(this.oc, targetShape);
+      if (!res.ok) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: 'EXPORT',
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          featureId: targetFeatureId,
+          ...(res.evidence ? { evidence: res.evidence } : {}),
+          error: { code: res.errorCode, message: res.message },
+          rolledBack: false,
+        };
+      }
+      bytes = res.data;
+      mimeType = 'application/step';
+      ext = 'step';
+      evidence = res.evidence;
+    } else if (op.format === 'STL') {
+      const res = exportVerifiedSTL(this.oc, targetShape, targetFeatureId, linearDeflection);
+      if (!res.ok) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: 'EXPORT',
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          featureId: targetFeatureId,
+          ...(res.evidence ? { evidence: res.evidence } : {}),
+          error: { code: res.errorCode, message: res.message },
+          rolledBack: false,
+        };
+      }
+      bytes = new Uint8Array(res.data);
+      mimeType = 'model/stl';
+      ext = 'stl';
+      evidence = res.evidence;
+      triangleCount = bytes.byteLength >= 84 ? new DataView(res.data).getUint32(80, true) : 0;
+    } else if (op.format === 'OBJ') {
+      const res = exportVerifiedOBJ(
+        this.oc,
+        targetShape,
+        targetFeatureId,
+        linearDeflection,
+        safeBaseName
+      );
+      if (!res.ok) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: 'EXPORT',
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          featureId: targetFeatureId,
+          ...(res.evidence ? { evidence: res.evidence } : {}),
+          error: { code: res.errorCode, message: res.message },
+          rolledBack: false,
+        };
+      }
+      bytes = res.data;
+      mimeType = 'text/plain';
+      ext = 'obj';
+      evidence = res.evidence;
+      triangleCount = res.triangleCount;
+      vertexCount = res.vertexCount;
+    } else {
+      const res = exportVerifiedGLB(
+        this.oc,
+        targetShape,
+        targetFeatureId,
+        linearDeflection,
+        safeBaseName
+      );
+      if (!res.ok) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: 'EXPORT',
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          featureId: targetFeatureId,
+          ...(res.evidence ? { evidence: res.evidence } : {}),
+          error: { code: res.errorCode, message: res.message },
+          rolledBack: false,
+        };
+      }
+      bytes = new Uint8Array(res.data);
+      mimeType = 'model/gltf-binary';
+      ext = 'glb';
+      evidence = res.evidence;
+      triangleCount = res.triangleCount;
+      vertexCount = res.vertexCount;
+    }
+
+    const base64 = bytesToBase64(bytes);
+    const filename = op.filename ?? `${safeBaseName}.${ext}`;
+
+    return {
+      ok: true,
+      mode: cmd.mode,
+      commandId: cmd.commandId,
+      operationType: 'EXPORT',
+      baseRevision: cmd.baseRevision,
+      newRevision: currentRevision,
+      featureId: targetFeatureId,
+      evidence,
+      data: {
+        scope: 'part',
+        format: op.format,
+        filename,
+        mimeType,
+        byteLength: bytes.byteLength,
+        delivery,
+        base64,
+        ...(delivery === 'DATA_URL' ? { dataUrl: `data:${mimeType};base64,${base64}` } : {}),
+        ...(triangleCount !== undefined ? { triangleCount } : {}),
+        ...(vertexCount !== undefined ? { vertexCount } : {}),
+        ...(op.download !== undefined ? { downloadRequested: op.download } : {}),
+      },
+      rolledBack: false,
+    };
+  }
+
+  private executeLifecycleOperation(
+    revManager: RevisionManager,
+    prevDoc: DocumentTree,
+    targetBody: PartBody,
+    currentRevision: HeadlessRevisionId,
+    cmd: AICommandEnvelope
+  ): HeadlessTransactionResult {
+    const op = cmd.operation;
+    if (
+      op.type !== 'EDIT_FEATURE' &&
+      op.type !== 'SUPPRESS' &&
+      op.type !== 'UNSUPPRESS' &&
+      op.type !== 'DELETE_FEATURE'
+    ) {
+      throw new Error(`Unexpected lifecycle operation "${op.type}".`);
+    }
+
+    if (typeof op.featureId === 'object') {
+      return {
+        ok: false,
+        mode: cmd.mode,
+        commandId: cmd.commandId,
+        operationType: op.type,
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        error: {
+          code: 'REF_RESOLUTION_ERROR',
+          message: `Unresolved $ref in ${op.type}.featureId: "${op.featureId.$ref}".`,
+        },
+        rolledBack: false,
+      };
+    }
+
+    const targetFeatureId = op.featureId;
+    const prevBaseSolid = this.resolveBaseSolid(targetBody);
+    const beforeEvidence = this.getOrExtractBaseEvidence(
+      currentRevision,
+      targetBody.id,
+      prevBaseSolid?.shape ?? null,
+      op.type
+    );
+
+    const nextDoc = structuredClone(prevDoc);
+    const nextBody = nextDoc.bodies.find((b) => b.id === targetBody.id);
+    if (!nextBody) {
+      return {
+        ok: false,
+        mode: cmd.mode,
+        commandId: cmd.commandId,
+        operationType: op.type,
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        error: {
+          code: 'BODY_NOT_FOUND',
+          message: `Target body "${targetBody.id}" disappeared during lifecycle operation.`,
+        },
+        rolledBack: false,
+      };
+    }
+
+    const targetIdx = nextBody.features.findIndex((f) => f.id === targetFeatureId);
+    if (targetIdx === -1) {
+      return {
+        ok: false,
+        mode: cmd.mode,
+        commandId: cmd.commandId,
+        operationType: op.type,
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        evidence: beforeEvidence,
+        error: {
+          code: 'FEATURE_NOT_FOUND',
+          message: `Feature "${targetFeatureId}" was not found in body "${targetBody.id}".`,
+        },
+        rolledBack: false,
+      };
+    }
+
+    let lifecycleData: Record<string, unknown> = { targetFeatureId };
+
+    if (op.type === 'EDIT_FEATURE') {
+      const editRes = applyFeatureParamEdits(
+        nextBody.features,
+        targetFeatureId,
+        op.params,
+        op.name
+      );
+      if (!editRes.ok) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: op.type,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          featureId: targetFeatureId,
+          evidence: beforeEvidence,
+          error: {
+            code: editRes.code,
+            message: editRes.message,
+            ...(editRes.details ? { details: editRes.details } : {}),
+          },
+          rolledBack: false,
+        };
+      }
+      lifecycleData = {
+        ...lifecycleData,
+        updatedFields: editRes.updatedFields,
+        ...(editRes.linkedSketchUpdated
+          ? { linkedSketchUpdated: editRes.linkedSketchUpdated }
+          : {}),
+      };
+    } else if (op.type === 'SUPPRESS') {
+      const activeDependents = findExplicitDependentFeatures(
+        nextBody.features,
+        targetFeatureId,
+        { excludeSuppressed: true }
+      );
+      if (activeDependents.length > 0) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: op.type,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          featureId: targetFeatureId,
+          evidence: beforeEvidence,
+          error: {
+            code: 'FEATURE_HAS_DEPENDENTS',
+            message: `Cannot suppress "${targetFeatureId}": active downstream features depend on it (${activeDependents.map((d) => d.dependentFeatureId).join(', ')}).`,
+            details: {
+              featureId: targetFeatureId,
+              dependentFeatureIds: activeDependents.map((d) => d.dependentFeatureId),
+              references: activeDependents,
+            },
+          },
+          rolledBack: false,
+        };
+      }
+      nextBody.features[targetIdx].isSuppressed = true;
+      nextBody.tipFeatureId = findLastActiveSolidFeatureId(nextBody.features);
+      lifecycleData = { ...lifecycleData, isSuppressed: true };
+    } else if (op.type === 'UNSUPPRESS') {
+      const targetFeat = nextBody.features[targetIdx];
+      const suppressedUps = findSuppressedExplicitUpstreamIds(nextBody.features, targetFeat);
+      if (suppressedUps.length > 0) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: op.type,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          featureId: targetFeatureId,
+          evidence: beforeEvidence,
+          error: {
+            code: 'PRECHECK_FAILED',
+            message: `Cannot unsuppress "${targetFeatureId}": upstream dependencies are suppressed (${suppressedUps.join(', ')}).`,
+            details: {
+              featureId: targetFeatureId,
+              suppressedUpstreamIds: suppressedUps,
+            },
+          },
+          rolledBack: false,
+        };
+      }
+      targetFeat.isSuppressed = false;
+      nextBody.tipFeatureId = findLastActiveSolidFeatureId(nextBody.features);
+      lifecycleData = { ...lifecycleData, isSuppressed: false };
+    } else {
+      // DELETE_FEATURE
+      const dependents = findExplicitDependentFeatures(nextBody.features, targetFeatureId);
+      if (dependents.length > 0 && !op.cascade) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: op.type,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          featureId: targetFeatureId,
+          evidence: beforeEvidence,
+          error: {
+            code: 'FEATURE_HAS_DEPENDENTS',
+            message: `Cannot delete "${targetFeatureId}": downstream features depend on it (${dependents.map((d) => d.dependentFeatureId).join(', ')}).`,
+            details: {
+              featureId: targetFeatureId,
+              dependentFeatureIds: dependents.map((d) => d.dependentFeatureId),
+              references: dependents,
+            },
+          },
+          rolledBack: false,
+        };
+      }
+      const deleteIds = op.cascade
+        ? collectCascadeDeleteIds(nextBody.features, targetFeatureId)
+        : new Set([targetFeatureId]);
+      const deletedFeatureIds = nextBody.features
+        .filter((f) => deleteIds.has(f.id))
+        .map((f) => f.id);
+      nextBody.features = nextBody.features.filter((f) => !deleteIds.has(f.id));
+      nextBody.tipFeatureId = findLastActiveSolidFeatureId(nextBody.features);
+      lifecycleData = {
+        ...lifecycleData,
+        deletedFeatureIds,
+        cascade: Boolean(op.cascade),
+      };
+    }
+
+    const failAndRestore = (
+      code: HeadlessErrorCode,
+      message: string,
+      evidence?: BRepEvidenceReport,
+      details?: Record<string, unknown>
+    ): HeadlessTransactionResult => {
+      const rb = this.rollbackDagToDocument(prevDoc);
+      const isCommit = cmd.mode === 'COMMIT';
+      if (!rb.ok) {
+        return {
+          ok: false,
+          mode: cmd.mode,
+          commandId: cmd.commandId,
+          operationType: op.type,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          featureId: targetFeatureId,
+          ...(evidence ? { evidence } : {}),
+          error: {
+            code: 'ROLLBACK_FAILED',
+            message: `${message} | Rollback failed: ${rb.message}`,
+            ...(details ? { details } : {}),
+          },
+          rolledBack: false,
+        };
+      }
+      return {
+        ok: false,
+        mode: cmd.mode,
+        commandId: cmd.commandId,
+        operationType: op.type,
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        featureId: targetFeatureId,
+        ...(evidence ? { evidence } : {}),
+        error: {
+          code,
+          message,
+          ...(details ? { details } : {}),
+        },
+        rolledBack: isCommit,
+      };
+    };
+
+    try {
+      this.dagEngine.recomputeDocument(nextDoc, this.oc, { skipTessellation: true });
+    } catch (err) {
+      return failAndRestore('KERNEL_EXECUTION_FAILED', formatErrorMessage(err), beforeEvidence);
+    }
+
+    const meta = this.dagEngine.getLastRecomputeMetadata();
+    for (const feat of nextBody.features) {
+      if (feat.isSuppressed) continue;
+      const featError = meta?.featureErrors?.[feat.id];
+      const pauseReason = meta?.pausedFeatureIds?.[feat.id];
+      const featStatus = meta?.featureStatuses?.[feat.id];
+      if (featError || pauseReason || featStatus === 'FAILED') {
+        return failAndRestore(
+          'KERNEL_EXECUTION_FAILED',
+          featError ??
+            (pauseReason
+              ? `Feature "${feat.id}" paused due to failed upstream "${pauseReason}".`
+              : `Feature "${feat.id}" failed during DAG rebuild.`),
+          beforeEvidence,
+          { failedFeatureId: feat.id }
+        );
+      }
+    }
+
+    const newTipSolid = this.resolveBaseSolid(nextBody);
+    if (!newTipSolid) {
+      // Allow zero remaining active solids only for SUPPRESS or DELETE_FEATURE
+      if (op.type === 'EDIT_FEATURE' || op.type === 'UNSUPPRESS') {
+        return failAndRestore(
+          'KERNEL_EXECUTION_FAILED',
+          `${op.type} on "${targetFeatureId}" resulted in no valid solid shape.`,
+          beforeEvidence
+        );
+      }
+    }
+
+    const afterEvidence = extractBRepEvidence(this.oc, newTipSolid?.shape ?? null, {
+      beforeEvidence,
+      operationType: op.type,
+    });
+
+    if (newTipSolid) {
+      const gate = evaluateEvidenceGate(afterEvidence, DEFAULT_SOLID_EVIDENCE_GATE_RULES);
+      if (!gate.passed) {
+        return failAndRestore(
+          'EVIDENCE_GATE_FAILED',
+          `${op.type} evidence gate failed: ${gate.failedChecks.join(', ')}`,
+          afterEvidence,
+          { failedChecks: gate.failedChecks }
+        );
+      }
+    }
+
+    const tipFeatureId = newTipSolid?.featureId ?? null;
+    lifecycleData.tipFeatureId = tipFeatureId;
+
+    if (cmd.mode === 'PREVIEW') {
+      const rb = this.rollbackDagToDocument(prevDoc);
+      if (!rb.ok) {
+        return {
+          ok: false,
+          mode: 'PREVIEW',
+          commandId: cmd.commandId,
+          operationType: op.type,
+          baseRevision: cmd.baseRevision,
+          newRevision: currentRevision,
+          featureId: targetFeatureId,
+          evidence: afterEvidence,
+          error: {
+            code: 'ROLLBACK_FAILED',
+            message: `Preview sandbox restoration failed: ${rb.message}`,
+          },
+          rolledBack: false,
+        };
+      }
+      const previewId = this.createPreviewId(currentRevision);
+      return {
+        ok: true,
+        mode: 'PREVIEW',
+        commandId: cmd.commandId,
+        operationType: op.type,
+        baseRevision: cmd.baseRevision,
+        newRevision: currentRevision,
+        featureId: targetFeatureId,
+        previewId,
+        evidence: afterEvidence,
+        data: lifecycleData,
+        rolledBack: false,
+      };
+    }
+
+    const committedMeta = revManager.commitNext(cmd.baseRevision, nextDoc, cmd.commandId);
+    this.revisionEvidenceCache.set(committedMeta.revision, {
+      bodyId: targetBody.id,
+      tipShapeRef: newTipSolid?.shape ?? null,
+      evidence: createBaselineEvidenceFromReport(afterEvidence),
+    });
+    this.previewCache.clear();
+
+    return {
+      ok: true,
+      mode: 'COMMIT',
+      commandId: cmd.commandId,
+      operationType: op.type,
+      baseRevision: cmd.baseRevision,
+      newRevision: committedMeta.revision,
+      featureId: targetFeatureId,
+      evidence: afterEvidence,
+      data: lifecycleData,
+      rolledBack: false,
     };
   }
 

@@ -379,7 +379,7 @@ describe('Headless Command Schema & Runtime Validator', () => {
     ]);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.exclusiveMinimum).toBe(0);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.maximum).toBe(360);
-    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(12);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(17);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.SemanticTopoSelector.oneOf).toHaveLength(3);
   });
 
@@ -1890,7 +1890,7 @@ describe('RevisionManager', () => {
 });
 
 describe('HeadlessOperationRegistry', () => {
-  it('registers all 12 default adapters including loftAdapter, sweepAdapter, and patternAdapter and exposes lookup helpers', () => {
+  it('registers all 17 default adapters including EXPORT and feature lifecycle adapters and exposes lookup helpers', () => {
     const registry = createDefaultOperationRegistry();
 
     expect(registry.listTypes()).toEqual([
@@ -1906,6 +1906,11 @@ describe('HeadlessOperationRegistry', () => {
       'LOFT',
       'SWEEP',
       'PATTERN',
+      'EXPORT',
+      'EDIT_FEATURE',
+      'SUPPRESS',
+      'UNSUPPRESS',
+      'DELETE_FEATURE',
     ]);
     expect(registry.has('FILLET')).toBe(true);
     expect(registry.has('CHAMFER')).toBe(true);
@@ -1919,6 +1924,11 @@ describe('HeadlessOperationRegistry', () => {
     expect(registry.has('LOFT')).toBe(true);
     expect(registry.has('SWEEP')).toBe(true);
     expect(registry.has('PATTERN')).toBe(true);
+    expect(registry.has('EXPORT')).toBe(true);
+    expect(registry.has('EDIT_FEATURE')).toBe(true);
+    expect(registry.has('SUPPRESS')).toBe(true);
+    expect(registry.has('UNSUPPRESS')).toBe(true);
+    expect(registry.has('DELETE_FEATURE')).toBe(true);
     expect(registry.has('UNKNOWN')).toBe(false);
     expect(registry.get('UNKNOWN')).toBeUndefined();
 
@@ -2032,6 +2042,11 @@ describe('HeadlessOperationRegistry', () => {
       'LOFT',
       'SWEEP',
       'PATTERN',
+      'EXPORT',
+      'EDIT_FEATURE',
+      'SUPPRESS',
+      'UNSUPPRESS',
+      'DELETE_FEATURE',
     ]);
 
     const overridden = registry.get('FILLET');
@@ -2080,5 +2095,107 @@ describe('HeadlessOperationRegistry', () => {
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessHoleOperation.description).toContain(
       'inward along -N'
     );
+  });
+
+  it('validates EXPORT, EDIT_FEATURE, SUPPRESS, UNSUPPRESS, and DELETE_FEATURE schemas strictly', () => {
+    for (const format of ['STEP', 'STL', 'OBJ', 'GLB'] as const) {
+      const res = validateAICommand({
+        schemaVersion: '1.0',
+        commandId: `cmd-export-${format}`,
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'EXPORT',
+          format,
+          delivery: 'BOTH',
+          linearDeflection: 0.05,
+        },
+      });
+      expect(res.valid, JSON.stringify(res)).toBe(true);
+    }
+
+    expect(
+      validateAICommand({
+        schemaVersion: '1.0',
+        commandId: 'bad-export',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: { type: 'EXPORT', format: 'IGES' },
+      }).valid
+    ).toBe(false);
+
+    const validEdit = validateAICommand({
+      schemaVersion: '1.0',
+      commandId: 'cmd-edit-1',
+      baseRevision: 'rev-2',
+      mode: 'COMMIT',
+      operation: {
+        type: 'EDIT_FEATURE',
+        featureId: { $ref: 'step1.featureId' },
+        params: { count: 12 },
+      },
+    });
+    expect(validEdit.valid, JSON.stringify(validEdit)).toBe(true);
+
+    // Forbids id / type / mergeSolids inside EDIT_FEATURE.params
+    for (const forbiddenKey of ['id', 'type', 'mergeSolids']) {
+      const badEdit = validateAICommand({
+        schemaVersion: '1.0',
+        commandId: `bad-edit-${forbiddenKey}`,
+        baseRevision: 'rev-2',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'EDIT_FEATURE',
+          featureId: 'feat-1',
+          params: { [forbiddenKey]: true },
+        },
+      });
+      expect(badEdit.valid, `expected ${forbiddenKey} to fail`).toBe(false);
+    }
+
+    // Rejects NaN / Infinity inside EDIT_FEATURE.params
+    expect(
+      validateAICommand({
+        schemaVersion: '1.0',
+        commandId: 'bad-edit-nan',
+        baseRevision: 'rev-2',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'EDIT_FEATURE',
+          featureId: 'feat-1',
+          params: { depth: Number.NaN },
+        },
+      }).valid
+    ).toBe(false);
+
+    expect(
+      validateAICommand({
+        schemaVersion: '1.0',
+        commandId: 'cmd-suppress',
+        baseRevision: 'rev-2',
+        mode: 'PREVIEW',
+        operation: { type: 'SUPPRESS', featureId: 'feat-1' },
+      }).valid
+    ).toBe(true);
+
+    expect(
+      validateAICommand({
+        schemaVersion: '1.0',
+        commandId: 'cmd-unsuppress',
+        baseRevision: 'rev-2',
+        mode: 'COMMIT',
+        operation: { type: 'UNSUPPRESS', featureId: { $ref: 's1.featureId' } },
+      }).valid
+    ).toBe(true);
+
+    expect(
+      validateAICommand({
+        schemaVersion: '1.0',
+        commandId: 'cmd-delete',
+        baseRevision: 'rev-2',
+        mode: 'COMMIT',
+        operation: { type: 'DELETE_FEATURE', featureId: 'feat-1', cascade: true },
+      }).valid
+    ).toBe(true);
   });
 });

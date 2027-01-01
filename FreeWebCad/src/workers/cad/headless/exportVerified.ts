@@ -11,11 +11,16 @@
 import type { DocumentTree } from '../../../types/document';
 import type { BRepEvidenceReport, HeadlessErrorCode } from '../../../types/headless';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
+import {
+  writeGlbFromMeshEntries,
+  writeObjFromMeshEntries,
+} from '../../../io/mesh/meshExportWriters';
 import { WCADWriter } from '../../../io/wcad/WCADWriter';
 import { exportStepFromShapes } from '../io/stepWriter';
 import {
   StlExportValidationError,
   exportValidatedStlFromShapes,
+  verifyAndTesselateShapeForStl,
 } from '../io/stlWriter';
 import {
   evaluateEvidenceGate,
@@ -49,6 +54,27 @@ export type HeadlessStlExportResult =
   | {
       ok: true;
       data: ArrayBuffer;
+      evidence: BRepEvidenceReport;
+    }
+  | HeadlessExportFailure;
+
+export type HeadlessObjExportResult =
+  | {
+      ok: true;
+      data: Uint8Array;
+      text: string;
+      vertexCount: number;
+      triangleCount: number;
+      evidence: BRepEvidenceReport;
+    }
+  | HeadlessExportFailure;
+
+export type HeadlessGlbExportResult =
+  | {
+      ok: true;
+      data: ArrayBuffer;
+      vertexCount: number;
+      triangleCount: number;
       evidence: BRepEvidenceReport;
     }
   | HeadlessExportFailure;
@@ -183,6 +209,157 @@ export function exportVerifiedSTL(
       ok: false,
       errorCode: 'KERNEL_EXECUTION_FAILED',
       message: `STL export failed: ${formatErrorMessage(err)}`,
+      evidence,
+    };
+  }
+}
+
+/**
+ * 針對單一 B-Rep shape 先通過 B-Rep Evidence Gate，再匯出 Wavefront OBJ。
+ */
+export function exportVerifiedOBJ(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape | null | undefined,
+  featureId: string,
+  linearDeflection: number = 0.1,
+  partName?: string,
+  rules?: EvidenceGateRules
+): HeadlessObjExportResult {
+  if (isShapeMissing(shape)) {
+    return {
+      ok: false,
+      errorCode: 'BASE_SOLID_MISSING',
+      message: 'Cannot export OBJ: no valid solid shape is available.',
+    };
+  }
+
+  if (!Number.isFinite(linearDeflection) || linearDeflection <= 0) {
+    return {
+      ok: false,
+      errorCode: 'PRECHECK_FAILED',
+      message: `Invalid linearDeflection (${String(linearDeflection)}): must be a finite positive number.`,
+    };
+  }
+
+  const evidence = extractBRepEvidence(oc, shape);
+  const gate = evaluateEvidenceGate(evidence, rules ?? DEFAULT_EXPORT_EVIDENCE_GATE_RULES);
+  if (!gate.passed) {
+    return {
+      ok: false,
+      errorCode: 'EVIDENCE_GATE_FAILED',
+      message: `OBJ export blocked by evidence gate: ${gate.failedChecks.join(', ')}`,
+      evidence,
+    };
+  }
+
+  try {
+    const payload = verifyAndTesselateShapeForStl(
+      oc,
+      { featureId, solidKey: featureId, shape },
+      linearDeflection
+    );
+    const out = writeObjFromMeshEntries([
+      {
+        name: partName ?? featureId,
+        mesh: payload,
+      },
+    ]);
+    return {
+      ok: true,
+      data: out.bytes,
+      text: out.text,
+      vertexCount: out.vertexCount,
+      triangleCount: out.triangleCount,
+      evidence,
+    };
+  } catch (err) {
+    if (err instanceof StlExportValidationError) {
+      return {
+        ok: false,
+        errorCode: 'EVIDENCE_GATE_FAILED',
+        message: err.message,
+        evidence,
+      };
+    }
+    return {
+      ok: false,
+      errorCode: 'EXPORT_FAILED',
+      message: `OBJ export failed: ${formatErrorMessage(err)}`,
+      evidence,
+    };
+  }
+}
+
+/**
+ * 針對單一 B-Rep shape 先通過 B-Rep Evidence Gate，再匯出 glTF 2.0 二進位 GLB。
+ */
+export function exportVerifiedGLB(
+  oc: OpenCascadeInstance,
+  shape: TopoDS_Shape | null | undefined,
+  featureId: string,
+  linearDeflection: number = 0.1,
+  partName?: string,
+  rules?: EvidenceGateRules
+): HeadlessGlbExportResult {
+  if (isShapeMissing(shape)) {
+    return {
+      ok: false,
+      errorCode: 'BASE_SOLID_MISSING',
+      message: 'Cannot export GLB: no valid solid shape is available.',
+    };
+  }
+
+  if (!Number.isFinite(linearDeflection) || linearDeflection <= 0) {
+    return {
+      ok: false,
+      errorCode: 'PRECHECK_FAILED',
+      message: `Invalid linearDeflection (${String(linearDeflection)}): must be a finite positive number.`,
+    };
+  }
+
+  const evidence = extractBRepEvidence(oc, shape);
+  const gate = evaluateEvidenceGate(evidence, rules ?? DEFAULT_EXPORT_EVIDENCE_GATE_RULES);
+  if (!gate.passed) {
+    return {
+      ok: false,
+      errorCode: 'EVIDENCE_GATE_FAILED',
+      message: `GLB export blocked by evidence gate: ${gate.failedChecks.join(', ')}`,
+      evidence,
+    };
+  }
+
+  try {
+    const payload = verifyAndTesselateShapeForStl(
+      oc,
+      { featureId, solidKey: featureId, shape },
+      linearDeflection
+    );
+    const out = writeGlbFromMeshEntries([
+      {
+        name: partName ?? featureId,
+        mesh: payload,
+      },
+    ]);
+    return {
+      ok: true,
+      data: out.buffer,
+      vertexCount: out.vertexCount,
+      triangleCount: out.triangleCount,
+      evidence,
+    };
+  } catch (err) {
+    if (err instanceof StlExportValidationError) {
+      return {
+        ok: false,
+        errorCode: 'EVIDENCE_GATE_FAILED',
+        message: err.message,
+        evidence,
+      };
+    }
+    return {
+      ok: false,
+      errorCode: 'EXPORT_FAILED',
+      message: `GLB export failed: ${formatErrorMessage(err)}`,
       evidence,
     };
   }

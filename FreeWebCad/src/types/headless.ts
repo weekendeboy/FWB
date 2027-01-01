@@ -495,6 +495,45 @@ export interface HeadlessPatternOperation {
   mergeSolids?: boolean;
 }
 
+export type HeadlessExportFormat = 'STEP' | 'STL' | 'OBJ' | 'GLB';
+
+export type HeadlessExportDelivery = 'BASE64' | 'DATA_URL' | 'BLOB_URL' | 'BOTH';
+
+export type HeadlessFeatureTargetRef = string | HeadlessRefExpression;
+
+export interface HeadlessExportOperation {
+  type: 'EXPORT';
+  format: HeadlessExportFormat;
+  featureId?: HeadlessFeatureTargetRef;
+  filename?: string;
+  linearDeflection?: number;
+  delivery?: HeadlessExportDelivery;
+  download?: boolean;
+}
+
+export interface HeadlessEditFeatureOperation {
+  type: 'EDIT_FEATURE';
+  featureId: HeadlessFeatureTargetRef;
+  name?: string;
+  params: Record<string, unknown>;
+}
+
+export interface HeadlessSuppressOperation {
+  type: 'SUPPRESS';
+  featureId: HeadlessFeatureTargetRef;
+}
+
+export interface HeadlessUnsuppressOperation {
+  type: 'UNSUPPRESS';
+  featureId: HeadlessFeatureTargetRef;
+}
+
+export interface HeadlessDeleteFeatureOperation {
+  type: 'DELETE_FEATURE';
+  featureId: HeadlessFeatureTargetRef;
+  cascade?: boolean;
+}
+
 /** Part Headless 幾何操作聯合型別 */
 export type HeadlessOperation =
   | HeadlessFilletOperation
@@ -508,7 +547,12 @@ export type HeadlessOperation =
   | HeadlessDraftOperation
   | HeadlessLoftOperation
   | HeadlessSweepOperation
-  | HeadlessPatternOperation;
+  | HeadlessPatternOperation
+  | HeadlessExportOperation
+  | HeadlessEditFeatureOperation
+  | HeadlessSuppressOperation
+  | HeadlessUnsuppressOperation
+  | HeadlessDeleteFeatureOperation;
 
 /** 步驟間引用前步結果之 $ref 表達式，例如 { "$ref": "step1.instanceId" } */
 export interface HeadlessRefExpression {
@@ -616,6 +660,15 @@ export interface HeadlessAsmCheckInterferenceOperation {
   timeoutMs?: number;
 }
 
+export interface HeadlessAsmExportOperation {
+  type: 'ASM_EXPORT';
+  format: HeadlessExportFormat;
+  schema?: 'AP214' | 'AP242';
+  filename?: string;
+  delivery?: HeadlessExportDelivery;
+  download?: boolean;
+}
+
 export type HeadlessAssemblyOperation =
   | HeadlessAsmCreateOperation
   | HeadlessAsmInsertOperation
@@ -624,7 +677,8 @@ export type HeadlessAssemblyOperation =
   | HeadlessAsmRemoveMateOperation
   | HeadlessAsmFixOperation
   | HeadlessAsmSnapshotOperation
-  | HeadlessAsmCheckInterferenceOperation;
+  | HeadlessAsmCheckInterferenceOperation
+  | HeadlessAsmExportOperation;
 
 export type HeadlessAssemblyOperationType = HeadlessAssemblyOperation['type'];
 
@@ -675,6 +729,10 @@ export const HEADLESS_ERROR_CODES = [
   'PATTERN_PARAMS_INVALID',
   'PATTERN_SOURCE_NOT_FOUND',
   'PATTERN_KERNEL_FAILED',
+  'FEATURE_NOT_FOUND',
+  'FEATURE_HAS_DEPENDENTS',
+  'EDIT_PARAMS_INVALID',
+  'EXPORT_FAILED',
 ] as const;
 
 export type HeadlessErrorCode = (typeof HEADLESS_ERROR_CODES)[number];
