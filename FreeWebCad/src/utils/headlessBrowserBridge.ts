@@ -17,6 +17,7 @@ import type {
 import type {
   HeadlessCameraView,
   HeadlessCameraViewOptions,
+  HeadlessLastReport,
   HeadlessOrientationEventDetail,
   HeadlessSnapshotOptions,
   HeadlessSnapshotResult,
@@ -130,8 +131,19 @@ export interface HeadlessBrowserBridgeDeps {
 let blankDocumentCounter = 0;
 let installedBridge: WindowFwcHeadlessAPI | null = null;
 
+function cloneJsonValue<T>(value: T): T {
+  if (value === null || value === undefined) {
+    return value;
+  }
+  try {
+    return JSON.parse(JSON.stringify(value)) as T;
+  } catch {
+    return value;
+  }
+}
+
 function cloneSchema(): typeof AI_COMMAND_JSON_SCHEMA {
-  return JSON.parse(JSON.stringify(AI_COMMAND_JSON_SCHEMA)) as typeof AI_COMMAND_JSON_SCHEMA;
+  return cloneJsonValue(AI_COMMAND_JSON_SCHEMA);
 }
 
 function toUint8Array(data: ArrayBuffer | Uint8Array): Uint8Array {
@@ -357,16 +369,22 @@ export function createHeadlessBrowserBridge(
     buildPartDocument: buildIsolatedPartDoc,
   });
 
+  let lastReportSnapshot: HeadlessLastReport | null = null;
+  const recordLastReport = <T extends HeadlessLastReport | null>(report: T): T => {
+    lastReportSnapshot = report === null ? null : cloneJsonValue(report);
+    return report;
+  };
+
   const execute = async (rawCommand: unknown): Promise<HeadlessTransactionResult> => {
     if (isAssemblyCommandInput(rawCommand)) {
-      return asmJsonEngine.execute(rawCommand);
+      return recordLastReport(await asmJsonEngine.execute(rawCommand));
     }
     const worker = await ensureReadyWorker();
     const fn = worker.executeHeadlessCommand;
     if (typeof fn !== 'function') {
       throw new Error('CAD worker does not expose executeHeadlessCommand RPC.');
     }
-    return fn(rawCommand);
+    return recordLastReport(await fn(rawCommand));
   };
 
   const inspect = async (
@@ -378,7 +396,7 @@ export function createHeadlessBrowserBridge(
     if (typeof fn !== 'function') {
       throw new Error('CAD worker does not expose inspectHeadlessModel RPC.');
     }
-    return fn(bodyId, options);
+    return recordLastReport(await fn(bodyId, options));
   };
 
   const withForcedMode = (rawCommand: unknown, mode: 'PREVIEW' | 'COMMIT'): unknown => {
@@ -414,7 +432,7 @@ export function createHeadlessBrowserBridge(
         throw new Error('CAD worker does not expose initHeadlessSession RPC.');
       }
       const targetDoc = doc ?? createBlankDocument();
-      return fn(targetDoc);
+      return recordLastReport(await fn(targetDoc));
     },
 
     inspect,
@@ -429,7 +447,7 @@ export function createHeadlessBrowserBridge(
       if (scope === 'assembly' || scope === 'both') {
         result.assembly = baseAsmApi.getStateSnapshot();
       }
-      return result;
+      return recordLastReport(result);
     },
 
     execute,
@@ -443,14 +461,14 @@ export function createHeadlessBrowserBridge(
       options?: HeadlessBatchOptions
     ): Promise<HeadlessBatchResult> {
       if (commands.some(isAssemblyCommandInput)) {
-        return asmJsonEngine.executeBatch(commands, options);
+        return recordLastReport(await asmJsonEngine.executeBatch(commands, options));
       }
       const worker = await ensureReadyWorker();
       const fn = worker.executeHeadlessBatch;
       if (typeof fn !== 'function') {
         throw new Error('CAD worker does not expose executeHeadlessBatch RPC.');
       }
-      return fn(commands, options);
+      return recordLastReport(await fn(commands, options));
     },
 
     async rollback(targetRevision: HeadlessRevisionId): Promise<HeadlessRollbackResult> {
@@ -459,14 +477,14 @@ export function createHeadlessBrowserBridge(
         asmJsonEngine.getCurrentRevision() !== 'rev-0' &&
         asmJsonEngine.hasRevision(targetRevision)
       ) {
-        return asmJsonEngine.rollback(targetRevision);
+        return recordLastReport(asmJsonEngine.rollback(targetRevision));
       }
       const worker = await ensureReadyWorker();
       const fn = worker.rollbackHeadlessSession;
       if (typeof fn !== 'function') {
         throw new Error('CAD worker does not expose rollbackHeadlessSession RPC.');
       }
-      return fn(targetRevision);
+      return recordLastReport(await fn(targetRevision));
     },
 
     async getAuditLog(): Promise<readonly HeadlessAuditLogEntry[]> {
@@ -644,12 +662,17 @@ export function createHeadlessBrowserBridge(
       await waitAnimationFrames(2);
     },
 
+    lastReport: () =>
+      lastReportSnapshot === null ? null : cloneJsonValue(lastReportSnapshot),
+
     asm: {
       ...baseAsmApi,
-      execute: (rawCommand: unknown) => asmJsonEngine.execute(rawCommand),
-      executeBatch: (commands: readonly unknown[], options?: HeadlessBatchOptions) =>
-        asmJsonEngine.executeBatch(commands, options),
-      rollback: (targetRevision: HeadlessRevisionId) => asmJsonEngine.rollback(targetRevision),
+      execute: async (rawCommand: unknown) =>
+        recordLastReport(await asmJsonEngine.execute(rawCommand)),
+      executeBatch: async (commands: readonly unknown[], options?: HeadlessBatchOptions) =>
+        recordLastReport(await asmJsonEngine.executeBatch(commands, options)),
+      rollback: (targetRevision: HeadlessRevisionId) =>
+        recordLastReport(asmJsonEngine.rollback(targetRevision)),
       getRevision: () => asmJsonEngine.getCurrentRevision(),
       resetRevision: () => asmJsonEngine.reset(),
       getSchema: () => asmJsonEngine.getSchema(),

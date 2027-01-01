@@ -245,6 +245,10 @@ const WINDOW_PART_API_DOCS: Record<string, ManifestWindowApiMethodDoc> = {
     signature: 'setCameraView(view: "iso"|"front"|"back"|"top"|"bottom"|"left"|"right", options?): Promise<void>',
     summary: 'Orient the 3D viewport camera to a standard view.',
   },
+  lastReport: {
+    signature: 'lastReport(): HeadlessLastReport | null',
+    summary: 'Return a deep clone of the latest execution/Inspect/snapshot report object (or null if none yet).',
+  },
 };
 
 const WINDOW_ASM_API_DOCS: Record<string, ManifestWindowApiMethodDoc> = {

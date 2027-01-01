@@ -319,6 +319,65 @@ describe('Headless Capability Manifest & Window API consistency', () => {
     expect(bothSnap.assembly?.instanceCount).toBeDefined();
   });
 
+  it('tracks lastReport() across execution/Inspect/snapshot/rollback as an immutable deep clone', async () => {
+    const { bridge } = createMockBridge();
+    expect(bridge.lastReport()).toBeNull();
+
+    // init updates lastReport
+    const initRes = await bridge.init();
+    expect(bridge.lastReport()).toEqual(initRes);
+
+    // preview/commit/executeBatch update lastReport
+    const prevRes = await bridge.preview({
+      schemaVersion: '1.0',
+      commandId: 'lr-preview',
+      baseRevision: 'rev-0',
+      mode: 'COMMIT',
+      operation: { type: 'PAD' },
+    });
+    expect(bridge.lastReport()).toEqual(prevRes);
+
+    // deep clone check: mutating returned object does not mutate stored report
+    const cloned = bridge.lastReport() as { commandId?: string };
+    expect(cloned.commandId).toBe('lr-preview');
+    cloned.commandId = 'MUTATED';
+    expect((bridge.lastReport() as { commandId?: string }).commandId).toBe('lr-preview');
+
+    // inspect updates lastReport
+    const inspRes = await bridge.inspect('body-main');
+    expect(bridge.lastReport()).toEqual(inspRes);
+
+    // setCameraView / getAuditLog do NOT overwrite lastReport
+    await bridge.setCameraView('iso');
+    await bridge.getAuditLog();
+    expect(bridge.lastReport()).toEqual(inspRes);
+
+    // snapshot records full snapshot (not just inner inspect)
+    const snapRes = await bridge.snapshot({ scope: 'part', bodyId: 'body-main' });
+    expect(bridge.lastReport()).toEqual(snapRes);
+
+    // executeBatch and rollback update lastReport
+    const batchRes = await bridge.executeBatch([]);
+    expect(bridge.lastReport()).toEqual(batchRes);
+    const rbRes = await bridge.rollback('rev-0');
+    expect(bridge.lastReport()).toEqual(rbRes);
+
+    // asm.execute / asm.rollback also update lastReport
+    const asmExecRes = await bridge.asm.execute({
+      schemaVersion: '1.0',
+      commandId: 'lr-asm',
+      baseRevision: 'rev-0',
+      mode: 'PREVIEW',
+      operation: { type: 'ASM_SNAPSHOT' },
+    });
+    expect(bridge.lastReport()).toEqual(asmExecRes);
+
+    // manifest documents windowApi.part.lastReport
+    const manifest = buildCapabilityManifest();
+    expect(manifest.windowApi.part.lastReport).toBeDefined();
+    expect(manifest.windowApi.part.lastReport.signature).toContain('lastReport()');
+  });
+
   it('stays compact (< 25 KB minified JSON) and preserves main-thread zero-OCCT isolation', () => {
     const raw = serializeCapabilityManifest(false);
     const bytes = new TextEncoder().encode(raw).byteLength;

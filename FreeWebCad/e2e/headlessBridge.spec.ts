@@ -65,13 +65,17 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
           atomic: true,
           autoChainRevision: true,
         });
+        const reportAfterBatch = api.lastReport() as { finalRevision?: string; ok?: boolean } | null;
         const snap = await api.snapshot({ scope: 'part' });
+        const reportAfterSnap = api.lastReport() as { scope?: string; part?: { faceCount?: number } } | null;
         const syncRes = await api.syncToViewport({ timeoutMs: 30_000, autoFit: true });
         await api.setCameraView('iso');
         await api.setCameraView('front');
+        const reportAfterSyncAndCam = api.lastReport() as { scope?: string; part?: { faceCount?: number } } | null;
         return {
           ready,
           manifestVersion: manifest.manifestVersion,
+          manifestHasLastReportDoc: Boolean(manifest.windowApi.part.lastReport),
           manifestPartCount: manifest.operations.part.length,
           manifestAsmCount: manifest.operations.assembly.length,
           manifestBytes: JSON.stringify(manifest).length,
@@ -87,6 +91,11 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
           lastEvidenceValid: batchRes.results[batchRes.results.length - 1]?.evidence?.valid,
           lastVolume: batchRes.results[batchRes.results.length - 1]?.evidence?.volume,
           batchError: batchRes.error?.message,
+          reportAfterBatchOk: reportAfterBatch?.ok,
+          reportAfterBatchFinalRev: reportAfterBatch?.finalRevision,
+          reportAfterSnapScope: reportAfterSnap?.scope,
+          reportAfterSyncAndCamScope: reportAfterSyncAndCam?.scope,
+          reportAfterSyncAndCamFaceCount: reportAfterSyncAndCam?.part?.faceCount,
           syncRes,
         };
       },
@@ -95,6 +104,7 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
 
     expect(result.ready).toBe(true);
     expect(result.manifestVersion).toBe('1.0');
+    expect(result.manifestHasLastReportDoc).toBe(true);
     expect(result.manifestPartCount).toBeGreaterThanOrEqual(9);
     expect(result.manifestAsmCount).toBeGreaterThanOrEqual(8);
     expect(result.manifestBytes).toBeLessThan(25_000);
@@ -107,6 +117,11 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     expect(result.initRevision).toBe('rev-0');
     expect(result.batchOk, result.batchError).toBe(true);
     expect(result.finalRevision).toBe('rev-2');
+    expect(result.reportAfterBatchOk).toBe(true);
+    expect(result.reportAfterBatchFinalRev).toBe('rev-2');
+    expect(result.reportAfterSnapScope).toBe('part');
+    expect(result.reportAfterSyncAndCamScope).toBe('part');
+    expect(result.reportAfterSyncAndCamFaceCount).toBe(result.snapFaceCount);
     expect(result.lastEvidenceValid).toBe(true);
     expect(result.lastVolume).toBeGreaterThan(7900);
     expect(result.lastVolume).toBeLessThan(8000);
@@ -178,12 +193,16 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     expect(clipboardText).toBe(fullInspectText);
     const copiedInspectJson = JSON.parse(clipboardText) as { part?: { faceCount?: number }; faceCount?: number };
     expect(copiedInspectJson.part?.faceCount ?? copiedInspectJson.faceCount).toBe(6);
+    const apiInspectReport = await page.evaluate(() => window.fwcHeadless?.lastReport() ?? null);
+    expect(apiInspectReport).toEqual(copiedInspectJson);
     await expect(output).toHaveText(fullInspectText);
 
-    // 5. Sync to 3D viewport (also verifies stale copy status clears on new output)
+    // 5. Sync to 3D viewport (also verifies stale copy status clears on new output & lastReport stays Inspect)
     await page.getByTestId('headless-btn-sync').click();
     await expect(output).toContainText('"synced": true', { timeout: 30_000 });
     await expect(page.getByTestId('headless-output-copy-status')).toHaveCount(0);
+    const apiReportAfterSync = await page.evaluate(() => window.fwcHeadless?.lastReport() ?? null);
+    expect(apiReportAfterSync).toEqual(copiedInspectJson);
     const syncJson = await readJsonOutput();
     expect(syncJson.ok).toBe(true);
     expect(syncJson.synced).toBe(true);

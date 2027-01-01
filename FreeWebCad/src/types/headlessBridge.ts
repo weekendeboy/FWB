@@ -93,6 +93,14 @@ export interface HeadlessSnapshotResult {
   assembly?: ReturnType<WindowFwcHeadlessAssemblyAPI['getStateSnapshot']>;
 }
 
+export type HeadlessLastReport =
+  | HeadlessTransactionResult
+  | HeadlessBatchResult
+  | HeadlessModelInspection
+  | HeadlessSnapshotResult
+  | HeadlessRollbackResult
+  | { revision: HeadlessRevisionId; inspection: HeadlessModelInspection | null };
+
 export interface WindowFwcHeadlessAPI {
   readonly version: '1.0';
   manifest(): HeadlessCapabilityManifest;
@@ -122,6 +130,7 @@ export interface WindowFwcHeadlessAPI {
   exportWCAD(bodyId?: string, options?: { includeMeshCache?: boolean }): Promise<Uint8Array>;
   syncToViewport(options?: SyncToViewportOptions): Promise<SyncToViewportResult>;
   setCameraView(view: HeadlessCameraView, options?: HeadlessCameraViewOptions): Promise<void>;
+  lastReport(): HeadlessLastReport | null;
   readonly asm: WindowFwcHeadlessAssemblyBridgeAPI;
 }
 
