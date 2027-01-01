@@ -378,14 +378,14 @@ describe('Headless Capability Manifest & Window API consistency', () => {
     expect(manifest.windowApi.part.lastReport.signature).toContain('lastReport()');
   });
 
-  it('stays compact (< 25 KB minified JSON) and preserves main-thread zero-OCCT isolation', () => {
+  it('stays compact (< 32 KB minified JSON) and preserves main-thread zero-OCCT isolation', () => {
     const raw = serializeCapabilityManifest(false);
     const bytes = new TextEncoder().encode(raw).byteLength;
     const summary = getCapabilityManifestSummary();
 
     expect(summary.byteLength).toBe(bytes);
     expect(bytes).toBeGreaterThan(2_000);
-    expect(bytes).toBeLessThan(25_000);
+    expect(bytes).toBeLessThan(32_000);
 
     // Ensure manifest module never imports OCCT / PlaneGCS / worker modules
     const srcPath = fileURLToPath(new URL('../headlessCapabilityManifest.ts', import.meta.url));

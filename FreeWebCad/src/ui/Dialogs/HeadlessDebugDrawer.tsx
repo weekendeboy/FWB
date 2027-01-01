@@ -410,6 +410,20 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
     setJsonInput(JSON.stringify(example, null, 2));
   }, []);
 
+  const handleLoadPartLoftExample = useCallback(() => {
+    const bridge = getBridge();
+    const manifest = bridge ? bridge.manifest() : buildCapabilityManifest();
+    const example = { ...manifest.examples.partLoft, baseRevision: revision };
+    setJsonInput(JSON.stringify(example, null, 2));
+  }, [revision]);
+
+  const handleLoadPartSweepExample = useCallback(() => {
+    const bridge = getBridge();
+    const manifest = bridge ? bridge.manifest() : buildCapabilityManifest();
+    const example = { ...manifest.examples.partSweep, baseRevision: revision };
+    setJsonInput(JSON.stringify(example, null, 2));
+  }, [revision]);
+
   const handleInspect = useCallback(() => {
     void runAction(async (bridge) => {
       const res = await bridge.inspect();
@@ -805,8 +819,28 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
           </button>
         </div>
 
-        {/* Assembly helpers */}
+        {/* Part & Assembly helpers */}
         <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800">
+          <button
+            type="button"
+            data-testid="headless-btn-loft-example"
+            disabled={isBusy}
+            onClick={handleLoadPartLoftExample}
+            className="px-2 py-0.5 rounded bg-violet-900/70 hover:bg-violet-800/80 disabled:opacity-50 border border-violet-600/60 text-violet-100 text-[11px] font-medium cursor-pointer"
+            title="載入扭轉渦輪葉片 LOFT 放樣範例 JSON"
+          >
+            放樣葉片範例
+          </button>
+          <button
+            type="button"
+            data-testid="headless-btn-sweep-example"
+            disabled={isBusy}
+            onClick={handleLoadPartSweepExample}
+            className="px-2 py-0.5 rounded bg-teal-900/70 hover:bg-teal-800/80 disabled:opacity-50 border border-teal-600/60 text-teal-100 text-[11px] font-medium cursor-pointer"
+            title="載入沿路徑掃掠 SWEEP 範例 JSON"
+          >
+            掃掠範例
+          </button>
           <button
             type="button"
             data-testid="headless-btn-asm-example"

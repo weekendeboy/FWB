@@ -15,9 +15,11 @@ import { draftAdapter } from './adapters/draftAdapter';
 import { filletAdapter } from './adapters/filletAdapter';
 import { grooveAdapter } from './adapters/grooveAdapter';
 import { holeAdapter } from './adapters/holeAdapter';
+import { loftAdapter } from './adapters/loftAdapter';
 import { padAdapter } from './adapters/padAdapter';
 import { pocketAdapter } from './adapters/pocketAdapter';
 import { revolveAdapter } from './adapters/revolveAdapter';
+import { sweepAdapter } from './adapters/sweepAdapter';
 import { thickSolidAdapter } from './adapters/thickSolidAdapter';
 
 export interface HeadlessResolveTargetsContext<
@@ -247,5 +249,7 @@ export function createDefaultOperationRegistry(): HeadlessOperationRegistry {
   registry.register(grooveAdapter);
   registry.register(holeAdapter);
   registry.register(draftAdapter);
+  registry.register(loftAdapter);
+  registry.register(sweepAdapter);
   return registry;
 }

@@ -113,6 +113,8 @@ const KNOWN_OPERATION_TYPES = new Set<string>([
   'GROOVE',
   'HOLE',
   'DRAFT',
+  'LOFT',
+  'SWEEP',
 ]);
 
 function nowMs(): number {

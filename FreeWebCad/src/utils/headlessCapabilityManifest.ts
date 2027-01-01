@@ -121,6 +121,8 @@ export interface HeadlessCapabilityManifest {
   examples: {
     partPad: Record<string, unknown>;
     partFillet: Record<string, unknown>;
+    partLoft: Record<string, unknown>;
+    partSweep: Record<string, unknown>;
     assemblyBatch: AssemblyBatchExamplePayload;
   };
 }
@@ -162,6 +164,10 @@ const ERROR_CODE_DESCRIPTIONS: Record<HeadlessErrorCode, string> = {
   MATE_NOT_FOUND: 'Assembly mateId does not exist in current assembly.',
   MATE_CONFLICT: 'Proposed mate conflicts with existing constraints (rejected atomically).',
   REF_RESOLUTION_ERROR: '$ref path could not be resolved from prior completed batch step outputs.',
+  LOFT_SECTIONS_INVALID: 'LOFT cross-sections are insufficient, coplanar, open, self-intersecting, or have invalid transforms/hole counts.',
+  LOFT_KERNEL_FAILED: 'OCCT BRepOffsetAPI_ThruSections failed to build a valid loft shape.',
+  SWEEP_PATH_INVALID: 'SWEEP path is missing, disconnected, degenerate, or missing required binormal vector.',
+  SWEEP_KERNEL_FAILED: 'OCCT BRepOffsetAPI_MakePipeShell failed to build a valid swept solid.',
 };
 
 const WINDOW_PART_API_DOCS: Record<string, ManifestWindowApiMethodDoc> = {
@@ -744,6 +750,66 @@ function buildCachedManifest(): HeadlessCapabilityManifest {
               },
             },
           ],
+        },
+      },
+      partLoft: {
+        schemaVersion: '1.0',
+        commandId: 'ex-loft-twisted-blade',
+        baseRevision: 'rev-0',
+        mode: 'COMMIT',
+        operation: {
+          type: 'LOFT',
+          name: 'TwistedBlade',
+          operation: 'ADD',
+          isSolid: true,
+          isRuled: false,
+          sections: [
+            {
+              plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top', offset: 0 },
+              profile: { kind: 'RECTANGLE', center: { x: 0, y: 0 }, width: 20, height: 4 },
+              transform: { rotateDeg: 0, scale: 1 },
+            },
+            {
+              plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top', offset: 25 },
+              profile: { kind: 'RECTANGLE', center: { x: 0, y: 0 }, width: 20, height: 4 },
+              transform: { rotateDeg: 25, scale: 0.85, translate: { x: 1.5, y: 0 } },
+            },
+            {
+              plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top', offset: 50 },
+              profile: { kind: 'RECTANGLE', center: { x: 0, y: 0 }, width: 20, height: 4 },
+              transform: { rotateDeg: 50, scale: 0.65, translate: { x: 3, y: 0 } },
+            },
+          ],
+        },
+      },
+      partSweep: {
+        schemaVersion: '1.0',
+        commandId: 'ex-sweep-curved-pipe',
+        baseRevision: 'rev-0',
+        mode: 'COMMIT',
+        operation: {
+          type: 'SWEEP',
+          name: 'CurvedPipe',
+          operation: 'ADD',
+          profilePlane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top', offset: 0 },
+          profile: { kind: 'CIRCLE', center: { x: 0, y: 0 }, radius: 4 },
+          path: {
+            kind: 'SKETCH',
+            plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front', offset: 0 },
+            entities: [
+              { type: 'LINE', start: { x: 0, y: 0 }, end: { x: 0, y: 20 } },
+              {
+                type: 'ARC',
+                center: { x: 20, y: 20 },
+                radius: 20,
+                startAngle: Math.PI * 0.5,
+                endAngle: Math.PI,
+              },
+              { type: 'LINE', start: { x: 20, y: 40 }, end: { x: 40, y: 40 } },
+            ],
+          },
+          orientationMode: 'FRENET',
+          transitionMode: 'ROUND_CORNER',
         },
       },
       assemblyBatch: createBasePlatePadCoincidentExample('rev-0'),

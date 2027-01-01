@@ -356,7 +356,92 @@ export interface HeadlessDraftOperation {
   isReversed?: boolean;
 }
 
-/** 預留聯合擴充點（未來可加入 SWEEP / LOFT 等） */
+export type HeadlessLoftOperationMode = 'ADD' | 'SUBTRACT';
+
+export interface HeadlessLoftSectionTransform {
+  /** 剖面平面內 2D 平移 (mm)，於縮放與旋轉後套用 */
+  translate?: Point2D;
+  /** 繞剖面原點 (0,0) 之逆時針平面旋轉角度 (deg) */
+  rotateDeg?: number;
+  /** 等比例 (> 0) 或非等比例 { x, y } (> 0) 縮放因子 */
+  scale?: number | Point2D;
+}
+
+export interface HeadlessLoftSectionSpec {
+  /** 選用之確定性截面草圖 ID */
+  sketchId?: string;
+  /** 截面所在基準面或實體平面 */
+  plane: HeadlessSketchPlaneSpec;
+  /** 2D 封閉輪廓 */
+  profile: HeadlessSketchProfile;
+  /** 選用之剖面內縮放/旋轉/平移變換（用於渦輪葉片扭轉與漸縮） */
+  transform?: HeadlessLoftSectionTransform;
+}
+
+export interface HeadlessLoftOperation {
+  type: 'LOFT';
+  featureId?: string;
+  name?: string;
+  /** 增料（預設 'ADD'）或除料（'SUBTRACT'，需基底實體） */
+  operation?: HeadlessLoftOperationMode;
+  /** 有序放樣截面清單（至少 2 個；isClosed=true 時至少 3 個） */
+  sections: HeadlessLoftSectionSpec[];
+  /** 是否產生封閉實體（預設 true） */
+  isSolid?: boolean;
+  /** 是否為直紋放樣（預設 false = C2 平滑過渡） */
+  isRuled?: boolean;
+  /** 是否將末截面閉環回連首截面（預設 false） */
+  isClosed?: boolean;
+  /** 是否啟用 ThruSections 參數化平滑（預設 false） */
+  useSmoothing?: boolean;
+  /** 增料時是否與基底實體合併（預設 true） */
+  mergeSolids?: boolean;
+}
+
+export type HeadlessSweepOperationMode = 'ADD' | 'SUBTRACT';
+
+export type HeadlessSweepOrientationMode = 'STANDARD' | 'FRENET' | 'FIXED' | 'BINORMAL';
+
+export type HeadlessSweepTransitionMode = 'TRANSFORMED' | 'RIGHT_CORNER' | 'ROUND_CORNER';
+
+export interface HeadlessSweepSketchPathSpec {
+  kind: 'SKETCH';
+  sketchId?: string;
+  plane: HeadlessSketchPlaneSpec;
+  entities: HeadlessSketchEntitySpec[];
+}
+
+export interface HeadlessSweepEdgesPathSpec {
+  kind: 'EDGES';
+  targets: SemanticTopoSelector[];
+}
+
+export type HeadlessSweepPathSpec = HeadlessSweepSketchPathSpec | HeadlessSweepEdgesPathSpec;
+
+export interface HeadlessSweepOperation {
+  type: 'SWEEP';
+  featureId?: string;
+  profileSketchId?: string;
+  name?: string;
+  /** 增料（預設 'ADD'）或除料（'SUBTRACT'，需基底實體） */
+  operation?: HeadlessSweepOperationMode;
+  /** 截面所在基準面或實體平面 */
+  profilePlane: HeadlessSketchPlaneSpec;
+  /** 2D 封閉截面輪廓 */
+  profile: HeadlessSketchProfile;
+  /** 掃掠路徑（2D 路徑草圖或基底實體邊線選取器） */
+  path: HeadlessSweepPathSpec;
+  /** 掃掠標架方向模式（預設 'STANDARD'） */
+  orientationMode?: HeadlessSweepOrientationMode;
+  /** orientationMode === 'BINORMAL' 時之常數副法線向量 */
+  binormalVector?: Vector3D;
+  /** 轉角過渡模式（預設 'TRANSFORMED'） */
+  transitionMode?: HeadlessSweepTransitionMode;
+  /** 增料時是否與基底實體合併（預設 true） */
+  mergeSolids?: boolean;
+}
+
+/** Part Headless 幾何操作聯合型別 */
 export type HeadlessOperation =
   | HeadlessFilletOperation
   | HeadlessChamferOperation
@@ -366,7 +451,9 @@ export type HeadlessOperation =
   | HeadlessRevolveOperation
   | HeadlessGrooveOperation
   | HeadlessHoleOperation
-  | HeadlessDraftOperation;
+  | HeadlessDraftOperation
+  | HeadlessLoftOperation
+  | HeadlessSweepOperation;
 
 /** 步驟間引用前步結果之 $ref 表達式，例如 { "$ref": "step1.instanceId" } */
 export interface HeadlessRefExpression {
@@ -526,6 +613,10 @@ export const HEADLESS_ERROR_CODES = [
   'MATE_NOT_FOUND',
   'MATE_CONFLICT',
   'REF_RESOLUTION_ERROR',
+  'LOFT_SECTIONS_INVALID',
+  'LOFT_KERNEL_FAILED',
+  'SWEEP_PATH_INVALID',
+  'SWEEP_KERNEL_FAILED',
 ] as const;
 
 export type HeadlessErrorCode = (typeof HEADLESS_ERROR_CODES)[number];

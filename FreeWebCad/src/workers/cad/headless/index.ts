@@ -82,6 +82,14 @@ export {
   draftAdapter,
 } from './adapters/draftAdapter';
 export {
+  LOFT_EVIDENCE_GATE_RULES,
+  loftAdapter,
+} from './adapters/loftAdapter';
+export {
+  SWEEP_EVIDENCE_GATE_RULES,
+  sweepAdapter,
+} from './adapters/sweepAdapter';
+export {
   buildHeadlessSketchFeature,
   buildSketchEntitiesFromProfile,
   resolveHeadlessSketchPlane,
