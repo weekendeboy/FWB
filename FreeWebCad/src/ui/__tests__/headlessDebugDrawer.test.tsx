@@ -37,6 +37,8 @@ const REQUIRED_DRAWER_TEST_IDS = [
   'headless-debug-drawer',
   'headless-status-revision',
   'headless-drawer-close',
+  'headless-manifest-summary',
+  'headless-btn-copy-manifest',
   'headless-json-input',
   'headless-btn-init',
   'headless-btn-schema',

@@ -211,6 +211,8 @@ export const ASSEMBLY_COMMAND_JSON_SCHEMA = {
                 {
                   type: 'object',
                   required: ['kind', 'spec'],
+                  description:
+                    'Y-up primitives in mm with bottom-center origin (0,0,0): box {width(X),height(Y),depth(Z)} Y:[0,height]; cylinder {radius,height(Y)} axis +Y; plateWithHole {width(X),height(Z),thickness(Y),holeRadius,holeOffsetX?,holeOffsetZ?} Y:[0,thickness].',
                   properties: {
                     kind: { const: 'PRIMITIVE' },
                     spec: { type: 'object' },
@@ -262,6 +264,14 @@ export const ASSEMBLY_COMMAND_JSON_SCHEMA = {
             alignment: { type: 'string', enum: [...MATE_ALIGNMENTS] },
             value: { type: 'number' },
             lockRotation: { type: 'boolean' },
+            targetA2: { type: 'object' },
+            targetB2: { type: 'object' },
+            symmetryPlane: { type: 'object' },
+            widthMode: { type: 'string', enum: [...WIDTH_MATE_MODES] },
+            limitMin: { type: 'number' },
+            limitMax: { type: 'number' },
+            gearRatio: { type: 'number' },
+            screwPitch: { type: 'number' },
           },
         },
         {

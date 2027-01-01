@@ -1,7 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { HeadlessBatchResult, HeadlessTransactionResult } from '../../types/headless';
 import type { HeadlessCameraView, WindowFwcHeadlessAPI } from '../../types/headlessBridge';
 import { createBasePlatePadCoincidentExample } from '../../utils/headlessAssemblyExamples';
+import {
+  buildCapabilityManifest,
+  getCapabilityManifestSummary,
+  serializeCapabilityManifest,
+} from '../../utils/headlessCapabilityManifest';
 
 export const HEADLESS_DRAWER_TOGGLE_EVENT = 'fwc-toggle-headless-drawer';
 
@@ -217,6 +222,8 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const [revision, setRevision] = useState<string>('-');
   const [kernelReady, setKernelReady] = useState<boolean>(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const manifestSummary = useMemo(() => getCapabilityManifestSummary(), []);
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -284,34 +291,57 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
 
   const handleSchema = useCallback(() => {
     const bridge = getBridge();
-    if (!bridge) {
-      setStepSummaries([]);
-      setJsonOutput(
-        formatJsonOutput({
-          ok: false,
-          error: { code: 'BRIDGE_UNAVAILABLE', message: 'window.fwcHeadless is not mounted.' },
-        })
-      );
-      return;
-    }
+    const manifest = bridge ? bridge.manifest() : buildCapabilityManifest();
     setStepSummaries([]);
-    setJsonOutput(formatJsonOutput(bridge.getSchema()));
+    setJsonOutput(formatJsonOutput(manifest));
+  }, []);
+
+  const handleCopyManifest = useCallback(async () => {
+    const bridge = getBridge();
+    const text = bridge ? JSON.stringify(bridge.manifest(), null, 2) : serializeCapabilityManifest(true);
+    let copied = false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const helper = document.createElement('textarea');
+        helper.value = text;
+        helper.setAttribute('readonly', 'true');
+        helper.style.position = 'fixed';
+        helper.style.opacity = '0';
+        document.body.appendChild(helper);
+        helper.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(helper);
+      } catch {
+        copied = false;
+      }
+    }
+    setCopyStatus(copied ? 'copied' : 'failed');
+    setStepSummaries([]);
+    setJsonOutput(text);
+    setTimeout(() => setCopyStatus('idle'), 2000);
   }, []);
 
   const handleAsmSchema = useCallback(() => {
     const bridge = getBridge();
-    if (!bridge) {
-      setStepSummaries([]);
-      setJsonOutput(
-        formatJsonOutput({
-          ok: false,
-          error: { code: 'BRIDGE_UNAVAILABLE', message: 'window.fwcHeadless is not mounted.' },
-        })
-      );
-      return;
-    }
+    const manifest = bridge ? bridge.manifest() : buildCapabilityManifest();
     setStepSummaries([]);
-    setJsonOutput(formatJsonOutput(bridge.asm.getSchema()));
+    setJsonOutput(
+      formatJsonOutput({
+        schemaVersion: manifest.schemaVersion,
+        coordinates: manifest.coordinates,
+        operations: manifest.operations.assembly,
+        windowApi: manifest.windowApi.assembly,
+        example: manifest.examples.assemblyBatch,
+      })
+    );
   }, []);
 
   const handleLoadAsmExample = useCallback(() => {
@@ -575,6 +605,62 @@ export const HeadlessDebugDrawer: React.FC<HeadlessDebugDrawerProps> = ({ defaul
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-3 space-y-2.5 min-h-0">
+        {/* Compact Capability Manifest summary + one-click copy */}
+        <div
+          data-testid="headless-manifest-summary"
+          className="p-2 rounded bg-slate-950/90 border border-slate-700/80 space-y-1.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-slate-100 truncate">
+                Manifest v{manifestSummary.manifestVersion} ·{' '}
+                <span className="font-mono font-normal text-slate-300">
+                  {(manifestSummary.byteLength / 1024).toFixed(1)} KB
+                </span>
+              </div>
+              <div className="text-[10px] font-mono text-slate-400 truncate">
+                {manifestSummary.coordinateSummary}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="headless-btn-copy-manifest"
+              onClick={() => {
+                void handleCopyManifest();
+              }}
+              className="shrink-0 px-2.5 py-1 rounded bg-sky-700/80 hover:bg-sky-600/80 border border-sky-500/60 text-sky-50 text-[11px] font-medium cursor-pointer"
+            >
+              {copyStatus === 'copied'
+                ? '已複製'
+                : copyStatus === 'failed'
+                  ? '複製失敗'
+                  : '複製 Manifest'}
+            </button>
+          </div>
+          <div className="text-[10px] font-mono text-amber-300/90 leading-snug">
+            {manifestSummary.primitiveOriginSummary}
+          </div>
+          <div className="text-[10px] font-mono text-slate-300 leading-snug break-words">
+            <span className="text-slate-400">Part({manifestSummary.partOpCount}):</span>{' '}
+            {manifestSummary.partOpTypes.join(', ')}
+          </div>
+          <div className="text-[10px] font-mono text-slate-300 leading-snug break-words">
+            <span className="text-slate-400">ASM({manifestSummary.assemblyOpCount}):</span>{' '}
+            {manifestSummary.assemblyOpTypes.join(', ')}
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
+            <span>Errors: {manifestSummary.errorCodeCount} · window.fwcHeadless.manifest()</span>
+            {copyStatus !== 'idle' && (
+              <span
+                data-testid="headless-manifest-copy-status"
+                className={copyStatus === 'copied' ? 'text-emerald-300' : 'text-rose-300'}
+              >
+                {copyStatus === 'copied' ? 'Copied JSON' : 'Copy failed (shown below)'}
+              </span>
+            )}
+          </div>
+        </div>
+
         <textarea
           data-testid="headless-json-input"
           value={jsonInput}

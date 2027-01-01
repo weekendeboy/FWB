@@ -511,21 +511,24 @@ export interface AIAssemblyCommandEnvelope {
 
 export type AIAnyCommandEnvelope = AICommandEnvelope | AIAssemblyCommandEnvelope;
 
-export type HeadlessErrorCode =
-  | 'SCHEMA_VALIDATION_ERROR'
-  | 'REVISION_CONFLICT'
-  | 'BODY_NOT_FOUND'
-  | 'BASE_SOLID_MISSING'
-  | 'TOPO_REF_MISSING'
-  | 'TOPO_REF_AMBIGUOUS'
-  | 'PRECHECK_FAILED'
-  | 'KERNEL_EXECUTION_FAILED'
-  | 'EVIDENCE_GATE_FAILED'
-  | 'ROLLBACK_FAILED'
-  | 'INSTANCE_NOT_FOUND'
-  | 'MATE_NOT_FOUND'
-  | 'MATE_CONFLICT'
-  | 'REF_RESOLUTION_ERROR';
+export const HEADLESS_ERROR_CODES = [
+  'SCHEMA_VALIDATION_ERROR',
+  'REVISION_CONFLICT',
+  'BODY_NOT_FOUND',
+  'BASE_SOLID_MISSING',
+  'TOPO_REF_MISSING',
+  'TOPO_REF_AMBIGUOUS',
+  'PRECHECK_FAILED',
+  'KERNEL_EXECUTION_FAILED',
+  'EVIDENCE_GATE_FAILED',
+  'ROLLBACK_FAILED',
+  'INSTANCE_NOT_FOUND',
+  'MATE_NOT_FOUND',
+  'MATE_CONFLICT',
+  'REF_RESOLUTION_ERROR',
+] as const;
+
+export type HeadlessErrorCode = (typeof HEADLESS_ERROR_CODES)[number];
 
 export interface HeadlessValidationIssue {
   path: string;

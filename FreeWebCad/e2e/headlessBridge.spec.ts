@@ -57,17 +57,28 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
           throw new Error('window.fwcHeadless is not mounted');
         }
         const ready = await api.whenReady(60_000);
+        const manifest = api.manifest();
         const schemaJson = JSON.stringify(api.getSchema());
         const initRes = await api.init();
+        const previewRes = await api.preview(padCmd);
         const batchRes = await api.executeBatch([padCmd, filletCmd], {
           atomic: true,
           autoChainRevision: true,
         });
+        const snap = await api.snapshot({ scope: 'part' });
         const syncRes = await api.syncToViewport({ timeoutMs: 30_000, autoFit: true });
         await api.setCameraView('iso');
         await api.setCameraView('front');
         return {
           ready,
+          manifestVersion: manifest.manifestVersion,
+          manifestPartCount: manifest.operations.part.length,
+          manifestAsmCount: manifest.operations.assembly.length,
+          manifestBytes: JSON.stringify(manifest).length,
+          previewMode: previewRes.mode,
+          previewRevision: previewRes.newRevision,
+          snapOk: snap.ok,
+          snapFaceCount: snap.part?.faceCount ?? 0,
           hasPadSchema: schemaJson.includes('PAD'),
           hasFilletSchema: schemaJson.includes('FILLET'),
           initRevision: initRes.revision,
@@ -83,6 +94,14 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     );
 
     expect(result.ready).toBe(true);
+    expect(result.manifestVersion).toBe('1.0');
+    expect(result.manifestPartCount).toBeGreaterThanOrEqual(9);
+    expect(result.manifestAsmCount).toBeGreaterThanOrEqual(8);
+    expect(result.manifestBytes).toBeLessThan(25_000);
+    expect(result.previewMode).toBe('PREVIEW');
+    expect(result.previewRevision).toBe('rev-0');
+    expect(result.snapOk).toBe(true);
+    expect(result.snapFaceCount).toBeGreaterThan(0);
     expect(result.hasPadSchema).toBe(true);
     expect(result.hasFilletSchema).toBe(true);
     expect(result.initRevision).toBe('rev-0');
@@ -122,7 +141,12 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
       return JSON.parse(text ?? '{}') as Record<string, unknown>;
     };
 
-    // 1. Schema
+    // 0. Manifest summary visible + copy button outputs compact manifest
+    await expect(page.getByTestId('headless-manifest-summary')).toContainText('bottom-center (0,0,0)');
+    await page.getByTestId('headless-btn-copy-manifest').click();
+    await expect(output).toContainText('"manifestVersion": "1.0"');
+
+    // 1. Schema button displays compact manifest
     await page.getByTestId('headless-btn-schema').click();
     await expect(output).toContainText('"schemaVersion"');
 

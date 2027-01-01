@@ -18,6 +18,8 @@ import type {
   HeadlessCameraView,
   HeadlessCameraViewOptions,
   HeadlessOrientationEventDetail,
+  HeadlessSnapshotOptions,
+  HeadlessSnapshotResult,
   SyncToViewportOptions,
   SyncToViewportResult,
   WindowFwcHeadlessAPI,
@@ -37,6 +39,7 @@ import {
   isAssemblyCommandInput,
   type BuildIsolatedPartDocumentFn,
 } from './headlessAssemblyJsonEngine';
+import { buildCapabilityManifest } from './headlessCapabilityManifest';
 
 /**
  * 瀏覽器主執行緒 Headless AI 幾何橋接層（window.fwcHeadless）
@@ -354,8 +357,41 @@ export function createHeadlessBrowserBridge(
     buildPartDocument: buildIsolatedPartDoc,
   });
 
+  const execute = async (rawCommand: unknown): Promise<HeadlessTransactionResult> => {
+    if (isAssemblyCommandInput(rawCommand)) {
+      return asmJsonEngine.execute(rawCommand);
+    }
+    const worker = await ensureReadyWorker();
+    const fn = worker.executeHeadlessCommand;
+    if (typeof fn !== 'function') {
+      throw new Error('CAD worker does not expose executeHeadlessCommand RPC.');
+    }
+    return fn(rawCommand);
+  };
+
+  const inspect = async (
+    bodyId?: string,
+    options?: HeadlessModelInspectionOptions
+  ): Promise<HeadlessModelInspection | null> => {
+    const worker = await ensureReadyWorker();
+    const fn = worker.inspectHeadlessModel;
+    if (typeof fn !== 'function') {
+      throw new Error('CAD worker does not expose inspectHeadlessModel RPC.');
+    }
+    return fn(bodyId, options);
+  };
+
+  const withForcedMode = (rawCommand: unknown, mode: 'PREVIEW' | 'COMMIT'): unknown => {
+    if (typeof rawCommand === 'object' && rawCommand !== null && !Array.isArray(rawCommand)) {
+      return { ...(rawCommand as Record<string, unknown>), mode };
+    }
+    return rawCommand;
+  };
+
   return {
     version: '1.0',
+
+    manifest: () => buildCapabilityManifest(),
 
     whenReady,
 
@@ -381,29 +417,26 @@ export function createHeadlessBrowserBridge(
       return fn(targetDoc);
     },
 
-    async inspect(
-      bodyId?: string,
-      options?: HeadlessModelInspectionOptions
-    ): Promise<HeadlessModelInspection | null> {
-      const worker = await ensureReadyWorker();
-      const fn = worker.inspectHeadlessModel;
-      if (typeof fn !== 'function') {
-        throw new Error('CAD worker does not expose inspectHeadlessModel RPC.');
+    inspect,
+
+    async snapshot(options?: HeadlessSnapshotOptions): Promise<HeadlessSnapshotResult> {
+      const scope =
+        options?.scope ?? (useAssemblyStore.getState().isAssemblyMode ? 'assembly' : 'part');
+      const result: HeadlessSnapshotResult = { ok: true, scope };
+      if (scope === 'part' || scope === 'both') {
+        result.part = await inspect(options?.bodyId, options?.inspection);
       }
-      return fn(bodyId, options);
+      if (scope === 'assembly' || scope === 'both') {
+        result.assembly = baseAsmApi.getStateSnapshot();
+      }
+      return result;
     },
 
-    async execute(rawCommand: unknown): Promise<HeadlessTransactionResult> {
-      if (isAssemblyCommandInput(rawCommand)) {
-        return asmJsonEngine.execute(rawCommand);
-      }
-      const worker = await ensureReadyWorker();
-      const fn = worker.executeHeadlessCommand;
-      if (typeof fn !== 'function') {
-        throw new Error('CAD worker does not expose executeHeadlessCommand RPC.');
-      }
-      return fn(rawCommand);
-    },
+    execute,
+
+    preview: (rawCommand: unknown) => execute(withForcedMode(rawCommand, 'PREVIEW')),
+
+    commit: (rawCommand: unknown) => execute(withForcedMode(rawCommand, 'COMMIT')),
 
     async executeBatch(
       commands: readonly unknown[],
