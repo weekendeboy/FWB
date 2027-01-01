@@ -211,15 +211,22 @@ function buildSectionSketches(params: {
   oc?: Parameters<typeof buildHeadlessSketchFeature>[0]['oc'];
   baseShape?: TopoDS_Shape | null;
   namedRefs?: Record<string, TopoSubShapeRef>;
+  bodyFeatures?: readonly FeatureNode[];
   scope?: Parameters<typeof buildHeadlessSketchFeature>[0]['scope'];
 }):
   | { ok: true; sketches: SketchFeature[]; sectionRefs: LoftSectionRef[] }
   | {
       ok: false;
-      code: 'LOFT_SECTIONS_INVALID' | 'TOPO_REF_MISSING' | 'TOPO_REF_AMBIGUOUS' | 'PRECHECK_FAILED';
+      code:
+        | 'LOFT_SECTIONS_INVALID'
+        | 'TOPO_REF_MISSING'
+        | 'TOPO_REF_AMBIGUOUS'
+        | 'PRECHECK_FAILED'
+        | 'DATUM_REF_NOT_FOUND'
+        | 'REF_RESOLUTION_ERROR';
       message: string;
     } {
-  const { featureId, baseFeatureId, operation, oc, baseShape, namedRefs, scope } = params;
+  const { featureId, baseFeatureId, operation, oc, baseShape, namedRefs, bodyFeatures, scope } = params;
 
   if (!Array.isArray(operation.sections) || operation.sections.length < 2) {
     return {
@@ -262,6 +269,7 @@ function buildSectionSketches(params: {
       oc,
       baseShape,
       supportFaceRef,
+      bodyFeatures,
       scope,
     });
 
@@ -397,7 +405,7 @@ export const loftAdapter: HeadlessOperationAdapter<HeadlessLoftOperation, TopoDS
     };
   },
 
-  preview({ oc, commandId, baseShape, operation, namedRefs, scope }) {
+  preview({ oc, commandId, baseShape, operation, namedRefs, bodyFeatures, scope }) {
     const mode = operation.operation ?? 'ADD';
     if (mode === 'SUBTRACT' && (!baseShape || baseShape.IsNull())) {
       return {
@@ -414,6 +422,7 @@ export const loftAdapter: HeadlessOperationAdapter<HeadlessLoftOperation, TopoDS
       oc,
       baseShape,
       namedRefs,
+      bodyFeatures,
       scope,
     });
     if (!built.ok) {
@@ -477,7 +486,7 @@ export const loftAdapter: HeadlessOperationAdapter<HeadlessLoftOperation, TopoDS
     }
   },
 
-  buildFeature({ commandId, baseFeatureId, operation, namedRefs, oc, baseShape }) {
+  buildFeature({ commandId, baseFeatureId, operation, namedRefs, oc, baseShape, bodyFeatures }) {
     const mode = operation.operation ?? 'ADD';
     if (mode === 'SUBTRACT' && (!baseShape || baseShape.IsNull())) {
       return {
@@ -495,6 +504,7 @@ export const loftAdapter: HeadlessOperationAdapter<HeadlessLoftOperation, TopoDS
       oc,
       baseShape,
       namedRefs,
+      bodyFeatures,
     });
     if (!built.ok) {
       return {

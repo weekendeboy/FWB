@@ -52,7 +52,7 @@ export const grooveAdapter: HeadlessOperationAdapter<HeadlessGrooveOperation> = 
   evidenceGateRules: GROOVE_EVIDENCE_GATE_RULES,
 
   resolveTargets({ oc, baseShape, baseFeatureId, operation }) {
-    if (operation.plane.kind === 'DEFAULT_PLANE') {
+    if (operation.plane.kind === 'DEFAULT_PLANE' || operation.plane.kind === 'DATUM_PLANE') {
       return {
         ok: true,
         refs: [],
@@ -105,7 +105,7 @@ export const grooveAdapter: HeadlessOperationAdapter<HeadlessGrooveOperation> = 
     };
   },
 
-  preview({ oc, commandId, baseShape, operation, resolvedRefs, namedRefs, scope }) {
+  preview({ oc, commandId, baseShape, operation, resolvedRefs, namedRefs, bodyFeatures, scope }) {
     const angleErr = validateRevolveAngle(operation.angle, 'GROOVE');
     if (angleErr) {
       return {
@@ -129,6 +129,7 @@ export const grooveAdapter: HeadlessOperationAdapter<HeadlessGrooveOperation> = 
       oc,
       baseShape,
       supportFaceRef,
+      bodyFeatures,
       scope,
     });
 
@@ -198,7 +199,7 @@ export const grooveAdapter: HeadlessOperationAdapter<HeadlessGrooveOperation> = 
     }
   },
 
-  buildFeature({ commandId, baseFeatureId, operation, resolvedRefs, namedRefs, oc, baseShape }) {
+  buildFeature({ commandId, baseFeatureId, operation, resolvedRefs, namedRefs, oc, baseShape, bodyFeatures }) {
     const angleErr = validateRevolveAngle(operation.angle, 'GROOVE');
     if (angleErr) {
       return {
@@ -221,6 +222,7 @@ export const grooveAdapter: HeadlessOperationAdapter<HeadlessGrooveOperation> = 
       oc,
       baseShape,
       supportFaceRef,
+      bodyFeatures,
     });
 
     if (!sketchRes.ok) {

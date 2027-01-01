@@ -105,9 +105,9 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     expect(result.ready).toBe(true);
     expect(result.manifestVersion).toBe('1.0');
     expect(result.manifestHasLastReportDoc).toBe(true);
-    expect(result.manifestPartCount).toBeGreaterThanOrEqual(9);
+    expect(result.manifestPartCount).toBeGreaterThanOrEqual(25);
     expect(result.manifestAsmCount).toBeGreaterThanOrEqual(9);
-    expect(result.manifestBytes).toBeLessThan(32_000);
+    expect(result.manifestBytes).toBeLessThan(48_000);
     expect(result.previewMode).toBe('PREVIEW');
     expect(result.previewRevision).toBe('rev-0');
     expect(result.snapOk).toBe(true);
@@ -238,11 +238,24 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
       await api.whenReady(60_000);
       const manifest = api.manifest();
 
-      // Part examples: preview PAD on rev-0, commit PAD to rev-1, preview FILLET on rev-1
+      // Part examples: preview Batch 1 reference geometry on rev-0, preview PAD on rev-0, commit PAD to rev-1, preview FILLET/SPLIT/MIRROR on rev-1
       await api.init();
+      const b1Previews = [] as Array<{ key: string; ok: boolean; mode: string; rev: string; error?: string }>;
+      for (const key of ['partDatumPlane', 'partDatumLine', 'partDatumPoint', 'partHelix'] as const) {
+        const res = await api.preview(manifest.examples[key]);
+        b1Previews.push({
+          key,
+          ok: res.ok,
+          mode: res.mode,
+          rev: res.newRevision,
+          ...(res.error ? { error: `${res.error.code}: ${res.error.message}` } : {}),
+        });
+      }
       const padPreview = await api.preview(manifest.examples.partPad);
       const padCommit = await api.commit(manifest.examples.partPad);
       const filletPreview = await api.preview(manifest.examples.partFillet);
+      const splitPreview = await api.preview({ ...manifest.examples.partSplit, baseRevision: 'rev-1' });
+      const mirrorPreview = await api.preview({ ...manifest.examples.partMirror, baseRevision: 'rev-1' });
 
       // Part pattern batch example: all-PREVIEW on rev-0 (no side-effect), then COMMIT
       await api.init();
@@ -290,9 +303,12 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
       });
 
       return {
+        b1Previews,
         padPreview: { ok: padPreview.ok, mode: padPreview.mode, rev: padPreview.newRevision, error: padPreview.error },
         padCommit: { ok: padCommit.ok, rev: padCommit.newRevision, error: padCommit.error },
         filletPreview: { ok: filletPreview.ok, mode: filletPreview.mode, rev: filletPreview.newRevision, error: filletPreview.error },
+        splitPreview: { ok: splitPreview.ok, mode: splitPreview.mode, rev: splitPreview.newRevision, error: splitPreview.error },
+        mirrorPreview: { ok: mirrorPreview.ok, mode: mirrorPreview.mode, rev: mirrorPreview.newRevision, error: mirrorPreview.error },
         patternBatchPreview: {
           ok: patternBatchPreview.ok,
           finalRevision: patternBatchPreview.finalRevision,
@@ -315,6 +331,11 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
       };
     });
 
+    for (const item of results.b1Previews) {
+      expect(item.ok, `${item.key}: ${item.error ?? ''}`).toBe(true);
+      expect(item.mode).toBe('PREVIEW');
+      expect(item.rev).toBe('rev-0');
+    }
     expect(results.padPreview.ok, JSON.stringify(results.padPreview.error)).toBe(true);
     expect(results.padPreview.mode).toBe('PREVIEW');
     expect(results.padPreview.rev).toBe('rev-0');
@@ -323,6 +344,12 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     expect(results.filletPreview.ok, JSON.stringify(results.filletPreview.error)).toBe(true);
     expect(results.filletPreview.mode).toBe('PREVIEW');
     expect(results.filletPreview.rev).toBe('rev-1');
+    expect(results.splitPreview.ok, JSON.stringify(results.splitPreview.error)).toBe(true);
+    expect(results.splitPreview.mode).toBe('PREVIEW');
+    expect(results.splitPreview.rev).toBe('rev-1');
+    expect(results.mirrorPreview.ok, JSON.stringify(results.mirrorPreview.error)).toBe(true);
+    expect(results.mirrorPreview.mode).toBe('PREVIEW');
+    expect(results.mirrorPreview.rev).toBe('rev-1');
     expect(results.patternBatchPreview.ok, JSON.stringify(results.patternBatchPreview.error)).toBe(true);
     expect(results.patternBatchPreview.finalRevision).toBe('rev-0');
     expect(results.patternBatchPreview.lastMode).toBe('PREVIEW');

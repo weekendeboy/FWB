@@ -132,6 +132,14 @@ export interface HeadlessCapabilityManifest {
     partEditFeature: Record<string, unknown>;
     partSuppress: Record<string, unknown>;
     partDeleteFeature: Record<string, unknown>;
+    partDatumPlane: Record<string, unknown>;
+    partDatumLine: Record<string, unknown>;
+    partDatumPoint: Record<string, unknown>;
+    partHelix: Record<string, unknown>;
+    partRib: Record<string, unknown>;
+    partBoolean: Record<string, unknown>;
+    partSplit: Record<string, unknown>;
+    partMirror: Record<string, unknown>;
     asmExport: Record<string, unknown>;
     assemblyBatch: AssemblyBatchExamplePayload;
   };
@@ -188,6 +196,18 @@ const ERROR_CODE_DESCRIPTIONS: Record<HeadlessErrorCode, string> = {
   FEATURE_HAS_DEPENDENTS: 'Feature is referenced downstream (set cascade:true to delete).',
   EDIT_PARAMS_INVALID: 'EDIT_FEATURE params rejected or forbidden key supplied.',
   EXPORT_FAILED: 'Part or assembly export verification or encoding failed.',
+  DATUM_PARAMS_INVALID: 'Datum plane/line/point parameters invalid.',
+  DATUM_REF_NOT_FOUND: 'Referenced datum or topology entity missing or suppressed.',
+  HELIX_PARAMS_INVALID: 'HELIX curve parameters invalid.',
+  HELIX_KERNEL_FAILED: 'OCCT helix curve construction failed.',
+  RIB_PARAMS_INVALID: 'RIB sketch or thickness parameters invalid.',
+  RIB_KERNEL_FAILED: 'OCCT rib extrusion/fusion failed.',
+  BOOLEAN_TARGET_NOT_FOUND: 'BOOLEAN target or tool body feature missing.',
+  BOOLEAN_KERNEL_FAILED: 'OCCT multi-body boolean failed.',
+  SPLIT_TOOLS_INVALID: 'SPLIT cutting tools or keptBodyIndices invalid.',
+  SPLIT_KERNEL_FAILED: 'OCCT split/slice body operation failed.',
+  MIRROR_PARAMS_INVALID: 'MIRROR plane or sourceFeatureIds invalid.',
+  MIRROR_KERNEL_FAILED: 'OCCT mirror transform/fusion failed.',
 };
 
 const WINDOW_PART_API_DOCS: Record<string, ManifestWindowApiMethodDoc> = {
@@ -775,6 +795,104 @@ function buildCachedManifest(): HeadlessCapabilityManifest {
           type: 'DELETE_FEATURE',
           featureId: 'fillet-1',
           cascade: false,
+        },
+      },
+      partDatumPlane: {
+        schemaVersion: '1.0',
+        commandId: 'ex-datum-plane',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'DATUM_PLANE',
+          mode: 'OFFSET',
+          basePlane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+          offset: 20,
+        },
+      },
+      partDatumLine: {
+        schemaVersion: '1.0',
+        commandId: 'ex-datum-line',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'DATUM_LINE',
+          mode: 'TWO_POINTS',
+          point1: { kind: 'POINT3D', point: { x: 0, y: 0, z: 0 } },
+          point2: { kind: 'POINT3D', point: { x: 0, y: 50, z: 0 } },
+        },
+      },
+      partDatumPoint: {
+        schemaVersion: '1.0',
+        commandId: 'ex-datum-point',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'DATUM_POINT',
+          mode: 'COORDINATES',
+          coordinates: { x: 10, y: 20, z: 30 },
+        },
+      },
+      partHelix: {
+        schemaVersion: '1.0',
+        commandId: 'ex-helix',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'HELIX',
+          definitionMode: 'PITCH_AND_REVOLUTIONS',
+          radius: 10,
+          pitch: 4,
+          revolutions: 3,
+        },
+      },
+      partRib: {
+        schemaVersion: '1.0',
+        commandId: 'ex-rib',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'RIB',
+          plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-front' },
+          profile: {
+            kind: 'ENTITIES',
+            entities: [{ type: 'LINE', start: { x: -10, y: 15 }, end: { x: 15, y: 0 } }],
+          },
+          thickness: 4,
+          extrusionMode: 'PARALLEL_TO_SKETCH',
+        },
+      },
+      partBoolean: {
+        schemaVersion: '1.0',
+        commandId: 'ex-boolean-cut',
+        baseRevision: 'rev-2',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'BOOLEAN',
+          operation: 'CUT',
+          targetBodyFeatureId: 'pad-1',
+          toolBodyFeatureIds: ['pad-2'],
+        },
+      },
+      partSplit: {
+        schemaVersion: '1.0',
+        commandId: 'ex-split-slice',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'SPLIT',
+          mode: 'SLICE_APART',
+          tools: [{ kind: 'DEFAULT_PLANE', planeId: 'plane-right' }],
+        },
+      },
+      partMirror: {
+        schemaVersion: '1.0',
+        commandId: 'ex-mirror-right',
+        baseRevision: 'rev-1',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'MIRROR',
+          mirrorPlane: { kind: 'DEFAULT_PLANE', planeId: 'plane-right' },
+          mergeSolids: true,
         },
       },
       asmExport: {

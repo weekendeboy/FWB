@@ -126,6 +126,14 @@ const KNOWN_OPERATION_TYPES = new Set<string>([
   'LOFT',
   'SWEEP',
   'PATTERN',
+  'DATUM_PLANE',
+  'DATUM_LINE',
+  'DATUM_POINT',
+  'HELIX',
+  'RIB',
+  'BOOLEAN',
+  'SPLIT',
+  'MIRROR',
   'EXPORT',
   'EDIT_FEATURE',
   'SUPPRESS',
@@ -1336,9 +1344,60 @@ export class HeadlessTransactionEngine {
         };
       }
 
+      const producesSolid = adapter.producesSolid ?? true;
+      if (!producesSolid) {
+        const previewId = this.createPreviewId(cmd.baseRevision);
+        const commandHash = computeCommandHash(cmd);
+        this.previewCache.set(previewId, {
+          previewId,
+          baseRevision: cmd.baseRevision,
+          commandHash,
+          resolvedRefs: structuredClone(resolved.refs),
+          ...(resolved.namedRefs ? { namedRefs: structuredClone(resolved.namedRefs) } : {}),
+          resolvedOutcomes: structuredClone(resolved.outcomes),
+          evidence: structuredClone(beforeEvidence),
+        });
+
+        return {
+          ok: true,
+          mode: 'PREVIEW',
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          newRevision: cmd.baseRevision,
+          previewId,
+          resolvedTargets: resolved.outcomes,
+          evidence: beforeEvidence,
+          ...(previewResult.data ? { data: previewResult.data } : {}),
+          rolledBack: false,
+        };
+      }
+
+      if (!previewResult.shape || previewResult.shape.IsNull()) {
+        return {
+          ok: false,
+          mode: 'PREVIEW',
+          commandId: cmd.commandId,
+          baseRevision: cmd.baseRevision,
+          newRevision: cmd.baseRevision,
+          resolvedTargets: resolved.outcomes,
+          evidence: beforeEvidence,
+          error: {
+            code: 'KERNEL_EXECUTION_FAILED',
+            message: `Adapter "${adapter.type}" preview succeeded but returned no valid solid shape.`,
+          },
+          rolledBack: false,
+        };
+      }
+
+      const validationIntent =
+        adapter.getValidationIntent?.(cmd.operation) ??
+        ('mergeSolids' in cmd.operation && cmd.operation.mergeSolids === false
+          ? { expectedKind: 'MULTI_SOLID' as const, expectedSolidCount: { min: 1 } }
+          : undefined);
       const evidence = extractBRepEvidence(this.oc, previewResult.shape, {
         beforeEvidence,
         operationType: cmd.operation.type,
+        ...(validationIntent ? { intent: validationIntent } : {}),
       });
       const gateRules = adapter.evidenceGateRules ?? DEFAULT_SOLID_EVIDENCE_GATE_RULES;
       const gate = evaluateEvidenceGate(evidence, gateRules);
@@ -1382,6 +1441,7 @@ export class HeadlessTransactionEngine {
         previewId,
         resolvedTargets: resolved.outcomes,
         evidence,
+        ...(previewResult.data ? { data: previewResult.data } : {}),
         rolledBack: false,
       };
     } finally {
@@ -1472,8 +1532,11 @@ export class HeadlessTransactionEngine {
       };
     }
 
+    const producesSolid = adapter.producesSolid ?? true;
     nextBody.features.push(...featuresToAppend);
-    nextBody.tipFeatureId = featureId;
+    if (producesSolid) {
+      nextBody.tipFeatureId = featureId;
+    }
 
     const failWithRollback = (
       code: HeadlessErrorCode,
@@ -1541,6 +1604,62 @@ export class HeadlessTransactionEngine {
       }
     }
 
+    const extractData = (): Record<string, unknown> | undefined => {
+      if (!adapter.extractCommitData) return undefined;
+      const dataScope = new OCCTScope();
+      try {
+        return adapter.extractCommitData({
+          oc: this.oc,
+          featureId,
+          operation: cmd.operation,
+          bodyFeatures: nextBody.features,
+          dagMetadata: meta,
+          getFeatureShape: (id) => this.shapeRegistry.get(id),
+          scope: dataScope,
+        });
+      } finally {
+        dataScope.dispose();
+      }
+    };
+
+    if (!producesSolid) {
+      if (cmd.operation.type === 'HELIX') {
+        const helixShape = this.shapeRegistry.get(featureId);
+        if (!helixShape || helixShape.IsNull()) {
+          return failWithRollback(
+            'HELIX_KERNEL_FAILED',
+            `Committed HELIX feature "${featureId}" produced no valid wire in ShapeRegistry.`,
+            beforeEvidence
+          );
+        }
+      }
+
+      const commitData = extractData();
+      const committedMeta = revManager.commitNext(cmd.baseRevision, nextDoc, cmd.commandId);
+      if (baseShape && !baseShape.IsNull()) {
+        this.revisionEvidenceCache.set(committedMeta.revision, {
+          bodyId: targetBodyId,
+          tipShapeRef: baseShape,
+          evidence: createBaselineEvidenceFromReport(beforeEvidence),
+        });
+      }
+      this.previewCache.clear();
+
+      return {
+        ok: true,
+        mode: 'COMMIT',
+        commandId: cmd.commandId,
+        baseRevision: cmd.baseRevision,
+        newRevision: committedMeta.revision,
+        featureId,
+        ...(cmd.previewId !== undefined ? { previewId: cmd.previewId } : {}),
+        resolvedTargets: resolved.outcomes,
+        evidence: beforeEvidence,
+        ...(commitData ? { data: commitData } : {}),
+        rolledBack: false,
+      };
+    }
+
     const newTipShape = this.shapeRegistry.get(featureId);
     if (!newTipShape || newTipShape.IsNull()) {
       return failWithRollback(
@@ -1550,9 +1669,15 @@ export class HeadlessTransactionEngine {
       );
     }
 
+    const validationIntent =
+      adapter.getValidationIntent?.(cmd.operation) ??
+      ('mergeSolids' in cmd.operation && cmd.operation.mergeSolids === false
+        ? { expectedKind: 'MULTI_SOLID' as const, expectedSolidCount: { min: 1 } }
+        : undefined);
     const afterEvidence = extractBRepEvidence(this.oc, newTipShape, {
       beforeEvidence,
       operationType: cmd.operation.type,
+      ...(validationIntent ? { intent: validationIntent } : {}),
     });
     const gateRules = adapter.evidenceGateRules ?? DEFAULT_SOLID_EVIDENCE_GATE_RULES;
     const gate = evaluateEvidenceGate(afterEvidence, gateRules);
@@ -1565,6 +1690,7 @@ export class HeadlessTransactionEngine {
       );
     }
 
+    const commitData = extractData();
     const committedMeta = revManager.commitNext(cmd.baseRevision, nextDoc, cmd.commandId);
     this.revisionEvidenceCache.set(committedMeta.revision, {
       bodyId: targetBodyId,
@@ -1583,6 +1709,7 @@ export class HeadlessTransactionEngine {
       ...(cmd.previewId !== undefined ? { previewId: cmd.previewId } : {}),
       resolvedTargets: resolved.outcomes,
       evidence: afterEvidence,
+      ...(commitData ? { data: commitData } : {}),
       rolledBack: false,
     };
   }

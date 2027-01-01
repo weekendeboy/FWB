@@ -218,12 +218,67 @@ function collectExplicitUpstreamIds(feat: FeatureNode): Array<{ id: string; reas
       break;
     }
     case 'HELIX': {
-      pushTnpRef(feat.basePlaneOrFaceRef, 'basePlaneOrFaceRef');
-      pushTnpRef(feat.axisRef, 'axisRef');
+      if (typeof feat.basePlaneOrFaceRef === 'string') {
+        pushId(feat.basePlaneOrFaceRef, 'basePlaneOrFaceRef');
+      } else {
+        pushTnpRef(feat.basePlaneOrFaceRef, 'basePlaneOrFaceRef');
+      }
+      if (typeof feat.axisRef === 'string') {
+        pushId(feat.axisRef, 'axisRef');
+      } else {
+        pushTnpRef(feat.axisRef, 'axisRef');
+      }
       break;
     }
     case 'SPIRAL': {
-      pushTnpRef(feat.basePlaneOrFaceRef, 'basePlaneOrFaceRef');
+      if (typeof feat.basePlaneOrFaceRef === 'string') {
+        pushId(feat.basePlaneOrFaceRef, 'basePlaneOrFaceRef');
+      } else {
+        pushTnpRef(feat.basePlaneOrFaceRef, 'basePlaneOrFaceRef');
+      }
+      break;
+    }
+    case 'DATUM_PLANE': {
+      pushId(feat.referencePlaneId, 'referencePlaneId');
+      pushId(feat.referencePlaneId2, 'referencePlaneId2');
+      pushTnpRef(feat.referenceFace, 'referenceFace');
+      pushTnpRef(feat.referenceFace2, 'referenceFace2');
+      pushTnpRef(feat.referenceEdge, 'referenceEdge');
+      break;
+    }
+    case 'DATUM_LINE': {
+      if (typeof feat.pointRef1 === 'string') pushId(feat.pointRef1, 'pointRef1');
+      else pushTnpRef(feat.pointRef1, 'pointRef1');
+      if (typeof feat.pointRef2 === 'string') pushId(feat.pointRef2, 'pointRef2');
+      else pushTnpRef(feat.pointRef2, 'pointRef2');
+      if (typeof feat.planeRef1 === 'string') pushId(feat.planeRef1, 'planeRef1');
+      else pushTnpRef(feat.planeRef1, 'planeRef1');
+      if (typeof feat.planeRef2 === 'string') pushId(feat.planeRef2, 'planeRef2');
+      else pushTnpRef(feat.planeRef2, 'planeRef2');
+      pushTnpRef(feat.targetRef, 'targetRef');
+      if (typeof feat.normalRef === 'string') pushId(feat.normalRef, 'normalRef');
+      else pushTnpRef(feat.normalRef, 'normalRef');
+      break;
+    }
+    case 'DATUM_POINT': {
+      pushId(feat.datumLineId, 'datumLineId');
+      if (typeof feat.pointRef1 === 'string') pushId(feat.pointRef1, 'pointRef1');
+      else pushTnpRef(feat.pointRef1, 'pointRef1');
+      if (typeof feat.pointRef2 === 'string') pushId(feat.pointRef2, 'pointRef2');
+      else pushTnpRef(feat.pointRef2, 'pointRef2');
+      pushTnpRef(feat.targetRef, 'targetRef');
+      for (const pr of feat.planeRefs ?? []) {
+        if (typeof pr === 'string') pushId(pr, 'planeRefs');
+        else pushTnpRef(pr, 'planeRefs');
+      }
+      break;
+    }
+    case 'SPLIT_BODY': {
+      for (const sid of feat.targetSolidFeatureIds ?? []) pushId(sid, 'targetSolidFeatureIds');
+      for (const tool of feat.tools ?? []) {
+        pushId(tool.featureId, 'tools.featureId');
+        pushTnpRef(tool.subShapeRef, 'tools.subShapeRef');
+      }
       break;
     }
     default:

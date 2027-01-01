@@ -161,7 +161,27 @@ export interface HeadlessFacePlaneSpec {
   reversed?: boolean;
 }
 
-export type HeadlessSketchPlaneSpec = HeadlessDefaultPlaneSpec | HeadlessFacePlaneSpec;
+export interface HeadlessDatumPlaneSpec {
+  kind: 'DATUM_PLANE';
+  planeId: HeadlessFeatureTargetRef;
+  offset?: number;
+  reversed?: boolean;
+}
+
+export type HeadlessSketchPlaneSpec =
+  | HeadlessDefaultPlaneSpec
+  | HeadlessFacePlaneSpec
+  | HeadlessDatumPlaneSpec;
+
+export type HeadlessPointRef =
+  | { kind: 'POINT3D'; point: Vector3D }
+  | { kind: 'DATUM_POINT'; pointId: HeadlessFeatureTargetRef }
+  | { kind: 'VERTEX'; selector: SemanticTopoSelector };
+
+export type HeadlessAxisRef =
+  | { kind: 'DATUM_LINE'; lineId: HeadlessFeatureTargetRef }
+  | { kind: 'EDGE'; selector: SemanticTopoSelector }
+  | { kind: 'AXIS_VECTOR'; origin?: Vector3D; direction: Vector3D };
 
 export interface HeadlessRectangleProfile {
   kind: 'RECTANGLE';
@@ -534,6 +554,154 @@ export interface HeadlessDeleteFeatureOperation {
   cascade?: boolean;
 }
 
+export type HeadlessDatumPlaneMode = 'OFFSET' | 'ANGLE' | 'MIDPLANE';
+
+export interface HeadlessDatumPlaneOperation {
+  type: 'DATUM_PLANE';
+  featureId?: string;
+  name?: string;
+  mode: HeadlessDatumPlaneMode;
+  basePlane: HeadlessSketchPlaneSpec;
+  secondPlane?: HeadlessSketchPlaneSpec;
+  offset?: number;
+  flipNormal?: boolean;
+  angle?: number;
+  rotationAxis?: HeadlessAxisRef;
+}
+
+export type HeadlessDatumLineMode =
+  | 'TWO_POINTS'
+  | 'TWO_PLANES'
+  | 'CYLINDER_AXIS'
+  | 'POINT_NORMAL'
+  | 'EDGE';
+
+export interface HeadlessDatumLineOperation {
+  type: 'DATUM_LINE';
+  featureId?: string;
+  name?: string;
+  mode: HeadlessDatumLineMode;
+  point1?: HeadlessPointRef;
+  point2?: HeadlessPointRef;
+  plane1?: HeadlessSketchPlaneSpec;
+  plane2?: HeadlessSketchPlaneSpec;
+  target?: SemanticTopoSelector;
+  normalPlane?: HeadlessSketchPlaneSpec;
+  normalDirection?: Vector3D;
+  isReversed?: boolean;
+  displayLength?: number;
+}
+
+export type HeadlessDatumPointMode =
+  | 'COORDINATES'
+  | 'CENTER_OF_MASS'
+  | 'ON_CURVE_RATIO'
+  | 'THREE_PLANES'
+  | 'MIDPOINT';
+
+export interface HeadlessDatumPointOperation {
+  type: 'DATUM_POINT';
+  featureId?: string;
+  name?: string;
+  mode: HeadlessDatumPointMode;
+  coordinates?: Vector3D;
+  curveRatio?: number;
+  target?: SemanticTopoSelector;
+  datumLineId?: HeadlessFeatureTargetRef;
+  planes?: [HeadlessSketchPlaneSpec, HeadlessSketchPlaneSpec, HeadlessSketchPlaneSpec];
+  point1?: HeadlessPointRef;
+  point2?: HeadlessPointRef;
+}
+
+export type HeadlessHelixDefinitionMode =
+  | 'PITCH_AND_REVOLUTIONS'
+  | 'HEIGHT_AND_REVOLUTIONS'
+  | 'HEIGHT_AND_PITCH'
+  | 'VARIABLE_PITCH';
+
+export interface HeadlessHelixVariablePitchRegion {
+  revolution: number;
+  pitch: number;
+  diameter?: number;
+}
+
+export interface HeadlessHelixOperation {
+  type: 'HELIX';
+  featureId?: string;
+  name?: string;
+  basePlane?: HeadlessSketchPlaneSpec;
+  center2D?: Point2D;
+  definitionMode: HeadlessHelixDefinitionMode;
+  radius: number;
+  pitch?: number;
+  height?: number;
+  revolutions?: number;
+  startAngleDeg?: number;
+  handedness?: 'RIGHT_HAND' | 'LEFT_HAND';
+  reverseDirection?: boolean;
+  taperAngleDeg?: number;
+  taperOutward?: boolean;
+  variablePitchRegions?: HeadlessHelixVariablePitchRegion[];
+}
+
+export type HeadlessRibExtrusionMode = 'PARALLEL_TO_SKETCH' | 'NORMAL_TO_SKETCH';
+export type HeadlessRibThicknessSide = 'BOTH' | 'FIRST' | 'SECOND';
+
+export interface HeadlessRibOperation {
+  type: 'RIB';
+  featureId?: string;
+  name?: string;
+  sketchName?: string;
+  plane: HeadlessSketchPlaneSpec;
+  profile: HeadlessSketchProfile;
+  thickness: number;
+  thicknessSide?: HeadlessRibThicknessSide;
+  extrusionMode?: HeadlessRibExtrusionMode;
+  flipMaterialSide?: boolean;
+  draftAngle?: number;
+  draftOutward?: boolean;
+}
+
+export type HeadlessBooleanOpType = 'FUSE' | 'CUT' | 'COMMON';
+
+export interface HeadlessBooleanOperation {
+  type: 'BOOLEAN';
+  featureId?: string;
+  name?: string;
+  operation: HeadlessBooleanOpType;
+  targetBodyFeatureId: HeadlessFeatureTargetRef;
+  toolBodyFeatureIds: HeadlessFeatureTargetRef[];
+  keepTools?: boolean;
+}
+
+export type HeadlessSplitMode = 'SPLIT' | 'SLICE_APART' | 'BOOLEAN_FRAGMENTS';
+
+export type HeadlessSplitToolSpec =
+  | { kind: 'DEFAULT_PLANE'; planeId: HeadlessDefaultPlaneId; offset?: number; reversed?: boolean }
+  | { kind: 'DATUM_PLANE'; planeId: HeadlessFeatureTargetRef; offset?: number; reversed?: boolean }
+  | { kind: 'FACE'; selector: SemanticTopoSelector }
+  | { kind: 'SKETCH'; plane: HeadlessSketchPlaneSpec; profile: HeadlessSketchProfile };
+
+export interface HeadlessSplitOperation {
+  type: 'SPLIT';
+  featureId?: string;
+  name?: string;
+  mode?: HeadlessSplitMode;
+  tools: HeadlessSplitToolSpec[];
+  targetSolidFeatureIds?: HeadlessFeatureTargetRef[];
+  keptBodyIndices?: number[];
+  consumeCutBodies?: boolean;
+}
+
+export interface HeadlessMirrorOperation {
+  type: 'MIRROR';
+  featureId?: string;
+  name?: string;
+  mirrorPlane: HeadlessSketchPlaneSpec;
+  sourceFeatureIds?: HeadlessFeatureTargetRef[];
+  mergeSolids?: boolean;
+}
+
 /** Part Headless 幾何操作聯合型別 */
 export type HeadlessOperation =
   | HeadlessFilletOperation
@@ -548,6 +716,14 @@ export type HeadlessOperation =
   | HeadlessLoftOperation
   | HeadlessSweepOperation
   | HeadlessPatternOperation
+  | HeadlessDatumPlaneOperation
+  | HeadlessDatumLineOperation
+  | HeadlessDatumPointOperation
+  | HeadlessHelixOperation
+  | HeadlessRibOperation
+  | HeadlessBooleanOperation
+  | HeadlessSplitOperation
+  | HeadlessMirrorOperation
   | HeadlessExportOperation
   | HeadlessEditFeatureOperation
   | HeadlessSuppressOperation
@@ -733,6 +909,18 @@ export const HEADLESS_ERROR_CODES = [
   'FEATURE_HAS_DEPENDENTS',
   'EDIT_PARAMS_INVALID',
   'EXPORT_FAILED',
+  'DATUM_PARAMS_INVALID',
+  'DATUM_REF_NOT_FOUND',
+  'HELIX_PARAMS_INVALID',
+  'HELIX_KERNEL_FAILED',
+  'RIB_PARAMS_INVALID',
+  'RIB_KERNEL_FAILED',
+  'BOOLEAN_TARGET_NOT_FOUND',
+  'BOOLEAN_KERNEL_FAILED',
+  'SPLIT_TOOLS_INVALID',
+  'SPLIT_KERNEL_FAILED',
+  'MIRROR_PARAMS_INVALID',
+  'MIRROR_KERNEL_FAILED',
 ] as const;
 
 export type HeadlessErrorCode = (typeof HEADLESS_ERROR_CODES)[number];

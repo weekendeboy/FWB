@@ -47,7 +47,7 @@ export const padAdapter: HeadlessOperationAdapter<HeadlessPadOperation, TopoDS_S
   evidenceGateRules: PAD_EVIDENCE_GATE_RULES,
 
   resolveTargets({ oc, baseShape, baseFeatureId, operation }) {
-    if (operation.plane.kind === 'DEFAULT_PLANE') {
+    if (operation.plane.kind === 'DEFAULT_PLANE' || operation.plane.kind === 'DATUM_PLANE') {
       return {
         ok: true,
         refs: [],
@@ -110,7 +110,7 @@ export const padAdapter: HeadlessOperationAdapter<HeadlessPadOperation, TopoDS_S
     };
   },
 
-  preview({ oc, commandId, baseShape, operation, resolvedRefs, namedRefs, scope }) {
+  preview({ oc, commandId, baseShape, operation, resolvedRefs, namedRefs, bodyFeatures, scope }) {
     if (!Number.isFinite(operation.depth) || operation.depth <= 0) {
       return {
         ok: false,
@@ -142,6 +142,7 @@ export const padAdapter: HeadlessOperationAdapter<HeadlessPadOperation, TopoDS_S
       oc,
       baseShape,
       supportFaceRef,
+      bodyFeatures,
       scope,
     });
 
@@ -244,7 +245,7 @@ export const padAdapter: HeadlessOperationAdapter<HeadlessPadOperation, TopoDS_S
     }
   },
 
-  buildFeature({ commandId, baseFeatureId, operation, resolvedRefs, namedRefs, oc, baseShape }) {
+  buildFeature({ commandId, baseFeatureId, operation, resolvedRefs, namedRefs, oc, baseShape, bodyFeatures }) {
     const featureId = getPadFeatureId(commandId, operation);
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
@@ -258,6 +259,7 @@ export const padAdapter: HeadlessOperationAdapter<HeadlessPadOperation, TopoDS_S
       oc,
       baseShape,
       supportFaceRef,
+      bodyFeatures,
     });
 
     if (!sketchRes.ok) {

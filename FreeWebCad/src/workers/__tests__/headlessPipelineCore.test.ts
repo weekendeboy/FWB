@@ -379,7 +379,7 @@ describe('Headless Command Schema & Runtime Validator', () => {
     ]);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.exclusiveMinimum).toBe(0);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.maximum).toBe(360);
-    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(17);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(25);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.SemanticTopoSelector.oneOf).toHaveLength(3);
   });
 
@@ -1890,7 +1890,7 @@ describe('RevisionManager', () => {
 });
 
 describe('HeadlessOperationRegistry', () => {
-  it('registers all 17 default adapters including EXPORT and feature lifecycle adapters and exposes lookup helpers', () => {
+  it('registers all 25 default adapters including Batch 1/2, EXPORT, and feature lifecycle adapters', () => {
     const registry = createDefaultOperationRegistry();
 
     expect(registry.listTypes()).toEqual([
@@ -1906,6 +1906,14 @@ describe('HeadlessOperationRegistry', () => {
       'LOFT',
       'SWEEP',
       'PATTERN',
+      'DATUM_PLANE',
+      'DATUM_LINE',
+      'DATUM_POINT',
+      'HELIX',
+      'RIB',
+      'BOOLEAN',
+      'SPLIT',
+      'MIRROR',
       'EXPORT',
       'EDIT_FEATURE',
       'SUPPRESS',
@@ -1924,6 +1932,14 @@ describe('HeadlessOperationRegistry', () => {
     expect(registry.has('LOFT')).toBe(true);
     expect(registry.has('SWEEP')).toBe(true);
     expect(registry.has('PATTERN')).toBe(true);
+    expect(registry.has('DATUM_PLANE')).toBe(true);
+    expect(registry.has('DATUM_LINE')).toBe(true);
+    expect(registry.has('DATUM_POINT')).toBe(true);
+    expect(registry.has('HELIX')).toBe(true);
+    expect(registry.has('RIB')).toBe(true);
+    expect(registry.has('BOOLEAN')).toBe(true);
+    expect(registry.has('SPLIT')).toBe(true);
+    expect(registry.has('MIRROR')).toBe(true);
     expect(registry.has('EXPORT')).toBe(true);
     expect(registry.has('EDIT_FEATURE')).toBe(true);
     expect(registry.has('SUPPRESS')).toBe(true);
@@ -2042,6 +2058,14 @@ describe('HeadlessOperationRegistry', () => {
       'LOFT',
       'SWEEP',
       'PATTERN',
+      'DATUM_PLANE',
+      'DATUM_LINE',
+      'DATUM_POINT',
+      'HELIX',
+      'RIB',
+      'BOOLEAN',
+      'SPLIT',
+      'MIRROR',
       'EXPORT',
       'EDIT_FEATURE',
       'SUPPRESS',

@@ -15,8 +15,7 @@ export default defineConfig({
     allowedHosts: true,
     hmr: process.env.DISABLE_HMR !== 'true',
     headers: {
-      'Cross-Origin-Opener-Policy': 'same-origin',
-      'Cross-Origin-Embedder-Policy': 'require-corp',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
     },
     watch: {
       ignored: [
@@ -29,11 +28,14 @@ export default defineConfig({
   preview: {
     allowedHosts: true,
     headers: {
-      'Cross-Origin-Opener-Policy': 'same-origin',
-      'Cross-Origin-Embedder-Policy': 'require-corp',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
     },
   },
   optimizeDeps: {
+    include: [
+      'comlink',
+      'fflate',
+    ],
     exclude: [
       'FreeCAD-main',
       'refs',

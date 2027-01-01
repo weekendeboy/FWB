@@ -17,6 +17,7 @@ import {
   SketchPlaneDefinition,
 } from '../../../utils/sketchPlaneMath';
 import {
+  computeMidPlane,
   computeOffsetDatumPlane,
   computeRotationFromNormalAndXDir,
 } from '../../../utils/datumPlanes';
@@ -61,8 +62,8 @@ export function executeDatumAndCurveFeature(ctx: FeatureExecutionContext): Featu
       const dp = feat as DatumPlaneFeature;
       const refMode = dp.referenceMode ?? 'OFFSET';
 
-      if (refMode === 'MIDPLANE' && currentSolid && !currentSolid.IsNull()) {
-        if (dp.referenceFace && dp.referenceFace2) {
+      if (refMode === 'MIDPLANE') {
+        if (dp.referenceFace && dp.referenceFace2 && currentSolid && !currentSolid.IsNull()) {
           const m1 = requireMatchingSubShape(
             oc,
             currentSolid,
@@ -83,20 +84,21 @@ export function executeDatumAndCurveFeature(ctx: FeatureExecutionContext): Featu
           const p1 = extractPlaneFromSolidFace(oc, currentSolid, r1, scope);
           const p2 = extractPlaneFromSolidFace(oc, currentSolid, r2, scope);
           if (p1 && p2) {
-            dp.placement.position = {
-              x: (p1.origin.x + p2.origin.x) / 2,
-              y: (p1.origin.y + p2.origin.y) / 2,
-              z: (p1.origin.z + p2.origin.z) / 2,
-            };
-            dp.placement.rotation = computeRotationFromNormalAndXDir(p1.normal, p1.xDir);
+            const mid = computeMidPlane(
+              { origin: p1.origin, normal: p1.normal, xDir: p1.xDir },
+              { origin: p2.origin, normal: p2.normal, xDir: p2.xDir },
+              Boolean(dp.isReversed)
+            );
+            dp.placement.position = mid.position;
+            dp.placement.rotation = mid.rotation;
             dp.referenceFace2 = { ...dp.referenceFace2, localIndex: r2 };
             evaluatedDatumPlanes.set(dp.id, {
               id: dp.id,
               name: dp.name,
-              origin: dp.placement.position,
-              normal: p1.normal,
-              xDir: p1.xDir,
-              yDir: p1.yDir,
+              origin: mid.position,
+              normal: mid.normal,
+              xDir: mid.xDir,
+              yDir: mid.yDir,
             });
             return {
               repairedFeature: {
@@ -106,6 +108,37 @@ export function executeDatumAndCurveFeature(ctx: FeatureExecutionContext): Featu
               },
             };
           }
+        } else if (
+          dp.referencePlaneId &&
+          dp.referencePlaneId2 &&
+          evaluatedDatumPlanes.has(dp.referencePlaneId) &&
+          evaluatedDatumPlanes.has(dp.referencePlaneId2)
+        ) {
+          const p1 = evaluatedDatumPlanes.get(dp.referencePlaneId)!;
+          const p2 = evaluatedDatumPlanes.get(dp.referencePlaneId2)!;
+          const mid = computeMidPlane(
+            { origin: p1.origin, normal: p1.normal, xDir: p1.xDir },
+            { origin: p2.origin, normal: p2.normal, xDir: p2.xDir },
+            Boolean(dp.isReversed)
+          );
+          dp.placement.position = mid.position;
+          dp.placement.rotation = mid.rotation;
+          evaluatedDatumPlanes.set(dp.id, {
+            id: dp.id,
+            name: dp.name,
+            origin: mid.position,
+            normal: mid.normal,
+            xDir: mid.xDir,
+            yDir: mid.yDir,
+          });
+          return {
+            repairedFeature: {
+              featureId: dp.id,
+              placement: dp.placement,
+            },
+          };
+        } else {
+          evaluatedDatumPlanes.set(dp.id, datumPlaneToSketchPlane(dp));
         }
       } else if (dp.referenceFace && currentSolid && !currentSolid.IsNull()) {
         const match = requireMatchingSubShape(

@@ -1,8 +1,17 @@
 import type {
   AICommandEnvelope,
   GeometryQueryTopoSelector,
+  HeadlessAxisRef,
+  HeadlessBooleanOperation,
+  HeadlessBooleanOpType,
   HeadlessChamferOperation,
   HeadlessCommandMode,
+  HeadlessDatumLineMode,
+  HeadlessDatumLineOperation,
+  HeadlessDatumPlaneMode,
+  HeadlessDatumPlaneOperation,
+  HeadlessDatumPointMode,
+  HeadlessDatumPointOperation,
   HeadlessDefaultPlaneId,
   HeadlessDeleteFeatureOperation,
   HeadlessDraftOperation,
@@ -13,12 +22,16 @@ import type {
   HeadlessFeatureTargetRef,
   HeadlessFilletOperation,
   HeadlessGrooveOperation,
+  HeadlessHelixDefinitionMode,
+  HeadlessHelixOperation,
+  HeadlessHelixVariablePitchRegion,
   HeadlessHoleOperation,
   HeadlessHoleType,
   HeadlessLoftOperation,
   HeadlessLoftOperationMode,
   HeadlessLoftSectionSpec,
   HeadlessLoftSectionTransform,
+  HeadlessMirrorOperation,
   HeadlessOperation,
   HeadlessPadOperation,
   HeadlessPatternAxisInput,
@@ -28,13 +41,20 @@ import type {
   HeadlessPatternOperation,
   HeadlessPatternTargetRef,
   HeadlessPocketOperation,
+  HeadlessPointRef,
   HeadlessRefExpression,
   HeadlessRevolveAxisSpec,
   HeadlessRevolveNamedAxis,
   HeadlessRevolveOperation,
+  HeadlessRibExtrusionMode,
+  HeadlessRibOperation,
+  HeadlessRibThicknessSide,
   HeadlessSketchEntitySpec,
   HeadlessSketchPlaneSpec,
   HeadlessSketchProfile,
+  HeadlessSplitMode,
+  HeadlessSplitOperation,
+  HeadlessSplitToolSpec,
   HeadlessSuppressOperation,
   HeadlessSweepOperation,
   HeadlessSweepOperationMode,
@@ -334,7 +354,153 @@ const LINE_2D_AXIS_KEYS = new Set(['kind', 'start', 'end']);
 const MIN_AXIS_LENGTH_EPS = 1e-6;
 
 const DEFAULT_PLANE_SPEC_KEYS = new Set(['kind', 'planeId', 'offset', 'reversed']);
+const DATUM_PLANE_SPEC_KEYS = new Set(['kind', 'planeId', 'offset', 'reversed']);
 const FACE_PLANE_SPEC_KEYS = new Set(['kind', 'selector', 'offset', 'reversed']);
+const POINT3D_REF_KEYS = new Set(['kind', 'point']);
+const DATUM_POINT_REF_KEYS = new Set(['kind', 'pointId']);
+const VERTEX_REF_KEYS = new Set(['kind', 'selector']);
+const DATUM_LINE_AXIS_REF_KEYS = new Set(['kind', 'lineId']);
+const EDGE_AXIS_REF_KEYS = new Set(['kind', 'selector']);
+const VECTOR_AXIS_REF_KEYS = new Set(['kind', 'origin', 'direction']);
+
+const DATUM_PLANE_MODES: readonly HeadlessDatumPlaneMode[] = ['OFFSET', 'ANGLE', 'MIDPLANE'];
+const DATUM_PLANE_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'mode',
+  'basePlane',
+  'secondPlane',
+  'offset',
+  'flipNormal',
+  'angle',
+  'rotationAxis',
+]);
+
+const DATUM_LINE_MODES: readonly HeadlessDatumLineMode[] = [
+  'TWO_POINTS',
+  'TWO_PLANES',
+  'CYLINDER_AXIS',
+  'POINT_NORMAL',
+  'EDGE',
+];
+const DATUM_LINE_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'mode',
+  'point1',
+  'point2',
+  'plane1',
+  'plane2',
+  'target',
+  'normalPlane',
+  'normalDirection',
+  'isReversed',
+  'displayLength',
+]);
+
+const DATUM_POINT_MODES: readonly HeadlessDatumPointMode[] = [
+  'COORDINATES',
+  'CENTER_OF_MASS',
+  'ON_CURVE_RATIO',
+  'THREE_PLANES',
+  'MIDPOINT',
+];
+const DATUM_POINT_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'mode',
+  'coordinates',
+  'curveRatio',
+  'target',
+  'datumLineId',
+  'planes',
+  'point1',
+  'point2',
+]);
+
+const HELIX_DEFINITION_MODES: readonly HeadlessHelixDefinitionMode[] = [
+  'PITCH_AND_REVOLUTIONS',
+  'HEIGHT_AND_REVOLUTIONS',
+  'HEIGHT_AND_PITCH',
+  'VARIABLE_PITCH',
+];
+const HELIX_HANDEDNESS_VALUES = ['RIGHT_HAND', 'LEFT_HAND'] as const;
+const HELIX_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'basePlane',
+  'center2D',
+  'definitionMode',
+  'radius',
+  'pitch',
+  'height',
+  'revolutions',
+  'startAngleDeg',
+  'handedness',
+  'reverseDirection',
+  'taperAngleDeg',
+  'taperOutward',
+  'variablePitchRegions',
+]);
+const HELIX_VAR_REGION_KEYS = new Set(['revolution', 'pitch', 'diameter']);
+
+const RIB_EXTRUSION_MODES: readonly HeadlessRibExtrusionMode[] = [
+  'PARALLEL_TO_SKETCH',
+  'NORMAL_TO_SKETCH',
+];
+const RIB_THICKNESS_SIDES: readonly HeadlessRibThicknessSide[] = ['BOTH', 'FIRST', 'SECOND'];
+const RIB_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'sketchName',
+  'plane',
+  'profile',
+  'thickness',
+  'thicknessSide',
+  'extrusionMode',
+  'flipMaterialSide',
+  'draftAngle',
+  'draftOutward',
+]);
+
+const BOOLEAN_OP_TYPES: readonly HeadlessBooleanOpType[] = ['FUSE', 'CUT', 'COMMON'];
+const BOOLEAN_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'operation',
+  'targetBodyFeatureId',
+  'toolBodyFeatureIds',
+  'keepTools',
+]);
+
+const SPLIT_MODES: readonly HeadlessSplitMode[] = ['SPLIT', 'SLICE_APART', 'BOOLEAN_FRAGMENTS'];
+const SPLIT_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'mode',
+  'tools',
+  'targetSolidFeatureIds',
+  'keptBodyIndices',
+  'consumeCutBodies',
+]);
+const SPLIT_FACE_TOOL_KEYS = new Set(['kind', 'selector']);
+const SPLIT_SKETCH_TOOL_KEYS = new Set(['kind', 'plane', 'profile']);
+
+const MIRROR_ALLOWED_KEYS = new Set([
+  'type',
+  'featureId',
+  'name',
+  'mirrorPlane',
+  'sourceFeatureIds',
+  'mergeSolids',
+]);
 const RECTANGLE_PROFILE_KEYS = new Set(['kind', 'center', 'width', 'height']);
 const CIRCLE_PROFILE_KEYS = new Set(['kind', 'center', 'radius']);
 const POLYGON_PROFILE_KEYS = new Set(['kind', 'points']);
@@ -722,10 +888,85 @@ export const AI_COMMAND_JSON_SCHEMA = {
         reversed: { type: 'boolean' },
       },
     },
+    HeadlessDatumPlaneSpec: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'planeId'],
+      properties: {
+        kind: { type: 'string', const: 'DATUM_PLANE' },
+        planeId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        offset: { type: 'number' },
+        reversed: { type: 'boolean' },
+      },
+    },
     HeadlessSketchPlaneSpec: {
       oneOf: [
         { $ref: '#/definitions/HeadlessDefaultPlaneSpec' },
+        { $ref: '#/definitions/HeadlessDatumPlaneSpec' },
         { $ref: '#/definitions/HeadlessFacePlaneSpec' },
+      ],
+    },
+    HeadlessPointRef: {
+      oneOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'point'],
+          properties: {
+            kind: { type: 'string', const: 'POINT3D' },
+            point: { $ref: '#/definitions/Vector3D' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'pointId'],
+          properties: {
+            kind: { type: 'string', const: 'DATUM_POINT' },
+            pointId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'selector'],
+          properties: {
+            kind: { type: 'string', const: 'VERTEX' },
+            selector: { $ref: '#/definitions/SemanticTopoSelector' },
+          },
+        },
+      ],
+    },
+    HeadlessAxisRef: {
+      oneOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'lineId'],
+          properties: {
+            kind: { type: 'string', const: 'DATUM_LINE' },
+            lineId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'selector'],
+          properties: {
+            kind: { type: 'string', const: 'EDGE' },
+            selector: { $ref: '#/definitions/SemanticTopoSelector' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'direction'],
+          properties: {
+            kind: { type: 'string', const: 'AXIS_VECTOR' },
+            origin: { $ref: '#/definitions/Vector3D' },
+            direction: { $ref: '#/definitions/Vector3D' },
+          },
+        },
       ],
     },
     HeadlessRectangleProfile: {
@@ -1256,6 +1497,225 @@ export const AI_COMMAND_JSON_SCHEMA = {
         cascade: { type: 'boolean', default: false },
       },
     },
+    HeadlessDatumPlaneOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'mode', 'basePlane'],
+      properties: {
+        type: { type: 'string', const: 'DATUM_PLANE' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        mode: { type: 'string', enum: ['OFFSET', 'ANGLE', 'MIDPLANE'] },
+        basePlane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        secondPlane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        offset: { type: 'number' },
+        flipNormal: { type: 'boolean', default: false },
+        angle: { type: 'number', minimum: -360, maximum: 360 },
+        rotationAxis: { $ref: '#/definitions/HeadlessAxisRef' },
+      },
+    },
+    HeadlessDatumLineOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'mode'],
+      properties: {
+        type: { type: 'string', const: 'DATUM_LINE' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        mode: {
+          type: 'string',
+          enum: ['TWO_POINTS', 'TWO_PLANES', 'CYLINDER_AXIS', 'POINT_NORMAL', 'EDGE'],
+        },
+        point1: { $ref: '#/definitions/HeadlessPointRef' },
+        point2: { $ref: '#/definitions/HeadlessPointRef' },
+        plane1: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        plane2: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        target: { $ref: '#/definitions/SemanticTopoSelector' },
+        normalPlane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        normalDirection: { $ref: '#/definitions/Vector3D' },
+        isReversed: { type: 'boolean', default: false },
+        displayLength: { type: 'number', exclusiveMinimum: 0 },
+      },
+    },
+    HeadlessDatumPointOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'mode'],
+      properties: {
+        type: { type: 'string', const: 'DATUM_POINT' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        mode: {
+          type: 'string',
+          enum: ['COORDINATES', 'CENTER_OF_MASS', 'ON_CURVE_RATIO', 'THREE_PLANES', 'MIDPOINT'],
+        },
+        coordinates: { $ref: '#/definitions/Vector3D' },
+        curveRatio: { type: 'number', minimum: 0, maximum: 1 },
+        target: { $ref: '#/definitions/SemanticTopoSelector' },
+        datumLineId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        planes: {
+          type: 'array',
+          minItems: 3,
+          maxItems: 3,
+          items: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        },
+        point1: { $ref: '#/definitions/HeadlessPointRef' },
+        point2: { $ref: '#/definitions/HeadlessPointRef' },
+      },
+    },
+    HeadlessHelixOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'definitionMode', 'radius'],
+      properties: {
+        type: { type: 'string', const: 'HELIX' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        basePlane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        center2D: { $ref: '#/definitions/Point2D' },
+        definitionMode: {
+          type: 'string',
+          enum: ['PITCH_AND_REVOLUTIONS', 'HEIGHT_AND_REVOLUTIONS', 'HEIGHT_AND_PITCH', 'VARIABLE_PITCH'],
+        },
+        radius: { type: 'number', exclusiveMinimum: 0 },
+        pitch: { type: 'number', exclusiveMinimum: 0 },
+        height: { type: 'number', exclusiveMinimum: 0 },
+        revolutions: { type: 'number', exclusiveMinimum: 0 },
+        startAngleDeg: { type: 'number', default: 0 },
+        handedness: { type: 'string', enum: ['RIGHT_HAND', 'LEFT_HAND'], default: 'RIGHT_HAND' },
+        reverseDirection: { type: 'boolean', default: false },
+        taperAngleDeg: { type: 'number', exclusiveMinimum: -85, exclusiveMaximum: 85 },
+        taperOutward: { type: 'boolean', default: false },
+        variablePitchRegions: {
+          type: 'array',
+          minItems: 2,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['revolution', 'pitch'],
+            properties: {
+              revolution: { type: 'number', minimum: 0 },
+              pitch: { type: 'number', exclusiveMinimum: 0 },
+              diameter: { type: 'number', exclusiveMinimum: 0 },
+            },
+          },
+        },
+      },
+    },
+    HeadlessRibOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'plane', 'profile', 'thickness'],
+      properties: {
+        type: { type: 'string', const: 'RIB' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        sketchName: { type: 'string', minLength: 1 },
+        plane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        profile: { $ref: '#/definitions/HeadlessSketchProfile' },
+        thickness: { type: 'number', exclusiveMinimum: 0 },
+        thicknessSide: { type: 'string', enum: ['BOTH', 'FIRST', 'SECOND'], default: 'BOTH' },
+        extrusionMode: {
+          type: 'string',
+          enum: ['PARALLEL_TO_SKETCH', 'NORMAL_TO_SKETCH'],
+          default: 'PARALLEL_TO_SKETCH',
+        },
+        flipMaterialSide: { type: 'boolean', default: false },
+        draftAngle: { type: 'number', minimum: 0, maximum: 45 },
+        draftOutward: { type: 'boolean', default: false },
+      },
+    },
+    HeadlessBooleanOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'operation', 'targetBodyFeatureId', 'toolBodyFeatureIds'],
+      properties: {
+        type: { type: 'string', const: 'BOOLEAN' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        operation: { type: 'string', enum: ['FUSE', 'CUT', 'COMMON'] },
+        targetBodyFeatureId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        toolBodyFeatureIds: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        },
+        keepTools: { type: 'boolean', default: false },
+      },
+    },
+    HeadlessSplitToolSpec: {
+      oneOf: [
+        { $ref: '#/definitions/HeadlessDefaultPlaneSpec' },
+        { $ref: '#/definitions/HeadlessDatumPlaneSpec' },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'selector'],
+          properties: {
+            kind: { type: 'string', const: 'FACE' },
+            selector: { $ref: '#/definitions/SemanticTopoSelector' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'plane', 'profile'],
+          properties: {
+            kind: { type: 'string', const: 'SKETCH' },
+            plane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+            profile: { $ref: '#/definitions/HeadlessSketchProfile' },
+          },
+        },
+      ],
+    },
+    HeadlessSplitOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'tools'],
+      properties: {
+        type: { type: 'string', const: 'SPLIT' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        mode: {
+          type: 'string',
+          enum: ['SPLIT', 'SLICE_APART', 'BOOLEAN_FRAGMENTS'],
+          default: 'SPLIT',
+        },
+        tools: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/HeadlessSplitToolSpec' },
+        },
+        targetSolidFeatureIds: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        },
+        keptBodyIndices: {
+          type: 'array',
+          minItems: 1,
+          items: { type: 'integer', minimum: 0 },
+        },
+        consumeCutBodies: { type: 'boolean', default: true },
+      },
+    },
+    HeadlessMirrorOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'mirrorPlane'],
+      properties: {
+        type: { type: 'string', const: 'MIRROR' },
+        featureId: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        mirrorPlane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        sourceFeatureIds: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        },
+        mergeSolids: { type: 'boolean', default: true },
+      },
+    },
     HeadlessOperation: {
       oneOf: [
         { $ref: '#/definitions/HeadlessFilletOperation' },
@@ -1270,6 +1730,14 @@ export const AI_COMMAND_JSON_SCHEMA = {
         { $ref: '#/definitions/HeadlessLoftOperation' },
         { $ref: '#/definitions/HeadlessSweepOperation' },
         { $ref: '#/definitions/HeadlessPatternOperation' },
+        { $ref: '#/definitions/HeadlessDatumPlaneOperation' },
+        { $ref: '#/definitions/HeadlessDatumLineOperation' },
+        { $ref: '#/definitions/HeadlessDatumPointOperation' },
+        { $ref: '#/definitions/HeadlessHelixOperation' },
+        { $ref: '#/definitions/HeadlessRibOperation' },
+        { $ref: '#/definitions/HeadlessBooleanOperation' },
+        { $ref: '#/definitions/HeadlessSplitOperation' },
+        { $ref: '#/definitions/HeadlessMirrorOperation' },
         { $ref: '#/definitions/HeadlessExportOperation' },
         { $ref: '#/definitions/HeadlessEditFeatureOperation' },
         { $ref: '#/definitions/HeadlessSuppressOperation' },
@@ -2364,6 +2832,25 @@ function validateSketchPlaneSpec(
     return plane;
   }
 
+  if (value.kind === 'DATUM_PLANE') {
+    rejectUnknownKeys(value, DATUM_PLANE_SPEC_KEYS, path, issues);
+    const planeId = validateFeatureTargetRef(value.planeId, `${path}.planeId`, issues);
+    if (!ok || !planeId) {
+      return undefined;
+    }
+    const plane: HeadlessSketchPlaneSpec = {
+      kind: 'DATUM_PLANE',
+      planeId,
+    };
+    if (value.offset !== undefined) {
+      plane.offset = value.offset as number;
+    }
+    if (value.reversed !== undefined) {
+      plane.reversed = value.reversed as boolean;
+    }
+    return plane;
+  }
+
   if (value.kind === 'FACE') {
     rejectUnknownKeys(value, FACE_PLANE_SPEC_KEYS, path, issues);
     const selector = validateSelector(value.selector, `${path}.selector`, issues);
@@ -2396,7 +2883,7 @@ function validateSketchPlaneSpec(
   issues.push({
     path: `${path}.kind`,
     code: 'INVALID_ENUM',
-    message: 'plane.kind must be one of: DEFAULT_PLANE, FACE.',
+    message: 'plane.kind must be one of: DEFAULT_PLANE, DATUM_PLANE, FACE.',
   });
   return undefined;
 }
@@ -4493,6 +4980,758 @@ function validateDeleteFeatureOperation(
   return op;
 }
 
+function validatePointRef(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessPointRef | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: 'Expected a point ref object.' });
+    return undefined;
+  }
+  const before = issues.length;
+  if (value.kind === 'POINT3D') {
+    rejectUnknownKeys(value, POINT3D_REF_KEYS, path, issues);
+    const pt = validateVector3(value.point, `${path}.point`, issues, false);
+    if (issues.length > before || !pt) return undefined;
+    return { kind: 'POINT3D', point: pt };
+  }
+  if (value.kind === 'DATUM_POINT') {
+    rejectUnknownKeys(value, DATUM_POINT_REF_KEYS, path, issues);
+    const pointId = validateFeatureTargetRef(value.pointId, `${path}.pointId`, issues);
+    if (issues.length > before || !pointId) return undefined;
+    return { kind: 'DATUM_POINT', pointId };
+  }
+  if (value.kind === 'VERTEX') {
+    rejectUnknownKeys(value, VERTEX_REF_KEYS, path, issues);
+    const selector = validateSelector(value.selector, `${path}.selector`, issues);
+    if (selector && selector.subType !== 'VERTEX') {
+      issues.push({
+        path: `${path}.selector.subType`,
+        code: 'INVALID_ENUM',
+        message: 'VERTEX point ref selector subType must be "VERTEX".',
+      });
+    }
+    if (issues.length > before || !selector) return undefined;
+    return { kind: 'VERTEX', selector };
+  }
+  issues.push({
+    path: `${path}.kind`,
+    code: 'INVALID_ENUM',
+    message: 'point ref kind must be one of: POINT3D, DATUM_POINT, VERTEX.',
+  });
+  return undefined;
+}
+
+function validateAxisRef(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessAxisRef | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: 'Expected an axis ref object.' });
+    return undefined;
+  }
+  const before = issues.length;
+  if (value.kind === 'DATUM_LINE') {
+    rejectUnknownKeys(value, DATUM_LINE_AXIS_REF_KEYS, path, issues);
+    const lineId = validateFeatureTargetRef(value.lineId, `${path}.lineId`, issues);
+    if (issues.length > before || !lineId) return undefined;
+    return { kind: 'DATUM_LINE', lineId };
+  }
+  if (value.kind === 'EDGE') {
+    rejectUnknownKeys(value, EDGE_AXIS_REF_KEYS, path, issues);
+    const selector = validateSelector(value.selector, `${path}.selector`, issues);
+    if (selector && selector.subType !== 'EDGE') {
+      issues.push({
+        path: `${path}.selector.subType`,
+        code: 'INVALID_ENUM',
+        message: 'EDGE axis ref selector subType must be "EDGE".',
+      });
+    }
+    if (issues.length > before || !selector) return undefined;
+    return { kind: 'EDGE', selector };
+  }
+  if (value.kind === 'AXIS_VECTOR') {
+    rejectUnknownKeys(value, VECTOR_AXIS_REF_KEYS, path, issues);
+    const dir = validateVector3(value.direction, `${path}.direction`, issues, true);
+    let origin: Vector3D | undefined;
+    if (value.origin !== undefined) {
+      origin = validateVector3(value.origin, `${path}.origin`, issues, false);
+    }
+    if (issues.length > before || !dir) return undefined;
+    return origin ? { kind: 'AXIS_VECTOR', origin, direction: dir } : { kind: 'AXIS_VECTOR', direction: dir };
+  }
+  issues.push({
+    path: `${path}.kind`,
+    code: 'INVALID_ENUM',
+    message: 'axis ref kind must be one of: DATUM_LINE, EDGE, AXIS_VECTOR.',
+  });
+  return undefined;
+}
+
+function validateDatumPlaneOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessDatumPlaneOperation | undefined {
+  rejectUnknownKeys(value, DATUM_PLANE_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({ path: `${path}.featureId`, code: 'INVALID_STRING', message: 'featureId must be a non-empty string.' });
+  }
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({ path: `${path}.name`, code: 'INVALID_STRING', message: 'name must be a non-empty string.' });
+  }
+  if (!isOneOf(value.mode, DATUM_PLANE_MODES)) {
+    issues.push({
+      path: `${path}.mode`,
+      code: 'INVALID_ENUM',
+      message: `mode must be one of: ${DATUM_PLANE_MODES.join(', ')}.`,
+    });
+  }
+  const basePlane = validateSketchPlaneSpec(value.basePlane, `${path}.basePlane`, issues);
+  if (value.offset !== undefined && !isFiniteNumber(value.offset)) {
+    issues.push({ path: `${path}.offset`, code: 'INVALID_NUMBER', message: 'offset must be a finite number.' });
+  }
+  if (value.flipNormal !== undefined && typeof value.flipNormal !== 'boolean') {
+    issues.push({ path: `${path}.flipNormal`, code: 'INVALID_TYPE', message: 'flipNormal must be a boolean.' });
+  }
+  if (value.angle !== undefined && (!isFiniteNumber(value.angle) || Math.abs(value.angle) > 360)) {
+    issues.push({ path: `${path}.angle`, code: 'INVALID_NUMBER', message: 'angle must be a finite number in [-360, 360].' });
+  }
+
+  let secondPlane: HeadlessSketchPlaneSpec | undefined;
+  if (value.secondPlane !== undefined) {
+    secondPlane = validateSketchPlaneSpec(value.secondPlane, `${path}.secondPlane`, issues);
+  }
+  let rotationAxis: HeadlessAxisRef | undefined;
+  if (value.rotationAxis !== undefined) {
+    rotationAxis = validateAxisRef(value.rotationAxis, `${path}.rotationAxis`, issues);
+  }
+
+  if (value.mode === 'ANGLE' && value.angle === undefined) {
+    issues.push({ path: `${path}.angle`, code: 'REQUIRED_FIELD', message: 'ANGLE mode requires angle.' });
+  }
+  if (value.mode === 'MIDPLANE' && value.secondPlane === undefined) {
+    issues.push({ path: `${path}.secondPlane`, code: 'REQUIRED_FIELD', message: 'MIDPLANE mode requires secondPlane.' });
+  }
+
+  if (issues.length > before || !basePlane) return undefined;
+  const op: HeadlessDatumPlaneOperation = {
+    type: 'DATUM_PLANE',
+    mode: value.mode as HeadlessDatumPlaneMode,
+    basePlane,
+  };
+  if (value.featureId !== undefined) op.featureId = value.featureId as string;
+  if (value.name !== undefined) op.name = value.name as string;
+  if (secondPlane !== undefined) op.secondPlane = secondPlane;
+  if (value.offset !== undefined) op.offset = value.offset as number;
+  if (value.flipNormal !== undefined) op.flipNormal = value.flipNormal as boolean;
+  if (value.angle !== undefined) op.angle = value.angle as number;
+  if (rotationAxis !== undefined) op.rotationAxis = rotationAxis;
+  return op;
+}
+
+function validateDatumLineOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessDatumLineOperation | undefined {
+  rejectUnknownKeys(value, DATUM_LINE_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({ path: `${path}.featureId`, code: 'INVALID_STRING', message: 'featureId must be a non-empty string.' });
+  }
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({ path: `${path}.name`, code: 'INVALID_STRING', message: 'name must be a non-empty string.' });
+  }
+  if (!isOneOf(value.mode, DATUM_LINE_MODES)) {
+    issues.push({
+      path: `${path}.mode`,
+      code: 'INVALID_ENUM',
+      message: `mode must be one of: ${DATUM_LINE_MODES.join(', ')}.`,
+    });
+  }
+  if (value.isReversed !== undefined && typeof value.isReversed !== 'boolean') {
+    issues.push({ path: `${path}.isReversed`, code: 'INVALID_TYPE', message: 'isReversed must be a boolean.' });
+  }
+  if (value.displayLength !== undefined && (!isFiniteNumber(value.displayLength) || value.displayLength <= 0)) {
+    issues.push({ path: `${path}.displayLength`, code: 'INVALID_NUMBER', message: 'displayLength must be > 0.' });
+  }
+
+  let point1: HeadlessPointRef | undefined;
+  let point2: HeadlessPointRef | undefined;
+  let plane1: HeadlessSketchPlaneSpec | undefined;
+  let plane2: HeadlessSketchPlaneSpec | undefined;
+  let target: SemanticTopoSelector | undefined;
+  let normalPlane: HeadlessSketchPlaneSpec | undefined;
+  let normalDirection: Vector3D | undefined;
+
+  if (value.point1 !== undefined) point1 = validatePointRef(value.point1, `${path}.point1`, issues);
+  if (value.point2 !== undefined) point2 = validatePointRef(value.point2, `${path}.point2`, issues);
+  if (value.plane1 !== undefined) plane1 = validateSketchPlaneSpec(value.plane1, `${path}.plane1`, issues);
+  if (value.plane2 !== undefined) plane2 = validateSketchPlaneSpec(value.plane2, `${path}.plane2`, issues);
+  if (value.target !== undefined) target = validateSelector(value.target, `${path}.target`, issues);
+  if (value.normalPlane !== undefined) normalPlane = validateSketchPlaneSpec(value.normalPlane, `${path}.normalPlane`, issues);
+  if (value.normalDirection !== undefined) {
+    normalDirection = validateVector3(value.normalDirection, `${path}.normalDirection`, issues, true);
+  }
+
+  if (value.mode === 'TWO_POINTS' && (!value.point1 || !value.point2)) {
+    issues.push({ path, code: 'REQUIRED_FIELD', message: 'TWO_POINTS mode requires both point1 and point2.' });
+  }
+  if (value.mode === 'TWO_PLANES' && (!value.plane1 || !value.plane2)) {
+    issues.push({ path, code: 'REQUIRED_FIELD', message: 'TWO_PLANES mode requires both plane1 and plane2.' });
+  }
+  if (value.mode === 'CYLINDER_AXIS') {
+    if (!value.target) {
+      issues.push({ path: `${path}.target`, code: 'REQUIRED_FIELD', message: 'CYLINDER_AXIS mode requires target FACE selector.' });
+    } else if (target && target.subType !== 'FACE') {
+      issues.push({ path: `${path}.target.subType`, code: 'INVALID_ENUM', message: 'CYLINDER_AXIS target subType must be "FACE".' });
+    }
+  }
+  if (value.mode === 'EDGE') {
+    if (!value.target) {
+      issues.push({ path: `${path}.target`, code: 'REQUIRED_FIELD', message: 'EDGE mode requires target EDGE selector.' });
+    } else if (target && target.subType !== 'EDGE') {
+      issues.push({ path: `${path}.target.subType`, code: 'INVALID_ENUM', message: 'EDGE mode target subType must be "EDGE".' });
+    }
+  }
+  if (value.mode === 'POINT_NORMAL') {
+    if (!value.point1) {
+      issues.push({ path: `${path}.point1`, code: 'REQUIRED_FIELD', message: 'POINT_NORMAL mode requires point1.' });
+    }
+    if (!value.normalPlane && !value.normalDirection) {
+      issues.push({ path, code: 'REQUIRED_FIELD', message: 'POINT_NORMAL mode requires normalPlane or normalDirection.' });
+    }
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessDatumLineOperation = {
+    type: 'DATUM_LINE',
+    mode: value.mode as HeadlessDatumLineMode,
+  };
+  if (value.featureId !== undefined) op.featureId = value.featureId as string;
+  if (value.name !== undefined) op.name = value.name as string;
+  if (point1 !== undefined) op.point1 = point1;
+  if (point2 !== undefined) op.point2 = point2;
+  if (plane1 !== undefined) op.plane1 = plane1;
+  if (plane2 !== undefined) op.plane2 = plane2;
+  if (target !== undefined) op.target = target;
+  if (normalPlane !== undefined) op.normalPlane = normalPlane;
+  if (normalDirection !== undefined) op.normalDirection = normalDirection;
+  if (value.isReversed !== undefined) op.isReversed = value.isReversed as boolean;
+  if (value.displayLength !== undefined) op.displayLength = value.displayLength as number;
+  return op;
+}
+
+function validateDatumPointOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessDatumPointOperation | undefined {
+  rejectUnknownKeys(value, DATUM_POINT_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({ path: `${path}.featureId`, code: 'INVALID_STRING', message: 'featureId must be a non-empty string.' });
+  }
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({ path: `${path}.name`, code: 'INVALID_STRING', message: 'name must be a non-empty string.' });
+  }
+  if (!isOneOf(value.mode, DATUM_POINT_MODES)) {
+    issues.push({
+      path: `${path}.mode`,
+      code: 'INVALID_ENUM',
+      message: `mode must be one of: ${DATUM_POINT_MODES.join(', ')}.`,
+    });
+  }
+  if (
+    value.curveRatio !== undefined &&
+    (!isFiniteNumber(value.curveRatio) || value.curveRatio < 0 || value.curveRatio > 1)
+  ) {
+    issues.push({ path: `${path}.curveRatio`, code: 'INVALID_NUMBER', message: 'curveRatio must be in [0, 1].' });
+  }
+
+  let coordinates: Vector3D | undefined;
+  let target: SemanticTopoSelector | undefined;
+  let datumLineId: HeadlessFeatureTargetRef | undefined;
+  let planes: [HeadlessSketchPlaneSpec, HeadlessSketchPlaneSpec, HeadlessSketchPlaneSpec] | undefined;
+  let point1: HeadlessPointRef | undefined;
+  let point2: HeadlessPointRef | undefined;
+
+  if (value.coordinates !== undefined) coordinates = validateVector3(value.coordinates, `${path}.coordinates`, issues, false);
+  if (value.target !== undefined) target = validateSelector(value.target, `${path}.target`, issues);
+  if (value.datumLineId !== undefined) datumLineId = validateFeatureTargetRef(value.datumLineId, `${path}.datumLineId`, issues);
+  if (value.point1 !== undefined) point1 = validatePointRef(value.point1, `${path}.point1`, issues);
+  if (value.point2 !== undefined) point2 = validatePointRef(value.point2, `${path}.point2`, issues);
+  if (value.planes !== undefined) {
+    if (!Array.isArray(value.planes) || value.planes.length !== 3) {
+      issues.push({ path: `${path}.planes`, code: 'INVALID_ARRAY', message: 'planes must be an array of exactly 3 plane specs.' });
+    } else {
+      const p0 = validateSketchPlaneSpec(value.planes[0], `${path}.planes[0]`, issues);
+      const p1 = validateSketchPlaneSpec(value.planes[1], `${path}.planes[1]`, issues);
+      const p2 = validateSketchPlaneSpec(value.planes[2], `${path}.planes[2]`, issues);
+      if (p0 && p1 && p2) planes = [p0, p1, p2];
+    }
+  }
+
+  if (value.mode === 'COORDINATES' && value.coordinates === undefined) {
+    issues.push({ path: `${path}.coordinates`, code: 'REQUIRED_FIELD', message: 'COORDINATES mode requires coordinates.' });
+  }
+  if (value.mode === 'ON_CURVE_RATIO') {
+    if (value.target === undefined && value.datumLineId === undefined) {
+      issues.push({ path, code: 'REQUIRED_FIELD', message: 'ON_CURVE_RATIO requires target EDGE selector or datumLineId.' });
+    }
+    if (target && target.subType !== 'EDGE') {
+      issues.push({ path: `${path}.target.subType`, code: 'INVALID_ENUM', message: 'ON_CURVE_RATIO target subType must be "EDGE".' });
+    }
+  }
+  if (value.mode === 'THREE_PLANES' && value.planes === undefined) {
+    issues.push({ path: `${path}.planes`, code: 'REQUIRED_FIELD', message: 'THREE_PLANES mode requires planes (3 items).' });
+  }
+  if (value.mode === 'MIDPOINT' && (!value.point1 || !value.point2)) {
+    issues.push({ path, code: 'REQUIRED_FIELD', message: 'MIDPOINT mode requires both point1 and point2.' });
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessDatumPointOperation = {
+    type: 'DATUM_POINT',
+    mode: value.mode as HeadlessDatumPointMode,
+  };
+  if (value.featureId !== undefined) op.featureId = value.featureId as string;
+  if (value.name !== undefined) op.name = value.name as string;
+  if (coordinates !== undefined) op.coordinates = coordinates;
+  if (value.curveRatio !== undefined) op.curveRatio = value.curveRatio as number;
+  if (target !== undefined) op.target = target;
+  if (datumLineId !== undefined) op.datumLineId = datumLineId;
+  if (planes !== undefined) op.planes = planes;
+  if (point1 !== undefined) op.point1 = point1;
+  if (point2 !== undefined) op.point2 = point2;
+  return op;
+}
+
+function validateHelixOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessHelixOperation | undefined {
+  rejectUnknownKeys(value, HELIX_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({ path: `${path}.featureId`, code: 'INVALID_STRING', message: 'featureId must be a non-empty string.' });
+  }
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({ path: `${path}.name`, code: 'INVALID_STRING', message: 'name must be a non-empty string.' });
+  }
+  if (!isOneOf(value.definitionMode, HELIX_DEFINITION_MODES)) {
+    issues.push({
+      path: `${path}.definitionMode`,
+      code: 'INVALID_ENUM',
+      message: `definitionMode must be one of: ${HELIX_DEFINITION_MODES.join(', ')}.`,
+    });
+  }
+  if (!isFiniteNumber(value.radius) || value.radius <= 0) {
+    issues.push({ path: `${path}.radius`, code: 'INVALID_NUMBER', message: 'radius must be a finite number > 0.' });
+  }
+  if (value.pitch !== undefined && (!isFiniteNumber(value.pitch) || value.pitch <= 0)) {
+    issues.push({ path: `${path}.pitch`, code: 'INVALID_NUMBER', message: 'pitch must be > 0.' });
+  }
+  if (value.height !== undefined && (!isFiniteNumber(value.height) || value.height <= 0)) {
+    issues.push({ path: `${path}.height`, code: 'INVALID_NUMBER', message: 'height must be > 0.' });
+  }
+  if (value.revolutions !== undefined && (!isFiniteNumber(value.revolutions) || value.revolutions <= 0)) {
+    issues.push({ path: `${path}.revolutions`, code: 'INVALID_NUMBER', message: 'revolutions must be > 0.' });
+  }
+  if (value.startAngleDeg !== undefined && !isFiniteNumber(value.startAngleDeg)) {
+    issues.push({ path: `${path}.startAngleDeg`, code: 'INVALID_NUMBER', message: 'startAngleDeg must be a finite number.' });
+  }
+  if (value.handedness !== undefined && !isOneOf(value.handedness, HELIX_HANDEDNESS_VALUES)) {
+    issues.push({ path: `${path}.handedness`, code: 'INVALID_ENUM', message: 'handedness must be RIGHT_HAND or LEFT_HAND.' });
+  }
+  if (value.reverseDirection !== undefined && typeof value.reverseDirection !== 'boolean') {
+    issues.push({ path: `${path}.reverseDirection`, code: 'INVALID_TYPE', message: 'reverseDirection must be a boolean.' });
+  }
+  if (value.taperAngleDeg !== undefined && (!isFiniteNumber(value.taperAngleDeg) || Math.abs(value.taperAngleDeg) >= 85)) {
+    issues.push({ path: `${path}.taperAngleDeg`, code: 'INVALID_NUMBER', message: 'taperAngleDeg must be strictly within (-85, 85).' });
+  }
+  if (value.taperOutward !== undefined && typeof value.taperOutward !== 'boolean') {
+    issues.push({ path: `${path}.taperOutward`, code: 'INVALID_TYPE', message: 'taperOutward must be a boolean.' });
+  }
+
+  let basePlane: HeadlessSketchPlaneSpec | undefined;
+  if (value.basePlane !== undefined) {
+    basePlane = validateSketchPlaneSpec(value.basePlane, `${path}.basePlane`, issues);
+  }
+  let center2D: Point2D | undefined;
+  if (value.center2D !== undefined) {
+    center2D = validatePoint2D(value.center2D, `${path}.center2D`, issues);
+  }
+
+  let variablePitchRegions: HeadlessHelixVariablePitchRegion[] | undefined;
+  if (value.variablePitchRegions !== undefined) {
+    if (!Array.isArray(value.variablePitchRegions) || value.variablePitchRegions.length < 2) {
+      issues.push({ path: `${path}.variablePitchRegions`, code: 'INVALID_ARRAY', message: 'variablePitchRegions must have at least 2 entries.' });
+    } else {
+      variablePitchRegions = [];
+      for (let i = 0; i < value.variablePitchRegions.length; i += 1) {
+        const raw = value.variablePitchRegions[i];
+        const rPath = `${path}.variablePitchRegions[${i}]`;
+        if (!isPlainObject(raw)) {
+          issues.push({ path: rPath, code: 'INVALID_TYPE', message: 'Expected variable pitch region object.' });
+          continue;
+        }
+        rejectUnknownKeys(raw, HELIX_VAR_REGION_KEYS, rPath, issues);
+        if (!isFiniteNumber(raw.revolution) || raw.revolution < 0) {
+          issues.push({ path: `${rPath}.revolution`, code: 'INVALID_NUMBER', message: 'revolution must be >= 0.' });
+        }
+        if (!isFiniteNumber(raw.pitch) || raw.pitch <= 0) {
+          issues.push({ path: `${rPath}.pitch`, code: 'INVALID_NUMBER', message: 'pitch must be > 0.' });
+        }
+        if (raw.diameter !== undefined && (!isFiniteNumber(raw.diameter) || raw.diameter <= 0)) {
+          issues.push({ path: `${rPath}.diameter`, code: 'INVALID_NUMBER', message: 'diameter must be > 0.' });
+        }
+        variablePitchRegions.push({
+          revolution: raw.revolution as number,
+          pitch: raw.pitch as number,
+          ...(raw.diameter !== undefined ? { diameter: raw.diameter as number } : {}),
+        });
+      }
+    }
+  }
+
+  if (value.definitionMode === 'PITCH_AND_REVOLUTIONS' && (value.pitch === undefined || value.revolutions === undefined)) {
+    issues.push({ path, code: 'REQUIRED_FIELD', message: 'PITCH_AND_REVOLUTIONS requires pitch and revolutions.' });
+  }
+  if (value.definitionMode === 'HEIGHT_AND_REVOLUTIONS' && (value.height === undefined || value.revolutions === undefined)) {
+    issues.push({ path, code: 'REQUIRED_FIELD', message: 'HEIGHT_AND_REVOLUTIONS requires height and revolutions.' });
+  }
+  if (value.definitionMode === 'HEIGHT_AND_PITCH' && (value.height === undefined || value.pitch === undefined)) {
+    issues.push({ path, code: 'REQUIRED_FIELD', message: 'HEIGHT_AND_PITCH requires height and pitch.' });
+  }
+  if (value.definitionMode === 'VARIABLE_PITCH' && value.variablePitchRegions === undefined) {
+    issues.push({ path: `${path}.variablePitchRegions`, code: 'REQUIRED_FIELD', message: 'VARIABLE_PITCH requires variablePitchRegions.' });
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessHelixOperation = {
+    type: 'HELIX',
+    definitionMode: value.definitionMode as HeadlessHelixDefinitionMode,
+    radius: value.radius as number,
+  };
+  if (value.featureId !== undefined) op.featureId = value.featureId as string;
+  if (value.name !== undefined) op.name = value.name as string;
+  if (basePlane !== undefined) op.basePlane = basePlane;
+  if (center2D !== undefined) op.center2D = center2D;
+  if (value.pitch !== undefined) op.pitch = value.pitch as number;
+  if (value.height !== undefined) op.height = value.height as number;
+  if (value.revolutions !== undefined) op.revolutions = value.revolutions as number;
+  if (value.startAngleDeg !== undefined) op.startAngleDeg = value.startAngleDeg as number;
+  if (value.handedness !== undefined) op.handedness = value.handedness as 'RIGHT_HAND' | 'LEFT_HAND';
+  if (value.reverseDirection !== undefined) op.reverseDirection = value.reverseDirection as boolean;
+  if (value.taperAngleDeg !== undefined) op.taperAngleDeg = value.taperAngleDeg as number;
+  if (value.taperOutward !== undefined) op.taperOutward = value.taperOutward as boolean;
+  if (variablePitchRegions !== undefined) op.variablePitchRegions = variablePitchRegions;
+  return op;
+}
+
+function validateRibOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessRibOperation | undefined {
+  rejectUnknownKeys(value, RIB_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({ path: `${path}.featureId`, code: 'INVALID_STRING', message: 'featureId must be a non-empty string.' });
+  }
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({ path: `${path}.name`, code: 'INVALID_STRING', message: 'name must be a non-empty string.' });
+  }
+  if (value.sketchName !== undefined && !isNonEmptyString(value.sketchName)) {
+    issues.push({ path: `${path}.sketchName`, code: 'INVALID_STRING', message: 'sketchName must be a non-empty string.' });
+  }
+  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  if (!isFiniteNumber(value.thickness) || value.thickness <= 0) {
+    issues.push({ path: `${path}.thickness`, code: 'INVALID_NUMBER', message: 'thickness must be a finite number > 0.' });
+  }
+  if (value.thicknessSide !== undefined && !isOneOf(value.thicknessSide, RIB_THICKNESS_SIDES)) {
+    issues.push({
+      path: `${path}.thicknessSide`,
+      code: 'INVALID_ENUM',
+      message: `thicknessSide must be one of: ${RIB_THICKNESS_SIDES.join(', ')}.`,
+    });
+  }
+  if (value.extrusionMode !== undefined && !isOneOf(value.extrusionMode, RIB_EXTRUSION_MODES)) {
+    issues.push({
+      path: `${path}.extrusionMode`,
+      code: 'INVALID_ENUM',
+      message: `extrusionMode must be one of: ${RIB_EXTRUSION_MODES.join(', ')}.`,
+    });
+  }
+  if (value.flipMaterialSide !== undefined && typeof value.flipMaterialSide !== 'boolean') {
+    issues.push({ path: `${path}.flipMaterialSide`, code: 'INVALID_TYPE', message: 'flipMaterialSide must be a boolean.' });
+  }
+  if (
+    value.draftAngle !== undefined &&
+    (!isFiniteNumber(value.draftAngle) || value.draftAngle < 0 || value.draftAngle > 45)
+  ) {
+    issues.push({ path: `${path}.draftAngle`, code: 'INVALID_NUMBER', message: 'draftAngle must be in [0, 45].' });
+  }
+  if (value.draftOutward !== undefined && typeof value.draftOutward !== 'boolean') {
+    issues.push({ path: `${path}.draftOutward`, code: 'INVALID_TYPE', message: 'draftOutward must be a boolean.' });
+  }
+
+  if (issues.length > before || !plane || !profile) return undefined;
+  const op: HeadlessRibOperation = {
+    type: 'RIB',
+    plane,
+    profile,
+    thickness: value.thickness as number,
+  };
+  if (value.featureId !== undefined) op.featureId = value.featureId as string;
+  if (value.name !== undefined) op.name = value.name as string;
+  if (value.sketchName !== undefined) op.sketchName = value.sketchName as string;
+  if (value.thicknessSide !== undefined) op.thicknessSide = value.thicknessSide as HeadlessRibThicknessSide;
+  if (value.extrusionMode !== undefined) op.extrusionMode = value.extrusionMode as HeadlessRibExtrusionMode;
+  if (value.flipMaterialSide !== undefined) op.flipMaterialSide = value.flipMaterialSide as boolean;
+  if (value.draftAngle !== undefined) op.draftAngle = value.draftAngle as number;
+  if (value.draftOutward !== undefined) op.draftOutward = value.draftOutward as boolean;
+  return op;
+}
+
+function validateBooleanOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessBooleanOperation | undefined {
+  rejectUnknownKeys(value, BOOLEAN_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({ path: `${path}.featureId`, code: 'INVALID_STRING', message: 'featureId must be a non-empty string.' });
+  }
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({ path: `${path}.name`, code: 'INVALID_STRING', message: 'name must be a non-empty string.' });
+  }
+  if (!isOneOf(value.operation, BOOLEAN_OP_TYPES)) {
+    issues.push({
+      path: `${path}.operation`,
+      code: 'INVALID_ENUM',
+      message: `operation must be one of: ${BOOLEAN_OP_TYPES.join(', ')}.`,
+    });
+  }
+  const targetBodyFeatureId = validateFeatureTargetRef(
+    value.targetBodyFeatureId,
+    `${path}.targetBodyFeatureId`,
+    issues
+  );
+  const toolBodyFeatureIds: HeadlessFeatureTargetRef[] = [];
+  if (!Array.isArray(value.toolBodyFeatureIds) || value.toolBodyFeatureIds.length === 0) {
+    issues.push({
+      path: `${path}.toolBodyFeatureIds`,
+      code: 'INVALID_ARRAY',
+      message: 'toolBodyFeatureIds must be a non-empty array of feature IDs or $ref expressions.',
+    });
+  } else {
+    for (let i = 0; i < value.toolBodyFeatureIds.length; i += 1) {
+      const ref = validateFeatureTargetRef(
+        value.toolBodyFeatureIds[i],
+        `${path}.toolBodyFeatureIds[${i}]`,
+        issues
+      );
+      if (ref) toolBodyFeatureIds.push(ref);
+    }
+  }
+  if (value.keepTools !== undefined && typeof value.keepTools !== 'boolean') {
+    issues.push({ path: `${path}.keepTools`, code: 'INVALID_TYPE', message: 'keepTools must be a boolean.' });
+  }
+
+  if (issues.length > before || !targetBodyFeatureId) return undefined;
+  const op: HeadlessBooleanOperation = {
+    type: 'BOOLEAN',
+    operation: value.operation as HeadlessBooleanOpType,
+    targetBodyFeatureId,
+    toolBodyFeatureIds,
+  };
+  if (value.featureId !== undefined) op.featureId = value.featureId as string;
+  if (value.name !== undefined) op.name = value.name as string;
+  if (value.keepTools !== undefined) op.keepTools = value.keepTools as boolean;
+  return op;
+}
+
+function validateSplitToolSpec(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSplitToolSpec | undefined {
+  if (!isPlainObject(value)) {
+    issues.push({ path, code: 'INVALID_TYPE', message: 'Expected a split tool spec object.' });
+    return undefined;
+  }
+  const before = issues.length;
+  if (value.kind === 'DEFAULT_PLANE' || value.kind === 'DATUM_PLANE') {
+    const plane = validateSketchPlaneSpec(value, path, issues);
+    if (!plane || (plane.kind !== 'DEFAULT_PLANE' && plane.kind !== 'DATUM_PLANE')) return undefined;
+    return plane;
+  }
+  if (value.kind === 'FACE') {
+    rejectUnknownKeys(value, SPLIT_FACE_TOOL_KEYS, path, issues);
+    const selector = validateSelector(value.selector, `${path}.selector`, issues);
+    if (selector && selector.subType !== 'FACE') {
+      issues.push({ path: `${path}.selector.subType`, code: 'INVALID_ENUM', message: 'FACE tool selector subType must be "FACE".' });
+    }
+    if (issues.length > before || !selector) return undefined;
+    return { kind: 'FACE', selector };
+  }
+  if (value.kind === 'SKETCH') {
+    rejectUnknownKeys(value, SPLIT_SKETCH_TOOL_KEYS, path, issues);
+    const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
+    const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+    if (issues.length > before || !plane || !profile) return undefined;
+    return { kind: 'SKETCH', plane, profile };
+  }
+  issues.push({
+    path: `${path}.kind`,
+    code: 'INVALID_ENUM',
+    message: 'split tool kind must be one of: DEFAULT_PLANE, DATUM_PLANE, FACE, SKETCH.',
+  });
+  return undefined;
+}
+
+function validateSplitOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSplitOperation | undefined {
+  rejectUnknownKeys(value, SPLIT_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({ path: `${path}.featureId`, code: 'INVALID_STRING', message: 'featureId must be a non-empty string.' });
+  }
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({ path: `${path}.name`, code: 'INVALID_STRING', message: 'name must be a non-empty string.' });
+  }
+  if (value.mode !== undefined && !isOneOf(value.mode, SPLIT_MODES)) {
+    issues.push({
+      path: `${path}.mode`,
+      code: 'INVALID_ENUM',
+      message: `mode must be one of: ${SPLIT_MODES.join(', ')}.`,
+    });
+  }
+  const tools: HeadlessSplitToolSpec[] = [];
+  if (!Array.isArray(value.tools) || value.tools.length === 0) {
+    issues.push({ path: `${path}.tools`, code: 'INVALID_ARRAY', message: 'tools must be a non-empty array.' });
+  } else {
+    for (let i = 0; i < value.tools.length; i += 1) {
+      const t = validateSplitToolSpec(value.tools[i], `${path}.tools[${i}]`, issues);
+      if (t) tools.push(t);
+    }
+  }
+  let targetSolidFeatureIds: HeadlessFeatureTargetRef[] | undefined;
+  if (value.targetSolidFeatureIds !== undefined) {
+    if (!Array.isArray(value.targetSolidFeatureIds) || value.targetSolidFeatureIds.length === 0) {
+      issues.push({ path: `${path}.targetSolidFeatureIds`, code: 'INVALID_ARRAY', message: 'targetSolidFeatureIds must be a non-empty array when provided.' });
+    } else {
+      targetSolidFeatureIds = [];
+      for (let i = 0; i < value.targetSolidFeatureIds.length; i += 1) {
+        const ref = validateFeatureTargetRef(
+          value.targetSolidFeatureIds[i],
+          `${path}.targetSolidFeatureIds[${i}]`,
+          issues
+        );
+        if (ref) targetSolidFeatureIds.push(ref);
+      }
+    }
+  }
+  let keptBodyIndices: number[] | undefined;
+  if (value.keptBodyIndices !== undefined) {
+    if (!Array.isArray(value.keptBodyIndices) || value.keptBodyIndices.length === 0) {
+      issues.push({ path: `${path}.keptBodyIndices`, code: 'INVALID_ARRAY', message: 'keptBodyIndices must be a non-empty array of integers >= 0.' });
+    } else {
+      keptBodyIndices = [];
+      for (let i = 0; i < value.keptBodyIndices.length; i += 1) {
+        const idx = value.keptBodyIndices[i];
+        if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0) {
+          issues.push({ path: `${path}.keptBodyIndices[${i}]`, code: 'INVALID_INTEGER', message: 'Each keptBodyIndices entry must be an integer >= 0.' });
+        } else {
+          keptBodyIndices.push(idx);
+        }
+      }
+    }
+  }
+  if (value.consumeCutBodies !== undefined && typeof value.consumeCutBodies !== 'boolean') {
+    issues.push({ path: `${path}.consumeCutBodies`, code: 'INVALID_TYPE', message: 'consumeCutBodies must be a boolean.' });
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessSplitOperation = {
+    type: 'SPLIT',
+    tools,
+  };
+  if (value.featureId !== undefined) op.featureId = value.featureId as string;
+  if (value.name !== undefined) op.name = value.name as string;
+  if (value.mode !== undefined) op.mode = value.mode as HeadlessSplitMode;
+  if (targetSolidFeatureIds !== undefined) op.targetSolidFeatureIds = targetSolidFeatureIds;
+  if (keptBodyIndices !== undefined) op.keptBodyIndices = keptBodyIndices;
+  if (value.consumeCutBodies !== undefined) op.consumeCutBodies = value.consumeCutBodies as boolean;
+  return op;
+}
+
+function validateMirrorOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessMirrorOperation | undefined {
+  rejectUnknownKeys(value, MIRROR_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({ path: `${path}.featureId`, code: 'INVALID_STRING', message: 'featureId must be a non-empty string.' });
+  }
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({ path: `${path}.name`, code: 'INVALID_STRING', message: 'name must be a non-empty string.' });
+  }
+  const mirrorPlane = validateSketchPlaneSpec(value.mirrorPlane, `${path}.mirrorPlane`, issues);
+  let sourceFeatureIds: HeadlessFeatureTargetRef[] | undefined;
+  if (value.sourceFeatureIds !== undefined) {
+    if (!Array.isArray(value.sourceFeatureIds) || value.sourceFeatureIds.length === 0) {
+      issues.push({ path: `${path}.sourceFeatureIds`, code: 'INVALID_ARRAY', message: 'sourceFeatureIds must be a non-empty array when provided.' });
+    } else {
+      sourceFeatureIds = [];
+      for (let i = 0; i < value.sourceFeatureIds.length; i += 1) {
+        const ref = validateFeatureTargetRef(
+          value.sourceFeatureIds[i],
+          `${path}.sourceFeatureIds[${i}]`,
+          issues
+        );
+        if (ref) sourceFeatureIds.push(ref);
+      }
+    }
+  }
+  if (value.mergeSolids !== undefined && typeof value.mergeSolids !== 'boolean') {
+    issues.push({ path: `${path}.mergeSolids`, code: 'INVALID_TYPE', message: 'mergeSolids must be a boolean.' });
+  }
+
+  if (issues.length > before || !mirrorPlane) return undefined;
+  const op: HeadlessMirrorOperation = {
+    type: 'MIRROR',
+    mirrorPlane,
+  };
+  if (value.featureId !== undefined) op.featureId = value.featureId as string;
+  if (value.name !== undefined) op.name = value.name as string;
+  if (sourceFeatureIds !== undefined) op.sourceFeatureIds = sourceFeatureIds;
+  if (value.mergeSolids !== undefined) op.mergeSolids = value.mergeSolids as boolean;
+  return op;
+}
+
 /**
  * 純 TypeScript Runtime Validator（無外部依賴、嚴格模式零 any）。
  * 驗證 AI Command JSON 並於合法時回傳完整型別化副本。
@@ -4594,6 +5833,22 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     operation = validateSweepOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'PATTERN') {
     operation = validatePatternOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'DATUM_PLANE') {
+    operation = validateDatumPlaneOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'DATUM_LINE') {
+    operation = validateDatumLineOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'DATUM_POINT') {
+    operation = validateDatumPointOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'HELIX') {
+    operation = validateHelixOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'RIB') {
+    operation = validateRibOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'BOOLEAN') {
+    operation = validateBooleanOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SPLIT') {
+    operation = validateSplitOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'MIRROR') {
+    operation = validateMirrorOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'EXPORT') {
     operation = validateExportOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'EDIT_FEATURE') {
@@ -4608,7 +5863,7 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     issues.push({
       path: 'operation.type',
       code: 'UNSUPPORTED_OPERATION',
-      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN, EXPORT, EDIT_FEATURE, SUPPRESS, UNSUPPRESS, DELETE_FEATURE.`,
+      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN, DATUM_PLANE, DATUM_LINE, DATUM_POINT, HELIX, RIB, BOOLEAN, SPLIT, MIRROR, EXPORT, EDIT_FEATURE, SUPPRESS, UNSUPPRESS, DELETE_FEATURE.`,
     });
   }
 

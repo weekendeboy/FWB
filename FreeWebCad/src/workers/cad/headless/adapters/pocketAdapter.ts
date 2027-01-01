@@ -48,7 +48,7 @@ export const pocketAdapter: HeadlessOperationAdapter<HeadlessPocketOperation> = 
   evidenceGateRules: POCKET_EVIDENCE_GATE_RULES,
 
   resolveTargets({ oc, baseShape, baseFeatureId, operation }) {
-    if (operation.plane.kind === 'DEFAULT_PLANE') {
+    if (operation.plane.kind === 'DEFAULT_PLANE' || operation.plane.kind === 'DATUM_PLANE') {
       return {
         ok: true,
         refs: [],
@@ -101,7 +101,7 @@ export const pocketAdapter: HeadlessOperationAdapter<HeadlessPocketOperation> = 
     };
   },
 
-  preview({ oc, commandId, baseShape, operation, resolvedRefs, namedRefs, scope }) {
+  preview({ oc, commandId, baseShape, operation, resolvedRefs, namedRefs, bodyFeatures, scope }) {
     const isThroughAll = operation.isThroughAll ?? false;
     const isSymmetric = operation.isSymmetric ?? false;
     const isReversed = operation.isReversed ?? false;
@@ -135,6 +135,7 @@ export const pocketAdapter: HeadlessOperationAdapter<HeadlessPocketOperation> = 
       oc,
       baseShape,
       supportFaceRef,
+      bodyFeatures,
       scope,
     });
 
@@ -243,7 +244,7 @@ export const pocketAdapter: HeadlessOperationAdapter<HeadlessPocketOperation> = 
     }
   },
 
-  buildFeature({ commandId, baseFeatureId, operation, resolvedRefs, namedRefs, oc, baseShape }) {
+  buildFeature({ commandId, baseFeatureId, operation, resolvedRefs, namedRefs, oc, baseShape, bodyFeatures }) {
     const isThroughAll = operation.isThroughAll ?? false;
     const isSymmetric = operation.isSymmetric ?? false;
     const isReversed = operation.isReversed ?? false;
@@ -262,6 +263,7 @@ export const pocketAdapter: HeadlessOperationAdapter<HeadlessPocketOperation> = 
       oc,
       baseShape,
       supportFaceRef,
+      bodyFeatures,
     });
 
     if (!sketchRes.ok) {

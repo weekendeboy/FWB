@@ -6,10 +6,11 @@
  * 所有暫存與預覽 OCCT 形體皆納入呼叫端 OCCTScope 並於 finally 自動釋放。
  */
 
-import type { DraftFeature } from '../../../../types/features';
-import type { HeadlessDraftOperation } from '../../../../types/headless';
+import type { DatumPlaneFeature, DraftFeature, FeatureNode } from '../../../../types/features';
+import type { HeadlessDraftOperation, HeadlessErrorCode } from '../../../../types/headless';
 import type { TopoSubShapeRef } from '../../../../types/tnp';
 import type { SketchPlaneDefinition } from '../../../../utils/sketchPlaneMath';
+import { datumPlaneFeatureToSketchPlane } from '../../dagMeshAndHistoryHelpers';
 import { makeDraft } from '../../operations/makeDraft';
 import { cloneShapeWithoutTriangulation } from '../../operations/tessellation/triangulationCleaner';
 import type { EvidenceGateRules } from '../brepEvidence';
@@ -43,10 +44,11 @@ function buildDraftFeature(params: {
   operation: HeadlessDraftOperation;
   targetRefs: TopoSubShapeRef[];
   neutralPlaneFaceRef?: TopoSubShapeRef;
+  bodyFeatures?: readonly FeatureNode[];
 }):
   | { ok: true; feature: DraftFeature }
-  | { ok: false; code: 'PRECHECK_FAILED' | 'TOPO_REF_MISSING'; message: string } {
-  const { featureId, baseFeatureId, operation, targetRefs, neutralPlaneFaceRef } = params;
+  | { ok: false; code: HeadlessErrorCode; message: string } {
+  const { featureId, baseFeatureId, operation, targetRefs, neutralPlaneFaceRef, bodyFeatures } = params;
 
   if (!Number.isFinite(operation.angle) || operation.angle < MIN_DRAFT_ANGLE || operation.angle > MAX_DRAFT_ANGLE) {
     return {
@@ -67,6 +69,27 @@ function buildDraftFeature(params: {
   let neutralPlaneRef: string | TopoSubShapeRef;
   if (operation.neutralPlane.kind === 'DEFAULT_PLANE') {
     neutralPlaneRef = operation.neutralPlane.planeId;
+  } else if (operation.neutralPlane.kind === 'DATUM_PLANE') {
+    if (typeof operation.neutralPlane.planeId !== 'string') {
+      return {
+        ok: false,
+        code: 'REF_RESOLUTION_ERROR',
+        message: 'DRAFT neutralPlane planeId contains an unresolved $ref expression.',
+      };
+    }
+    const datumPlaneId = operation.neutralPlane.planeId;
+    const found = (bodyFeatures ?? []).find(
+      (f): f is DatumPlaneFeature =>
+        f.type === 'DATUM_PLANE' && f.id === datumPlaneId && !f.isSuppressed
+    );
+    if (!found) {
+      return {
+        ok: false,
+        code: 'DATUM_REF_NOT_FOUND',
+        message: `DRAFT neutralPlane datum plane "${datumPlaneId}" was not found or is suppressed.`,
+      };
+    }
+    neutralPlaneRef = found.id;
   } else {
     if (!neutralPlaneFaceRef) {
       return {
@@ -135,7 +158,10 @@ export const draftAdapter: HeadlessOperationAdapter<HeadlessDraftOperation> = {
       };
     }
 
-    if (operation.neutralPlane.kind === 'DEFAULT_PLANE') {
+    if (
+      operation.neutralPlane.kind === 'DEFAULT_PLANE' ||
+      operation.neutralPlane.kind === 'DATUM_PLANE'
+    ) {
       return targetRes;
     }
 
@@ -192,7 +218,7 @@ export const draftAdapter: HeadlessOperationAdapter<HeadlessDraftOperation> = {
     };
   },
 
-  preview({ oc, commandId, baseShape, operation, resolvedRefs, namedRefs, scope }) {
+  preview({ oc, commandId, baseShape, operation, resolvedRefs, namedRefs, bodyFeatures, scope }) {
     if (resolvedRefs.length === 0) {
       return {
         ok: false,
@@ -208,6 +234,7 @@ export const draftAdapter: HeadlessOperationAdapter<HeadlessDraftOperation> = {
       operation,
       targetRefs: resolvedRefs,
       neutralPlaneFaceRef: namedRefs?.neutralPlaneFace,
+      bodyFeatures,
     });
 
     if (!built.ok) {
@@ -219,6 +246,12 @@ export const draftAdapter: HeadlessOperationAdapter<HeadlessDraftOperation> = {
     }
 
     const clonedBase = cloneShapeWithoutTriangulation(oc, baseShape, scope);
+    const evaluatedDatumPlanes = new Map<string, SketchPlaneDefinition>();
+    for (const f of bodyFeatures ?? []) {
+      if (f.type === 'DATUM_PLANE' && !f.isSuppressed) {
+        evaluatedDatumPlanes.set(f.id, datumPlaneFeatureToSketchPlane(f));
+      }
+    }
 
     try {
       const draftRes = makeDraft(
@@ -226,8 +259,8 @@ export const draftAdapter: HeadlessOperationAdapter<HeadlessDraftOperation> = {
         {
           draft: built.feature,
           baseShape: clonedBase,
-          allFeatures: [],
-          evaluatedDatumPlanes: new Map<string, SketchPlaneDefinition>(),
+          allFeatures: [...(bodyFeatures ?? [])],
+          evaluatedDatumPlanes,
           evaluatedSketchPlanes: new Map<string, SketchPlaneDefinition>(),
         },
         scope
@@ -247,7 +280,7 @@ export const draftAdapter: HeadlessOperationAdapter<HeadlessDraftOperation> = {
     }
   },
 
-  buildFeature({ commandId, baseFeatureId, operation, resolvedRefs, namedRefs }) {
+  buildFeature({ commandId, baseFeatureId, operation, resolvedRefs, namedRefs, bodyFeatures }) {
     const featureId = getDraftFeatureId(commandId, operation);
     const built = buildDraftFeature({
       featureId,
@@ -255,6 +288,7 @@ export const draftAdapter: HeadlessOperationAdapter<HeadlessDraftOperation> = {
       operation,
       targetRefs: resolvedRefs,
       neutralPlaneFaceRef: namedRefs?.neutralPlaneFace,
+      bodyFeatures,
     });
 
     if (!built.ok) {

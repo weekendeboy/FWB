@@ -301,7 +301,7 @@ export const sweepAdapter: HeadlessOperationAdapter<HeadlessSweepOperation, Topo
     };
   },
 
-  preview({ oc, commandId, baseShape, operation, namedRefs, scope }) {
+  preview({ oc, commandId, baseShape, operation, namedRefs, bodyFeatures, scope }) {
     const mode = operation.operation ?? 'ADD';
     if (mode === 'SUBTRACT' && (!baseShape || baseShape.IsNull())) {
       return {
@@ -339,6 +339,7 @@ export const sweepAdapter: HeadlessOperationAdapter<HeadlessSweepOperation, Topo
       oc,
       baseShape,
       supportFaceRef: namedRefs?.profileFace,
+      bodyFeatures,
       scope,
     });
     if (!profileSketchRes.ok) {
@@ -385,6 +386,7 @@ export const sweepAdapter: HeadlessOperationAdapter<HeadlessSweepOperation, Topo
         oc,
         baseShape,
         supportFaceRef: namedRefs?.pathFace,
+        bodyFeatures,
         scope,
       });
       if (!pathSketchRes.ok) {
@@ -484,7 +486,7 @@ export const sweepAdapter: HeadlessOperationAdapter<HeadlessSweepOperation, Topo
     }
   },
 
-  buildFeature({ commandId, baseFeatureId, operation, namedRefs, oc, baseShape }) {
+  buildFeature({ commandId, baseFeatureId, operation, namedRefs, oc, baseShape, bodyFeatures }) {
     const mode = operation.operation ?? 'ADD';
     if (mode === 'SUBTRACT' && (!baseShape || baseShape.IsNull())) {
       return {
@@ -513,6 +515,7 @@ export const sweepAdapter: HeadlessOperationAdapter<HeadlessSweepOperation, Topo
       oc,
       baseShape,
       supportFaceRef: namedRefs?.profileFace,
+      bodyFeatures,
     });
     if (!profileSketchRes.ok) {
       return {
@@ -555,6 +558,7 @@ export const sweepAdapter: HeadlessOperationAdapter<HeadlessSweepOperation, Topo
         oc,
         baseShape,
         supportFaceRef: namedRefs?.pathFace,
+        bodyFeatures,
       });
       if (!pathSketchRes.ok) {
         return {

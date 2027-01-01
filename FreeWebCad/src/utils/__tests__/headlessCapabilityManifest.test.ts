@@ -85,10 +85,12 @@ describe('Headless Capability Manifest & Window API consistency', () => {
 
     expect(manifestPartTypes).toEqual(registryTypes);
 
-    // Also matches AI_COMMAND_JSON_SCHEMA HeadlessOperation.oneOf count
+    // Also matches AI_COMMAND_JSON_SCHEMA HeadlessOperation.oneOf count (25 Part ops after Batch 1 + Batch 2)
     expect(manifest.operations.part).toHaveLength(
       AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf.length
     );
+    expect(manifest.operations.part.length).toBeGreaterThanOrEqual(25);
+    expect(manifest.sharedTypes.sketchPlanes).toContain('DATUM_PLANE');
   });
 
   it('matches ASSEMBLY_OPERATION_TYPES and ASSEMBLY_COMMAND_JSON_SCHEMA exactly', () => {
@@ -170,7 +172,20 @@ describe('Headless Capability Manifest & Window API consistency', () => {
       expect(check.valid, `partPatternBatch ${String(cmd.commandId)}: ${JSON.stringify(check)}`).toBe(true);
     }
 
-    for (const key of ['partExport', 'partEditFeature', 'partSuppress', 'partDeleteFeature'] as const) {
+    for (const key of [
+      'partExport',
+      'partEditFeature',
+      'partSuppress',
+      'partDeleteFeature',
+      'partDatumPlane',
+      'partDatumLine',
+      'partDatumPoint',
+      'partHelix',
+      'partRib',
+      'partBoolean',
+      'partSplit',
+      'partMirror',
+    ] as const) {
       const check = validateAICommand({ ...manifest.examples[key], mode: 'PREVIEW' });
       expect(check.valid, `${key}: ${JSON.stringify(check)}`).toBe(true);
     }
@@ -264,13 +279,22 @@ describe('Headless Capability Manifest & Window API consistency', () => {
     expect(snapPreviewRes.newRevision).toBe('rev-0');
 
     // 6. All Part manifest examples also succeed via bridge.preview()
-    const partPadPreview = await bridge.preview(manifest.examples.partPad);
-    expect(partPadPreview.ok).toBe(true);
-    expect(partPadPreview.mode).toBe('PREVIEW');
-
-    const partFilletPreview = await bridge.preview(manifest.examples.partFillet);
-    expect(partFilletPreview.ok).toBe(true);
-    expect(partFilletPreview.mode).toBe('PREVIEW');
+    for (const key of [
+      'partPad',
+      'partFillet',
+      'partDatumPlane',
+      'partDatumLine',
+      'partDatumPoint',
+      'partHelix',
+      'partRib',
+      'partBoolean',
+      'partSplit',
+      'partMirror',
+    ] as const) {
+      const prev = await bridge.preview(manifest.examples[key]);
+      expect(prev.ok, `${key} preview failed`).toBe(true);
+      expect(prev.mode).toBe('PREVIEW');
+    }
   });
 
   it('keeps documented windowApi entries in sync with actual bridge runtime keys', () => {
@@ -393,14 +417,14 @@ describe('Headless Capability Manifest & Window API consistency', () => {
     expect(manifest.windowApi.part.lastReport.signature).toContain('lastReport()');
   });
 
-  it('stays compact (< 32 KB minified JSON) and preserves main-thread zero-OCCT isolation', () => {
+  it('stays compact (< 48 KB minified JSON) and preserves main-thread zero-OCCT isolation', () => {
     const raw = serializeCapabilityManifest(false);
     const bytes = new TextEncoder().encode(raw).byteLength;
     const summary = getCapabilityManifestSummary();
 
     expect(summary.byteLength).toBe(bytes);
     expect(bytes).toBeGreaterThan(2_000);
-    expect(bytes).toBeLessThan(32_000);
+    expect(bytes).toBeLessThan(48_000);
 
     // Ensure manifest module never imports OCCT / PlaneGCS / worker modules
     const srcPath = fileURLToPath(new URL('../headlessCapabilityManifest.ts', import.meta.url));

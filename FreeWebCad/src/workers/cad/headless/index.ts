@@ -93,6 +93,26 @@ export {
   PATTERN_EVIDENCE_GATE_RULES,
   patternAdapter,
 } from './adapters/patternAdapter';
+export { datumPlaneAdapter } from './adapters/datumPlaneAdapter';
+export { datumLineAdapter } from './adapters/datumLineAdapter';
+export { datumPointAdapter } from './adapters/datumPointAdapter';
+export { helixAdapter } from './adapters/helixAdapter';
+export {
+  RIB_EVIDENCE_GATE_RULES,
+  ribAdapter,
+} from './adapters/ribAdapter';
+export {
+  BOOLEAN_EVIDENCE_GATE_RULES,
+  booleanAdapter,
+} from './adapters/booleanAdapter';
+export {
+  SPLIT_EVIDENCE_GATE_RULES,
+  splitAdapter,
+} from './adapters/splitAdapter';
+export {
+  MIRROR_EVIDENCE_GATE_RULES,
+  mirrorAdapter,
+} from './adapters/mirrorAdapter';
 export {
   buildHeadlessSketchFeature,
   buildSketchEntitiesFromProfile,

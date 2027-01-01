@@ -15,8 +15,10 @@ import type {
 } from '../../../types/headless';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../types/occ';
 import type { TopoSubShapeRef } from '../../../types/tnp';
+import type { DAGRecomputeMetadata } from '../../../types/worker-rpc';
 import type { OCCTScope } from '../OCCTScope';
 import type { FeatureToolItem } from '../operations/makeTransform';
+import type { GeometryValidationIntent } from '../operations/geometryValidation';
 import type { EvidenceGateRules } from './brepEvidence';
 import type { ResolveSemanticSelectorsResult } from './semanticTopoResolver';
 import { chamferAdapter } from './adapters/chamferAdapter';
@@ -31,6 +33,14 @@ import { pocketAdapter } from './adapters/pocketAdapter';
 import { revolveAdapter } from './adapters/revolveAdapter';
 import { sweepAdapter } from './adapters/sweepAdapter';
 import { thickSolidAdapter } from './adapters/thickSolidAdapter';
+import { datumPlaneAdapter } from './adapters/datumPlaneAdapter';
+import { datumLineAdapter } from './adapters/datumLineAdapter';
+import { datumPointAdapter } from './adapters/datumPointAdapter';
+import { helixAdapter } from './adapters/helixAdapter';
+import { ribAdapter } from './adapters/ribAdapter';
+import { booleanAdapter } from './adapters/booleanAdapter';
+import { splitAdapter } from './adapters/splitAdapter';
+import { mirrorAdapter } from './adapters/mirrorAdapter';
 
 function createTransactionHandledAdapter<TOp extends HeadlessOperation>(
   type: TOp['type']
@@ -106,7 +116,8 @@ export interface HeadlessPreviewContext<
 export type HeadlessPreviewResult =
   | {
       ok: true;
-      shape: TopoDS_Shape;
+      shape?: TopoDS_Shape | null;
+      data?: Record<string, unknown>;
     }
   | {
       ok: false;
@@ -149,19 +160,37 @@ export type HeadlessBuildFeatureResult =
       details?: Record<string, unknown>;
     };
 
+export interface HeadlessExtractCommitDataContext<
+  TOp extends HeadlessOperation = HeadlessOperation,
+> {
+  oc: OpenCascadeInstance;
+  featureId: string;
+  operation: TOp;
+  bodyFeatures: readonly FeatureNode[];
+  dagMetadata: DAGRecomputeMetadata | null;
+  getFeatureShape: (featureId: string) => TopoDS_Shape | undefined;
+  scope: OCCTScope;
+}
+
 export interface HeadlessOperationAdapter<
   TOp extends HeadlessOperation = HeadlessOperation,
   TBaseShape extends TopoDS_Shape | null = TopoDS_Shape,
 > {
   readonly type: TOp['type'];
-  /** 是否必須具備既有基底實體（預設 true；PAD 設為 false 以支援空白文件起手） */
+  /** 是否必須具備既有基底實體（預設 true；PAD / 參考幾何設為 false 以支援空白文件起手） */
   readonly requiresBaseSolid?: boolean;
+  /** 是否產出 3D 實體並更新 Body tipFeatureId（預設 true；參考幾何與曲線設為 false） */
+  readonly producesSolid?: boolean;
   readonly evidenceGateRules?: EvidenceGateRules;
+  getValidationIntent?(operation: TOp): GeometryValidationIntent | undefined;
   resolveTargets(
     context: HeadlessResolveTargetsContext<TOp, TBaseShape>
   ): HeadlessResolveTargetsResult;
   preview(context: HeadlessPreviewContext<TOp, TBaseShape>): HeadlessPreviewResult;
   buildFeature(context: HeadlessBuildFeatureContext<TOp, TBaseShape>): HeadlessBuildFeatureResult;
+  extractCommitData?(
+    context: HeadlessExtractCommitDataContext<TOp>
+  ): Record<string, unknown> | undefined;
 }
 
 export interface RegisterAdapterOptions {
@@ -184,10 +213,22 @@ function wrapAdapter<
 ): HeadlessOperationAdapter<HeadlessOperation, TopoDS_Shape | null> {
   const expectedType = adapter.type;
   const requiresBaseSolid = adapter.requiresBaseSolid ?? true;
+  const producesSolid = adapter.producesSolid ?? true;
   return {
     type: expectedType,
     requiresBaseSolid,
+    producesSolid,
     ...(adapter.evidenceGateRules ? { evidenceGateRules: adapter.evidenceGateRules } : {}),
+    ...(adapter.getValidationIntent
+      ? {
+          getValidationIntent(operation) {
+            if (!isMatchingOperation<TOp>(operation, expectedType)) {
+              return undefined;
+            }
+            return adapter.getValidationIntent?.(operation);
+          },
+        }
+      : {}),
     resolveTargets(context) {
       if (!isMatchingOperation<TOp>(context.operation, expectedType)) {
         throw new Error(
@@ -260,6 +301,19 @@ function wrapAdapter<
         ...(context.bodyFeatures ? { bodyFeatures: context.bodyFeatures } : {}),
       });
     },
+    ...(adapter.extractCommitData
+      ? {
+          extractCommitData(context) {
+            if (!isMatchingOperation<TOp>(context.operation, expectedType)) {
+              return undefined;
+            }
+            return adapter.extractCommitData?.({
+              ...context,
+              operation: context.operation,
+            });
+          },
+        }
+      : {}),
   };
 }
 
@@ -312,6 +366,14 @@ export function createDefaultOperationRegistry(): HeadlessOperationRegistry {
   registry.register(loftAdapter);
   registry.register(sweepAdapter);
   registry.register(patternAdapter);
+  registry.register(datumPlaneAdapter);
+  registry.register(datumLineAdapter);
+  registry.register(datumPointAdapter);
+  registry.register(helixAdapter);
+  registry.register(ribAdapter);
+  registry.register(booleanAdapter);
+  registry.register(splitAdapter);
+  registry.register(mirrorAdapter);
   registry.register(exportAdapter);
   registry.register(editFeatureAdapter);
   registry.register(suppressAdapter);
