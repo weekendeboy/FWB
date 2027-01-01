@@ -17,7 +17,10 @@ import { cloneShapeWithoutTriangulation } from '../../operations/tessellation/tr
 import type { EvidenceGateRules } from '../brepEvidence';
 import type { HeadlessOperationAdapter } from '../operationRegistry';
 import { resolveSemanticSelectors } from '../semanticTopoResolver';
-import { buildHeadlessSketchFeature } from '../sketchProfileBuilder';
+import {
+  buildHeadlessSketchFeature,
+  resolveReferencedSketchFeature,
+} from '../sketchProfileBuilder';
 
 export const POCKET_EVIDENCE_GATE_RULES: EvidenceGateRules = {
   requireValidBRep: true,
@@ -48,6 +51,24 @@ export const pocketAdapter: HeadlessOperationAdapter<HeadlessPocketOperation> = 
   evidenceGateRules: POCKET_EVIDENCE_GATE_RULES,
 
   resolveTargets({ oc, baseShape, baseFeatureId, operation }) {
+    if (operation.profile.kind === 'SKETCH_REF') {
+      return {
+        ok: true,
+        refs: [],
+        outcomes: [],
+      };
+    }
+
+    if (!operation.plane) {
+      return {
+        ok: false,
+        refs: [],
+        outcomes: [],
+        errorCode: 'PRECHECK_FAILED',
+        errorMessage: 'POCKET requires plane when profile is not SKETCH_REF.',
+      };
+    }
+
     if (operation.plane.kind === 'DEFAULT_PLANE' || operation.plane.kind === 'DATUM_PLANE') {
       return {
         ok: true,
@@ -127,27 +148,46 @@ export const pocketAdapter: HeadlessOperationAdapter<HeadlessPocketOperation> = 
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
 
-    const sketchRes = buildHeadlessSketchFeature({
-      sketchId,
-      name: `Sketch_${featureId}`,
-      planeSpec: operation.plane,
-      profile: operation.profile,
-      oc,
-      baseShape,
-      supportFaceRef,
-      bodyFeatures,
-      scope,
-    });
+    let sketchFeature;
+    if (operation.profile.kind === 'SKETCH_REF') {
+      const refRes = resolveReferencedSketchFeature(bodyFeatures, operation.profile);
+      if (!refRes.ok) {
+        return {
+          ok: false,
+          code: refRes.code,
+          message: refRes.message,
+        };
+      }
+      sketchFeature = refRes.feature;
+    } else {
+      if (!operation.plane) {
+        return {
+          ok: false,
+          code: 'PRECHECK_FAILED',
+          message: 'POCKET requires plane when profile is not SKETCH_REF.',
+        };
+      }
+      const sketchRes = buildHeadlessSketchFeature({
+        sketchId,
+        name: `Sketch_${featureId}`,
+        planeSpec: operation.plane,
+        profile: operation.profile,
+        oc,
+        baseShape,
+        supportFaceRef,
+        bodyFeatures,
+        scope,
+      });
 
-    if (!sketchRes.ok) {
-      return {
-        ok: false,
-        code: sketchRes.code,
-        message: sketchRes.message,
-      };
+      if (!sketchRes.ok) {
+        return {
+          ok: false,
+          code: sketchRes.code,
+          message: sketchRes.message,
+        };
+      }
+      sketchFeature = sketchRes.feature;
     }
-
-    const sketchFeature = sketchRes.feature;
 
     let profileShape: TopoDS_Shape;
     try {
@@ -253,6 +293,43 @@ export const pocketAdapter: HeadlessOperationAdapter<HeadlessPocketOperation> = 
     const featureId = getPocketFeatureId(commandId, operation);
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
+
+    if (operation.profile.kind === 'SKETCH_REF') {
+      const refRes = resolveReferencedSketchFeature(bodyFeatures, operation.profile);
+      if (!refRes.ok) {
+        return {
+          ok: false,
+          code: refRes.code,
+          message: refRes.message,
+        };
+      }
+      const pocketFeature: PocketFeature = {
+        id: featureId,
+        name: operation.name ?? `Pocket_${featureId}`,
+        type: 'POCKET',
+        isVisible: true,
+        isSuppressed: false,
+        parentFeatureId: refRes.feature.id,
+        sketchId: refRes.feature.id,
+        depth,
+        isThroughAll,
+        isSymmetric,
+        isReversed,
+      };
+      return {
+        ok: true,
+        featureId,
+        feature: pocketFeature,
+      };
+    }
+
+    if (!operation.plane) {
+      return {
+        ok: false,
+        code: 'PRECHECK_FAILED',
+        message: 'POCKET requires plane when profile is not SKETCH_REF.',
+      };
+    }
 
     const sketchRes = buildHeadlessSketchFeature({
       sketchId,

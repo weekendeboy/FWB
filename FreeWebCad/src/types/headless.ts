@@ -8,7 +8,7 @@ import type {
   WidthMateMode,
 } from './assembly';
 import type { BoundingBox3D, Matrix4x4, Placement, Vector3D } from './math';
-import type { Point2D } from './sketch';
+import type { CircleDistanceMode, ConstraintTarget, Point2D } from './sketch';
 import type { CurveType, SurfaceType, TopoSubShapeRef } from './tnp';
 
 /**
@@ -208,9 +208,17 @@ export interface HeadlessSlotProfile {
   radius: number;
 }
 
+export interface HeadlessPointEntitySpec {
+  type: 'POINT';
+  id?: string;
+  isConstruction?: boolean;
+  position: Point2D;
+}
+
 export interface HeadlessLineEntitySpec {
   type: 'LINE';
   id?: string;
+  isConstruction?: boolean;
   start: Point2D;
   end: Point2D;
 }
@@ -218,6 +226,7 @@ export interface HeadlessLineEntitySpec {
 export interface HeadlessArcEntitySpec {
   type: 'ARC';
   id?: string;
+  isConstruction?: boolean;
   center: Point2D;
   radius: number;
   startAngle: number;
@@ -227,7 +236,17 @@ export interface HeadlessArcEntitySpec {
 export interface HeadlessCircleEntitySpec {
   type: 'CIRCLE';
   id?: string;
+  isConstruction?: boolean;
   center: Point2D;
+  radius: number;
+}
+
+export interface HeadlessSlotEntitySpec {
+  type: 'SLOT';
+  id?: string;
+  isConstruction?: boolean;
+  center1: Point2D;
+  center2: Point2D;
   radius: number;
 }
 
@@ -236,9 +255,21 @@ export type HeadlessSketchEntitySpec =
   | HeadlessArcEntitySpec
   | HeadlessCircleEntitySpec;
 
+export type HeadlessSketchEntityInput =
+  | HeadlessPointEntitySpec
+  | HeadlessLineEntitySpec
+  | HeadlessArcEntitySpec
+  | HeadlessCircleEntitySpec
+  | HeadlessSlotEntitySpec;
+
 export interface HeadlessEntitiesProfile {
   kind: 'ENTITIES';
   entities: HeadlessSketchEntitySpec[];
+}
+
+export interface HeadlessSketchRefProfile {
+  kind: 'SKETCH_REF';
+  sketchId: HeadlessFeatureTargetRef;
 }
 
 export type HeadlessSketchProfile =
@@ -246,14 +277,15 @@ export type HeadlessSketchProfile =
   | HeadlessCircleProfile
   | HeadlessPolygonProfile
   | HeadlessSlotProfile
-  | HeadlessEntitiesProfile;
+  | HeadlessEntitiesProfile
+  | HeadlessSketchRefProfile;
 
 export interface HeadlessPadOperation {
   type: 'PAD';
   featureId?: string;
   sketchId?: string;
   name?: string;
-  plane: HeadlessSketchPlaneSpec;
+  plane?: HeadlessSketchPlaneSpec;
   profile: HeadlessSketchProfile;
   /** 主伸長深度（必須 > 0 且為有限數值） */
   depth: number;
@@ -272,7 +304,7 @@ export interface HeadlessPocketOperation {
   featureId?: string;
   sketchId?: string;
   name?: string;
-  plane: HeadlessSketchPlaneSpec;
+  plane?: HeadlessSketchPlaneSpec;
   profile: HeadlessSketchProfile;
   /** 盲孔深度（isThroughAll !== true 時必填且為有限正數；isThroughAll === true 時可省略或為有限非負數） */
   depth?: number;
@@ -306,7 +338,7 @@ export interface HeadlessRevolveOperation {
   featureId?: string;
   sketchId?: string;
   name?: string;
-  plane: HeadlessSketchPlaneSpec;
+  plane?: HeadlessSketchPlaneSpec;
   profile: HeadlessSketchProfile;
   axis: HeadlessRevolveAxisSpec;
   /** 旋轉角度（預設 360，嚴格範圍 0 < angle <= 360） */
@@ -322,7 +354,7 @@ export interface HeadlessGrooveOperation {
   featureId?: string;
   sketchId?: string;
   name?: string;
-  plane: HeadlessSketchPlaneSpec;
+  plane?: HeadlessSketchPlaneSpec;
   profile: HeadlessSketchProfile;
   axis: HeadlessRevolveAxisSpec;
   /** 旋轉切除角度（預設 360，嚴格範圍 0 < angle <= 360） */
@@ -652,7 +684,7 @@ export interface HeadlessRibOperation {
   featureId?: string;
   name?: string;
   sketchName?: string;
-  plane: HeadlessSketchPlaneSpec;
+  plane?: HeadlessSketchPlaneSpec;
   profile: HeadlessSketchProfile;
   thickness: number;
   thicknessSide?: HeadlessRibThicknessSide;
@@ -789,6 +821,91 @@ export interface HeadlessGlobalVariableOperation {
   variables?: HeadlessGlobalVariableEntryInput[];
 }
 
+export type HeadlessSketchAction =
+  | 'CREATE'
+  | 'EDIT'
+  | 'ADD_ENTITIES'
+  | 'REMOVE_ENTITIES'
+  | 'ADD_CONSTRAINTS'
+  | 'UPDATE_CONSTRAINTS'
+  | 'REMOVE_CONSTRAINTS'
+  | 'SOLVE'
+  | 'INSPECT';
+
+export type HeadlessSketchConstraintType =
+  | 'COINCIDENT'
+  | 'HORIZONTAL'
+  | 'VERTICAL'
+  | 'PARALLEL'
+  | 'PERPENDICULAR'
+  | 'TANGENT'
+  | 'CONCENTRIC'
+  | 'EQUAL_LENGTH'
+  | 'EQUAL_RADIUS'
+  | 'DISTANCE'
+  | 'DISTANCE_X'
+  | 'DISTANCE_Y'
+  | 'ANGLE'
+  | 'FIXED'
+  | 'POINT_ON_CURVE'
+  | 'MIDPOINT'
+  | 'SYMMETRIC'
+  | 'ARC_LENGTH'
+  | 'LOCK'
+  | 'BLOCK'
+  | 'DIAMETER';
+
+export interface HeadlessSketchConstraintInput {
+  id?: string;
+  name?: string;
+  type: HeadlessSketchConstraintType;
+  targets: ConstraintTarget[];
+  value?: number;
+  expression?: string;
+  valueX?: number;
+  valueY?: number;
+  isDriving?: boolean;
+  isActive?: boolean;
+  isDiameter?: boolean;
+  circleDistanceMode?: CircleDistanceMode;
+  direction?: 1 | -1;
+}
+
+export interface HeadlessSketchConstraintUpdateInput {
+  id: string;
+  name?: string;
+  value?: number;
+  expression?: string | null;
+  valueX?: number;
+  valueY?: number;
+  isDriving?: boolean;
+  isActive?: boolean;
+  targets?: ConstraintTarget[];
+  circleDistanceMode?: CircleDistanceMode;
+  direction?: 1 | -1;
+}
+
+export interface HeadlessSketchOperation {
+  type: 'SKETCH';
+  action: HeadlessSketchAction;
+  featureId?: string;
+  sketchId?: HeadlessFeatureTargetRef;
+  name?: string;
+  plane?: HeadlessSketchPlaneSpec;
+  planeOffset?: number;
+  planeReversed?: boolean;
+  profile?: HeadlessSketchProfile;
+  entities?: HeadlessSketchEntityInput[];
+  entityIds?: string[];
+  removeEntityIds?: string[];
+  constraints?: HeadlessSketchConstraintInput[];
+  updates?: HeadlessSketchConstraintUpdateInput[];
+  constraintIds?: string[];
+  removeConstraintIds?: string[];
+  solve?: boolean;
+  allowOverConstrained?: boolean;
+}
+
 /** Part Headless 幾何操作聯合型別 */
 export type HeadlessOperation =
   | HeadlessFilletOperation
@@ -815,6 +932,7 @@ export type HeadlessOperation =
   | HeadlessClearanceOperation
   | HeadlessDraftAnalysisOperation
   | HeadlessGlobalVariableOperation
+  | HeadlessSketchOperation
   | HeadlessExportOperation
   | HeadlessEditFeatureOperation
   | HeadlessSuppressOperation
@@ -1062,6 +1180,9 @@ export const HEADLESS_ERROR_CODES = [
   'VARIABLE_NAME_INVALID',
   'VARIABLE_NOT_FOUND',
   'VARIABLE_EXPRESSION_INVALID',
+  'SKETCH_NOT_FOUND',
+  'SKETCH_PARAMS_INVALID',
+  'SKETCH_SOLVE_FAILED',
 ] as const;
 
 export type HeadlessErrorCode = (typeof HEADLESS_ERROR_CODES)[number];

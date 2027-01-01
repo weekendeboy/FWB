@@ -59,7 +59,13 @@ import type {
   HeadlessRibExtrusionMode,
   HeadlessRibOperation,
   HeadlessRibThicknessSide,
+  HeadlessSketchAction,
+  HeadlessSketchConstraintInput,
+  HeadlessSketchConstraintType,
+  HeadlessSketchConstraintUpdateInput,
+  HeadlessSketchEntityInput,
   HeadlessSketchEntitySpec,
+  HeadlessSketchOperation,
   HeadlessSketchPlaneSpec,
   HeadlessSketchProfile,
   HeadlessSplitMode,
@@ -87,7 +93,7 @@ import type {
   SemanticVector3Range,
 } from '../../../types/headless';
 import type { Vector3D } from '../../../types/math';
-import type { Point2D } from '../../../types/sketch';
+import type { CircleDistanceMode, ConstraintTarget, Point2D } from '../../../types/sketch';
 import type { CurveType, SurfaceType } from '../../../types/tnp';
 
 const SUB_SHAPE_TYPES: readonly SemanticSubShapeType[] = ['EDGE', 'FACE', 'VERTEX'];
@@ -557,14 +563,127 @@ const GLOBAL_VARIABLE_ALLOWED_KEYS = new Set([
   'variables',
 ]);
 const GLOBAL_VARIABLE_ENTRY_KEYS = new Set(['name', 'expression', 'unit', 'description']);
+const SKETCH_ACTIONS: readonly HeadlessSketchAction[] = [
+  'CREATE',
+  'EDIT',
+  'ADD_ENTITIES',
+  'REMOVE_ENTITIES',
+  'ADD_CONSTRAINTS',
+  'UPDATE_CONSTRAINTS',
+  'REMOVE_CONSTRAINTS',
+  'SOLVE',
+  'INSPECT',
+];
+const SKETCH_CONSTRAINT_TYPES: readonly HeadlessSketchConstraintType[] = [
+  'COINCIDENT',
+  'HORIZONTAL',
+  'VERTICAL',
+  'PARALLEL',
+  'PERPENDICULAR',
+  'TANGENT',
+  'CONCENTRIC',
+  'EQUAL_LENGTH',
+  'EQUAL_RADIUS',
+  'DISTANCE',
+  'DISTANCE_X',
+  'DISTANCE_Y',
+  'ANGLE',
+  'FIXED',
+  'POINT_ON_CURVE',
+  'MIDPOINT',
+  'SYMMETRIC',
+  'ARC_LENGTH',
+  'LOCK',
+  'BLOCK',
+  'DIAMETER',
+];
+const CIRCLE_DISTANCE_MODES: readonly CircleDistanceMode[] = ['CENTER', 'MIN', 'MAX'];
+const SKETCH_ALLOWED_KEYS = new Set([
+  'type',
+  'action',
+  'featureId',
+  'sketchId',
+  'name',
+  'plane',
+  'planeOffset',
+  'planeReversed',
+  'profile',
+  'entities',
+  'entityIds',
+  'removeEntityIds',
+  'constraints',
+  'updates',
+  'constraintIds',
+  'removeConstraintIds',
+  'solve',
+  'allowOverConstrained',
+]);
+const SKETCH_POINT_ENTITY_KEYS = new Set(['type', 'id', 'isConstruction', 'position']);
+const SKETCH_LINE_ENTITY_KEYS = new Set(['type', 'id', 'isConstruction', 'start', 'end']);
+const SKETCH_ARC_ENTITY_KEYS = new Set([
+  'type',
+  'id',
+  'isConstruction',
+  'center',
+  'radius',
+  'startAngle',
+  'endAngle',
+]);
+const SKETCH_CIRCLE_ENTITY_KEYS = new Set(['type', 'id', 'isConstruction', 'center', 'radius']);
+const SKETCH_SLOT_ENTITY_KEYS = new Set([
+  'type',
+  'id',
+  'isConstruction',
+  'center1',
+  'center2',
+  'radius',
+]);
+const SKETCH_CONSTRAINT_TARGET_KEYS = new Set(['entityId', 'subIndex']);
+const SKETCH_CONSTRAINT_INPUT_KEYS = new Set([
+  'id',
+  'name',
+  'type',
+  'targets',
+  'value',
+  'expression',
+  'valueX',
+  'valueY',
+  'isDriving',
+  'isActive',
+  'isDiameter',
+  'circleDistanceMode',
+  'direction',
+]);
+const SKETCH_CONSTRAINT_UPDATE_KEYS = new Set([
+  'id',
+  'name',
+  'value',
+  'expression',
+  'valueX',
+  'valueY',
+  'isDriving',
+  'isActive',
+  'targets',
+  'circleDistanceMode',
+  'direction',
+]);
 const RECTANGLE_PROFILE_KEYS = new Set(['kind', 'center', 'width', 'height']);
 const CIRCLE_PROFILE_KEYS = new Set(['kind', 'center', 'radius']);
 const POLYGON_PROFILE_KEYS = new Set(['kind', 'points']);
 const SLOT_PROFILE_KEYS = new Set(['kind', 'center1', 'center2', 'radius']);
 const ENTITIES_PROFILE_KEYS = new Set(['kind', 'entities']);
-const LINE_ENTITY_SPEC_KEYS = new Set(['type', 'id', 'start', 'end']);
-const ARC_ENTITY_SPEC_KEYS = new Set(['type', 'id', 'center', 'radius', 'startAngle', 'endAngle']);
-const CIRCLE_ENTITY_SPEC_KEYS = new Set(['type', 'id', 'center', 'radius']);
+const SKETCH_REF_PROFILE_KEYS = new Set(['kind', 'sketchId']);
+const LINE_ENTITY_SPEC_KEYS = new Set(['type', 'id', 'isConstruction', 'start', 'end']);
+const ARC_ENTITY_SPEC_KEYS = new Set([
+  'type',
+  'id',
+  'isConstruction',
+  'center',
+  'radius',
+  'startAngle',
+  'endAngle',
+]);
+const CIRCLE_ENTITY_SPEC_KEYS = new Set(['type', 'id', 'isConstruction', 'center', 'radius']);
 const MIN_SLOT_LENGTH_EPS = 1e-6;
 const POINT2D_KEYS = new Set(['x', 'y']);
 
@@ -1131,6 +1250,15 @@ export const AI_COMMAND_JSON_SCHEMA = {
         },
       },
     },
+    HeadlessSketchRefProfile: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'sketchId'],
+      properties: {
+        kind: { type: 'string', const: 'SKETCH_REF' },
+        sketchId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+      },
+    },
     HeadlessSketchProfile: {
       oneOf: [
         { $ref: '#/definitions/HeadlessRectangleProfile' },
@@ -1138,6 +1266,7 @@ export const AI_COMMAND_JSON_SCHEMA = {
         { $ref: '#/definitions/HeadlessPolygonProfile' },
         { $ref: '#/definitions/HeadlessSlotProfile' },
         { $ref: '#/definitions/HeadlessEntitiesProfile' },
+        { $ref: '#/definitions/HeadlessSketchRefProfile' },
       ],
     },
     HeadlessPadOperation: {
@@ -1145,7 +1274,7 @@ export const AI_COMMAND_JSON_SCHEMA = {
         'Additive extrusion (in mm). Extrudes along the sketch plane normal +N by default; set isReversed: true to extrude along -N.',
       type: 'object',
       additionalProperties: false,
-      required: ['type', 'plane', 'profile', 'depth'],
+      required: ['type', 'profile', 'depth'],
       properties: {
         type: { type: 'string', const: 'PAD' },
         featureId: { type: 'string', minLength: 1 },
@@ -1165,7 +1294,7 @@ export const AI_COMMAND_JSON_SCHEMA = {
         'Subtractive extrusion cut (in mm). Cuts along the sketch plane normal +N by default. When sketching on an outer solid face (e.g. top face normal=(0,1,0)), set isReversed: true to cut inward (-N), or sketch on a bottom plane with isReversed: false and isThroughAll: true.',
       type: 'object',
       additionalProperties: false,
-      required: ['type', 'plane', 'profile'],
+      required: ['type', 'profile'],
       properties: {
         type: { type: 'string', const: 'POCKET' },
         featureId: { type: 'string', minLength: 1 },
@@ -1212,7 +1341,7 @@ export const AI_COMMAND_JSON_SCHEMA = {
     HeadlessRevolveOperation: {
       type: 'object',
       additionalProperties: false,
-      required: ['type', 'plane', 'profile', 'axis'],
+      required: ['type', 'profile', 'axis'],
       properties: {
         type: { type: 'string', const: 'REVOLVE' },
         featureId: { type: 'string', minLength: 1 },
@@ -1229,7 +1358,7 @@ export const AI_COMMAND_JSON_SCHEMA = {
     HeadlessGrooveOperation: {
       type: 'object',
       additionalProperties: false,
-      required: ['type', 'plane', 'profile', 'axis'],
+      required: ['type', 'profile', 'axis'],
       properties: {
         type: { type: 'string', const: 'GROOVE' },
         featureId: { type: 'string', minLength: 1 },
@@ -1661,7 +1790,7 @@ export const AI_COMMAND_JSON_SCHEMA = {
     HeadlessRibOperation: {
       type: 'object',
       additionalProperties: false,
-      required: ['type', 'plane', 'profile', 'thickness'],
+      required: ['type', 'profile', 'thickness'],
       properties: {
         type: { type: 'string', const: 'RIB' },
         featureId: { type: 'string', minLength: 1 },
@@ -1933,6 +2062,77 @@ export const AI_COMMAND_JSON_SCHEMA = {
         },
       },
     },
+    HeadlessSketchEntityInput: {
+      type: 'object',
+      required: ['type'],
+      properties: {
+        type: { type: 'string', enum: ['POINT', 'LINE', 'CIRCLE', 'ARC', 'SLOT'] },
+        id: { type: 'string', minLength: 1 },
+        isConstruction: { type: 'boolean', default: false },
+      },
+    },
+    HeadlessSketchConstraintInput: {
+      type: 'object',
+      required: ['type', 'targets'],
+      properties: {
+        id: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        type: { type: 'string', enum: [...SKETCH_CONSTRAINT_TYPES] },
+        targets: { type: 'array', minItems: 1, items: { type: 'object' } },
+        value: { type: 'number' },
+        expression: { type: 'string', minLength: 1 },
+        isDriving: { type: 'boolean', default: true },
+        isActive: { type: 'boolean', default: true },
+      },
+    },
+    HeadlessSketchConstraintUpdateInput: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: { type: 'string', minLength: 1 },
+        value: { type: 'number' },
+        expression: { type: ['string', 'null'] },
+        isDriving: { type: 'boolean' },
+        isActive: { type: 'boolean' },
+      },
+    },
+    HeadlessSketchOperation: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['type', 'action'],
+      properties: {
+        type: { type: 'string', const: 'SKETCH' },
+        action: { type: 'string', enum: [...SKETCH_ACTIONS] },
+        featureId: { type: 'string', minLength: 1 },
+        sketchId: { $ref: '#/definitions/HeadlessPatternTargetRef' },
+        name: { type: 'string', minLength: 1 },
+        plane: { $ref: '#/definitions/HeadlessSketchPlaneSpec' },
+        planeOffset: { type: 'number' },
+        planeReversed: { type: 'boolean' },
+        profile: { $ref: '#/definitions/HeadlessSketchProfile' },
+        entities: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/HeadlessSketchEntityInput' },
+        },
+        entityIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+        removeEntityIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+        constraints: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/HeadlessSketchConstraintInput' },
+        },
+        updates: {
+          type: 'array',
+          minItems: 1,
+          items: { $ref: '#/definitions/HeadlessSketchConstraintUpdateInput' },
+        },
+        constraintIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+        removeConstraintIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+        solve: { type: 'boolean', default: true },
+        allowOverConstrained: { type: 'boolean', default: false },
+      },
+    },
     HeadlessOperation: {
       oneOf: [
         { $ref: '#/definitions/HeadlessFilletOperation' },
@@ -1959,6 +2159,7 @@ export const AI_COMMAND_JSON_SCHEMA = {
         { $ref: '#/definitions/HeadlessClearanceOperation' },
         { $ref: '#/definitions/HeadlessDraftAnalysisOperation' },
         { $ref: '#/definitions/HeadlessGlobalVariableOperation' },
+        { $ref: '#/definitions/HeadlessSketchOperation' },
         { $ref: '#/definitions/HeadlessExportOperation' },
         { $ref: '#/definitions/HeadlessEditFeatureOperation' },
         { $ref: '#/definitions/HeadlessSuppressOperation' },
@@ -3260,10 +3461,22 @@ function validateSketchProfile(
     };
   }
 
+  if (value.kind === 'SKETCH_REF') {
+    rejectUnknownKeys(value, SKETCH_REF_PROFILE_KEYS, path, issues);
+    const sketchId = validateFeatureTargetRef(value.sketchId, `${path}.sketchId`, issues);
+    if (!sketchId) {
+      return undefined;
+    }
+    return {
+      kind: 'SKETCH_REF',
+      sketchId,
+    };
+  }
+
   issues.push({
     path: `${path}.kind`,
     code: 'INVALID_ENUM',
-    message: 'profile.kind must be one of: RECTANGLE, CIRCLE, POLYGON, SLOT, ENTITIES.',
+    message: 'profile.kind must be one of: RECTANGLE, CIRCLE, POLYGON, SLOT, ENTITIES, SKETCH_REF.',
   });
   return undefined;
 }
@@ -3304,13 +3517,20 @@ function validatePadOperation(
     ok = false;
   }
 
-  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
-  if (!plane) {
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  if (!profile) {
     ok = false;
   }
 
-  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
-  if (!profile) {
+  const isSketchRef = profile?.kind === 'SKETCH_REF';
+  const plane =
+    value.plane !== undefined || !isSketchRef
+      ? validateSketchPlaneSpec(value.plane, `${path}.plane`, issues)
+      : undefined;
+  if (!isSketchRef && !plane) {
+    ok = false;
+  }
+  if (isSketchRef && value.plane !== undefined && !plane) {
     ok = false;
   }
 
@@ -3359,13 +3579,13 @@ function validatePadOperation(
     ok = false;
   }
 
-  if (!ok || !plane || !profile) {
+  if (!ok || (!isSketchRef && !plane) || !profile) {
     return undefined;
   }
 
   const operation: HeadlessPadOperation = {
     type: 'PAD',
-    plane,
+    ...(plane ? { plane } : {}),
     profile,
     depth: value.depth as number,
   };
@@ -3429,13 +3649,20 @@ function validatePocketOperation(
     ok = false;
   }
 
-  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
-  if (!plane) {
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  if (!profile) {
     ok = false;
   }
 
-  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
-  if (!profile) {
+  const isSketchRef = profile?.kind === 'SKETCH_REF';
+  const plane =
+    value.plane !== undefined || !isSketchRef
+      ? validateSketchPlaneSpec(value.plane, `${path}.plane`, issues)
+      : undefined;
+  if (!isSketchRef && !plane) {
+    ok = false;
+  }
+  if (isSketchRef && value.plane !== undefined && !plane) {
     ok = false;
   }
 
@@ -3489,13 +3716,13 @@ function validatePocketOperation(
     ok = false;
   }
 
-  if (!ok || !plane || !profile) {
+  if (!ok || (!isSketchRef && !plane) || !profile) {
     return undefined;
   }
 
   const operation: HeadlessPocketOperation = {
     type: 'POCKET',
-    plane,
+    ...(plane ? { plane } : {}),
     profile,
   };
   if (value.featureId !== undefined) {
@@ -3627,13 +3854,20 @@ function validateRevolveOperation(
     ok = false;
   }
 
-  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
-  if (!plane) {
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  if (!profile) {
     ok = false;
   }
 
-  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
-  if (!profile) {
+  const isSketchRef = profile?.kind === 'SKETCH_REF';
+  const plane =
+    value.plane !== undefined || !isSketchRef
+      ? validateSketchPlaneSpec(value.plane, `${path}.plane`, issues)
+      : undefined;
+  if (!isSketchRef && !plane) {
+    ok = false;
+  }
+  if (isSketchRef && value.plane !== undefined && !plane) {
     ok = false;
   }
 
@@ -3672,13 +3906,13 @@ function validateRevolveOperation(
     ok = false;
   }
 
-  if (!ok || !plane || !profile || !axis) {
+  if (!ok || (!isSketchRef && !plane) || !profile || !axis) {
     return undefined;
   }
 
   const operation: HeadlessRevolveOperation = {
     type: 'REVOLVE',
-    plane,
+    ...(plane ? { plane } : {}),
     profile,
     axis,
   };
@@ -3739,13 +3973,20 @@ function validateGrooveOperation(
     ok = false;
   }
 
-  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
-  if (!plane) {
+  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  if (!profile) {
     ok = false;
   }
 
-  const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
-  if (!profile) {
+  const isSketchRef = profile?.kind === 'SKETCH_REF';
+  const plane =
+    value.plane !== undefined || !isSketchRef
+      ? validateSketchPlaneSpec(value.plane, `${path}.plane`, issues)
+      : undefined;
+  if (!isSketchRef && !plane) {
+    ok = false;
+  }
+  if (isSketchRef && value.plane !== undefined && !plane) {
     ok = false;
   }
 
@@ -3775,13 +4016,13 @@ function validateGrooveOperation(
     ok = false;
   }
 
-  if (!ok || !plane || !profile || !axis) {
+  if (!ok || (!isSketchRef && !plane) || !profile || !axis) {
     return undefined;
   }
 
   const operation: HeadlessGrooveOperation = {
     type: 'GROOVE',
-    plane,
+    ...(plane ? { plane } : {}),
     profile,
     axis,
   };
@@ -5677,8 +5918,12 @@ function validateRibOperation(
   if (value.sketchName !== undefined && !isNonEmptyString(value.sketchName)) {
     issues.push({ path: `${path}.sketchName`, code: 'INVALID_STRING', message: 'sketchName must be a non-empty string.' });
   }
-  const plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
   const profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+  const isSketchRef = profile?.kind === 'SKETCH_REF';
+  const plane =
+    value.plane !== undefined || !isSketchRef
+      ? validateSketchPlaneSpec(value.plane, `${path}.plane`, issues)
+      : undefined;
   if (!isFiniteNumber(value.thickness) || value.thickness <= 0) {
     issues.push({ path: `${path}.thickness`, code: 'INVALID_NUMBER', message: 'thickness must be a finite number > 0.' });
   }
@@ -5709,10 +5954,10 @@ function validateRibOperation(
     issues.push({ path: `${path}.draftOutward`, code: 'INVALID_TYPE', message: 'draftOutward must be a boolean.' });
   }
 
-  if (issues.length > before || !plane || !profile) return undefined;
+  if (issues.length > before || (!isSketchRef && !plane) || !profile) return undefined;
   const op: HeadlessRibOperation = {
     type: 'RIB',
-    plane,
+    ...(plane ? { plane } : {}),
     profile,
     thickness: value.thickness as number,
   };
@@ -6473,6 +6718,534 @@ function validateGlobalVariableOperation(
   return op;
 }
 
+function validateSketchEntityInputs(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSketchEntityInput[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push({
+      path,
+      code: 'NON_EMPTY_ARRAY_REQUIRED',
+      message: 'entities must be a non-empty array of sketch entities.',
+    });
+    return undefined;
+  }
+
+  const before = issues.length;
+  const result: HeadlessSketchEntityInput[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    const itemPath = `${path}[${i}]`;
+    if (!isPlainObject(item)) {
+      issues.push({ path: itemPath, code: 'INVALID_TYPE', message: 'Each sketch entity must be an object.' });
+      continue;
+    }
+    if (item.id !== undefined && !isNonEmptyString(item.id)) {
+      issues.push({ path: `${itemPath}.id`, code: 'INVALID_STRING', message: 'entity id must be a non-empty string.' });
+    }
+    if (item.isConstruction !== undefined && typeof item.isConstruction !== 'boolean') {
+      issues.push({
+        path: `${itemPath}.isConstruction`,
+        code: 'INVALID_TYPE',
+        message: 'isConstruction must be a boolean.',
+      });
+    }
+
+    const common: { id?: string; isConstruction?: boolean } = {};
+    if (isNonEmptyString(item.id)) common.id = item.id;
+    if (typeof item.isConstruction === 'boolean') common.isConstruction = item.isConstruction;
+
+    if (item.type === 'POINT') {
+      rejectUnknownKeys(item, SKETCH_POINT_ENTITY_KEYS, itemPath, issues);
+      const position = validatePoint2D(item.position, `${itemPath}.position`, issues);
+      if (position) result.push({ type: 'POINT', ...common, position });
+    } else if (item.type === 'LINE') {
+      rejectUnknownKeys(item, SKETCH_LINE_ENTITY_KEYS, itemPath, issues);
+      const start = validatePoint2D(item.start, `${itemPath}.start`, issues);
+      const end = validatePoint2D(item.end, `${itemPath}.end`, issues);
+      if (start && end) result.push({ type: 'LINE', ...common, start, end });
+    } else if (item.type === 'CIRCLE') {
+      rejectUnknownKeys(item, SKETCH_CIRCLE_ENTITY_KEYS, itemPath, issues);
+      const center = validatePoint2D(item.center, `${itemPath}.center`, issues);
+      if (!isFiniteNumber(item.radius) || item.radius <= 0) {
+        issues.push({ path: `${itemPath}.radius`, code: 'INVALID_NUMBER', message: 'CIRCLE radius must be > 0.' });
+      } else if (center) {
+        result.push({ type: 'CIRCLE', ...common, center, radius: item.radius });
+      }
+    } else if (item.type === 'ARC') {
+      rejectUnknownKeys(item, SKETCH_ARC_ENTITY_KEYS, itemPath, issues);
+      const center = validatePoint2D(item.center, `${itemPath}.center`, issues);
+      let arcOk = true;
+      if (!isFiniteNumber(item.radius) || item.radius <= 0) {
+        issues.push({ path: `${itemPath}.radius`, code: 'INVALID_NUMBER', message: 'ARC radius must be > 0.' });
+        arcOk = false;
+      }
+      if (!isFiniteNumber(item.startAngle)) {
+        issues.push({ path: `${itemPath}.startAngle`, code: 'INVALID_NUMBER', message: 'ARC startAngle must be finite.' });
+        arcOk = false;
+      }
+      if (!isFiniteNumber(item.endAngle)) {
+        issues.push({ path: `${itemPath}.endAngle`, code: 'INVALID_NUMBER', message: 'ARC endAngle must be finite.' });
+        arcOk = false;
+      }
+      if (arcOk && center) {
+        result.push({
+          type: 'ARC',
+          ...common,
+          center,
+          radius: item.radius as number,
+          startAngle: item.startAngle as number,
+          endAngle: item.endAngle as number,
+        });
+      }
+    } else if (item.type === 'SLOT') {
+      rejectUnknownKeys(item, SKETCH_SLOT_ENTITY_KEYS, itemPath, issues);
+      const center1 = validatePoint2D(item.center1, `${itemPath}.center1`, issues);
+      const center2 = validatePoint2D(item.center2, `${itemPath}.center2`, issues);
+      let slotOk = true;
+      if (!isFiniteNumber(item.radius) || item.radius <= 0) {
+        issues.push({ path: `${itemPath}.radius`, code: 'INVALID_NUMBER', message: 'SLOT radius must be > 0.' });
+        slotOk = false;
+      }
+      if (center1 && center2 && Math.hypot(center2.x - center1.x, center2.y - center1.y) <= MIN_SLOT_LENGTH_EPS) {
+        issues.push({ path: itemPath, code: 'DEGENERATE_GEOMETRY', message: 'SLOT center1 and center2 must be distinct.' });
+        slotOk = false;
+      }
+      if (slotOk && center1 && center2) {
+        result.push({ type: 'SLOT', ...common, center1, center2, radius: item.radius as number });
+      }
+    } else {
+      issues.push({
+        path: `${itemPath}.type`,
+        code: 'INVALID_ENUM',
+        message: 'entity.type must be one of: POINT, LINE, CIRCLE, ARC, SLOT.',
+      });
+    }
+  }
+
+  return issues.length === before ? result : undefined;
+}
+
+function validateConstraintTargets(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): ConstraintTarget[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push({
+      path,
+      code: 'NON_EMPTY_ARRAY_REQUIRED',
+      message: 'targets must be a non-empty array of { entityId, subIndex? }.',
+    });
+    return undefined;
+  }
+  const before = issues.length;
+  const targets: ConstraintTarget[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const t = value[i];
+    const tPath = `${path}[${i}]`;
+    if (!isPlainObject(t)) {
+      issues.push({ path: tPath, code: 'INVALID_TYPE', message: 'Each constraint target must be an object.' });
+      continue;
+    }
+    rejectUnknownKeys(t, SKETCH_CONSTRAINT_TARGET_KEYS, tPath, issues);
+    if (!isNonEmptyString(t.entityId)) {
+      issues.push({ path: `${tPath}.entityId`, code: 'REQUIRED_FIELD', message: 'target.entityId must be a non-empty string.' });
+    }
+    if (
+      t.subIndex !== undefined &&
+      (typeof t.subIndex !== 'number' || !Number.isInteger(t.subIndex) || t.subIndex < -1 || t.subIndex > 2)
+    ) {
+      issues.push({
+        path: `${tPath}.subIndex`,
+        code: 'INVALID_NUMBER',
+        message: 'target.subIndex must be an integer in [-1, 2].',
+      });
+    }
+    if (isNonEmptyString(t.entityId)) {
+      const target: ConstraintTarget = { entityId: t.entityId };
+      if (typeof t.subIndex === 'number') target.subIndex = t.subIndex;
+      targets.push(target);
+    }
+  }
+  return issues.length === before ? targets : undefined;
+}
+
+function validateSketchConstraintInputs(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSketchConstraintInput[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push({
+      path,
+      code: 'NON_EMPTY_ARRAY_REQUIRED',
+      message: 'constraints must be a non-empty array.',
+    });
+    return undefined;
+  }
+  const before = issues.length;
+  const result: HeadlessSketchConstraintInput[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    const itemPath = `${path}[${i}]`;
+    if (!isPlainObject(item)) {
+      issues.push({ path: itemPath, code: 'INVALID_TYPE', message: 'Each constraint must be an object.' });
+      continue;
+    }
+    rejectUnknownKeys(item, SKETCH_CONSTRAINT_INPUT_KEYS, itemPath, issues);
+    if (item.id !== undefined && !isNonEmptyString(item.id)) {
+      issues.push({ path: `${itemPath}.id`, code: 'INVALID_STRING', message: 'constraint id must be a non-empty string.' });
+    }
+    if (item.name !== undefined && !isNonEmptyString(item.name)) {
+      issues.push({ path: `${itemPath}.name`, code: 'INVALID_STRING', message: 'constraint name must be a non-empty string.' });
+    }
+    if (!isOneOf(item.type, SKETCH_CONSTRAINT_TYPES)) {
+      issues.push({
+        path: `${itemPath}.type`,
+        code: 'INVALID_ENUM',
+        message: `constraint type must be one of: ${SKETCH_CONSTRAINT_TYPES.join(', ')}.`,
+      });
+    }
+    const targets = validateConstraintTargets(item.targets, `${itemPath}.targets`, issues);
+    if (item.value !== undefined && !isFiniteNumber(item.value)) {
+      issues.push({ path: `${itemPath}.value`, code: 'INVALID_NUMBER', message: 'constraint value must be a finite number.' });
+    }
+    if (item.expression !== undefined && !isNonEmptyString(item.expression)) {
+      issues.push({ path: `${itemPath}.expression`, code: 'INVALID_STRING', message: 'constraint expression must be a non-empty string.' });
+    }
+    if (item.valueX !== undefined && !isFiniteNumber(item.valueX)) {
+      issues.push({ path: `${itemPath}.valueX`, code: 'INVALID_NUMBER', message: 'valueX must be a finite number.' });
+    }
+    if (item.valueY !== undefined && !isFiniteNumber(item.valueY)) {
+      issues.push({ path: `${itemPath}.valueY`, code: 'INVALID_NUMBER', message: 'valueY must be a finite number.' });
+    }
+    if (item.isDriving !== undefined && typeof item.isDriving !== 'boolean') {
+      issues.push({ path: `${itemPath}.isDriving`, code: 'INVALID_TYPE', message: 'isDriving must be a boolean.' });
+    }
+    if (item.isActive !== undefined && typeof item.isActive !== 'boolean') {
+      issues.push({ path: `${itemPath}.isActive`, code: 'INVALID_TYPE', message: 'isActive must be a boolean.' });
+    }
+    if (item.isDiameter !== undefined && typeof item.isDiameter !== 'boolean') {
+      issues.push({ path: `${itemPath}.isDiameter`, code: 'INVALID_TYPE', message: 'isDiameter must be a boolean.' });
+    }
+    if (item.circleDistanceMode !== undefined && !isOneOf(item.circleDistanceMode, CIRCLE_DISTANCE_MODES)) {
+      issues.push({
+        path: `${itemPath}.circleDistanceMode`,
+        code: 'INVALID_ENUM',
+        message: 'circleDistanceMode must be CENTER, MIN, or MAX.',
+      });
+    }
+    if (item.direction !== undefined && item.direction !== 1 && item.direction !== -1) {
+      issues.push({ path: `${itemPath}.direction`, code: 'INVALID_ENUM', message: 'direction must be 1 or -1.' });
+    }
+    if (isOneOf(item.type, SKETCH_CONSTRAINT_TYPES) && targets) {
+      const c: HeadlessSketchConstraintInput = {
+        type: item.type,
+        targets,
+      };
+      if (isNonEmptyString(item.id)) c.id = item.id;
+      if (isNonEmptyString(item.name)) c.name = item.name;
+      if (isFiniteNumber(item.value)) c.value = item.value;
+      if (isNonEmptyString(item.expression)) c.expression = item.expression;
+      if (isFiniteNumber(item.valueX)) c.valueX = item.valueX;
+      if (isFiniteNumber(item.valueY)) c.valueY = item.valueY;
+      if (typeof item.isDriving === 'boolean') c.isDriving = item.isDriving;
+      if (typeof item.isActive === 'boolean') c.isActive = item.isActive;
+      if (typeof item.isDiameter === 'boolean') c.isDiameter = item.isDiameter;
+      if (isOneOf(item.circleDistanceMode, CIRCLE_DISTANCE_MODES)) c.circleDistanceMode = item.circleDistanceMode;
+      if (item.direction === 1 || item.direction === -1) c.direction = item.direction;
+      result.push(c);
+    }
+  }
+  return issues.length === before ? result : undefined;
+}
+
+function validateSketchConstraintUpdates(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSketchConstraintUpdateInput[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push({
+      path,
+      code: 'NON_EMPTY_ARRAY_REQUIRED',
+      message: 'updates must be a non-empty array of constraint update entries.',
+    });
+    return undefined;
+  }
+  const before = issues.length;
+  const result: HeadlessSketchConstraintUpdateInput[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    const itemPath = `${path}[${i}]`;
+    if (!isPlainObject(item)) {
+      issues.push({ path: itemPath, code: 'INVALID_TYPE', message: 'Each update entry must be an object.' });
+      continue;
+    }
+    rejectUnknownKeys(item, SKETCH_CONSTRAINT_UPDATE_KEYS, itemPath, issues);
+    if (!isNonEmptyString(item.id)) {
+      issues.push({ path: `${itemPath}.id`, code: 'REQUIRED_FIELD', message: 'update.id must be a non-empty string.' });
+    }
+    if (item.name !== undefined && !isNonEmptyString(item.name)) {
+      issues.push({ path: `${itemPath}.name`, code: 'INVALID_STRING', message: 'update.name must be a non-empty string.' });
+    }
+    if (item.value !== undefined && !isFiniteNumber(item.value)) {
+      issues.push({ path: `${itemPath}.value`, code: 'INVALID_NUMBER', message: 'update.value must be a finite number.' });
+    }
+    if (item.expression !== undefined && item.expression !== null && !isNonEmptyString(item.expression)) {
+      issues.push({
+        path: `${itemPath}.expression`,
+        code: 'INVALID_STRING',
+        message: 'update.expression must be a non-empty string or null.',
+      });
+    }
+    if (item.valueX !== undefined && !isFiniteNumber(item.valueX)) {
+      issues.push({ path: `${itemPath}.valueX`, code: 'INVALID_NUMBER', message: 'valueX must be a finite number.' });
+    }
+    if (item.valueY !== undefined && !isFiniteNumber(item.valueY)) {
+      issues.push({ path: `${itemPath}.valueY`, code: 'INVALID_NUMBER', message: 'valueY must be a finite number.' });
+    }
+    if (item.isDriving !== undefined && typeof item.isDriving !== 'boolean') {
+      issues.push({ path: `${itemPath}.isDriving`, code: 'INVALID_TYPE', message: 'isDriving must be a boolean.' });
+    }
+    if (item.isActive !== undefined && typeof item.isActive !== 'boolean') {
+      issues.push({ path: `${itemPath}.isActive`, code: 'INVALID_TYPE', message: 'isActive must be a boolean.' });
+    }
+    let targets: ConstraintTarget[] | undefined;
+    if (item.targets !== undefined) {
+      targets = validateConstraintTargets(item.targets, `${itemPath}.targets`, issues);
+    }
+    if (item.circleDistanceMode !== undefined && !isOneOf(item.circleDistanceMode, CIRCLE_DISTANCE_MODES)) {
+      issues.push({
+        path: `${itemPath}.circleDistanceMode`,
+        code: 'INVALID_ENUM',
+        message: 'circleDistanceMode must be CENTER, MIN, or MAX.',
+      });
+    }
+    if (item.direction !== undefined && item.direction !== 1 && item.direction !== -1) {
+      issues.push({ path: `${itemPath}.direction`, code: 'INVALID_ENUM', message: 'direction must be 1 or -1.' });
+    }
+    if (isNonEmptyString(item.id)) {
+      const upd: HeadlessSketchConstraintUpdateInput = { id: item.id };
+      if (isNonEmptyString(item.name)) upd.name = item.name;
+      if (isFiniteNumber(item.value)) upd.value = item.value;
+      if (item.expression === null || isNonEmptyString(item.expression)) upd.expression = item.expression;
+      if (isFiniteNumber(item.valueX)) upd.valueX = item.valueX;
+      if (isFiniteNumber(item.valueY)) upd.valueY = item.valueY;
+      if (typeof item.isDriving === 'boolean') upd.isDriving = item.isDriving;
+      if (typeof item.isActive === 'boolean') upd.isActive = item.isActive;
+      if (targets) upd.targets = targets;
+      if (isOneOf(item.circleDistanceMode, CIRCLE_DISTANCE_MODES)) upd.circleDistanceMode = item.circleDistanceMode;
+      if (item.direction === 1 || item.direction === -1) upd.direction = item.direction;
+      result.push(upd);
+    }
+  }
+  return issues.length === before ? result : undefined;
+}
+
+function validateNonEmptyStringArray(
+  value: unknown,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): string[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push({ path, code: 'NON_EMPTY_ARRAY_REQUIRED', message: `${path} must be a non-empty array of strings.` });
+    return undefined;
+  }
+  const before = issues.length;
+  const out: string[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    if (!isNonEmptyString(value[i])) {
+      issues.push({ path: `${path}[${i}]`, code: 'INVALID_STRING', message: 'Each item must be a non-empty string.' });
+    } else {
+      out.push(value[i] as string);
+    }
+  }
+  return issues.length === before ? out : undefined;
+}
+
+function validateSketchOperation(
+  value: Record<string, unknown>,
+  path: string,
+  issues: HeadlessValidationIssue[]
+): HeadlessSketchOperation | undefined {
+  rejectUnknownKeys(value, SKETCH_ALLOWED_KEYS, path, issues);
+  const before = issues.length;
+
+  if (!isOneOf(value.action, SKETCH_ACTIONS)) {
+    issues.push({
+      path: `${path}.action`,
+      code: 'INVALID_ENUM',
+      message: `action must be one of: ${SKETCH_ACTIONS.join(', ')}.`,
+    });
+    return undefined;
+  }
+  const action = value.action;
+
+  if (value.featureId !== undefined && !isNonEmptyString(value.featureId)) {
+    issues.push({ path: `${path}.featureId`, code: 'INVALID_STRING', message: 'featureId must be a non-empty string.' });
+  }
+  let sketchId: HeadlessFeatureTargetRef | undefined;
+  if (value.sketchId !== undefined) {
+    sketchId = validateFeatureTargetRef(value.sketchId, `${path}.sketchId`, issues);
+  }
+  if (value.name !== undefined && !isNonEmptyString(value.name)) {
+    issues.push({ path: `${path}.name`, code: 'INVALID_STRING', message: 'name must be a non-empty string.' });
+  }
+  let plane: HeadlessSketchPlaneSpec | undefined;
+  if (value.plane !== undefined) {
+    plane = validateSketchPlaneSpec(value.plane, `${path}.plane`, issues);
+  }
+  if (value.planeOffset !== undefined && !isFiniteNumber(value.planeOffset)) {
+    issues.push({ path: `${path}.planeOffset`, code: 'INVALID_NUMBER', message: 'planeOffset must be a finite number.' });
+  }
+  if (value.planeReversed !== undefined && typeof value.planeReversed !== 'boolean') {
+    issues.push({ path: `${path}.planeReversed`, code: 'INVALID_TYPE', message: 'planeReversed must be a boolean.' });
+  }
+  let profile: HeadlessSketchProfile | undefined;
+  if (value.profile !== undefined) {
+    profile = validateSketchProfile(value.profile, `${path}.profile`, issues);
+    if (profile?.kind === 'SKETCH_REF') {
+      issues.push({
+        path: `${path}.profile.kind`,
+        code: 'INVALID_ENUM',
+        message: 'SKETCH operation profile cannot use kind "SKETCH_REF".',
+      });
+    }
+  }
+  let entities: HeadlessSketchEntityInput[] | undefined;
+  if (value.entities !== undefined) {
+    entities = validateSketchEntityInputs(value.entities, `${path}.entities`, issues);
+  }
+  let entityIds: string[] | undefined;
+  if (value.entityIds !== undefined) {
+    entityIds = validateNonEmptyStringArray(value.entityIds, `${path}.entityIds`, issues);
+  }
+  let removeEntityIds: string[] | undefined;
+  if (value.removeEntityIds !== undefined) {
+    removeEntityIds = validateNonEmptyStringArray(value.removeEntityIds, `${path}.removeEntityIds`, issues);
+  }
+  let constraints: HeadlessSketchConstraintInput[] | undefined;
+  if (value.constraints !== undefined) {
+    constraints = validateSketchConstraintInputs(value.constraints, `${path}.constraints`, issues);
+  }
+  let updates: HeadlessSketchConstraintUpdateInput[] | undefined;
+  if (value.updates !== undefined) {
+    updates = validateSketchConstraintUpdates(value.updates, `${path}.updates`, issues);
+  }
+  let constraintIds: string[] | undefined;
+  if (value.constraintIds !== undefined) {
+    constraintIds = validateNonEmptyStringArray(value.constraintIds, `${path}.constraintIds`, issues);
+  }
+  let removeConstraintIds: string[] | undefined;
+  if (value.removeConstraintIds !== undefined) {
+    removeConstraintIds = validateNonEmptyStringArray(
+      value.removeConstraintIds,
+      `${path}.removeConstraintIds`,
+      issues
+    );
+  }
+  if (value.solve !== undefined && typeof value.solve !== 'boolean') {
+    issues.push({ path: `${path}.solve`, code: 'INVALID_TYPE', message: 'solve must be a boolean.' });
+  }
+  if (value.allowOverConstrained !== undefined && typeof value.allowOverConstrained !== 'boolean') {
+    issues.push({
+      path: `${path}.allowOverConstrained`,
+      code: 'INVALID_TYPE',
+      message: 'allowOverConstrained must be a boolean.',
+    });
+  }
+
+  // Action-specific required fields
+  if (action === 'CREATE') {
+    if (!plane) {
+      issues.push({ path: `${path}.plane`, code: 'REQUIRED_FIELD', message: 'SKETCH CREATE requires plane.' });
+    }
+  } else {
+    if (!sketchId) {
+      issues.push({
+        path: `${path}.sketchId`,
+        code: 'REQUIRED_FIELD',
+        message: `SKETCH ${action} requires sketchId.`,
+      });
+    }
+    if (action === 'ADD_ENTITIES' && !entities) {
+      issues.push({
+        path: `${path}.entities`,
+        code: 'REQUIRED_FIELD',
+        message: 'SKETCH ADD_ENTITIES requires non-empty entities array.',
+      });
+    } else if (action === 'REMOVE_ENTITIES' && !entityIds) {
+      issues.push({
+        path: `${path}.entityIds`,
+        code: 'REQUIRED_FIELD',
+        message: 'SKETCH REMOVE_ENTITIES requires non-empty entityIds array.',
+      });
+    } else if (action === 'ADD_CONSTRAINTS' && !constraints) {
+      issues.push({
+        path: `${path}.constraints`,
+        code: 'REQUIRED_FIELD',
+        message: 'SKETCH ADD_CONSTRAINTS requires non-empty constraints array.',
+      });
+    } else if (action === 'UPDATE_CONSTRAINTS' && !updates) {
+      issues.push({
+        path: `${path}.updates`,
+        code: 'REQUIRED_FIELD',
+        message: 'SKETCH UPDATE_CONSTRAINTS requires non-empty updates array.',
+      });
+    } else if (action === 'REMOVE_CONSTRAINTS' && !constraintIds) {
+      issues.push({
+        path: `${path}.constraintIds`,
+        code: 'REQUIRED_FIELD',
+        message: 'SKETCH REMOVE_CONSTRAINTS requires non-empty constraintIds array.',
+      });
+    } else if (
+      action === 'EDIT' &&
+      value.name === undefined &&
+      value.planeOffset === undefined &&
+      value.planeReversed === undefined &&
+      !profile &&
+      !entities &&
+      !removeEntityIds &&
+      !constraints &&
+      !updates &&
+      !removeConstraintIds
+    ) {
+      issues.push({
+        path,
+        code: 'REQUIRED_FIELD',
+        message:
+          'SKETCH EDIT requires at least one of: name, planeOffset, planeReversed, profile, entities, removeEntityIds, constraints, updates, removeConstraintIds.',
+      });
+    }
+  }
+
+  if (issues.length > before) return undefined;
+  const op: HeadlessSketchOperation = {
+    type: 'SKETCH',
+    action,
+  };
+  if (isNonEmptyString(value.featureId)) op.featureId = value.featureId;
+  if (sketchId !== undefined) op.sketchId = sketchId;
+  if (isNonEmptyString(value.name)) op.name = value.name;
+  if (plane !== undefined) op.plane = plane;
+  if (isFiniteNumber(value.planeOffset)) op.planeOffset = value.planeOffset;
+  if (typeof value.planeReversed === 'boolean') op.planeReversed = value.planeReversed;
+  if (profile !== undefined) op.profile = profile;
+  if (entities !== undefined) op.entities = entities;
+  if (entityIds !== undefined) op.entityIds = entityIds;
+  if (removeEntityIds !== undefined) op.removeEntityIds = removeEntityIds;
+  if (constraints !== undefined) op.constraints = constraints;
+  if (updates !== undefined) op.updates = updates;
+  if (constraintIds !== undefined) op.constraintIds = constraintIds;
+  if (removeConstraintIds !== undefined) op.removeConstraintIds = removeConstraintIds;
+  if (typeof value.solve === 'boolean') op.solve = value.solve;
+  if (typeof value.allowOverConstrained === 'boolean') op.allowOverConstrained = value.allowOverConstrained;
+  return op;
+}
+
 /**
  * 純 TypeScript Runtime Validator（無外部依賴、嚴格模式零 any）。
  * 驗證 AI Command JSON 並於合法時回傳完整型別化副本。
@@ -6598,6 +7371,8 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     operation = validateDraftAnalysisOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'GLOBAL_VARIABLE') {
     operation = validateGlobalVariableOperation(input.operation, 'operation', issues);
+  } else if (input.operation.type === 'SKETCH') {
+    operation = validateSketchOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'EXPORT') {
     operation = validateExportOperation(input.operation, 'operation', issues);
   } else if (input.operation.type === 'EDIT_FEATURE') {
@@ -6612,7 +7387,7 @@ export function validateAICommand(input: unknown): AICommandValidationResult {
     issues.push({
       path: 'operation.type',
       code: 'UNSUPPORTED_OPERATION',
-      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN, DATUM_PLANE, DATUM_LINE, DATUM_POINT, HELIX, RIB, BOOLEAN, SPLIT, MIRROR, MEASURE, CLEARANCE, DRAFT_ANALYSIS, GLOBAL_VARIABLE, EXPORT, EDIT_FEATURE, SUPPRESS, UNSUPPRESS, DELETE_FEATURE.`,
+      message: `Unsupported operation.type: ${String(input.operation.type)}. Supported types: FILLET, CHAMFER, THICK_SOLID, PAD, POCKET, REVOLVE, GROOVE, HOLE, DRAFT, LOFT, SWEEP, PATTERN, DATUM_PLANE, DATUM_LINE, DATUM_POINT, HELIX, RIB, BOOLEAN, SPLIT, MIRROR, MEASURE, CLEARANCE, DRAFT_ANALYSIS, GLOBAL_VARIABLE, SKETCH, EXPORT, EDIT_FEATURE, SUPPRESS, UNSUPPRESS, DELETE_FEATURE.`,
     });
   }
 

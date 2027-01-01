@@ -8,7 +8,7 @@
  * 失敗、輪廓跨軸或切空時由 Evidence Gate / TransactionEngine 自動回滾。
  */
 
-import type { GrooveFeature } from '../../../../types/features';
+import type { GrooveFeature, SketchFeature } from '../../../../types/features';
 import type { HeadlessGrooveOperation } from '../../../../types/headless';
 import { cutShapes } from '../../operations/booleanOps';
 import { makeRevol } from '../../operations/makeRevol';
@@ -16,7 +16,10 @@ import { cloneShapeWithoutTriangulation } from '../../operations/tessellation/tr
 import type { EvidenceGateRules } from '../brepEvidence';
 import type { HeadlessOperationAdapter } from '../operationRegistry';
 import { resolveSemanticSelectors } from '../semanticTopoResolver';
-import { buildHeadlessSketchFeature } from '../sketchProfileBuilder';
+import {
+  buildHeadlessSketchFeature,
+  resolveReferencedSketchFeature,
+} from '../sketchProfileBuilder';
 import {
   attachRevolveAxisToSketch,
   buildProfileCompoundOrFace,
@@ -52,6 +55,24 @@ export const grooveAdapter: HeadlessOperationAdapter<HeadlessGrooveOperation> = 
   evidenceGateRules: GROOVE_EVIDENCE_GATE_RULES,
 
   resolveTargets({ oc, baseShape, baseFeatureId, operation }) {
+    if (operation.profile.kind === 'SKETCH_REF') {
+      return {
+        ok: true,
+        refs: [],
+        outcomes: [],
+      };
+    }
+
+    if (!operation.plane) {
+      return {
+        ok: false,
+        refs: [],
+        outcomes: [],
+        errorCode: 'PRECHECK_FAILED',
+        errorMessage: 'GROOVE requires plane when profile is not SKETCH_REF.',
+      };
+    }
+
     if (operation.plane.kind === 'DEFAULT_PLANE' || operation.plane.kind === 'DATUM_PLANE') {
       return {
         ok: true,
@@ -121,27 +142,48 @@ export const grooveAdapter: HeadlessOperationAdapter<HeadlessGrooveOperation> = 
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
 
-    const sketchRes = buildHeadlessSketchFeature({
-      sketchId,
-      name: `Sketch_${featureId}`,
-      planeSpec: operation.plane,
-      profile: operation.profile,
-      oc,
-      baseShape,
-      supportFaceRef,
-      bodyFeatures,
-      scope,
-    });
+    let baseSketchFeature: SketchFeature;
+    if (operation.profile.kind === 'SKETCH_REF') {
+      const refRes = resolveReferencedSketchFeature(bodyFeatures, operation.profile);
+      if (!refRes.ok) {
+        return {
+          ok: false,
+          code: refRes.code,
+          message: refRes.message,
+        };
+      }
+      baseSketchFeature = refRes.feature;
+    } else {
+      if (!operation.plane) {
+        return {
+          ok: false,
+          code: 'PRECHECK_FAILED',
+          message: 'GROOVE requires plane when profile is not SKETCH_REF.',
+        };
+      }
+      const sketchRes = buildHeadlessSketchFeature({
+        sketchId,
+        name: `Sketch_${featureId}`,
+        planeSpec: operation.plane,
+        profile: operation.profile,
+        oc,
+        baseShape,
+        supportFaceRef,
+        bodyFeatures,
+        scope,
+      });
 
-    if (!sketchRes.ok) {
-      return {
-        ok: false,
-        code: sketchRes.code,
-        message: sketchRes.message,
-      };
+      if (!sketchRes.ok) {
+        return {
+          ok: false,
+          code: sketchRes.code,
+          message: sketchRes.message,
+        };
+      }
+      baseSketchFeature = sketchRes.feature;
     }
 
-    const axisRes = attachRevolveAxisToSketch(sketchRes.feature, operation.axis, 'GROOVE');
+    const axisRes = attachRevolveAxisToSketch(baseSketchFeature, operation.axis, 'GROOVE');
     if (!axisRes.ok) {
       return {
         ok: false,
@@ -212,6 +254,58 @@ export const grooveAdapter: HeadlessOperationAdapter<HeadlessGrooveOperation> = 
     const featureId = getGrooveFeatureId(commandId, operation);
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
+
+    if (operation.profile.kind === 'SKETCH_REF') {
+      const refRes = resolveReferencedSketchFeature(bodyFeatures, operation.profile);
+      if (!refRes.ok) {
+        return {
+          ok: false,
+          code: refRes.code,
+          message: refRes.message,
+        };
+      }
+      const axisRes = attachRevolveAxisToSketch(refRes.feature, operation.axis, 'GROOVE');
+      if (!axisRes.ok) {
+        return {
+          ok: false,
+          code: 'PRECHECK_FAILED',
+          message: axisRes.message,
+        };
+      }
+      if (typeof operation.axis !== 'string') {
+        return {
+          ok: false,
+          code: 'SKETCH_PARAMS_INVALID',
+          message:
+            'GROOVE with SKETCH_REF requires a named axis string (e.g. axis-x, axis-y, axis-z, u-axis, v-axis, or an existing construction line entity id).',
+        };
+      }
+      const grooveFeature: GrooveFeature = {
+        id: featureId,
+        name: operation.name ?? `Groove_${featureId}`,
+        type: 'GROOVE',
+        isVisible: true,
+        isSuppressed: false,
+        parentFeatureId: refRes.feature.id,
+        sketchId: refRes.feature.id,
+        axisRef: axisRes.axisRef,
+        angle: operation.angle ?? 360,
+        isReversed: operation.isReversed ?? false,
+      };
+      return {
+        ok: true,
+        featureId,
+        feature: grooveFeature,
+      };
+    }
+
+    if (!operation.plane) {
+      return {
+        ok: false,
+        code: 'PRECHECK_FAILED',
+        message: 'GROOVE requires plane when profile is not SKETCH_REF.',
+      };
+    }
 
     const sketchRes = buildHeadlessSketchFeature({
       sketchId,

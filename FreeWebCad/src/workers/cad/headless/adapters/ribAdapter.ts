@@ -23,7 +23,10 @@ import { cloneShapeWithoutTriangulation } from '../../operations/tessellation/tr
 import type { EvidenceGateRules } from '../brepEvidence';
 import type { HeadlessOperationAdapter } from '../operationRegistry';
 import { resolveSemanticSelectors } from '../semanticTopoResolver';
-import { buildHeadlessSketchFeature } from '../sketchProfileBuilder';
+import {
+  buildHeadlessSketchFeature,
+  resolveReferencedSketchFeature,
+} from '../sketchProfileBuilder';
 
 export const RIB_EVIDENCE_GATE_RULES: EvidenceGateRules = {
   requireValidBRep: true,
@@ -82,6 +85,18 @@ export const ribAdapter: HeadlessOperationAdapter<HeadlessRibOperation> = {
   evidenceGateRules: RIB_EVIDENCE_GATE_RULES,
 
   resolveTargets({ oc, baseShape, baseFeatureId, operation }) {
+    if (operation.profile.kind === 'SKETCH_REF') {
+      return { ok: true, refs: [], outcomes: [] };
+    }
+    if (!operation.plane) {
+      return {
+        ok: false,
+        refs: [],
+        outcomes: [],
+        errorCode: 'RIB_PARAMS_INVALID',
+        errorMessage: 'RIB requires plane when profile is not SKETCH_REF.',
+      };
+    }
     if (operation.plane.kind === 'DEFAULT_PLANE' || operation.plane.kind === 'DATUM_PLANE') {
       return { ok: true, refs: [], outcomes: [] };
     }
@@ -130,23 +145,49 @@ export const ribAdapter: HeadlessOperationAdapter<HeadlessRibOperation> = {
     const sketchId = getRibSketchId(featureId);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
 
-    const sketchRes = buildHeadlessSketchFeature({
-      sketchId,
-      name: operation.sketchName ?? `Sketch_${featureId}`,
-      planeSpec: operation.plane,
-      profile: operation.profile,
-      oc,
-      baseShape,
-      supportFaceRef,
-      bodyFeatures,
-      scope,
-    });
-    if (!sketchRes.ok) {
-      return {
-        ok: false,
-        code: sketchRes.code === 'PRECHECK_FAILED' ? 'RIB_PARAMS_INVALID' : sketchRes.code,
-        message: sketchRes.message,
-      };
+    let sketchFeature;
+    let effectiveSketchId = sketchId;
+    let allFeaturesForRib = [...(bodyFeatures ?? [])];
+
+    if (operation.profile.kind === 'SKETCH_REF') {
+      const refRes = resolveReferencedSketchFeature(bodyFeatures, operation.profile);
+      if (!refRes.ok) {
+        return {
+          ok: false,
+          code: refRes.code,
+          message: refRes.message,
+        };
+      }
+      sketchFeature = refRes.feature;
+      effectiveSketchId = refRes.feature.id;
+    } else {
+      if (!operation.plane) {
+        return {
+          ok: false,
+          code: 'RIB_PARAMS_INVALID',
+          message: 'RIB requires plane when profile is not SKETCH_REF.',
+        };
+      }
+      const sketchRes = buildHeadlessSketchFeature({
+        sketchId,
+        name: operation.sketchName ?? `Sketch_${featureId}`,
+        planeSpec: operation.plane,
+        profile: operation.profile,
+        oc,
+        baseShape,
+        supportFaceRef,
+        bodyFeatures,
+        scope,
+      });
+      if (!sketchRes.ok) {
+        return {
+          ok: false,
+          code: sketchRes.code === 'PRECHECK_FAILED' ? 'RIB_PARAMS_INVALID' : sketchRes.code,
+          message: sketchRes.message,
+        };
+      }
+      sketchFeature = sketchRes.feature;
+      allFeaturesForRib.push(sketchRes.feature);
     }
 
     const extrudeMode: RibExtrudeMode = operation.extrusionMode ?? 'PARALLEL_TO_SKETCH';
@@ -156,8 +197,8 @@ export const ribAdapter: HeadlessOperationAdapter<HeadlessRibOperation> = {
       type: 'RIB',
       isVisible: true,
       isSuppressed: false,
-      parentFeatureId: sketchId,
-      sketchId,
+      parentFeatureId: effectiveSketchId,
+      sketchId: effectiveSketchId,
       thickness: operation.thickness,
       thicknessMode: mapThicknessMode(operation.thicknessSide),
       extrudeMode,
@@ -169,7 +210,7 @@ export const ribAdapter: HeadlessOperationAdapter<HeadlessRibOperation> = {
 
     const clonedBase = cloneShapeWithoutTriangulation(oc, baseShape, scope);
     const evaluatedSketchPlanes = new Map<string, SketchPlaneDefinition>([
-      [sketchId, sketchRes.feature.plane],
+      [effectiveSketchId, sketchFeature.plane],
     ]);
 
     try {
@@ -178,7 +219,7 @@ export const ribAdapter: HeadlessOperationAdapter<HeadlessRibOperation> = {
         {
           rib: ribFeature,
           baseShape: clonedBase,
-          allFeatures: [...(bodyFeatures ?? []), sketchRes.feature],
+          allFeatures: allFeaturesForRib,
           evaluatedSketchPlanes,
         },
         scope
@@ -204,6 +245,47 @@ export const ribAdapter: HeadlessOperationAdapter<HeadlessRibOperation> = {
     const featureId = getRibFeatureId(commandId, operation);
     const sketchId = getRibSketchId(featureId);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
+
+    if (operation.profile.kind === 'SKETCH_REF') {
+      const refRes = resolveReferencedSketchFeature(bodyFeatures, operation.profile);
+      if (!refRes.ok) {
+        return {
+          ok: false,
+          code: refRes.code,
+          message: refRes.message,
+        };
+      }
+      const extrudeMode: RibExtrudeMode = operation.extrusionMode ?? 'PARALLEL_TO_SKETCH';
+      const ribFeature: RibFeature = {
+        id: featureId,
+        name: operation.name ?? `Rib_${featureId}`,
+        type: 'RIB',
+        isVisible: true,
+        isSuppressed: false,
+        parentFeatureId: refRes.feature.id,
+        sketchId: refRes.feature.id,
+        thickness: operation.thickness,
+        thicknessMode: mapThicknessMode(operation.thicknessSide),
+        extrudeMode,
+        ...(operation.draftAngle !== undefined && operation.draftAngle > 0
+          ? { draftAngle: operation.draftAngle }
+          : {}),
+        ...(operation.flipMaterialSide ? { isReversed: true } : {}),
+      };
+      return {
+        ok: true,
+        featureId,
+        feature: ribFeature,
+      };
+    }
+
+    if (!operation.plane) {
+      return {
+        ok: false,
+        code: 'RIB_PARAMS_INVALID',
+        message: 'RIB requires plane when profile is not SKETCH_REF.',
+      };
+    }
 
     const sketchRes = buildHeadlessSketchFeature({
       sketchId,

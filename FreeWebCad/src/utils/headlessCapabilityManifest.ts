@@ -144,6 +144,7 @@ export interface HeadlessCapabilityManifest {
     partClearance: Record<string, unknown>;
     partDraftAnalysis: Record<string, unknown>;
     partGlobalVariable: Record<string, unknown>;
+    partSketch: Record<string, unknown>;
     asmCheckClearance: Record<string, unknown>;
     asmExplode: Record<string, unknown>;
     asmExport: Record<string, unknown>;
@@ -231,6 +232,9 @@ const ERROR_CODE_DESCRIPTIONS: Record<HeadlessErrorCode, string> = {
   VARIABLE_NAME_INVALID: 'Global variable name invalid or conflicts with reserved keyword.',
   VARIABLE_NOT_FOUND: 'Target global variable does not exist.',
   VARIABLE_EXPRESSION_INVALID: 'Global variable expression syntax, cycle, or reference error.',
+  SKETCH_NOT_FOUND: 'Target sketch feature was not found or is suppressed.',
+  SKETCH_PARAMS_INVALID: 'Sketch entities, constraints, or action parameters are invalid.',
+  SKETCH_SOLVE_FAILED: 'PlaneGCS sketch constraint solver failed or sketch is over-constrained.',
 };
 
 const WINDOW_PART_API_DOCS: Record<string, ManifestWindowApiMethodDoc> = {
@@ -964,6 +968,37 @@ function buildCachedManifest(): HeadlessCapabilityManifest {
           name: 'Width',
           expression: '80',
           unit: 'mm',
+        },
+      },
+      partSketch: {
+        schemaVersion: '1.0',
+        commandId: 'ex-sketch-create',
+        baseRevision: 'rev-0',
+        mode: 'PREVIEW',
+        operation: {
+          type: 'SKETCH',
+          action: 'CREATE',
+          name: 'ConstrainedRect',
+          plane: { kind: 'DEFAULT_PLANE', planeId: 'plane-top' },
+          entities: [
+            { type: 'LINE', id: 'l1', start: { x: 0, y: 0 }, end: { x: 40, y: 0 } },
+            { type: 'LINE', id: 'l2', start: { x: 40, y: 0 }, end: { x: 40, y: 20 } },
+            { type: 'LINE', id: 'l3', start: { x: 40, y: 20 }, end: { x: 0, y: 20 } },
+            { type: 'LINE', id: 'l4', start: { x: 0, y: 20 }, end: { x: 0, y: 0 } },
+          ],
+          constraints: [
+            { type: 'LOCK', targets: [{ entityId: 'l1', subIndex: 0 }], valueX: 0, valueY: 0 },
+            { type: 'COINCIDENT', targets: [{ entityId: 'l1', subIndex: 1 }, { entityId: 'l2', subIndex: 0 }] },
+            { type: 'COINCIDENT', targets: [{ entityId: 'l2', subIndex: 1 }, { entityId: 'l3', subIndex: 0 }] },
+            { type: 'COINCIDENT', targets: [{ entityId: 'l3', subIndex: 1 }, { entityId: 'l4', subIndex: 0 }] },
+            { type: 'COINCIDENT', targets: [{ entityId: 'l4', subIndex: 1 }, { entityId: 'l1', subIndex: 0 }] },
+            { type: 'HORIZONTAL', targets: [{ entityId: 'l1' }] },
+            { type: 'HORIZONTAL', targets: [{ entityId: 'l3' }] },
+            { type: 'VERTICAL', targets: [{ entityId: 'l2' }] },
+            { type: 'VERTICAL', targets: [{ entityId: 'l4' }] },
+            { type: 'DISTANCE', targets: [{ entityId: 'l1' }], value: 60 },
+            { type: 'DISTANCE', targets: [{ entityId: 'l2' }], value: 30 },
+          ],
         },
       },
       asmCheckClearance: {

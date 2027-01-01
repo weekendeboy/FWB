@@ -117,9 +117,11 @@ export {
   buildHeadlessSketchFeature,
   buildSketchEntitiesFromProfile,
   resolveHeadlessSketchPlane,
+  resolveReferencedSketchFeature,
   type BuildHeadlessSketchFeatureInput,
   type BuildHeadlessSketchFeatureResult,
   type BuildSketchEntitiesResult,
+  type ResolveReferencedSketchResult,
   type ResolveSketchPlaneResult,
 } from './sketchProfileBuilder';
 export {
@@ -149,6 +151,12 @@ export {
   type GlobalVariableApplyResult,
   type GlobalVariableRecord,
 } from './globalVariableHelper';
+export {
+  evaluateSketchOperation,
+  type EvaluateSketchOperationParams,
+  type HeadlessSketchSolver,
+  type SketchApplyResult,
+} from './sketchConstraintHelper';
 export {
   HeadlessTransactionEngine,
   type HeadlessRollbackResult,

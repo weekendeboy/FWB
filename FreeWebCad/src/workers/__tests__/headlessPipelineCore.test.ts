@@ -352,7 +352,6 @@ describe('Headless Command Schema & Runtime Validator', () => {
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessThickSolidOperation.properties.thickness.not).toEqual({ const: 0 });
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessPadOperation.required).toEqual([
       'type',
-      'plane',
       'profile',
       'depth',
     ]);
@@ -360,12 +359,10 @@ describe('Headless Command Schema & Runtime Validator', () => {
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessPadOperation.properties.depth2.exclusiveMinimum).toBe(0);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessPocketOperation.required).toEqual([
       'type',
-      'plane',
       'profile',
     ]);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessRevolveOperation.required).toEqual([
       'type',
-      'plane',
       'profile',
       'axis',
     ]);
@@ -373,13 +370,12 @@ describe('Headless Command Schema & Runtime Validator', () => {
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessRevolveOperation.properties.angle.maximum).toBe(360);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.required).toEqual([
       'type',
-      'plane',
       'profile',
       'axis',
     ]);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.exclusiveMinimum).toBe(0);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessGrooveOperation.properties.angle.maximum).toBe(360);
-    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(29);
+    expect(AI_COMMAND_JSON_SCHEMA.definitions.HeadlessOperation.oneOf).toHaveLength(30);
     expect(AI_COMMAND_JSON_SCHEMA.definitions.SemanticTopoSelector.oneOf).toHaveLength(3);
   });
 
@@ -1918,6 +1914,7 @@ describe('HeadlessOperationRegistry', () => {
       'CLEARANCE',
       'DRAFT_ANALYSIS',
       'GLOBAL_VARIABLE',
+      'SKETCH',
       'EXPORT',
       'EDIT_FEATURE',
       'SUPPRESS',
@@ -2074,6 +2071,7 @@ describe('HeadlessOperationRegistry', () => {
       'CLEARANCE',
       'DRAFT_ANALYSIS',
       'GLOBAL_VARIABLE',
+      'SKETCH',
       'EXPORT',
       'EDIT_FEATURE',
       'SUPPRESS',

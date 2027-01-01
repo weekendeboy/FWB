@@ -23,7 +23,10 @@ import { cloneShapeWithoutTriangulation } from '../../operations/tessellation/tr
 import type { EvidenceGateRules } from '../brepEvidence';
 import type { HeadlessOperationAdapter } from '../operationRegistry';
 import { resolveSemanticSelectors } from '../semanticTopoResolver';
-import { buildHeadlessSketchFeature } from '../sketchProfileBuilder';
+import {
+  buildHeadlessSketchFeature,
+  resolveReferencedSketchFeature,
+} from '../sketchProfileBuilder';
 
 const MIN_AXIS_LENGTH_EPS = 1e-6;
 
@@ -169,6 +172,24 @@ export const revolveAdapter: HeadlessOperationAdapter<
   evidenceGateRules: REVOLVE_EVIDENCE_GATE_RULES,
 
   resolveTargets({ oc, baseShape, baseFeatureId, operation }) {
+    if (operation.profile.kind === 'SKETCH_REF') {
+      return {
+        ok: true,
+        refs: [],
+        outcomes: [],
+      };
+    }
+
+    if (!operation.plane) {
+      return {
+        ok: false,
+        refs: [],
+        outcomes: [],
+        errorCode: 'PRECHECK_FAILED',
+        errorMessage: 'REVOLVE requires plane when profile is not SKETCH_REF.',
+      };
+    }
+
     if (operation.plane.kind === 'DEFAULT_PLANE' || operation.plane.kind === 'DATUM_PLANE') {
       return {
         ok: true,
@@ -248,27 +269,48 @@ export const revolveAdapter: HeadlessOperationAdapter<
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
 
-    const sketchRes = buildHeadlessSketchFeature({
-      sketchId,
-      name: `Sketch_${featureId}`,
-      planeSpec: operation.plane,
-      profile: operation.profile,
-      oc,
-      baseShape,
-      supportFaceRef,
-      bodyFeatures,
-      scope,
-    });
+    let baseSketchFeature: SketchFeature;
+    if (operation.profile.kind === 'SKETCH_REF') {
+      const refRes = resolveReferencedSketchFeature(bodyFeatures, operation.profile);
+      if (!refRes.ok) {
+        return {
+          ok: false,
+          code: refRes.code,
+          message: refRes.message,
+        };
+      }
+      baseSketchFeature = refRes.feature;
+    } else {
+      if (!operation.plane) {
+        return {
+          ok: false,
+          code: 'PRECHECK_FAILED',
+          message: 'REVOLVE requires plane when profile is not SKETCH_REF.',
+        };
+      }
+      const sketchRes = buildHeadlessSketchFeature({
+        sketchId,
+        name: `Sketch_${featureId}`,
+        planeSpec: operation.plane,
+        profile: operation.profile,
+        oc,
+        baseShape,
+        supportFaceRef,
+        bodyFeatures,
+        scope,
+      });
 
-    if (!sketchRes.ok) {
-      return {
-        ok: false,
-        code: sketchRes.code,
-        message: sketchRes.message,
-      };
+      if (!sketchRes.ok) {
+        return {
+          ok: false,
+          code: sketchRes.code,
+          message: sketchRes.message,
+        };
+      }
+      baseSketchFeature = sketchRes.feature;
     }
 
-    const axisRes = attachRevolveAxisToSketch(sketchRes.feature, operation.axis, 'REVOLVE');
+    const axisRes = attachRevolveAxisToSketch(baseSketchFeature, operation.axis, 'REVOLVE');
     if (!axisRes.ok) {
       return {
         ok: false,
@@ -347,6 +389,59 @@ export const revolveAdapter: HeadlessOperationAdapter<
     const featureId = getRevolveFeatureId(commandId, operation);
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
+
+    if (operation.profile.kind === 'SKETCH_REF') {
+      const refRes = resolveReferencedSketchFeature(bodyFeatures, operation.profile);
+      if (!refRes.ok) {
+        return {
+          ok: false,
+          code: refRes.code,
+          message: refRes.message,
+        };
+      }
+      const axisRes = attachRevolveAxisToSketch(refRes.feature, operation.axis, 'REVOLVE');
+      if (!axisRes.ok) {
+        return {
+          ok: false,
+          code: 'PRECHECK_FAILED',
+          message: axisRes.message,
+        };
+      }
+      if (typeof operation.axis !== 'string') {
+        return {
+          ok: false,
+          code: 'SKETCH_PARAMS_INVALID',
+          message:
+            'REVOLVE with SKETCH_REF requires a named axis string (e.g. axis-x, axis-y, axis-z, u-axis, v-axis, or an existing construction line entity id).',
+        };
+      }
+      const revolveFeature: RevolveFeature = {
+        id: featureId,
+        name: operation.name ?? `Revolve_${featureId}`,
+        type: 'REVOLVE',
+        isVisible: true,
+        isSuppressed: false,
+        parentFeatureId: refRes.feature.id,
+        sketchId: refRes.feature.id,
+        axisRef: axisRes.axisRef,
+        angle: operation.angle ?? 360,
+        isReversed: operation.isReversed ?? false,
+        ...(operation.mergeSolids !== undefined ? { mergeSolids: operation.mergeSolids } : {}),
+      };
+      return {
+        ok: true,
+        featureId,
+        feature: revolveFeature,
+      };
+    }
+
+    if (!operation.plane) {
+      return {
+        ok: false,
+        code: 'PRECHECK_FAILED',
+        message: 'REVOLVE requires plane when profile is not SKETCH_REF.',
+      };
+    }
 
     const sketchRes = buildHeadlessSketchFeature({
       sketchId,

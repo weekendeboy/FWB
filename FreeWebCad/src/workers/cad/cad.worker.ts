@@ -68,6 +68,7 @@ import {
   type HeadlessRollbackResult,
   type HeadlessTransactionResult,
 } from './headless';
+import { PlaneGCSSolver } from '../sketch/PlaneGCSSolver';
 import { makeWireFaces } from './operations/makeWireFace';
 import {
   ensureCompoundConstructors,
@@ -120,6 +121,25 @@ export function transferMeshPayloads(payloads: TransferableMeshPayload[]): Trans
 
 const dagEngine = new DAGEngine(shapeRegistry);
 let headlessEngine: HeadlessTransactionEngine | null = null;
+let headlessSketchSolver: PlaneGCSSolver | null = null;
+
+async function ensureHeadlessSketchSolver(): Promise<PlaneGCSSolver> {
+  if (!headlessSketchSolver) {
+    headlessSketchSolver = new PlaneGCSSolver();
+  }
+  await headlessSketchSolver.init();
+  return headlessSketchSolver;
+}
+
+function isSketchOperationPayload(item: unknown): boolean {
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) return false;
+  const rec = item as Record<string, unknown>;
+  if (rec.type === 'SKETCH') return true;
+  if (typeof rec.operation === 'object' && rec.operation !== null && !Array.isArray(rec.operation)) {
+    return (rec.operation as Record<string, unknown>).type === 'SKETCH';
+  }
+  return false;
+}
 
 function createEmptyMeshPayload(featureId: string = ''): TransferableMeshPayload {
   return {
@@ -650,6 +670,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
     headlessEngine = new HeadlessTransactionEngine({
       oc: getOC(),
       initialDoc: doc,
+      ...(headlessSketchSolver ? { sketchSolver: headlessSketchSolver } : {}),
     });
     return {
       revision: headlessEngine.getCurrentRevision(),
@@ -690,6 +711,9 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
         rolledBack: false,
       };
     }
+    if (isSketchOperationPayload(rawCommand)) {
+      headlessEngine.setSketchSolver(await ensureHeadlessSketchSolver());
+    }
     return headlessEngine.execute(rawCommand);
   },
 
@@ -712,6 +736,9 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
           message: 'Headless session is not initialized. Call initHeadlessSession() first.',
         },
       };
+    }
+    if (commands.some(isSketchOperationPayload)) {
+      headlessEngine.setSketchSolver(await ensureHeadlessSketchSolver());
     }
     return headlessEngine.executeBatch(commands, options);
   },
@@ -831,6 +858,9 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
     const tempEngine = new HeadlessTransactionEngine({
       oc,
       initialDoc: baseDoc,
+      ...(operations.some(isSketchOperationPayload)
+        ? { sketchSolver: await ensureHeadlessSketchSolver() }
+        : {}),
     });
     try {
       const startRev = tempEngine.getCurrentRevision();

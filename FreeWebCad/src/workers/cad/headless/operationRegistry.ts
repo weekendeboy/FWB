@@ -14,6 +14,7 @@ import type {
   HeadlessGlobalVariableOperation,
   HeadlessMeasureOperation,
   HeadlessOperation,
+  HeadlessSketchOperation,
   HeadlessSuppressOperation,
   HeadlessUnsuppressOperation,
 } from '../../../types/headless';
@@ -78,6 +79,8 @@ export const draftAnalysisAdapter =
   createTransactionHandledAdapter<HeadlessDraftAnalysisOperation>('DRAFT_ANALYSIS');
 export const globalVariableAdapter =
   createTransactionHandledAdapter<HeadlessGlobalVariableOperation>('GLOBAL_VARIABLE');
+export const sketchAdapter =
+  createTransactionHandledAdapter<HeadlessSketchOperation>('SKETCH');
 export const exportAdapter = createTransactionHandledAdapter<HeadlessExportOperation>('EXPORT');
 export const editFeatureAdapter =
   createTransactionHandledAdapter<HeadlessEditFeatureOperation>('EDIT_FEATURE');
@@ -390,6 +393,7 @@ export function createDefaultOperationRegistry(): HeadlessOperationRegistry {
   registry.register(clearanceAdapter);
   registry.register(draftAnalysisAdapter);
   registry.register(globalVariableAdapter);
+  registry.register(sketchAdapter);
   registry.register(exportAdapter);
   registry.register(editFeatureAdapter);
   registry.register(suppressAdapter);

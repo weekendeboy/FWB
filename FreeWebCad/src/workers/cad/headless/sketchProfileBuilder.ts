@@ -538,6 +538,14 @@ export function buildSketchEntitiesFromProfile(
     return { ok: true, entities };
   }
 
+  if (profile.kind === 'SKETCH_REF') {
+    return {
+      ok: false,
+      code: 'PRECHECK_FAILED',
+      message: 'SKETCH_REF profile references an existing sketch and cannot generate new entities.',
+    };
+  }
+
   // kind === 'POLYGON'
   if (!Array.isArray(profile.points) || profile.points.length < 3) {
     return {
@@ -677,3 +685,50 @@ export function buildHeadlessSketchFeature(
     outcomes: planeRes.outcomes,
   };
 }
+
+export type ResolveReferencedSketchResult =
+  | {
+      ok: true;
+      feature: SketchFeature;
+    }
+  | {
+      ok: false;
+      code: 'SKETCH_NOT_FOUND' | 'REF_RESOLUTION_ERROR';
+      message: string;
+    };
+
+/**
+ * 解析 SKETCH_REF 輪廓所參照之既有未抑制 SketchFeature（供 PAD/POCKET/REVOLVE/GROOVE/RIB 共用）。
+ */
+export function resolveReferencedSketchFeature(
+  bodyFeatures: readonly FeatureNode[] | undefined,
+  profile: HeadlessSketchProfile
+): ResolveReferencedSketchResult {
+  if (profile.kind !== 'SKETCH_REF') {
+    return {
+      ok: false,
+      code: 'SKETCH_NOT_FOUND',
+      message: `Expected SKETCH_REF profile, received "${profile.kind}".`,
+    };
+  }
+  if (typeof profile.sketchId !== 'string' || profile.sketchId.trim().length === 0) {
+    return {
+      ok: false,
+      code: 'REF_RESOLUTION_ERROR',
+      message: 'SKETCH_REF sketchId contains an unresolved $ref or empty string.',
+    };
+  }
+  const targetId = profile.sketchId.trim();
+  const match = (bodyFeatures ?? []).find(
+    (f): f is SketchFeature => f.type === 'SKETCH' && f.id === targetId && !f.isSuppressed
+  );
+  if (!match) {
+    return {
+      ok: false,
+      code: 'SKETCH_NOT_FOUND',
+      message: `Referenced sketch "${targetId}" was not found or is suppressed.`,
+    };
+  }
+  return { ok: true, feature: match };
+}
+

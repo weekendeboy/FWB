@@ -17,7 +17,10 @@ import { cloneShapeWithoutTriangulation } from '../../operations/tessellation/tr
 import type { EvidenceGateRules } from '../brepEvidence';
 import type { HeadlessOperationAdapter } from '../operationRegistry';
 import { resolveSemanticSelectors } from '../semanticTopoResolver';
-import { buildHeadlessSketchFeature } from '../sketchProfileBuilder';
+import {
+  buildHeadlessSketchFeature,
+  resolveReferencedSketchFeature,
+} from '../sketchProfileBuilder';
 
 export const PAD_EVIDENCE_GATE_RULES: EvidenceGateRules = {
   requireValidBRep: true,
@@ -47,6 +50,24 @@ export const padAdapter: HeadlessOperationAdapter<HeadlessPadOperation, TopoDS_S
   evidenceGateRules: PAD_EVIDENCE_GATE_RULES,
 
   resolveTargets({ oc, baseShape, baseFeatureId, operation }) {
+    if (operation.profile.kind === 'SKETCH_REF') {
+      return {
+        ok: true,
+        refs: [],
+        outcomes: [],
+      };
+    }
+
+    if (!operation.plane) {
+      return {
+        ok: false,
+        refs: [],
+        outcomes: [],
+        errorCode: 'PRECHECK_FAILED',
+        errorMessage: 'PAD requires plane when profile is not SKETCH_REF.',
+      };
+    }
+
     if (operation.plane.kind === 'DEFAULT_PLANE' || operation.plane.kind === 'DATUM_PLANE') {
       return {
         ok: true,
@@ -134,27 +155,47 @@ export const padAdapter: HeadlessOperationAdapter<HeadlessPadOperation, TopoDS_S
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
 
-    const sketchRes = buildHeadlessSketchFeature({
-      sketchId,
-      name: `Sketch_${featureId}`,
-      planeSpec: operation.plane,
-      profile: operation.profile,
-      oc,
-      baseShape,
-      supportFaceRef,
-      bodyFeatures,
-      scope,
-    });
+    const isSketchRef = operation.profile.kind === 'SKETCH_REF';
+    let sketchFeature;
+    if (isSketchRef) {
+      const refRes = resolveReferencedSketchFeature(bodyFeatures, operation.profile);
+      if (!refRes.ok) {
+        return {
+          ok: false,
+          code: refRes.code,
+          message: refRes.message,
+        };
+      }
+      sketchFeature = refRes.feature;
+    } else {
+      if (!operation.plane) {
+        return {
+          ok: false,
+          code: 'PRECHECK_FAILED',
+          message: 'PAD requires plane when profile is not SKETCH_REF.',
+        };
+      }
+      const sketchRes = buildHeadlessSketchFeature({
+        sketchId,
+        name: `Sketch_${featureId}`,
+        planeSpec: operation.plane,
+        profile: operation.profile,
+        oc,
+        baseShape,
+        supportFaceRef,
+        bodyFeatures,
+        scope,
+      });
 
-    if (!sketchRes.ok) {
-      return {
-        ok: false,
-        code: sketchRes.code,
-        message: sketchRes.message,
-      };
+      if (!sketchRes.ok) {
+        return {
+          ok: false,
+          code: sketchRes.code,
+          message: sketchRes.message,
+        };
+      }
+      sketchFeature = sketchRes.feature;
     }
-
-    const sketchFeature = sketchRes.feature;
 
     let profileShape: TopoDS_Shape;
     try {
@@ -249,6 +290,44 @@ export const padAdapter: HeadlessOperationAdapter<HeadlessPadOperation, TopoDS_S
     const featureId = getPadFeatureId(commandId, operation);
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
+
+    if (operation.profile.kind === 'SKETCH_REF') {
+      const refRes = resolveReferencedSketchFeature(bodyFeatures, operation.profile);
+      if (!refRes.ok) {
+        return {
+          ok: false,
+          code: refRes.code,
+          message: refRes.message,
+        };
+      }
+      const padFeature: PadFeature = {
+        id: featureId,
+        name: operation.name ?? `Pad_${featureId}`,
+        type: 'PAD',
+        isVisible: true,
+        isSuppressed: false,
+        parentFeatureId: refRes.feature.id,
+        sketchId: refRes.feature.id,
+        depth: operation.depth,
+        ...(operation.depth2 !== undefined ? { depth2: operation.depth2 } : {}),
+        isSymmetric: operation.isSymmetric ?? false,
+        isReversed: operation.isReversed ?? false,
+        ...(operation.mergeSolids !== undefined ? { mergeSolids: operation.mergeSolids } : {}),
+      };
+      return {
+        ok: true,
+        featureId,
+        feature: padFeature,
+      };
+    }
+
+    if (!operation.plane) {
+      return {
+        ok: false,
+        code: 'PRECHECK_FAILED',
+        message: 'PAD requires plane when profile is not SKETCH_REF.',
+      };
+    }
 
     const sketchRes = buildHeadlessSketchFeature({
       sketchId,
