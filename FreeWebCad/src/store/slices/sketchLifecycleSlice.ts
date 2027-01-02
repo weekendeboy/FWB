@@ -10,6 +10,7 @@ import {
 } from '../../utils/sketchPlaneMath';
 import { useCadStore } from '../useCadStore';
 import { useHistoryStore } from '../useHistoryStore';
+import { useUIStore } from '../useUIStore';
 import { workerPool } from '../../workers/workerPool';
 import { projectOtherSketchEntitiesToPlane } from '../../utils/sketchTransformUtils';
 import { SketchFeature } from '../../types/features';
@@ -33,7 +34,7 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
     supportFaceRef,
     attachmentOffset = 0,
     isPlaneReversed = false
-  ) =>
+  ) => {
     set((state) => {
       const rawBasePlane =
         planeDef ?? getSketchPlaneFromId(supportPlaneId, useCadStore.getState().document);
@@ -64,7 +65,9 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
       state.partiallyRedundantConstraintIds = [];
       state.activeDimensionInput = null;
       state.selectedConstraintId = null;
-    }),
+    });
+    useUIStore.getState().enterSketchProjection();
+  },
 
   editSketch: (featureId: string) => {
     const doc = useCadStore.getState().document;
@@ -122,6 +125,9 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
       state.selectedConstraintId = null;
     });
 
+    const uiState = useUIStore.getState();
+    uiState.setActiveRibbonTab('SKETCH');
+    uiState.enterSketchProjection();
     // 觸發一次約束求解以更新自由度與狀態
     get().solveSketch().catch(() => {});
     return true;
@@ -163,7 +169,8 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
         savedPlane = finalPlane;
 
         if (!wasEditing) {
-          // 新建草圖：生成完整 SketchFeature
+          // 新建草圖：寫入 History 快照以便復原新建草圖，並生成完整 SketchFeature
+          useHistoryStore.getState().pushSnapshot(doc);
           const existingSketches = activeBody.features.filter((f) => f.type === 'SKETCH');
           const sketchName = `草圖${existingSketches.length + 1}`;
           const featureId = activeSketchId || `sketch-${Date.now()}`;
@@ -204,6 +211,8 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
               cadState.rollbackIndex = rIdx + 1;
               cadState.document.rollbackIndex = rIdx + 1;
             }
+            cadState.selectedIds = [newFeature.id];
+            cadState.activeFeatureId = newFeature.id;
             cadState.documentRevision += 1;
           });
         } else {
@@ -230,6 +239,8 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
                   sf.attachmentOffset = attachmentOffset;
                   sf.isPlaneReversed = isPlaneReversed;
                   isSketchVisible = Boolean(sf.isVisible);
+                  cadState.selectedIds = [featureId];
+                  cadState.activeFeatureId = featureId;
                   cadState.documentRevision += 1;
                 }
                 break;
@@ -241,6 +252,13 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
     }
 
     get().exitSketch();
+    const uiState = useUIStore.getState();
+    uiState.setActiveRibbonTab('FEATURES');
+    if (Object.keys(savedEntities).length > 0) {
+      uiState.setStatusMessage('已完成草圖，可選擇「伸長填料」或「旋轉填料」建立 3D 特徵');
+    } else {
+      uiState.setStatusMessage('已結束空白草圖，可重新點選「草圖繪製」開始繪製');
+    }
 
     // 檢查該草圖在文件樹中是否已有下游或相依特徵
     const latestDoc = useCadStore.getState().document;
@@ -334,9 +352,12 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
     }
 
     get().exitSketch();
+    const uiState = useUIStore.getState();
+    uiState.setActiveRibbonTab('FEATURES');
+    uiState.setStatusMessage('已取消草圖編輯，請選取工具或基準面繼續操作');
   },
 
-  exitSketch: () =>
+  exitSketch: () => {
     set((state) => {
       state.isSketching = false;
       state.activeSketchId = null;
@@ -362,7 +383,9 @@ export const createSketchLifecycleSlice: SketchSlice<SketchLifecycleSlice> = (se
       state.partiallyRedundantConstraintIds = [];
       state.activeDimensionInput = null;
       state.selectedConstraintId = null;
-    }),
+    });
+    useUIStore.getState().restoreSketchProjection();
+  },
 
   setSketchAttachment: async (offsetOrSketchId, isReversedOrOffset, maybeIsReversed) => {
     let updatedFeatureInDoc = false;

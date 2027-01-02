@@ -66,25 +66,29 @@ export const LeftDockPanel: React.FC = () => {
 
   const isPropertyMode = leftPanelMode === 'PROPERTY_MANAGER';
 
+  const isPortrait = layoutMode === 'TABLET_PORTRAIT';
+
   const panelContent = (
     <aside
       aria-hidden={isTablet && !isLeftDrawerOpen}
       data-testid={isTablet ? 'tablet-left-drawer' : undefined}
       className={
         isTablet
-          ? `absolute top-0 bottom-0 left-0 z-30 w-80 max-w-[85vw] bg-slate-900/95 backdrop-blur-md border-r border-slate-700 flex flex-col select-none shadow-2xl transition-transform duration-200 ease-out safe-area-pl ${
+          ? `absolute top-0 bottom-0 left-0 z-40 ${
+              isPortrait ? 'w-[min(296px,52vw)]' : 'w-[min(300px,42vw)]'
+            } bg-slate-900 border-r border-slate-700 flex flex-col select-none shadow-2xl transition-transform duration-200 ease-out safe-area-pl ${
               isLeftDrawerOpen ? 'translate-x-0 pointer-events-auto' : '-translate-x-full pointer-events-none'
             }`
           : 'w-80 h-full bg-slate-850 border-r border-slate-700 flex flex-col z-10 shrink-0 select-none shadow-lg'
       }
     >
       {/* 標籤列 (FeatureManager ⇄ PropertyManager ⇄ Configuration ⇄ Display) */}
-      <div className="flex items-center bg-slate-900 border-b border-slate-750 px-1 py-1 gap-1">
+      <div className={`flex items-center bg-slate-900 border-b border-slate-750 px-1 py-1 ${isPortrait ? 'gap-0.5' : 'gap-1'}`}>
         <button
           type="button"
           onClick={() => setLeftPanelMode('FEATURE_MANAGER')}
-          className={`flex items-center gap-1.5 ${
-            isTablet ? 'px-2.5 min-h-[44px]' : 'px-2.5 py-1'
+          className={`flex items-center gap-1 ${
+            isTablet ? `${isPortrait ? 'px-1.5' : 'px-2.5'} min-h-[44px]` : 'px-2.5 py-1'
           } text-xs rounded transition-colors ${
             leftPanelMode === 'FEATURE_MANAGER'
               ? 'bg-slate-800 text-blue-400 font-semibold border-b-2 border-blue-500'
@@ -92,15 +96,15 @@ export const LeftDockPanel: React.FC = () => {
           }`}
           title="特徵管理設計樹 (FeatureManager)"
         >
-          <FeatureTreeTabIcon className="w-3.5 h-3.5" />
+          <FeatureTreeTabIcon className="w-3.5 h-3.5 shrink-0" />
           <span>特徵樹</span>
         </button>
 
         <button
           type="button"
           onClick={() => setLeftPanelMode('PROPERTY_MANAGER')}
-          className={`flex items-center gap-1.5 ${
-            isTablet ? 'px-2.5 min-h-[44px]' : 'px-2.5 py-1'
+          className={`flex items-center gap-1 ${
+            isTablet ? `${isPortrait ? 'px-1.5' : 'px-2.5'} min-h-[44px]` : 'px-2.5 py-1'
           } text-xs rounded transition-colors ${
             leftPanelMode === 'PROPERTY_MANAGER'
               ? 'bg-slate-800 text-emerald-400 font-semibold border-b-2 border-emerald-500'
@@ -108,7 +112,7 @@ export const LeftDockPanel: React.FC = () => {
           }`}
           title="屬性參數管理員 (PropertyManager)"
         >
-          <PropertyTabIcon className="w-3.5 h-3.5" />
+          <PropertyTabIcon className="w-3.5 h-3.5 shrink-0" />
           <span>屬性</span>
           {(activePropertyManager || isSketching) && (
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
@@ -119,7 +123,7 @@ export const LeftDockPanel: React.FC = () => {
           type="button"
           onClick={() => setLeftPanelMode('CONFIGURATION_MANAGER')}
           className={`${
-            isTablet ? 'min-w-[44px] min-h-[44px] flex items-center justify-center' : 'p-1.5'
+            isTablet ? 'w-11 h-11 min-w-[44px] min-h-[44px] shrink-0 flex items-center justify-center' : 'p-1.5'
           } text-xs rounded transition-colors ${
             leftPanelMode === 'CONFIGURATION_MANAGER'
               ? 'bg-slate-800 text-amber-400 font-semibold border-b-2 border-amber-500'
@@ -134,7 +138,7 @@ export const LeftDockPanel: React.FC = () => {
           type="button"
           onClick={() => setLeftPanelMode('DISPLAY_MANAGER')}
           className={`${
-            isTablet ? 'min-w-[44px] min-h-[44px] flex items-center justify-center' : 'p-1.5'
+            isTablet ? 'w-11 h-11 min-w-[44px] min-h-[44px] shrink-0 flex items-center justify-center' : 'p-1.5'
           } text-xs rounded transition-colors ${
             leftPanelMode === 'DISPLAY_MANAGER'
               ? 'bg-slate-800 text-purple-400 font-semibold border-b-2 border-purple-500'
@@ -150,7 +154,7 @@ export const LeftDockPanel: React.FC = () => {
             type="button"
             data-testid="tablet-drawer-close"
             onClick={() => setLeftDrawerOpen(false)}
-            className="ml-auto min-w-[44px] min-h-[44px] flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+            className="ml-auto w-11 h-11 min-w-[44px] min-h-[44px] shrink-0 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
             title="收合側邊抽屜"
             aria-label="收合側邊抽屜"
           >
@@ -219,9 +223,11 @@ export const LeftDockPanel: React.FC = () => {
           </div>
         )}
         {leftPanelMode === 'DISPLAY_MANAGER' && (
-          <div className="p-4 text-xs text-slate-400">
-            <div className="font-semibold text-slate-300 mb-2">材質外觀 (Appearance)</div>
-            <div className="text-slate-500 text-[11px]">標準 SolidWorks 鋼材、鋁合金與塑膠外觀。</div>
+          <div className="p-4 text-xs text-slate-400 space-y-2">
+            <div className="font-semibold text-slate-200">材質外觀 (Appearance)</div>
+            <div className="rounded-lg border border-dashed border-slate-700 bg-slate-900/60 p-3 text-[11px] leading-relaxed text-slate-400">
+              材質色盤與外觀指定功能尚未開放。目前視埠統一使用預設工程金屬材質渲染。
+            </div>
           </div>
         )}
       </div>
@@ -239,8 +245,13 @@ export const LeftDockPanel: React.FC = () => {
         <button
           type="button"
           data-testid="tablet-drawer-toggle"
-          onClick={() => setLeftDrawerOpen(true)}
-          className="absolute top-[74px] left-2 z-30 min-w-[44px] min-h-[44px] px-3 py-2 flex items-center gap-1.5 rounded-lg bg-slate-900/90 backdrop-blur-md border border-slate-600/80 text-slate-100 hover:bg-slate-800 shadow-xl text-xs font-semibold transition-colors safe-area-pl"
+          onClick={() => {
+            if (useUIStore.getState().isWaitingForSketchPlane) {
+              setLeftPanelMode('FEATURE_MANAGER');
+            }
+            setLeftDrawerOpen(true);
+          }}
+          className="absolute top-[74px] left-2 z-30 min-w-[44px] min-h-[44px] px-3 py-2 flex items-center gap-1.5 rounded-lg bg-slate-900/95 border border-slate-600/80 text-slate-100 hover:bg-slate-800 shadow-xl text-xs font-semibold transition-colors safe-area-pl"
           title={isPropertyMode ? '展開屬性面板' : '展開特徵樹面板'}
           aria-label={isPropertyMode ? '展開屬性面板' : '展開特徵樹面板'}
         >

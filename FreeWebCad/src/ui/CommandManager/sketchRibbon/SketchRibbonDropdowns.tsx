@@ -29,8 +29,21 @@ import {
 } from '../../../components/icons/CadIcons';
 import { useSketchStore } from '../../../store/useSketchStore';
 import { useUIStore } from '../../../store/useUIStore';
+import { isTabletLayout } from '../../../utils/deviceProfile';
+import { getSketchToolPrompt } from '../../../utils/sketchToolPrompts';
 import { RibbonDropdownButton } from './RibbonDropdownButton';
 import { tryStartSketch } from './sketchStarter';
+
+const notifyToolPrompt = (tool: string, rectMode?: string, circleMode?: string): void => {
+  const uiState = useUIStore.getState();
+  uiState.setStatusMessage(
+    getSketchToolPrompt(tool, {
+      isTouch: isTabletLayout(uiState.layoutMode),
+      rectMode,
+      circleMode,
+    })
+  );
+};
 
 export const RectDropdownButton: React.FC = () => {
   const isSketching = useSketchStore((state) => state.isSketching);
@@ -45,9 +58,12 @@ export const RectDropdownButton: React.FC = () => {
       return;
     }
     if (activeTool === 'RECT') {
-      setRectMode(rectMode === 'CORNER' ? 'CENTER' : 'CORNER');
+      const nextMode = rectMode === 'CORNER' ? 'CENTER' : 'CORNER';
+      setRectMode(nextMode);
+      notifyToolPrompt('RECT', nextMode);
     } else {
       setActiveTool('RECT');
+      notifyToolPrompt('RECT', rectMode);
     }
   };
 
@@ -85,9 +101,12 @@ export const RectDropdownButton: React.FC = () => {
           icon: <SketchCornerRectIcon className="w-5 h-5 shrink-0" />,
           active: rectMode === 'CORNER' && activeTool === 'RECT',
           onClick: () => {
-            if (!isSketching) tryStartSketch('RECT');
-            else setActiveTool('RECT');
             setRectMode('CORNER');
+            if (!isSketching) tryStartSketch('RECT');
+            else {
+              setActiveTool('RECT');
+              notifyToolPrompt('RECT', 'CORNER');
+            }
           },
         },
         {
@@ -97,9 +116,12 @@ export const RectDropdownButton: React.FC = () => {
           icon: <SketchCenterRectIcon className="w-5 h-5 shrink-0" />,
           active: rectMode === 'CENTER' && activeTool === 'RECT',
           onClick: () => {
-            if (!isSketching) tryStartSketch('RECT');
-            else setActiveTool('RECT');
             setRectMode('CENTER');
+            if (!isSketching) tryStartSketch('RECT');
+            else {
+              setActiveTool('RECT');
+              notifyToolPrompt('RECT', 'CENTER');
+            }
           },
         },
         {
@@ -109,9 +131,12 @@ export const RectDropdownButton: React.FC = () => {
           icon: <SketchThreePointRectIcon className="w-5 h-5 shrink-0" />,
           active: rectMode === '3POINT' && activeTool === 'RECT',
           onClick: () => {
-            if (!isSketching) tryStartSketch('RECT');
-            else setActiveTool('RECT');
             setRectMode('3POINT');
+            if (!isSketching) tryStartSketch('RECT');
+            else {
+              setActiveTool('RECT');
+              notifyToolPrompt('RECT', '3POINT');
+            }
           },
         },
         {
@@ -121,9 +146,12 @@ export const RectDropdownButton: React.FC = () => {
           icon: <SketchParallelogramIcon className="w-5 h-5 shrink-0" />,
           active: rectMode === 'PARALLELOGRAM' && activeTool === 'RECT',
           onClick: () => {
-            if (!isSketching) tryStartSketch('RECT');
-            else setActiveTool('RECT');
             setRectMode('PARALLELOGRAM');
+            if (!isSketching) tryStartSketch('RECT');
+            else {
+              setActiveTool('RECT');
+              notifyToolPrompt('RECT', 'PARALLELOGRAM');
+            }
           },
         },
       ]}
@@ -156,7 +184,9 @@ export const CircleDropdownButton: React.FC = () => {
           if (!tryStartSketch('CIRCLE')) return;
           return;
         }
-        setActiveTool(activeTool === 'CIRCLE' ? 'SELECT' : 'CIRCLE');
+        const nextTool = activeTool === 'CIRCLE' ? 'SELECT' : 'CIRCLE';
+        setActiveTool(nextTool);
+        notifyToolPrompt(nextTool, undefined, circleMode);
       }}
       items={[
         {
@@ -166,9 +196,12 @@ export const CircleDropdownButton: React.FC = () => {
           icon: <SketchCenterCircleIcon className="w-5 h-5 shrink-0" />,
           active: circleMode === 'CENTER' && activeTool === 'CIRCLE',
           onClick: () => {
-            if (!isSketching) tryStartSketch('CIRCLE');
-            else setActiveTool('CIRCLE');
             setCircleMode('CENTER');
+            if (!isSketching) tryStartSketch('CIRCLE');
+            else {
+              setActiveTool('CIRCLE');
+              notifyToolPrompt('CIRCLE', undefined, 'CENTER');
+            }
           },
         },
         {
@@ -178,9 +211,12 @@ export const CircleDropdownButton: React.FC = () => {
           icon: <SketchThreePointCircleIcon className="w-5 h-5 shrink-0" />,
           active: circleMode === '3POINT' && activeTool === 'CIRCLE',
           onClick: () => {
-            if (!isSketching) tryStartSketch('CIRCLE');
-            else setActiveTool('CIRCLE');
             setCircleMode('3POINT');
+            if (!isSketching) tryStartSketch('CIRCLE');
+            else {
+              setActiveTool('CIRCLE');
+              notifyToolPrompt('CIRCLE', undefined, '3POINT');
+            }
           },
         },
       ]}
@@ -213,6 +249,7 @@ export const EllipseDropdownButton: React.FC = () => {
           if (!tryStartSketch('ELLIPSE')) return;
         } else {
           setActiveTool('ELLIPSE');
+          notifyToolPrompt('ELLIPSE');
         }
       }}
       items={[
@@ -224,7 +261,10 @@ export const EllipseDropdownButton: React.FC = () => {
           active: activeTool === 'ELLIPSE',
           onClick: () => {
             if (!isSketching) tryStartSketch('ELLIPSE');
-            else setActiveTool('ELLIPSE');
+            else {
+              setActiveTool('ELLIPSE');
+              notifyToolPrompt('ELLIPSE');
+            }
           },
         },
         {
@@ -235,7 +275,10 @@ export const EllipseDropdownButton: React.FC = () => {
           active: activeTool === 'ARC_OF_ELLIPSE',
           onClick: () => {
             if (!isSketching) tryStartSketch('ARC_OF_ELLIPSE');
-            else setActiveTool('ARC_OF_ELLIPSE');
+            else {
+              setActiveTool('ARC_OF_ELLIPSE');
+              notifyToolPrompt('ARC_OF_ELLIPSE');
+            }
           },
         },
         {
@@ -246,7 +289,10 @@ export const EllipseDropdownButton: React.FC = () => {
           active: activeTool === 'PARABOLA',
           onClick: () => {
             if (!isSketching) tryStartSketch('PARABOLA');
-            else setActiveTool('PARABOLA');
+            else {
+              setActiveTool('PARABOLA');
+              notifyToolPrompt('PARABOLA');
+            }
           },
         },
       ]}
@@ -281,7 +327,9 @@ export const ArcDropdownButton: React.FC = () => {
           if (!tryStartSketch('ARC')) return;
           return;
         }
-        setActiveTool(activeTool === 'ARC' ? 'SELECT' : 'ARC');
+        const nextTool = activeTool === 'ARC' ? 'SELECT' : 'ARC';
+        setActiveTool(nextTool);
+        notifyToolPrompt(nextTool);
       }}
       items={[
         {
@@ -291,9 +339,12 @@ export const ArcDropdownButton: React.FC = () => {
           icon: <SketchThreePointArcIcon className="w-5 h-5 shrink-0" />,
           active: arcMode === '3POINT' && activeTool === 'ARC',
           onClick: () => {
-            if (!isSketching) tryStartSketch('ARC');
-            else setActiveTool('ARC');
             setArcMode('3POINT');
+            if (!isSketching) tryStartSketch('ARC');
+            else {
+              setActiveTool('ARC');
+              notifyToolPrompt('ARC');
+            }
           },
         },
         {
@@ -303,9 +354,12 @@ export const ArcDropdownButton: React.FC = () => {
           icon: <SketchCenterArcIcon className="w-5 h-5 shrink-0" />,
           active: arcMode === 'CENTER' && activeTool === 'ARC',
           onClick: () => {
-            if (!isSketching) tryStartSketch('ARC');
-            else setActiveTool('ARC');
             setArcMode('CENTER');
+            if (!isSketching) tryStartSketch('ARC');
+            else {
+              setActiveTool('ARC');
+              notifyToolPrompt('ARC');
+            }
           },
         },
         {
@@ -315,9 +369,12 @@ export const ArcDropdownButton: React.FC = () => {
           icon: <SketchTangentArcIcon className="w-5 h-5 shrink-0" />,
           active: arcMode === 'TANGENT' && activeTool === 'ARC',
           onClick: () => {
-            if (!isSketching) tryStartSketch('ARC');
-            else setActiveTool('ARC');
             setArcMode('TANGENT');
+            if (!isSketching) tryStartSketch('ARC');
+            else {
+              setActiveTool('ARC');
+              notifyToolPrompt('ARC');
+            }
           },
         },
       ]}
@@ -337,8 +394,12 @@ export const SlotDropdownButton: React.FC = () => {
       if (!tryStartSketch('SLOT')) return;
       return;
     }
-    setActiveTool(activeTool === 'SLOT' ? 'SELECT' : 'SLOT');
-    useUIStore.getState().setLeftPanelMode('PROPERTY_MANAGER');
+    const nextTool = activeTool === 'SLOT' ? 'SELECT' : 'SLOT';
+    setActiveTool(nextTool);
+    notifyToolPrompt(nextTool);
+    if (nextTool === 'SLOT') {
+      useUIStore.getState().setLeftPanelMode('PROPERTY_MANAGER');
+    }
   };
 
   return (
@@ -501,13 +562,7 @@ export const TrimDropdownButton: React.FC<TrimDropdownProps> = ({
     }
     const nextTool = activeTool === 'TRIM' ? 'SELECT' : 'TRIM';
     setActiveTool(nextTool);
-    if (nextTool === 'TRIM') {
-      useUIStore
-        .getState()
-        .setStatusMessage('剪裁圖元：請按住滑鼠左鍵劃過欲修剪之實體線段 (Power Trim)，或單擊修剪至最近交點');
-    } else {
-      useUIStore.getState().setStatusMessage('已切換為選取模式');
-    }
+    notifyToolPrompt(nextTool);
   };
 
   return (

@@ -33,6 +33,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
   type Point2D,
   type Point3D,
 } from './helpers/fullUiCadHelper';
@@ -1898,9 +1899,13 @@ test.describe('Exam 304-1 果菜機本體 — 階段二全 UI 模擬驗證', () 
     await addRelUI(page, [{ x: 82, y: 136.5 }, await getArcPtByIdx(2, 0.25)], '相切');
     await addRelUI(page, [{ x: 82, y: 133.5 }, await getArcPtByIdx(5, 0.5)], '相切');
 
-    await frameSketchBoxUI(page, 68, 38, 115, 138, 420);
+    await frameSketchBoxUI(page, 68, 38, 128, 138, 420);
     await placeSmartDimensionUI(page, [await getArcPtByIdx(4, 0.5)], { x: 74, y: 78 }, '71.5');
-    await placeSmartDimensionUI(page, [await getArcPtByIdx(3, 0.5)], { x: 102, y: 80 }, '68.5');
+    // 局部放大 R68.5 / R71.5 區段並選擇明確空白落點，確保精準選中內弧 arc 3
+    await frameSketchBoxUI(page, 78, 60, 126, 100, 360);
+    await placeSmartDimensionUI(page, [await getArcPtByIdx(3, 0.5)], { x: 118, y: 80 }, '68.5');
+    // 回復完整視窗以便選取頂端 arc 5 / arc 4 加入同心與相切約束
+    await frameSketchBoxUI(page, 68, 38, 128, 138, 420);
     await addRelUI(page, [await getArcPtByIdx(3, 0.25), await getArcPtByIdx(4, 0.25)], '同心');
     await addRelUI(page, [await getArcPtByIdx(5, 0.5), await getArcPtByIdx(4, 0.25)], '相切');
     await assertSketchFullyConstrainedUI(page, '草圖13-把手周邊3mm翼緣');
@@ -2422,7 +2427,7 @@ test.describe('Exam 304-1 果菜機本體 — 階段二全 UI 模擬驗證', () 
 
     // 閘門二：開新文件 ➔ STEP 重讀往返閉環驗證
     const header = page.locator('header');
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 20_000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

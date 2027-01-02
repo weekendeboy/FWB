@@ -204,6 +204,14 @@ export function useSketchOverlayInteraction({
   } | null>(null);
 
   const dragStateRef = useRef<DragState | null>(null);
+  const drawDragStartRef = useRef<{
+    tool: 'RECT' | 'CIRCLE';
+    pointerId: number;
+    startPt: Point2D;
+    startSnap: SnapInference | null;
+    sx: number;
+    sy: number;
+  } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [hasHoverDraggable, setHasHoverDraggable] = useState(false);
 
@@ -530,6 +538,40 @@ export function useSketchOverlayInteraction({
         currentDrag.ctrlCloneSourceIds = undefined;
         setStatusMessage(`Ctrl+拖曳複製圖元 (${newEntities.length} 個複本)`);
       }
+      const draggedEnt = entities[currentDrag.entityId];
+      if (draggedEnt && draggedEnt.type === 'CIRCLE' && currentDrag.subIndex === -1) {
+        const locking = Object.values(constraints).filter(
+          (c) =>
+            c.isActive !== false &&
+            (c.type === 'FIXED' || c.type === 'COINCIDENT') &&
+            c.targets.some(
+              (t) =>
+                t.entityId === draggedEnt.id &&
+                (t.subIndex === 2 || t.subIndex === 0 || t.subIndex === undefined)
+            )
+        );
+        if (locking.length > 0) {
+          if (!currentDrag.lockWarningShown) {
+            currentDrag.lockWarningShown = true;
+            const reasons = Array.from(
+              new Set(locking.map((c) => (c.type === 'FIXED' ? '固定' : '重合')))
+            ).join('／');
+            setStatusMessage(
+              `此圓心已被「${reasons}」約束鎖定，無法拖曳移動；請改拖圓周方塊把手改半徑，或點選下方「解鎖」`,
+              { severity: 'warning' }
+            );
+          }
+          return;
+        }
+        const offset = currentDrag.dragOffset ?? { x: 0, y: 0 };
+        requestDragSolve(
+          currentDrag.entityId,
+          currentDrag.subIndex,
+          effectivePt.x + offset.x,
+          effectivePt.y + offset.y
+        );
+        return;
+      }
       requestDragSolve(currentDrag.entityId, currentDrag.subIndex, effectivePt.x, effectivePt.y);
       return;
     }
@@ -707,7 +749,37 @@ export function useSketchOverlayInteraction({
       bsplineTool: bsplineToolRef.current,
     };
 
-    if (handleDrawToolsPointerDown(ctx)) return;
+    const wasAwaitingRectStart =
+      activeTool === 'RECT' &&
+      (rectMode === 'CORNER' || rectMode === 'CENTER') &&
+      rectStart === null;
+    const wasAwaitingCircleCenter =
+      activeTool === 'CIRCLE' && circleMode === 'CENTER' && circleCenter === null;
+
+    if (handleDrawToolsPointerDown(ctx)) {
+      if (wasAwaitingRectStart) {
+        drawDragStartRef.current = {
+          tool: 'RECT',
+          pointerId: e.pointerId,
+          startPt: { ...pt },
+          startSnap: effectiveSnap ? { ...effectiveSnap } : null,
+          sx,
+          sy,
+        };
+      } else if (wasAwaitingCircleCenter) {
+        drawDragStartRef.current = {
+          tool: 'CIRCLE',
+          pointerId: e.pointerId,
+          startPt: { ...pt },
+          startSnap: effectiveSnap ? { ...effectiveSnap } : null,
+          sx,
+          sy,
+        };
+      } else {
+        drawDragStartRef.current = null;
+      }
+      return;
+    }
     if (handleModifyToolsPointerDown(ctx, e)) return;
 
     // 觸控模式下擴大選取命中容差 (18px)，避免修改未授權檔案 sketchSelectHandler.ts
@@ -812,6 +884,7 @@ export function useSketchOverlayInteraction({
       activeTouchPointersRef.current.delete(e.pointerId);
       setTouchLoupe(null);
       if (isMultiTouchPassThroughRef.current) {
+        drawDragStartRef.current = null;
         try {
           e.currentTarget.releasePointerCapture(e.pointerId);
         } catch {}
@@ -821,6 +894,77 @@ export function useSketchOverlayInteraction({
         return;
       }
     }
+
+    // 支援邊角矩形／中心矩形／圓心圓「拖曳放開即完成」，保留短點兩下操作相容性
+    const dragStart = drawDragStartRef.current;
+    drawDragStartRef.current = null;
+    if (dragStart && dragStart.pointerId === e.pointerId) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const dragPx = Math.hypot(sx - dragStart.sx, sy - dragStart.sy);
+      if (dragPx >= 16) {
+        const rawPt = screenToSketch(sx, sy);
+        if (rawPt) {
+          const freshSnap = snapEnabled && !e.altKey ? findSnapInferenceLocal(rawPt, sx, sy) : null;
+          const endPt = freshSnap ? freshSnap.point : rawPt;
+          const releaseDrawState = {
+            ...drawState,
+            rectStart: dragStart.tool === 'RECT' ? dragStart.startPt : drawState.rectStart,
+            rectStartSnap: dragStart.tool === 'RECT' ? dragStart.startSnap : drawState.rectStartSnap,
+            circleCenter:
+              dragStart.tool === 'CIRCLE' ? dragStart.startPt : drawState.circleCenter,
+            circleCenterSnap:
+              dragStart.tool === 'CIRCLE' ? dragStart.startSnap : drawState.circleCenterSnap,
+          };
+          handleDrawToolsPointerDown({
+            activeTool: dragStart.tool,
+            pt: endPt,
+            sx,
+            sy,
+            activeSnapState: freshSnap,
+            bypassAutoConstraints: e.altKey,
+            isConstructionMode,
+            rectMode,
+            rectCornerRadius,
+            circleMode,
+            arcMode,
+            slotMode,
+            polygonSides,
+            polygonMode,
+            filletRadius,
+            filletPreserveCorner,
+            chamferMode,
+            chamferDistance,
+            chamferDistance2,
+            chamferAngle,
+            entities,
+            constraints,
+            selectedEntityIds,
+            drawState: releaseDrawState,
+            pushSketchSnapshot,
+            undoSketch,
+            addEntity,
+            addEntities,
+            addConstraints,
+            solveSketch,
+            setStatusMessage,
+            selectEntity,
+            selectEntities,
+            selectConstraint,
+            clearSketchSelection,
+            sketchToScreen,
+            screenToSketch,
+            trimTool: trimToolRef.current,
+            ellipseTool: ellipseToolRef.current,
+            partialEllipseTool: partialEllipseToolRef.current,
+            parabolaTool: parabolaToolRef.current,
+            bsplineTool: bsplineToolRef.current,
+          });
+        }
+      }
+    }
+
     rawHandlePointerUp(e);
   };
 
@@ -853,7 +997,7 @@ export function useSketchOverlayInteraction({
   const finishDrawing = useCallback(() => {
     if (activeTool === 'LINE' && lineStart) {
       setLineStart(null);
-      setStatusMessage('已結束直線接合');
+      setStatusMessage('已結束線段繪製；可繼續繪製、標註尺寸，或按「結束草圖」');
     } else if (activeTool === 'BSPLINE') {
       const res = bsplineToolRef.current.handleKeyDown('Enter');
       if (res.entity) {
@@ -1049,5 +1193,6 @@ export function useSketchOverlayInteraction({
     isDrawingActive,
     finishDrawing,
     cancelDrawing,
+    sketchToScreen,
   };
 }

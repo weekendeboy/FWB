@@ -20,6 +20,7 @@ import {
   RELATION_DEFINITIONS,
   RelationDefinition,
   formatEntityShortId,
+  formatFriendlyConstraintTargets,
   generateConstraintId,
   getTargetLabel,
   isDimensionConstraint,
@@ -52,12 +53,15 @@ export const SketchRelationsPanel: React.FC = () => {
   const selectUnderConstrainedEntities = useSketchStore((state) => state.selectUnderConstrainedEntities);
   const clearAllConstraints = useSketchStore((state) => state.clearAllConstraints);
   const clearAllSketchContent = useSketchStore((state) => state.clearAllSketchContent);
+  const openDimensionInput = useSketchStore((state) => state.openDimensionInput);
+  const updateConstraintValue = useSketchStore((state) => state.updateConstraintValue);
 
   const setStatusMessage = useUIStore((state) => state.setStatusMessage);
 
   const [filterTab, setFilterTab] = useState<'ALL' | 'GEOMETRIC' | 'DIMENSION' | 'INACTIVE'>('ALL');
   const [editingConstraintId, setEditingConstraintId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [selectedDimInput, setSelectedDimInput] = useState<string>('');
 
   // 取得目前選取的約束目標集合
   const effectiveTargets = useMemo(() => {
@@ -185,16 +189,35 @@ export const SketchRelationsPanel: React.FC = () => {
     setStatusMessage(`已選取 ${ids.length} 個欠定義圖元 (視埠亮藍色圖元)`);
   };
 
-  const handleClearAllConstraints = async () => {
+  const handleClearAllConstraints = () => {
     if (Object.keys(constraints).length === 0) return;
-    await clearAllConstraints();
-    setStatusMessage('已清空草圖全部幾何約束 (可按 Ctrl+Z 復原)');
+    useUIStore.getState().openConfirmDialog({
+      title: '清除全部約束',
+      message: `確定要移除目前草圖的 ${Object.keys(constraints).length} 項幾何／尺寸約束嗎？圖元本身會保留，也可透過復原還原。`,
+      confirmLabel: '確定清除',
+      cancelLabel: '取消',
+      destructive: true,
+      onConfirm: () => {
+        void clearAllConstraints().then(() => {
+          setStatusMessage('已清空草圖全部幾何約束 (可按 Ctrl+Z 復原)');
+        });
+      },
+    });
   };
 
   const handleClearAllGeometry = () => {
     if (Object.keys(entities).length === 0 && Object.keys(constraints).length === 0) return;
-    clearAllSketchContent();
-    setStatusMessage('已清空草圖全部圖元與約束 (可按 Ctrl+Z 復原)');
+    useUIStore.getState().openConfirmDialog({
+      title: '清空全部圖元',
+      message: `確定要刪除目前草圖的 ${Object.keys(entities).length} 個圖元與全部約束嗎？`,
+      confirmLabel: '確定清空',
+      cancelLabel: '取消',
+      destructive: true,
+      onConfirm: () => {
+        clearAllSketchContent();
+        setStatusMessage('已清空草圖全部圖元與約束 (可按 Ctrl+Z 復原)');
+      },
+    });
   };
 
   const handleCommitRename = (cId: string) => {
@@ -210,6 +233,39 @@ export const SketchRelationsPanel: React.FC = () => {
         ? `已啟用幾何約束 [${updated?.type ?? ''}]`
         : `已停用/抑制幾何約束 [${updated?.type ?? ''}]`
     );
+  };
+
+  // 從關係列或屬性卡片直接開啟尺寸修改彈窗（平板同步喚出數字小鍵盤）
+  const handleEditDimensionValue = (c: SketchConstraint) => {
+    const unit: 'mm' | 'deg' = c.type === 'ANGLE' ? 'deg' : 'mm';
+    const initialValue = typeof c.value === 'number' && Number.isFinite(c.value) ? c.value : 0;
+    openDimensionInput({
+      constraintId: c.id,
+      initialValue,
+      unit,
+      screenPosition: { x: 260, y: 180 },
+      isNew: false,
+    });
+  };
+
+  // 於屬性卡片直接套用輸入的尺寸數值並立即求解
+  const handleApplySelectedDimensionValue = async (c: SketchConstraint) => {
+    const parsed = parseFloat(selectedDimInput);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setStatusMessage('請輸入大於 0 的有效尺寸數值', { severity: 'warning', lockMs: 2200 });
+      return;
+    }
+    pushSketchSnapshot();
+    updateConstraintValue(c.id, parsed);
+    try {
+      await solveSketch();
+      setStatusMessage(
+        `已更新尺寸 [${c.name || c.type}] 為 ${parsed.toFixed(2)} ${c.type === 'ANGLE' ? '°' : 'mm'}`
+      );
+    } catch (err) {
+      console.error('Failed to solve sketch after editing dimension in relations panel:', err);
+      setStatusMessage('更新尺寸後求解失敗，請檢查是否過定義', { severity: 'warning', lockMs: 2500 });
+    }
   };
 
   // 依頁籤過濾現有幾何關係清單
@@ -345,17 +401,20 @@ export const SketchRelationsPanel: React.FC = () => {
           </button>
           <button
             type="button"
+            data-testid="btn-clear-all-constraints"
             onClick={handleClearAllConstraints}
-            className="py-1.5 px-2 rounded bg-slate-800 hover:bg-rose-600/30 text-slate-400 hover:text-rose-300 border border-slate-700 hover:border-rose-500/50 text-[10px] font-medium transition-colors flex items-center justify-center gap-1 cursor-pointer"
+            className="min-h-[36px] py-1.5 px-2 rounded bg-slate-800 hover:bg-amber-600/25 text-amber-300 border border-slate-700 hover:border-amber-500/50 text-[10px] font-medium transition-colors flex items-center justify-center gap-1 cursor-pointer"
             title="清除全部約束 (可 Ctrl+Z 復原)"
           >
             <Trash2 className="w-3 h-3" />
-            <span>清除全部約束</span>
+            <span>清約束</span>
           </button>
+          <div className="w-[1px] self-stretch bg-slate-700/70 mx-0.5" />
           <button
             type="button"
+            data-testid="btn-clear-all-geometry"
             onClick={handleClearAllGeometry}
-            className="py-1.5 px-2 rounded bg-slate-800 hover:bg-rose-600/30 text-slate-400 hover:text-rose-300 border border-slate-700 hover:border-rose-500/50 text-[10px] font-medium transition-colors flex items-center justify-center gap-1 cursor-pointer"
+            className="min-h-[36px] py-1.5 px-2 rounded bg-rose-950/50 hover:bg-rose-600/35 text-rose-300 border border-rose-500/40 text-[10px] font-medium transition-colors flex items-center justify-center gap-1 cursor-pointer"
             title="清空全部圖元與約束 (可 Ctrl+Z 復原)"
           >
             <Trash2 className="w-3 h-3" />
@@ -466,7 +525,7 @@ export const SketchRelationsPanel: React.FC = () => {
             ))}
           </div>
 
-          {/* 點選尺寸約束時顯示從動參考尺寸屬性開關卡片 */}
+          {/* 點選尺寸約束時顯示數值編輯與從動參考尺寸屬性卡片 */}
           {selectedConstraintId &&
             constraints[selectedConstraintId] &&
             isDimensionConstraint(constraints[selectedConstraintId]) && (
@@ -484,6 +543,47 @@ export const SketchRelationsPanel: React.FC = () => {
                     className="text-slate-400 hover:text-slate-200 text-[10px]"
                   >
                     ✕
+                  </button>
+                </div>
+
+                {/* 直接修改尺寸數值列 */}
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <label className="text-[11px] text-slate-400 shrink-0">數值</label>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.5"
+                    data-testid="relation-dimension-value-input"
+                    value={selectedDimInput}
+                    onChange={(e) => setSelectedDimInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        void handleApplySelectedDimensionValue(constraints[selectedConstraintId]);
+                      }
+                    }}
+                    className="w-20 min-h-[32px] px-2 rounded bg-slate-950 border border-slate-600 focus:border-sky-400 text-right font-mono text-xs text-white focus:outline-none"
+                  />
+                  <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                    {constraints[selectedConstraintId].type === 'ANGLE' ? '°' : 'mm'}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="relation-dimension-apply-btn"
+                    onClick={() =>
+                      void handleApplySelectedDimensionValue(constraints[selectedConstraintId])
+                    }
+                    className="min-h-[32px] px-2.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer shrink-0"
+                  >
+                    套用
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="relation-dimension-keypad-btn"
+                    onClick={() => handleEditDimensionValue(constraints[selectedConstraintId])}
+                    className="min-h-[32px] px-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 text-[10px] font-medium cursor-pointer shrink-0"
+                    title="開啟修改尺寸彈窗與數字小鍵盤"
+                  >
+                    鍵盤
                   </button>
                 </div>
 
@@ -517,9 +617,7 @@ export const SketchRelationsPanel: React.FC = () => {
               </div>
             ) : (
               filteredConstraints.map((c) => {
-                const targetLabels = c.targets
-                  .map((t) => formatEntityShortId(t.entityId, entities))
-                  .join(', ');
+                const targetLabels = formatFriendlyConstraintTargets(c.targets, entities);
                 const isSelected = c.id === selectedConstraintId;
                 const isConflict = conflictingConstraintIds.includes(c.id);
                 const isRedundant = redundantConstraintIds.includes(c.id);
@@ -541,10 +639,15 @@ export const SketchRelationsPanel: React.FC = () => {
                     handleCommitRename={handleCommitRename}
                     handleToggleActive={handleToggleActive}
                     handleToggleDriving={handleToggleDriving}
+                    handleEditDimensionValue={handleEditDimensionValue}
                     handleDeleteConstraint={handleDeleteConstraint}
                     onSelect={() => {
-                      selectConstraint(isSelected ? null : c.id);
+                      const nextId = isSelected ? null : c.id;
+                      selectConstraint(nextId);
                       selectEntities(c.targets.map((t) => t.entityId));
+                      if (nextId && c.value !== undefined) {
+                        setSelectedDimInput(Number(c.value).toFixed(2));
+                      }
                     }}
                   />
                 );

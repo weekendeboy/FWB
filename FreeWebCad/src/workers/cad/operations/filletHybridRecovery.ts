@@ -28,6 +28,7 @@ import {
 import { Vector3D } from '../../../types/math';
 import { OCCTScope } from '../OCCTScope';
 import { isKernelProfilerEnabled, recordCacheEvent } from '../profiler';
+import { measureMaxVertexEdgeTolerance } from './booleanOps';
 import {
   getActiveImmutableSolidMetricsCache,
   measureSignedVolumeAndCentroid,
@@ -132,6 +133,7 @@ export function tryHybridFilletRecovery(
     if (!Number.isFinite(baseMass) || baseMass <= 1e-6) {
       return null;
     }
+    const baseSolidCount = collectSolids(oc, baseShape, internalScope).length;
 
     let workShape = baseShape;
     let workEdges = activeEdges;
@@ -619,7 +621,14 @@ export function tryHybridFilletRecovery(
       }
 
       const finalSolids = collectSolids(oc, finalShape, internalScope);
-      if (finalSolids.length === 0) {
+      if (
+        finalSolids.length === 0 ||
+        (baseSolidCount > 0 && finalSolids.length !== baseSolidCount)
+      ) {
+        continue;
+      }
+      const finalMaxTol = measureMaxVertexEdgeTolerance(oc, finalShape);
+      if (!Number.isFinite(finalMaxTol) || finalMaxTol > 0.5) {
         continue;
       }
       let solidMass = 0;

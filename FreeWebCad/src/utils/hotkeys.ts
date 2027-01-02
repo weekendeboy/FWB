@@ -21,6 +21,8 @@ import { useSketchStore } from '../store/useSketchStore';
 import { useCadStore } from '../store/useCadStore';
 import { useUIStore } from '../store/useUIStore';
 import { useHistoryStore } from '../store/useHistoryStore';
+import { useAssemblyStore } from '../store/useAssemblyStore';
+import { requestNewPartWithConfirm } from './documentReset';
 
 let lastMousePos = { x: 300, y: 200 };
 if (typeof window !== 'undefined') {
@@ -261,17 +263,10 @@ export function handleGlobalKeyDown(e: KeyDownEventLike): void {
     }
   }
 
-  // 全域快捷鍵 Ctrl+N：新建零件文件 (清理殘留草圖與屬性管理員)
+  // 全域快捷鍵 Ctrl+N：新建零件文件 (同步檢查零件／組裝髒狀態並清理快取)
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'n') {
     e.preventDefault?.();
-    if (useSketchStore.getState().isSketching) {
-      useSketchStore.getState().exitSketch();
-    }
-    if (useUIStore.getState().activePropertyManager) {
-      useUIStore.getState().closePropertyManager();
-    }
-    useCadStore.getState().createNewDocument('Part1');
-    useUIStore.getState().setStatusMessage('已建立新零件文件 (Part1)');
+    requestNewPartWithConfirm('Part1');
     return;
   }
 
@@ -327,6 +322,7 @@ export function handleGlobalKeyDown(e: KeyDownEventLike): void {
     const { isSketching, redoSketch, undoSketch, solveSketch } = useSketchStore.getState();
     const { document, setDocument } = useCadStore.getState();
     const { undo, redo, canUndo, canRedo } = useHistoryStore.getState();
+    const asmState = useAssemblyStore.getState();
     const { setStatusMessage } = useUIStore.getState();
 
     if (e.shiftKey) {
@@ -335,6 +331,10 @@ export function handleGlobalKeyDown(e: KeyDownEventLike): void {
         if (redoSketch()) {
           solveSketch().catch(() => {});
           setStatusMessage('草圖已重做 (Redo)');
+        }
+      } else if (asmState.isAssemblyMode) {
+        if (asmState.redoAssembly()) {
+          setStatusMessage('組合件已重做 (Redo)');
         }
       } else if (document && canRedo()) {
         const next = redo(document);
@@ -346,6 +346,10 @@ export function handleGlobalKeyDown(e: KeyDownEventLike): void {
         if (undoSketch()) {
           solveSketch().catch(() => {});
           setStatusMessage('草圖已復原 (Undo)');
+        }
+      } else if (asmState.isAssemblyMode) {
+        if (asmState.undoAssembly()) {
+          setStatusMessage('組合件已復原 (Undo)');
         }
       } else if (document && canUndo()) {
         const prev = undo(document);
@@ -359,12 +363,17 @@ export function handleGlobalKeyDown(e: KeyDownEventLike): void {
     const { isSketching, redoSketch, solveSketch } = useSketchStore.getState();
     const { document, setDocument } = useCadStore.getState();
     const { redo, canRedo } = useHistoryStore.getState();
+    const asmState = useAssemblyStore.getState();
     const { setStatusMessage } = useUIStore.getState();
 
     if (isSketching) {
       if (redoSketch()) {
         solveSketch().catch(() => {});
         setStatusMessage('草圖已重做 (Redo)');
+      }
+    } else if (asmState.isAssemblyMode) {
+      if (asmState.redoAssembly()) {
+        setStatusMessage('組合件已重做 (Redo)');
       }
     } else if (document && canRedo()) {
       const next = redo(document);

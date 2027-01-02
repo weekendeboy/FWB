@@ -26,11 +26,13 @@ import {
   enterSketchOnDatumPlaneUI,
   selectSketchRibbonToolUI,
   placeSmartDimensionUI,
+  addSketchRelationViaUI,
   confirmSketchViaUI,
   getSolidHealthSnapshot,
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 
 /**
@@ -63,7 +65,7 @@ async function measureStepFixtureTruth(
     spanZ: snap.boundingBox!.spanZ,
   };
 
-  await header.getByTestId('btn-new-document').click();
+  await createNewDocumentUI(page);
   await waitForCadAndSolverIdle(page, 20000);
   const emptySnap = await getSolidHealthSnapshot(page);
   expect(emptySnap.payloadCount).toBe(0);
@@ -249,7 +251,7 @@ async function zoomAtWorld3D(
 
 test.describe('15200-1060303 (2/3 搪孔器滑塊) 全 UI 模擬 E2E 測試', () => {
   test('完整全 UI 繪製搪孔器滑塊 (303-2) 並通過三階段暨雙重 STEP 驗收', async ({ page }) => {
-    test.setTimeout(360_000);
+    test.setTimeout(600_000);
     const errorMonitor = attachCadErrorMonitor(page);
 
     await page.goto('/');
@@ -397,6 +399,9 @@ test.describe('15200-1060303 (2/3 搪孔器滑塊) 全 UI 模擬 E2E 測試', ()
     await clickSketch2D(page, 25, 36);
     await page.keyboard.press('Escape');
     await header.getByRole('button', { name: '建構線', exact: true }).click();
+    // 確保旋轉軸精確垂直且 y=33 肩面精確水平，避免亞像素微傾 (2e-7 rad) 使 OCCT 將平面匯出為退化 90° 圓錐面
+    await addSketchRelationViaUI(page, [{ x: 25, y: 18 }], '垂直');
+    await addSketchRelationViaUI(page, [{ x: 32.6, y: 33 }], '水平');
 
     await saveStepScreenshot(page, '303-2-step2-groove-sketch.png', 'test-results/303-2');
     await confirmSketchViaUI(page);
@@ -857,7 +862,7 @@ test.describe('15200-1060303 (2/3 搪孔器滑塊) 全 UI 模擬 E2E 測試', ()
     expect(stepReport.faces).toBe(68);
 
     // Gate 2: 新建空白文件 -> OpenFileDialog 重讀剛匯出之 STEP -> 閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 20000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

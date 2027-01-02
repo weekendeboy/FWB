@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   CadBrandIcon,
   FileNewCadIcon,
@@ -42,6 +43,7 @@ import { SketchRibbon, tryStartSketch } from './SketchRibbon';
 import { SurfaceRibbon } from './SurfaceRibbon';
 import { AssemblyRibbon } from './AssemblyRibbon';
 import { EvaluateRibbon } from './EvaluateRibbon';
+import { requestNewPartWithConfirm } from '../../utils/documentReset';
 import { isTabletLayout } from '../../utils/deviceProfile';
 
 interface RibbonButtonProps {
@@ -79,7 +81,7 @@ const RibbonButton: React.FC<RibbonButtonProps> = ({
     title={label}
   >
     <div className="w-6 h-6 flex items-center justify-center mb-1">{icon}</div>
-    <span className="leading-tight text-[11px] text-center font-medium line-clamp-1">
+    <span className="leading-tight text-[11px] text-center font-medium whitespace-nowrap">
       {label}
     </span>
     {badge && (
@@ -99,24 +101,37 @@ export const CommandManager: React.FC = () => {
     activeRibbonTab,
     setActiveRibbonTab,
     openPropertyManager,
-    closePropertyManager,
     openDialog,
-    setStatusMessage,
     layoutMode,
   } = useUIStore();
-  const { document, createNewDocument } = useCadStore();
+  const { document } = useCadStore();
   const isTablet = isTabletLayout(layoutMode);
   const isPortrait = layoutMode === 'TABLET_PORTRAIT';
+  const ribbonScrollRef = useRef<HTMLDivElement>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const updateScrollIndicators = useCallback(() => {
+    const el = ribbonScrollRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateScrollIndicators();
+    const el = ribbonScrollRef.current;
+    if (!el) return;
+    el.addEventListener('scroll', updateScrollIndicators, { passive: true });
+    window.addEventListener('resize', updateScrollIndicators);
+    return () => {
+      el.removeEventListener('scroll', updateScrollIndicators);
+      window.removeEventListener('resize', updateScrollIndicators);
+    };
+  }, [activeRibbonTab, layoutMode, updateScrollIndicators]);
 
   const handleNewDocument = () => {
-    if (useSketchStore.getState().isSketching) {
-      useSketchStore.getState().exitSketch();
-    }
-    if (useUIStore.getState().activePropertyManager) {
-      closePropertyManager();
-    }
-    createNewDocument('Part1');
-    setStatusMessage('已建立新零件文件 (Part1)');
+    requestNewPartWithConfirm('Part1');
   };
 
   const handleOpenFeature = async (
@@ -153,14 +168,18 @@ export const CommandManager: React.FC = () => {
       <div
         className={
           isTablet
-            ? 'flex items-center justify-between px-2 min-h-[48px] bg-slate-900 border-b border-slate-700/80 text-xs overflow-x-auto touch-pan-x gap-2 safe-area-pl safe-area-pr'
+            ? 'flex items-center justify-between px-2 min-h-[48px] bg-slate-900 border-b border-slate-700/80 text-xs gap-1.5 safe-area-pl safe-area-pr overflow-hidden'
             : 'flex items-center justify-between px-3 h-8 bg-slate-900 border-b border-slate-700/80 text-xs'
         }
       >
-        <div className={`flex items-center space-x-1 ${isTablet ? 'shrink-0' : ''}`}>
+        <div
+          className={`flex items-center space-x-1 min-w-0 flex-1 ${
+            isTablet ? 'overflow-x-auto touch-pan-x no-scrollbar' : ''
+          }`}
+        >
           <div
             className={`font-bold text-blue-400 flex items-center gap-1.5 tracking-wider shrink-0 ${
-              isPortrait ? 'mr-1' : 'mr-3'
+              isPortrait ? 'mr-0.5' : 'mr-3'
             }`}
           >
             <CadBrandIcon className="w-4 h-4 shrink-0" />
@@ -169,13 +188,21 @@ export const CommandManager: React.FC = () => {
 
           <div className={`flex space-x-0.5 ${isPortrait ? 'ml-0' : 'ml-2'} shrink-0`}>
             {(
-              [
-                { id: 'FEATURES', label: '特徵 (Features)' },
-                { id: 'SKETCH', label: '草圖 (Sketch)' },
-                { id: 'SURFACES', label: '曲面 (Surfaces)' },
-                { id: 'ASSEMBLY', label: '組裝件 (Assembly)' },
-                { id: 'EVALUATE', label: '評估 (Evaluate)' },
-              ] as { id: RibbonTab; label: string }[]
+              (isTablet
+                ? [
+                    { id: 'FEATURES', label: '特徵' },
+                    { id: 'SKETCH', label: '草圖' },
+                    { id: 'SURFACES', label: '曲面' },
+                    { id: 'ASSEMBLY', label: '組裝' },
+                    { id: 'EVALUATE', label: '評估' },
+                  ]
+                : [
+                    { id: 'FEATURES', label: '特徵 (Features)' },
+                    { id: 'SKETCH', label: '草圖 (Sketch)' },
+                    { id: 'SURFACES', label: '曲面 (Surfaces)' },
+                    { id: 'ASSEMBLY', label: '組裝件 (Assembly)' },
+                    { id: 'EVALUATE', label: '評估 (Evaluate)' },
+                  ]) as Array<{ id: RibbonTab; label: string }>
             ).map((tab) => (
               <button
                 key={tab.id}
@@ -183,7 +210,9 @@ export const CommandManager: React.FC = () => {
                 onClick={() => setActiveRibbonTab(tab.id)}
                 className={`${
                   isTablet
-                    ? 'px-3 min-h-[44px] flex items-center whitespace-nowrap shrink-0'
+                    ? isPortrait
+                      ? 'px-2 min-w-[44px] min-h-[44px] flex items-center justify-center whitespace-nowrap shrink-0'
+                      : 'px-3 min-w-[44px] min-h-[44px] flex items-center justify-center whitespace-nowrap shrink-0'
                     : 'px-3 py-1'
                 } text-xs font-medium rounded-t transition-colors ${
                   activeRibbonTab === tab.id
@@ -197,14 +226,22 @@ export const CommandManager: React.FC = () => {
           </div>
         </div>
 
-        {/* 檔案與系統快捷指示 */}
-        <div className={`flex items-center space-x-2 text-slate-400 text-xs ${isTablet ? 'shrink-0' : ''}`}>
+        {/* 檔案與系統快捷指示（常駐固定於右側，窄螢幕絕不裁切「匯出」） */}
+        <div
+          className={`flex items-center ${
+            isPortrait ? 'space-x-1 pl-1 border-l border-slate-700/80' : 'space-x-2'
+          } text-slate-400 text-xs shrink-0`}
+        >
           <button
             type="button"
             data-testid="btn-new-document"
             onClick={handleNewDocument}
             className={`flex items-center gap-1 ${
-              isTablet ? 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0' : 'px-2 py-0.5'
+              isTablet
+                ? isPortrait
+                  ? 'px-1.5 min-h-[40px] min-w-[40px] justify-center whitespace-nowrap shrink-0'
+                  : 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0'
+                : 'px-2 py-0.5'
             } rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors`}
             title="新建零件文件 (Ctrl+N)"
           >
@@ -213,9 +250,14 @@ export const CommandManager: React.FC = () => {
           </button>
           <button
             type="button"
+            data-testid="btn-open-document"
             onClick={() => openDialog('OPEN_FILE')}
             className={`flex items-center gap-1 ${
-              isTablet ? 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0' : 'px-2 py-0.5'
+              isTablet
+                ? isPortrait
+                  ? 'px-1.5 min-h-[40px] min-w-[40px] justify-center whitespace-nowrap shrink-0'
+                  : 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0'
+                : 'px-2 py-0.5'
             } rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors`}
             title="開啟檔案 (Ctrl+O)"
           >
@@ -224,9 +266,14 @@ export const CommandManager: React.FC = () => {
           </button>
           <button
             type="button"
+            data-testid="btn-export-document"
             onClick={() => openDialog('EXPORT')}
             className={`flex items-center gap-1 ${
-              isTablet ? 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0' : 'px-2 py-0.5'
+              isTablet
+                ? isPortrait
+                  ? 'px-1.5 min-h-[40px] min-w-[40px] justify-center whitespace-nowrap shrink-0'
+                  : 'px-2.5 min-h-[44px] min-w-[44px] justify-center whitespace-nowrap shrink-0'
+                : 'px-2 py-0.5'
             } rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors`}
             title="匯出模型"
           >
@@ -248,13 +295,25 @@ export const CommandManager: React.FC = () => {
       </div>
 
       {/* 動態 Ribbon 工具列 */}
-      <div
-        className={
-          isTablet
-            ? 'flex items-center min-h-[68px] py-1 px-2 bg-slate-800/95 overflow-x-auto touch-pan-x gap-1 safe-area-pl safe-area-pr'
-            : 'flex items-center h-[68px] px-2 bg-slate-800/95 overflow-x-auto gap-0.5'
-        }
-      >
+      <div className="relative">
+        {canScrollLeft && (
+          <button
+            type="button"
+            aria-label="向左捲動工具列"
+            onClick={() => ribbonScrollRef.current?.scrollBy({ left: -220, behavior: 'smooth' })}
+            className="absolute left-0 top-0 bottom-0 z-10 w-7 flex items-center justify-center bg-gradient-to-r from-slate-900 via-slate-900/90 to-transparent text-slate-300 hover:text-white cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        )}
+        <div
+          ref={ribbonScrollRef}
+          className={
+            isTablet
+              ? 'flex items-center min-h-[68px] py-1 px-2 bg-slate-800/95 overflow-x-auto touch-pan-x gap-1 safe-area-pl safe-area-pr'
+              : 'flex items-center h-[68px] px-2 bg-slate-800/95 overflow-x-auto gap-0.5'
+          }
+        >
         {activeRibbonTab === 'FEATURES' && (
           <>
             <RibbonButton
@@ -281,12 +340,6 @@ export const CommandManager: React.FC = () => {
             />
             <RibbonButton
               isTablet={isTablet}
-              label="螺紋孔精靈"
-              icon={<HoleWizardIcon className="w-6 h-6" />}
-              onClick={() => handleOpenFeature('HOLE', '螺紋孔精靈 (Hole Wizard)')}
-            />
-            <RibbonButton
-              isTablet={isTablet}
               label="旋轉填料"
               icon={<RevolveBossIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('REVOLVE', '旋轉填料 (Revolve Boss)')}
@@ -296,6 +349,31 @@ export const CommandManager: React.FC = () => {
               label="旋轉切除"
               icon={<RevolveCutIcon className="w-6 h-6" />}
               onClick={() => handleOpenFeature('GROOVE', '旋轉切除 (Groove / Revolve Cut)')}
+            />
+            <RibbonButton
+              isTablet={isTablet}
+              label="圓角"
+              icon={<Fillet3DIcon className="w-6 h-6" />}
+              onClick={() => handleOpenFeature('FILLET', '圓角 (Fillet)')}
+            />
+            <RibbonButton
+              isTablet={isTablet}
+              label="倒角"
+              icon={<Chamfer3DIcon className="w-6 h-6" />}
+              onClick={() => handleOpenFeature('CHAMFER', '倒角 (Chamfer)')}
+            />
+            <RibbonButton
+              isTablet={isTablet}
+              label="薄殼"
+              icon={<Shell3DIcon className="w-6 h-6" />}
+              onClick={() => handleOpenFeature('THICK_SOLID', '薄殼 (Shell)')}
+            />
+            <RibbonDivider />
+            <RibbonButton
+              isTablet={isTablet}
+              label="螺紋孔精靈"
+              icon={<HoleWizardIcon className="w-6 h-6" />}
+              onClick={() => handleOpenFeature('HOLE', '螺紋孔精靈 (Hole Wizard)')}
             />
             <RibbonButton
               isTablet={isTablet}
@@ -328,25 +406,6 @@ export const CommandManager: React.FC = () => {
               onClick={() =>
                 handleOpenFeature('LOFT', '放樣除料 (Loft Cut)', { operation: 'SUBTRACT' })
               }
-            />
-            <RibbonDivider />
-            <RibbonButton
-              isTablet={isTablet}
-              label="圓角"
-              icon={<Fillet3DIcon className="w-6 h-6" />}
-              onClick={() => handleOpenFeature('FILLET', '圓角 (Fillet)')}
-            />
-            <RibbonButton
-              isTablet={isTablet}
-              label="倒角"
-              icon={<Chamfer3DIcon className="w-6 h-6" />}
-              onClick={() => handleOpenFeature('CHAMFER', '倒角 (Chamfer)')}
-            />
-            <RibbonButton
-              isTablet={isTablet}
-              label="薄殼"
-              icon={<Shell3DIcon className="w-6 h-6" />}
-              onClick={() => handleOpenFeature('THICK_SOLID', '薄殼 (Shell)')}
             />
             <RibbonButton
               isTablet={isTablet}
@@ -462,6 +521,17 @@ export const CommandManager: React.FC = () => {
         {activeRibbonTab === 'ASSEMBLY' && <AssemblyRibbon />}
 
         {activeRibbonTab === 'EVALUATE' && <EvaluateRibbon />}
+        </div>
+        {canScrollRight && (
+          <button
+            type="button"
+            aria-label="向右捲動工具列"
+            onClick={() => ribbonScrollRef.current?.scrollBy({ left: 220, behavior: 'smooth' })}
+            className="absolute right-0 top-0 bottom-0 z-10 w-7 flex items-center justify-center bg-gradient-to-l from-slate-900 via-slate-900/90 to-transparent text-slate-300 hover:text-white cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        )}
       </div>
     </header>
   );

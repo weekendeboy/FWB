@@ -623,7 +623,7 @@ export class AssemblyRenderer {
       const edgeObjs = candidates.map((g) => g.edgeLines).filter((l) => l.visible);
       const refDist = closestFaceHit?.point ?? camera.position;
       this.raycaster.params.Line = {
-        threshold: computeWorldPickThreshold(camera, refDist, viewportHeightPx, 6),
+        threshold: computeWorldPickThreshold(camera, refDist, 6, viewportHeightPx),
       };
       const edgeHits = this.raycaster.intersectObjects(edgeObjs, false);
       for (const hit of edgeHits) {
@@ -648,7 +648,7 @@ export class AssemblyRenderer {
       const ptObjs = candidates.map((g) => g.vertexPoints).filter((p) => p.visible);
       const refDist = closestFaceHit?.point ?? camera.position;
       this.raycaster.params.Points = {
-        threshold: computeWorldPickThreshold(camera, refDist, viewportHeightPx, 8),
+        threshold: computeWorldPickThreshold(camera, refDist, 8, viewportHeightPx),
       };
       const ptHits = this.raycaster.intersectObjects(ptObjs, false);
       for (const hit of ptHits) {

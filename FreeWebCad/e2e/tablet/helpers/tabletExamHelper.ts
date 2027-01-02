@@ -24,9 +24,11 @@ import {
 export type TabletLayoutMode = 'TABLET_LANDSCAPE' | 'TABLET_PORTRAIT';
 
 export type TabletRibbonTabName =
-  | '特徵 (Features)'
-  | '草圖 (Sketch)'
-  | '曲面 (Surfaces)';
+  | '特徵'
+  | '草圖'
+  | '曲面'
+  | '組裝'
+  | '評估';
 
 export interface TabletKeypadTracker {
   keypadCount: number;
@@ -238,7 +240,7 @@ export async function enterSketchOnPlaneTabletUI(page: Page, planeLabel: string)
   await planeNode.click();
 
   const header = page.locator('header');
-  const sketchTab = header.getByRole('button', { name: '草圖 (Sketch)' });
+  const sketchTab = header.getByRole('button', { name: '草圖', exact: true });
   await sketchTab.scrollIntoViewIfNeeded();
   await sketchTab.click();
 
@@ -263,7 +265,7 @@ export async function openFeatureFromRibbonTabletUI(
   buttonName: string
 ): Promise<Locator> {
   const header = page.locator('header');
-  const tabBtn = header.getByRole('button', { name: tabName });
+  const tabBtn = header.getByRole('button', { name: tabName, exact: true });
   await tabBtn.scrollIntoViewIfNeeded();
   await tabBtn.click();
 
@@ -296,7 +298,7 @@ export async function selectSketchToolTabletUI(
   dropdownTriggerTitle?: string
 ): Promise<void> {
   const header = page.locator('header');
-  const sketchTab = header.getByRole('button', { name: '草圖 (Sketch)' });
+  const sketchTab = header.getByRole('button', { name: '草圖', exact: true });
   const tabClass = (await sketchTab.getAttribute('class')) ?? '';
   if (!tabClass.includes('border-blue-500')) {
     await sketchTab.scrollIntoViewIfNeeded();
@@ -739,17 +741,32 @@ async function panSketchPointToCanvasCenter(page: Page, u: number, v: number): P
   const canvas = page.locator('main canvas').first();
   const box = await canvas.boundingBox();
   if (!box) return;
-  const scr = await sketch2DToCanvasScreen(page, u, v);
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;
-  if (Math.hypot(scr.clientX - cx, scr.clientY - cy) < 4) return;
-  await page.keyboard.down('Control');
-  await page.mouse.move(scr.clientX, scr.clientY);
-  await page.mouse.down({ button: 'middle' });
-  await page.mouse.move(cx, cy, { steps: 6 });
-  await page.mouse.up({ button: 'middle' });
-  await page.keyboard.up('Control');
-  await waitForCameraStable(page, 40);
+  const maxStepX = Math.max(40, box.width * 0.35);
+  const maxStepY = Math.max(40, box.height * 0.35);
+
+  for (let iter = 0; iter < 6; iter++) {
+    const scr = await sketch2DToCanvasScreen(page, u, v);
+    const dx = cx - scr.clientX;
+    const dy = cy - scr.clientY;
+    if (Math.hypot(dx, dy) < 4) break;
+
+    const stepDx = Math.max(-maxStepX, Math.min(maxStepX, dx));
+    const stepDy = Math.max(-maxStepY, Math.min(maxStepY, dy));
+    const startX = cx - stepDx / 2;
+    const startY = cy - stepDy / 2;
+    const endX = cx + stepDx / 2;
+    const endY = cy + stepDy / 2;
+
+    await page.keyboard.down('Control');
+    await page.mouse.move(startX, startY);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(endX, endY, { steps: 6 });
+    await page.mouse.up({ button: 'middle' });
+    await page.keyboard.up('Control');
+    await waitForCameraStable(page, 40);
+  }
 }
 
 interface ProjectedBounds {
@@ -853,6 +870,8 @@ export async function fitSketchPointsInTabletViewport(
       await panSketchPointToCanvasCenter(page, midU, midV);
     }
   }
+
+  await panSketchPointToCanvasCenter(page, midU, midV);
 
   // Step C: 若所有點都在安全框內但佔比過小（例如 Ø3 小孔或 3.5mm 鍵槽），逐步拉近 (deltaY = +220)
   if (hasSpan) {

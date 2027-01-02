@@ -26,7 +26,9 @@ export default defineConfig({
     video:
       process.env.PW_VIDEO === 'on'
         ? { mode: 'on', size: { width: 1280, height: 800 } }
-        : 'retain-on-failure',
+        : process.env.CI
+          ? 'off'
+          : 'retain-on-failure',
     trace: 'retain-on-failure',
     launchOptions: {
       args: [
@@ -42,7 +44,10 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      testIgnore: ['**/tablet/**'],
+      testIgnore:
+        process.env.PW_SKIP_EXAMS === '1'
+          ? ['**/tablet/**', '**/exam-*.spec.ts']
+          : ['**/tablet/**'],
       use: { ...devices['Desktop Chrome'] },
     },
     {

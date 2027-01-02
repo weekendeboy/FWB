@@ -48,7 +48,7 @@ export function isPointOverDraggable(
       if (checkPt(l.start) || checkPt(l.end)) return true;
     } else if (ent.type === 'CIRCLE') {
       const c = ent as SketchCircleEntity;
-      if (checkPt(c.center)) return true;
+      if (checkPt(c.center) || checkPt({ x: c.center.x + c.radius, y: c.center.y })) return true;
     } else if (ent.type === 'ARC') {
       const a = ent as SketchArcEntity;
       if (checkPt(a.center) || checkPt(arcStartPoint(a)) || checkPt(arcEndPoint(a))) return true;

@@ -155,7 +155,10 @@ export const MatePropertyManager: React.FC = () => {
     } else {
       setFeedback({
         ok: false,
-        text: `結合衝突已回滾 (${res.conflictingMateIds.join(', ')})`,
+        text:
+          res.conflictingMateIds.length > 0
+            ? `結合衝突已回滾 (${res.conflictingMateIds.join(', ')})`
+            : '結合無法收斂已回滾，請嘗試翻轉對齊或調整零件位置',
       });
     }
   }, [

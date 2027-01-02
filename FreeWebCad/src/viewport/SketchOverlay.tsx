@@ -14,6 +14,8 @@ import * as THREE from 'three';
 import { SketchPlaneDefinition } from '../utils/sketchPlaneMath';
 import { BoxSelectionOverlay } from './BoxSelectionOverlay';
 import { SketchTouchActionBar } from './sketchOverlay/SketchTouchActionBar';
+import { SketchSelectionActionBar } from './sketchOverlay/SketchSelectionActionBar';
+import { SketchChamferFilletBar } from './sketchOverlay/SketchChamferFilletBar';
 import { useSketchOverlayInteraction } from './sketchOverlay/useSketchOverlayInteraction';
 
 export interface SketchOverlayProps {
@@ -46,6 +48,7 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
     isDrawingActive,
     finishDrawing,
     cancelDrawing,
+    sketchToScreen,
   } = useSketchOverlayInteraction({
     camera: camera as THREE.Camera,
     plane,
@@ -80,6 +83,12 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
         }`}
       />
       <BoxSelectionOverlay selectionState={boxSelectState} />
+      <SketchSelectionActionBar
+        dimensions={dimensions}
+        sketchToScreen={sketchToScreen}
+        isDragging={isDragging}
+      />
+      <SketchChamferFilletBar />
       <SketchTouchActionBar
         isDrawingActive={isDrawingActive}
         onFinishDrawing={finishDrawing}

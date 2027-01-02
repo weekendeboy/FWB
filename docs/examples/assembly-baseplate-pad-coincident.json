@@ -1,0 +1,114 @@
+{
+  "commands": [
+    {
+      "schemaVersion": "1.0",
+      "commandId": "step0_create",
+      "baseRevision": "rev-0",
+      "mode": "COMMIT",
+      "operation": {
+        "type": "ASM_CREATE",
+        "name": "BasePlate_Pad_Coincident"
+      }
+    },
+    {
+      "schemaVersion": "1.0",
+      "commandId": "step1_plate",
+      "baseRevision": "rev-1",
+      "mode": "COMMIT",
+      "operation": {
+        "type": "ASM_INSERT",
+        "name": "BasePlate",
+        "fixed": true,
+        "source": {
+          "kind": "PRIMITIVE",
+          "spec": {
+            "kind": "box",
+            "width": 100,
+            "height": 12,
+            "depth": 80
+          }
+        }
+      }
+    },
+    {
+      "schemaVersion": "1.0",
+      "commandId": "step2_pad",
+      "baseRevision": "rev-2",
+      "mode": "COMMIT",
+      "operation": {
+        "type": "ASM_INSERT",
+        "name": "PadBlock",
+        "fixed": false,
+        "initialTransform": {
+          "position": { "x": 10, "y": 45, "z": 5 },
+          "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+        },
+        "source": {
+          "kind": "PRIMITIVE",
+          "spec": {
+            "kind": "box",
+            "width": 40,
+            "height": 20,
+            "depth": 40
+          }
+        }
+      }
+    },
+    {
+      "schemaVersion": "1.0",
+      "commandId": "step3_query_plate_top",
+      "baseRevision": "rev-3",
+      "mode": "COMMIT",
+      "operation": {
+        "type": "ASM_QUERY_ENTITIES",
+        "instanceId": { "$ref": "step1_plate.instanceId" },
+        "kind": "face",
+        "surfaceType": "PLANE",
+        "normalHint": { "x": 0, "y": 1, "z": 0 },
+        "extremeBy": "maxY"
+      }
+    },
+    {
+      "schemaVersion": "1.0",
+      "commandId": "step4_query_pad_bottom",
+      "baseRevision": "rev-3",
+      "mode": "COMMIT",
+      "operation": {
+        "type": "ASM_QUERY_ENTITIES",
+        "instanceId": { "$ref": "step2_pad.instanceId" },
+        "kind": "face",
+        "surfaceType": "PLANE",
+        "normalHint": { "x": 0, "y": -1, "z": 0 },
+        "extremeBy": "minY"
+      }
+    },
+    {
+      "schemaVersion": "1.0",
+      "commandId": "step5_mate_coincident",
+      "baseRevision": "rev-3",
+      "mode": "COMMIT",
+      "operation": {
+        "type": "ASM_ADD_MATE",
+        "name": "PlateTop_PadBottom_Coincident",
+        "mateType": "COINCIDENT",
+        "alignment": "ANTI_ALIGNED",
+        "targetA": { "$ref": "step3_query_plate_top.entities[0].target" },
+        "targetB": { "$ref": "step4_query_pad_bottom.entities[0].target" }
+      }
+    },
+    {
+      "schemaVersion": "1.0",
+      "commandId": "step6_snapshot",
+      "baseRevision": "rev-4",
+      "mode": "COMMIT",
+      "operation": {
+        "type": "ASM_SNAPSHOT",
+        "bomMode": "PARTS_ONLY"
+      }
+    }
+  ],
+  "options": {
+    "atomic": true,
+    "autoChainRevision": true
+  }
+}

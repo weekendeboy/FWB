@@ -468,16 +468,19 @@ export function findAdjacentFace(
 }
 
 /**
- * 識別屬於封閉曲面縫線 (Seam Edge，同面重複出現且僅鄰接單一面) 之邊線索引集合，
- * 避免相切傳播誤將圓柱/環面縫線納入圓角邊集造成拓撲崩潰。
+ * 建立邊線至相鄰面索引集合之映射，並識別屬於封閉曲面縫線
+ * (Seam Edge，同面重複出現且僅鄰接單一面) 之邊線索引集合。
  */
-export function buildSeamEdgeIndexSet(
+export function buildEdgeAdjacentFacesMap(
   oc: OpenCascadeInstance,
   subIndex: SubShapeIndex,
   scope: OCCTScope
-): Set<number> {
+): { distinctFaces: Set<number>[]; seamEdges: Set<number> } {
   const seamEdges = new Set<number>();
-  if (subIndex.faceCount === 0 || subIndex.edgeCount === 0) return seamEdges;
+  const distinctFaces = Array.from({ length: subIndex.edgeCount }, () => new Set<number>());
+  if (subIndex.faceCount === 0 || subIndex.edgeCount === 0) {
+    return { distinctFaces, seamEdges };
+  }
 
   const HASH_BOUND = 1_048_575;
   const getHash = (s: TopoDS_Shape): number => {
@@ -500,7 +503,6 @@ export function buildSeamEdgeIndexSet(
     else buckets.set(h, [i]);
   }
 
-  const distinctFaces = Array.from({ length: subIndex.edgeCount }, () => new Set<number>());
   const totalOccurrences = new Int32Array(subIndex.edgeCount);
 
   for (let fIdx = 0; fIdx < subIndex.faceCount; fIdx++) {
@@ -532,7 +534,244 @@ export function buildSeamEdgeIndexSet(
       seamEdges.add(i);
     }
   }
-  return seamEdges;
+  return { distinctFaces, seamEdges };
+}
+
+/**
+ * 識別屬於封閉曲面縫線 (Seam Edge，同面重複出現且僅鄰接單一面) 之邊線索引集合，
+ * 避免相切傳播誤將圓柱/環面縫線納入圓角邊集造成拓撲崩潰。
+ */
+export function buildSeamEdgeIndexSet(
+  oc: OpenCascadeInstance,
+  subIndex: SubShapeIndex,
+  scope: OCCTScope
+): Set<number> {
+  return buildEdgeAdjacentFacesMap(oc, subIndex, scope).seamEdges;
+}
+
+/**
+ * 規範化封閉 G1 相切迴圈的圓角種子邊順序：
+ * 當 BRepFilletAPI_MakeFillet 從週期曲面縫線切開的短碎邊啟動時，
+ * OCCT 8.0.2 ChFiDS_Spine 會雙向擴展產生負到正的封閉 BSpline 參數域 (如 [-53.8, +11.4])，
+ * 導致後續 STEP 往返出現數值奇點、容差爆增 (5e9 mm) 與實體分裂。
+ * 本函式於不修改 feature.targetEdges 的前提下，將以下兩種封閉 G1 迴圈的最長弧長邊排至最前：
+ * - Case A：同一對相鄰面之縫線分斷封閉 G1 迴圈（即使 tangentPropagation=false 亦安全）
+ * - Case B：跨多面封閉 G1 迴圈且全部成員邊皆已在使用者選取集合中
+ */
+export function canonicalizeClosedTangentLoopSeedEdges(
+  oc: OpenCascadeInstance,
+  subIndex: SubShapeIndex,
+  activeEdges: TopoDS_Edge[],
+  scope: OCCTScope
+): TopoDS_Edge[] {
+  if (activeEdges.length === 0 || subIndex.edgeCount < 2) {
+    return activeEdges;
+  }
+
+  const activeIndices = activeEdges.map((edge) => findEdgeIndexInSubIndex(subIndex, edge));
+  const activePosByIndex = new Map<number, number>();
+  for (let i = 0; i < activeIndices.length; i++) {
+    const idx = activeIndices[i];
+    if (idx >= 0 && !activePosByIndex.has(idx)) {
+      activePosByIndex.set(idx, i);
+    }
+  }
+  if (activePosByIndex.size === 0) {
+    return activeEdges;
+  }
+
+  const { distinctFaces, seamEdges } = buildEdgeAdjacentFacesMap(oc, subIndex, scope);
+  const endpointsList = computeAllEdgeEndpointTangents(oc, subIndex, scope);
+
+  const isTangentPair = (
+    pA: Vector3D,
+    tA: Vector3D,
+    pB: Vector3D,
+    tB: Vector3D
+  ): boolean => {
+    const dist = Math.hypot(pA.x - pB.x, pA.y - pB.y, pA.z - pB.z);
+    if (dist >= 1e-3) return false;
+    const dot = Math.abs(tA.x * tB.x + tA.y * tB.y + tA.z * tB.z);
+    return dot > 0.999;
+  };
+
+  const findMatchingEndKey = (
+    p: Vector3D,
+    t: Vector3D,
+    otherIdx: number
+  ): string | null => {
+    const other = endpointsList[otherIdx];
+    if (!other) return null;
+    if (isTangentPair(p, t, other.p1, other.t1)) return `${otherIdx}:1`;
+    if (isTangentPair(p, t, other.p2, other.t2)) return `${otherIdx}:2`;
+    return null;
+  };
+
+  const areEdgesTangentConnected = (idxA: number, idxB: number): boolean => {
+    const a = endpointsList[idxA];
+    const b = endpointsList[idxB];
+    if (!a || !b) return false;
+    return (
+      isTangentPair(a.p1, a.t1, b.p1, b.t1) ||
+      isTangentPair(a.p1, a.t1, b.p2, b.t2) ||
+      isTangentPair(a.p2, a.t2, b.p1, b.t1) ||
+      isTangentPair(a.p2, a.t2, b.p2, b.t2)
+    );
+  };
+
+  const isClosedSimpleTangentLoop = (indices: number[]): boolean => {
+    if (indices.length < 2) return false;
+    for (const idx of indices) {
+      const info = endpointsList[idx];
+      if (!info) return false;
+      const p1Matches: string[] = [];
+      const p2Matches: string[] = [];
+      for (const otherIdx of indices) {
+        if (otherIdx === idx) continue;
+        const m1 = findMatchingEndKey(info.p1, info.t1, otherIdx);
+        if (m1) p1Matches.push(m1);
+        const m2 = findMatchingEndKey(info.p2, info.t2, otherIdx);
+        if (m2) p2Matches.push(m2);
+      }
+      if (p1Matches.length === 0 || p2Matches.length === 0) return false;
+      const hasDistinctMatch = p1Matches.some((k1) => p2Matches.some((k2) => k1 !== k2));
+      if (!hasDistinctMatch) return false;
+    }
+    return true;
+  };
+
+  const edgeLengthCache = new Map<number, number>();
+  const measureEdgeLength = (idx: number): number => {
+    const cached = edgeLengthCache.get(idx);
+    if (cached !== undefined) return cached;
+    let len = 0;
+    if (typeof oc.BRepGProp?.LinearProperties_1 === 'function' && typeof oc.GProp_GProps_1 === 'function') {
+      const child = scope.createChildScope();
+      try {
+        const topoEdge = child.track(oc.TopoDS.Edge_1(subIndex.edges[idx]));
+        const props = child.track(new oc.GProp_GProps_1());
+        oc.BRepGProp.LinearProperties_1(topoEdge, props, false);
+        const mass = props.Mass();
+        if (Number.isFinite(mass) && mass > 0) {
+          len = mass;
+        }
+      } catch {
+        len = 0;
+      } finally {
+        child.dispose();
+      }
+    }
+    edgeLengthCache.set(idx, len);
+    return len;
+  };
+
+  const pickLongestEdgeIndex = (indices: number[]): number => {
+    let bestIdx = indices[0];
+    let bestLen = measureEdgeLength(bestIdx);
+    for (let k = 1; k < indices.length; k++) {
+      const candIdx = indices[k];
+      const candLen = measureEdgeLength(candIdx);
+      if (candLen > bestLen + 1e-6) {
+        bestLen = candLen;
+        bestIdx = candIdx;
+      }
+    }
+    return bestIdx;
+  };
+
+  const sameFaceLoopMap = new Map<number, number[]>();
+  const findSameFacePairLoop = (seedIdx: number): number[] | null => {
+    if (seamEdges.has(seedIdx) || distinctFaces[seedIdx].size !== 2) return null;
+    const cached = sameFaceLoopMap.get(seedIdx);
+    if (cached) return cached;
+    const [fA, fB] = [...distinctFaces[seedIdx]];
+    const members: number[] = [];
+    for (let k = 0; k < subIndex.edgeCount; k++) {
+      if (seamEdges.has(k)) continue;
+      const faces = distinctFaces[k];
+      if (faces.size === 2 && faces.has(fA) && faces.has(fB)) {
+        members.push(k);
+      }
+    }
+    if (members.length < 2 || !isClosedSimpleTangentLoop(members)) {
+      return null;
+    }
+    for (const m of members) {
+      sameFaceLoopMap.set(m, members);
+    }
+    return members;
+  };
+
+  const findFullSelectedClosedLoop = (seedIdx: number): number[] | null => {
+    if (seamEdges.has(seedIdx) || !endpointsList[seedIdx]) return null;
+    const visited = new Set<number>([seedIdx]);
+    const queue: number[] = [seedIdx];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (let k = 0; k < subIndex.edgeCount; k++) {
+        if (visited.has(k) || seamEdges.has(k) || !endpointsList[k]) continue;
+        if (areEdgesTangentConnected(cur, k)) {
+          visited.add(k);
+          queue.push(k);
+        }
+      }
+    }
+    const comp = [...visited];
+    if (comp.length < 2 || !isClosedSimpleTangentLoop(comp)) {
+      return null;
+    }
+    if (!comp.every((k) => activePosByIndex.has(k))) {
+      return null;
+    }
+    return comp;
+  };
+
+  const emittedIndices = new Set<number>();
+  const result: TopoDS_Edge[] = [];
+  let changed = false;
+
+  const emitIndex = (idx: number): void => {
+    if (emittedIndices.has(idx)) return;
+    emittedIndices.add(idx);
+    const activePos = activePosByIndex.get(idx);
+    if (activePos !== undefined) {
+      result.push(activeEdges[activePos]);
+    } else {
+      result.push(scope.track(oc.TopoDS.Edge_1(subIndex.edges[idx])));
+    }
+  };
+
+  for (let i = 0; i < activeEdges.length; i++) {
+    const eIdx = activeIndices[i];
+    if (eIdx < 0) {
+      result.push(activeEdges[i]);
+      continue;
+    }
+    if (emittedIndices.has(eIdx)) {
+      continue;
+    }
+
+    const sameFaceLoop = findSameFacePairLoop(eIdx);
+    const targetLoop = sameFaceLoop ?? findFullSelectedClosedLoop(eIdx);
+    if (targetLoop) {
+      const longestIdx = pickLongestEdgeIndex(targetLoop);
+      if (longestIdx !== eIdx) {
+        changed = true;
+      }
+      emitIndex(longestIdx);
+      for (let j = i; j < activeIndices.length; j++) {
+        const idxJ = activeIndices[j];
+        if (idxJ >= 0 && targetLoop.includes(idxJ) && !emittedIndices.has(idxJ)) {
+          emitIndex(idxJ);
+        }
+      }
+      continue;
+    }
+
+    emitIndex(eIdx);
+  }
+
+  return changed ? result : activeEdges;
 }
 
 /**

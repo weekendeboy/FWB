@@ -1521,8 +1521,8 @@ function tryBuildCavityVolumeFallback(
 
     // Attempt 1 (primary) + at most 1 deterministic escalation retry
     const attempts = [
-      { extDist: 3.0, fuzzyVal: 1e-4, deadlineMs: 15000 },
-      { extDist: 5.0, fuzzyVal: 1e-3, deadlineMs: 15000 },
+      { extDist: 3.0, fuzzyVal: 1e-4, deadlineMs: 30000 },
+      { extDist: 5.0, fuzzyVal: 1e-3, deadlineMs: 30000 },
     ];
     // Disable bit 1 (strictInsideRefBBox): OCCT BRepBndLib::Add control-polygon inflation
     // falsely rejects valid OffsetSurface/BSpline cavities (e.g. exam-301-2 ACTUAL_R15).

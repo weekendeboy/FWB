@@ -37,6 +37,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 import { measureGroundTruthStepNode } from './helpers/stepTruthNode';
 
@@ -963,59 +964,111 @@ test.describe('15200-1060301 3/3 蓮蓬頭柄 — 階段二全 UI 建模與雙�
     expect((await getSolidHealthSnapshot(page)).featureErrors).toEqual({});
 
     // 3.4 凸台根部 R3 圓角 (r ~ 5.8..10.5, d ~ 30..56, 非直線接縫 pts.length >= 3)
-    const bossEdgeMids = await findMeshEdgesNearUI(
-      page,
-      `function(pts) {
-        if (pts.length < 3) return false;
-        var a15 = ${a15}, ux = Math.cos(a15), uy = Math.sin(a15);
-        var px = ${p15.x}, py = ${p15.y};
-        for (var i = 0; i < pts.length; i++) {
-          var dx = pts[i].x - px, dy = pts[i].y - py, dz = pts[i].z;
-          var d = dx * ux + dy * uy;
-          var r = Math.hypot(dx - d * ux, dy - d * uy, dz);
-          if (!(d > 30 && d < 56 && r > 5.8 && r < 10.5)) return false;
-        }
-        return true;
-      }`
-    );
-    if (bossEdgeMids.length === 0) {
-      const edgeSamples = await page.evaluate(
-        ({ a15: ang, px, py }) => {
-          const cad = window.__test_bridge__!.useCadStore.getState();
-          const tip = cad.document?.bodies[0]?.tipFeatureId;
-          const ux = Math.cos(ang), uy = Math.sin(ang);
-          const out: unknown[] = [];
-          for (const p of cad.meshPayloads) {
-            if (!p.edgeRanges) continue;
-            for (const rng of p.edgeRanges) {
-              if (rng.count < 2) continue;
-              const base = rng.first * 6;
-              const x = p.edgePositions[base], y = p.edgePositions[base + 1], z = p.edgePositions[base + 2];
-              const dx = x - px, dy = y - py;
-              const d = dx * ux + dy * uy;
-              const r = Math.hypot(dx - d * ux, dy - d * uy, z);
-              if (d > 25 && d < 60 && r < 15) {
-                out.push({ f: p.featureId, len: rng.count, d: +d.toFixed(2), r: +r.toFixed(2) });
-              }
+    const bossEdges = await page.evaluate(
+      ({ a15Val, px, py }) => {
+        const cad = window.__test_bridge__!.useCadStore.getState();
+        const tip = cad.document?.bodies[0]?.tipFeatureId;
+        const p = cad.meshPayloads.find((m) => m.featureId === tip);
+        if (!p || !p.edgeRanges || !p.edgePositions) return [];
+        const ux = Math.cos(a15Val);
+        const uy = Math.sin(a15Val);
+        const out: Array<{ featureId: string; localIndex: number; pts: Array<{ x: number; y: number; z: number }> }> = [];
+        for (const r of p.edgeRanges) {
+          if (r.count < 3) continue;
+          const pts: Array<{ x: number; y: number; z: number }> = [];
+          let ok = true;
+          for (let i = 0; i < r.count; i++) {
+            const b = (r.first + i) * 6;
+            const x = p.edgePositions[b];
+            const y = p.edgePositions[b + 1];
+            const z = p.edgePositions[b + 2];
+            const dx = x - px;
+            const dy = y - py;
+            const d = dx * ux + dy * uy;
+            const rad = Math.hypot(dx - d * ux, dy - d * uy, z);
+            if (!(d > 30 && d < 56 && rad > 5.8 && rad < 10.5)) {
+              ok = false;
+              break;
             }
+            pts.push({ x, y, z });
           }
-          return { tip, payloads: cad.meshPayloads.map((m) => ({ id: m.featureId, e: m.edgeRanges?.length })), out: out.slice(0, 8) };
-        },
-        { a15, px: p15.x, py: p15.y }
-      );
-      console.log('[BOSS_EDGE_DIAG]', JSON.stringify(edgeSamples));
-    }
-    expect(bossEdgeMids.length).toBeGreaterThanOrEqual(1);
+          if (!ok || pts.length < 3) continue;
+          const sampleCount = Math.min(8, pts.length);
+          const sampleIndices: number[] = [];
+          for (let k = 0; k < sampleCount; k++) {
+            sampleIndices.push(Math.floor((k * (pts.length - 1)) / Math.max(1, sampleCount - 1)));
+          }
+          out.push({
+            featureId: p.featureId,
+            localIndex: r.id,
+            pts: sampleIndices.map((si) => pts[si]),
+          });
+        }
+        return out;
+      },
+      { a15Val: a15, px: p15.x, py: p15.y }
+    );
+    expect(bossEdges.length).toBeGreaterThanOrEqual(1);
 
     await header.getByRole('button', { name: '圓角', exact: true }).click();
     const tanCb2 = leftDock.getByLabel(/相切傳播/);
     if (await tanCb2.isVisible()) await tanCb2.uncheck();
-    await orbitToTargetDirUI(page, { x: -Math.cos(a15), y: -Math.sin(a15), z: 0.06 });
-    await zoomToFitUI(page);
-    await panWorldToCenterUI(page, p15.x + 25, p15.y + 8, 0);
-    await zoomInDeepUI(page, 3);
-    for (const pt of bossEdgeMids) {
-      await clickWorld3D(page, pt.x, pt.y, pt.z);
+
+    const bossViewDirs = [
+      { x: -0.95 * ux15, y: -0.95 * uy15, z: 0.25 },
+      { x: -0.95 * ux15, y: -0.95 * uy15, z: -0.25 },
+      { x: -0.92 * ux15, y: -0.92 * uy15 + 0.22, z: 0.28 },
+      { x: -0.92 * ux15, y: -0.92 * uy15 - 0.22, z: -0.28 },
+      { x: -0.96 * ux15, y: -0.96 * uy15, z: 0.06 },
+      { x: -0.96 * ux15, y: -0.96 * uy15, z: -0.06 },
+    ];
+    for (const be of bossEdges) {
+      let picked = false;
+      for (const vd of bossViewDirs) {
+        if (picked) break;
+        await orbitToTargetDirUI(page, vd);
+        await zoomToFitUI(page);
+        await panWorldToCenterUI(page, be.pts[0].x, be.pts[0].y, be.pts[0].z);
+        await zoomInDeepUI(page, 2);
+        for (const pt of be.pts) {
+          const before = await page.evaluate(() =>
+            window.__test_bridge__!.useCadStore
+              .getState()
+              .selectedSubShapes.map((s) => `${s.subType}:${s.sourceFeatureId}:${s.localIndex}`)
+          );
+          await clickWorld3D(page, pt.x, pt.y, pt.z);
+          const check = await page.evaluate(
+            ({ fid, idx, prev }) => {
+              const prevSet = new Set(prev);
+              const cur = window.__test_bridge__!.useCadStore.getState().selectedSubShapes;
+              const hit = cur.some(
+                (s) => s.subType === 'EDGE' && s.sourceFeatureId === fid && s.localIndex === idx
+              );
+              const added = cur
+                .filter((s) => !prevSet.has(`${s.subType}:${s.sourceFeatureId}:${s.localIndex}`))
+                .map((s) => s.localIndex);
+              return { hit, added };
+            },
+            { fid: be.featureId, idx: be.localIndex, prev: before }
+          );
+          if (check.hit) {
+            picked = true;
+            break;
+          }
+          for (const badIdx of check.added) {
+            const rm = leftDock
+              .locator('div.group')
+              .filter({ hasText: `邊線 <${badIdx}>` })
+              .locator('button[title="移除此項目"]')
+              .first();
+            if (await rm.isVisible().catch(() => false)) {
+              await rm.click();
+              await page.waitForTimeout(40);
+            }
+          }
+        }
+      }
+      expect(picked, `無法精準選中凸台根部邊線 <${be.localIndex}>`).toBe(true);
     }
     await expect(leftDock).not.toContainText('0 項已選取');
     await leftDock.locator('input[type="text"]').first().fill('3');
@@ -1090,57 +1143,187 @@ test.describe('15200-1060301 3/3 蓮蓬頭柄 — 階段二全 UI 建模與雙�
 
     // 3.7 噴嘴底緣 1×45° 倒角 (CHAMFER y=-128, r=10)
     await setDatumVisibilityUI(page, false);
-    const chamferEdgeMids = await findMeshEdgesNearUI(
-      page,
-      `function(pts) {
-        if (pts.length < 3) return false;
-        for (var i = 0; i < pts.length; i++) {
-          var r = Math.hypot(pts[i].x - 45, pts[i].z);
-          if (!(Math.abs(pts[i].y - (-128)) < 0.3 && Math.abs(r - 10) < 0.3)) return false;
+    const chamferEdges = await page.evaluate(() => {
+      const cad = window.__test_bridge__!.useCadStore.getState();
+      const tip = cad.document?.bodies[0]?.tipFeatureId;
+      const p = cad.meshPayloads.find((m) => m.featureId === tip);
+      if (!p || !p.edgeRanges || !p.edgePositions) return [];
+      const out: Array<{ featureId: string; localIndex: number; pts: Array<{ x: number; y: number; z: number }> }> = [];
+      for (const r of p.edgeRanges) {
+        if (r.count < 3) continue;
+        const pts: Array<{ x: number; y: number; z: number }> = [];
+        let ok = true;
+        for (let i = 0; i < r.count; i++) {
+          const b = (r.first + i) * 6;
+          const x = p.edgePositions[b];
+          const y = p.edgePositions[b + 1];
+          const z = p.edgePositions[b + 2];
+          const rad = Math.hypot(x - 45, z);
+          if (!(Math.abs(y - -128) < 0.3 && Math.abs(rad - 10) < 0.3)) {
+            ok = false;
+            break;
+          }
+          pts.push({ x, y, z });
         }
-        return true;
-      }`
-    );
-    expect(chamferEdgeMids.length).toBeGreaterThanOrEqual(1);
+        if (!ok || pts.length < 3) continue;
+        const sampleCount = Math.min(8, pts.length);
+        const sampleIndices: number[] = [];
+        for (let k = 0; k < sampleCount; k++) {
+          sampleIndices.push(Math.floor((k * (pts.length - 1)) / Math.max(1, sampleCount - 1)));
+        }
+        out.push({ featureId: p.featureId, localIndex: r.id, pts: sampleIndices.map((si) => pts[si]) });
+      }
+      return out;
+    });
+    expect(chamferEdges.length).toBeGreaterThanOrEqual(1);
 
     await header.getByRole('button', { name: '特徵 (Features)' }).click();
     await header.getByRole('button', { name: '倒角', exact: true }).click();
-    await orbitToTargetDirUI(page, { x: 0.35, y: -0.82, z: 0.45 });
-    await zoomToFitUI(page);
-    await panWorldToCenterUI(page, 45, -125, 0);
-    await zoomInDeepUI(page, 4);
-
-    for (const pt of chamferEdgeMids) {
-      await clickWorld3D(page, pt.x, pt.y, pt.z);
+    const bottomEdgeViewDirs = [
+      { x: 0.35, y: -0.82, z: 0.45 },
+      { x: -0.35, y: -0.82, z: 0.45 },
+      { x: 0.35, y: -0.65, z: 0.65 },
+      { x: 0.0, y: -0.95, z: 0.3 },
+    ];
+    for (const ce of chamferEdges) {
+      let picked = false;
+      for (const vd of bottomEdgeViewDirs) {
+        if (picked) break;
+        await orbitToTargetDirUI(page, vd);
+        await zoomToFitUI(page);
+        await panWorldToCenterUI(page, ce.pts[0].x, ce.pts[0].y, ce.pts[0].z);
+        await zoomInDeepUI(page, 2);
+        for (const pt of ce.pts) {
+          const before = await page.evaluate(() =>
+            window.__test_bridge__!.useCadStore
+              .getState()
+              .selectedSubShapes.map((s) => `${s.subType}:${s.sourceFeatureId}:${s.localIndex}`)
+          );
+          await clickWorld3D(page, pt.x, pt.y, pt.z);
+          const check = await page.evaluate(
+            ({ fid, idx, prev }) => {
+              const prevSet = new Set(prev);
+              const cur = window.__test_bridge__!.useCadStore.getState().selectedSubShapes;
+              const hit = cur.some(
+                (s) => s.subType === 'EDGE' && s.sourceFeatureId === fid && s.localIndex === idx
+              );
+              const added = cur
+                .filter((s) => !prevSet.has(`${s.subType}:${s.sourceFeatureId}:${s.localIndex}`))
+                .map((s) => s.localIndex);
+              return { hit, added };
+            },
+            { fid: ce.featureId, idx: ce.localIndex, prev: before }
+          );
+          if (check.hit) {
+            picked = true;
+            break;
+          }
+          for (const badIdx of check.added) {
+            const rm = leftDock
+              .locator('div.group')
+              .filter({ hasText: `邊線 <${badIdx}>` })
+              .locator('button[title="移除此項目"]')
+              .first();
+            if (await rm.isVisible().catch(() => false)) {
+              await rm.click();
+              await page.waitForTimeout(40);
+            }
+          }
+        }
+      }
+      expect(picked, `無法精準選中倒角底緣邊線 <${ce.localIndex}>`).toBe(true);
     }
+    await expect(leftDock).not.toContainText('0 項已選取');
     await leftDock.locator('input[type="text"]').first().fill('1');
     await leftDock.getByRole('button', { name: /確認套用/ }).click();
     await waitForCadAndSolverIdle(page, 60000);
     expect((await getSolidHealthSnapshot(page)).featureErrors).toEqual({});
 
     // 3.8 握柄底緣 R1 圓角 (FILLET y=-115, r=15)
-    const r1EdgeMids = await findMeshEdgesNearUI(
-      page,
-      `function(pts) {
-        if (pts.length < 3) return false;
-        for (var i = 0; i < pts.length; i++) {
-          var r = Math.hypot(pts[i].x - 45, pts[i].z);
-          if (!(Math.abs(pts[i].y - (-115)) < 0.3 && Math.abs(r - 15) < 0.3)) return false;
+    const r1Edges = await page.evaluate(() => {
+      const cad = window.__test_bridge__!.useCadStore.getState();
+      const tip = cad.document?.bodies[0]?.tipFeatureId;
+      const p = cad.meshPayloads.find((m) => m.featureId === tip);
+      if (!p || !p.edgeRanges || !p.edgePositions) return [];
+      const out: Array<{ featureId: string; localIndex: number; pts: Array<{ x: number; y: number; z: number }> }> = [];
+      for (const r of p.edgeRanges) {
+        if (r.count < 3) continue;
+        const pts: Array<{ x: number; y: number; z: number }> = [];
+        let ok = true;
+        for (let i = 0; i < r.count; i++) {
+          const b = (r.first + i) * 6;
+          const x = p.edgePositions[b];
+          const y = p.edgePositions[b + 1];
+          const z = p.edgePositions[b + 2];
+          const rad = Math.hypot(x - 45, z);
+          if (!(Math.abs(y - -115) < 0.3 && Math.abs(rad - 15) < 0.3)) {
+            ok = false;
+            break;
+          }
+          pts.push({ x, y, z });
         }
-        return true;
-      }`
-    );
-    expect(r1EdgeMids.length).toBeGreaterThanOrEqual(1);
+        if (!ok || pts.length < 3) continue;
+        const sampleCount = Math.min(8, pts.length);
+        const sampleIndices: number[] = [];
+        for (let k = 0; k < sampleCount; k++) {
+          sampleIndices.push(Math.floor((k * (pts.length - 1)) / Math.max(1, sampleCount - 1)));
+        }
+        out.push({ featureId: p.featureId, localIndex: r.id, pts: sampleIndices.map((si) => pts[si]) });
+      }
+      return out;
+    });
+    expect(r1Edges.length).toBeGreaterThanOrEqual(1);
 
     await header.getByRole('button', { name: '圓角', exact: true }).click();
     const tanCbR1 = leftDock.getByLabel(/相切傳播/);
     if (await tanCbR1.isVisible()) await tanCbR1.uncheck();
-    await orbitToTargetDirUI(page, { x: 0.35, y: -0.82, z: 0.45 });
-    await zoomToFitUI(page);
-    await panWorldToCenterUI(page, 45, -120, 0);
-    await zoomInDeepUI(page, 1);
-    for (const pt of r1EdgeMids) {
-      await clickWorld3D(page, pt.x, pt.y, pt.z);
+    for (const re of r1Edges) {
+      let picked = false;
+      for (const vd of bottomEdgeViewDirs) {
+        if (picked) break;
+        await orbitToTargetDirUI(page, vd);
+        await zoomToFitUI(page);
+        await panWorldToCenterUI(page, re.pts[0].x, re.pts[0].y, re.pts[0].z);
+        await zoomInDeepUI(page, 2);
+        for (const pt of re.pts) {
+          const before = await page.evaluate(() =>
+            window.__test_bridge__!.useCadStore
+              .getState()
+              .selectedSubShapes.map((s) => `${s.subType}:${s.sourceFeatureId}:${s.localIndex}`)
+          );
+          await clickWorld3D(page, pt.x, pt.y, pt.z);
+          const check = await page.evaluate(
+            ({ fid, idx, prev }) => {
+              const prevSet = new Set(prev);
+              const cur = window.__test_bridge__!.useCadStore.getState().selectedSubShapes;
+              const hit = cur.some(
+                (s) => s.subType === 'EDGE' && s.sourceFeatureId === fid && s.localIndex === idx
+              );
+              const added = cur
+                .filter((s) => !prevSet.has(`${s.subType}:${s.sourceFeatureId}:${s.localIndex}`))
+                .map((s) => s.localIndex);
+              return { hit, added };
+            },
+            { fid: re.featureId, idx: re.localIndex, prev: before }
+          );
+          if (check.hit) {
+            picked = true;
+            break;
+          }
+          for (const badIdx of check.added) {
+            const rm = leftDock
+              .locator('div.group')
+              .filter({ hasText: `邊線 <${badIdx}>` })
+              .locator('button[title="移除此項目"]')
+              .first();
+            if (await rm.isVisible().catch(() => false)) {
+              await rm.click();
+              await page.waitForTimeout(40);
+            }
+          }
+        }
+      }
+      expect(picked, `無法精準選中握柄底緣邊線 <${re.localIndex}>`).toBe(true);
     }
     await expect(leftDock).not.toContainText('0 項已選取');
     await leftDock.locator('input[type="text"]').first().fill('1');
@@ -1210,7 +1393,7 @@ test.describe('15200-1060301 3/3 蓮蓬頭柄 — 階段二全 UI 建模與雙�
     }
 
     // Gate 2: 匯出 -> 開新檔 -> 重讀往返閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

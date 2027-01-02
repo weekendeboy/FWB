@@ -541,6 +541,26 @@ export async function enterSketchOnDatumPlaneUI(
 }
 
 /**
+ * 全 UI 操作：點擊「新建 (btn-new-document)」，若跳出防誤觸確認視窗 (ConfirmActionModal) 則點擊「確定新建」
+ */
+export async function createNewDocumentUI(page: Page): Promise<void> {
+  const newDocBtn = page.locator('header').getByTestId('btn-new-document');
+  await newDocBtn.scrollIntoViewIfNeeded();
+  await newDocBtn.click();
+
+  const confirmModal = page.getByTestId('confirm-action-modal');
+  const confirmOkBtn = page.getByTestId('confirm-modal-ok');
+  const appeared = await confirmOkBtn
+    .waitFor({ state: 'visible', timeout: 1500 })
+    .then(() => true)
+    .catch(() => false);
+  if (appeared) {
+    await confirmOkBtn.click();
+    await expect(confirmModal).toBeHidden({ timeout: 5000 });
+  }
+}
+
+/**
  * 全 UI 操作：在草圖工具列切換工具（支援展開下拉選單選擇子工具）
  */
 export async function selectSketchRibbonToolUI(

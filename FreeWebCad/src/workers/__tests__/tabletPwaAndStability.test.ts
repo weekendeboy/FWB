@@ -14,6 +14,7 @@ import {
   TABLET_IDLE_RENDER_TIMEOUT_MS,
   TABLET_RESIZE_DEBOUNCE_MS,
   isInEdgeSwipeGuardZone,
+  isSoftwareWebGLRendererName,
   resolveWebGLDevicePolicy,
 } from '../../viewport/webglTabletPolicy';
 import { handleGlobalKeyDown } from '../../utils/hotkeys';
@@ -108,6 +109,35 @@ describe('Phase 4: Tablet WebGL policy & edge swipe guard', () => {
     expect(TABLET_IDLE_RENDER_TIMEOUT_MS).toBe(1500);
     expect(TABLET_RESIZE_DEBOUNCE_MS).toBe(120);
     expect(TABLET_EDGE_SWIPE_GUARD_PX).toBe(24);
+  });
+
+  it('detects software WebGL renderers and disables heavy desktop rendering features on CPU rasterizers', () => {
+    expect(isSoftwareWebGLRendererName('ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)')).toBe(true);
+    expect(isSoftwareWebGLRendererName('llvmpipe (LLVM 15.0.7, 256 bits)')).toBe(true);
+    expect(isSoftwareWebGLRendererName('Microsoft Basic Render Driver')).toBe(true);
+    expect(isSoftwareWebGLRendererName('ANGLE (NVIDIA, NVIDIA GeForce RTX 4080 Direct3D11 vs_5_0 ps_5_0)')).toBe(false);
+    expect(isSoftwareWebGLRendererName('Apple M2')).toBe(false);
+    expect(isSoftwareWebGLRendererName('')).toBe(false);
+    expect(isSoftwareWebGLRendererName(null)).toBe(false);
+
+    expect(resolveWebGLDevicePolicy('DESKTOP', true)).toEqual({
+      isTablet: false,
+      powerPreference: 'default',
+      antialias: false,
+      shadowMapEnabled: false,
+      maxPixelRatio: 1,
+      resizeDebounceMs: 0,
+      enableIdleThrottling: true,
+    });
+    expect(resolveWebGLDevicePolicy('TABLET_LANDSCAPE', true)).toEqual({
+      isTablet: true,
+      powerPreference: 'default',
+      antialias: false,
+      shadowMapEnabled: false,
+      maxPixelRatio: 1,
+      resizeDebounceMs: TABLET_RESIZE_DEBOUNCE_MS,
+      enableIdleThrottling: true,
+    });
   });
 
   it('detects edge swipe guard zone boundaries accurately', () => {

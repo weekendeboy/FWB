@@ -33,6 +33,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 import { measureGroundTruthStepNode } from './helpers/stepTruthNode';
 
@@ -606,7 +607,7 @@ test.describe('15200-1060302 1/2 塑膠瓶瓶身 — 階段二全 UI 建模與�
     }
 
     // 閘門二：匯出 -> 開新檔 -> 重讀往返閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

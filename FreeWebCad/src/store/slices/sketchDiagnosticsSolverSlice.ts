@@ -179,7 +179,24 @@ export const createSketchDiagnosticsSolverSlice: SketchSlice<SketchDiagnosticsSo
       state.conflictingConstraintIds = result.conflictingConstraints;
       state.redundantConstraintIds = result.redundantConstraints;
       state.partiallyRedundantConstraintIds = result.partiallyRedundantConstraints ?? [];
-      state.entityDofMap = result.entityDofMap ?? {};
+      const incomingMap = { ...(result.entityDofMap ?? {}) };
+      const entityIds = Object.keys(result.entities);
+      if (
+        entityIds.length > 0 &&
+        (result.status === 'FULLY_CONSTRAINED' ||
+          (result.dof === 0 &&
+            result.status !== 'OVER_CONSTRAINED' &&
+            result.status !== 'FAILED' &&
+            result.status !== 'EMPTY' &&
+            result.conflictingConstraints.length === 0))
+      ) {
+        for (const id of entityIds) {
+          if (incomingMap[id] === undefined) {
+            incomingMap[id] = true;
+          }
+        }
+      }
+      state.entityDofMap = incomingMap;
       syncDrivenConstraintValues(state.entities, state.constraints);
     }),
 

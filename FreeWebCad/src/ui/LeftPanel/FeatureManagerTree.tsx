@@ -297,6 +297,16 @@ export const FeatureManagerTree: React.FC<FeatureManagerTreeProps> = ({
           window.dispatchEvent(new KeyboardEvent('keydown', { key: '8', ctrlKey: true }));
         }, 50);
       }
+    } else if (useSketchStore.getState().isSketching) {
+      const feat = activeBody?.features.find((f) => f.id === id);
+      const isPlaneNode =
+        DEFAULT_PLANE_IDS.has(id) || Boolean(feat && feat.type === 'DATUM_PLANE');
+      if (isPlaneNode) {
+        setStatusMessage(
+          '草圖繪製中無法直接切換基準面；請先結束草圖再重建，或對草圖選擇「重新附著基準面」',
+          { severity: 'warning' }
+        );
+      }
     }
   };
 

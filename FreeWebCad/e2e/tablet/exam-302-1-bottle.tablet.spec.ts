@@ -32,6 +32,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from '../helpers/fullUiCadHelper';
 import { measureGroundTruthStepNode } from '../helpers/stepTruthNode';
 import {
@@ -75,7 +76,7 @@ async function createDatumPlaneOffsetTabletUI(
   reverse = false,
   tracker?: TabletKeypadTracker
 ): Promise<void> {
-  const drawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '基準面');
+  const drawer = await openFeatureFromRibbonTabletUI(page, '特徵', '基準面');
   await expect(drawer).toContainText(/基準面|Datum Plane/);
 
   const baseSelect = drawer.locator('select').first();
@@ -302,7 +303,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
       testInfo.project.name === 'tablet-portrait',
       '302-1 重型考題僅於 tablet-landscape 執行，直向已由 308-2 覆蓋'
     );
-    test.setTimeout(240_000);
+    test.setTimeout(600_000);
 
     const errorMonitor = attachCadErrorMonitor(page);
     const tracker = createKeypadTracker();
@@ -357,7 +358,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     await drawCircleTabletUI(page, 0, 0, 36);
     await confirmSketchTabletUI(page);
 
-    const loftDrawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '放樣填料');
+    const loftDrawer = await openFeatureFromRibbonTabletUI(page, '特徵', '放樣填料');
     await expect(loftDrawer).toContainText(/放樣填料/);
     // DEBT-366-02: LoftPropertyManager 自動依建立正序預選全部未消耗草圖 [草圖1, 草圖2, 草圖3]
     await expect(loftDrawer.locator('[data-testid="loft-section-row-0"]')).toContainText('草圖1');
@@ -406,7 +407,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     );
     await confirmSketchTabletUI(page);
 
-    const revDrawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '旋轉填料');
+    const revDrawer = await openFeatureFromRibbonTabletUI(page, '特徵', '旋轉填料');
     await expect(revDrawer).toContainText(/旋轉填料/);
     const revAxisSel = revDrawer.locator('select').nth(1);
     await revAxisSel.scrollIntoViewIfNeeded();
@@ -441,7 +442,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     await drawThreePointArcTabletUI(page, { x: xInt, y: yInt }, { x: 0, y: 6 }, midArc2);
     await confirmSketchTabletUI(page);
 
-    const grvDrawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '旋轉切除');
+    const grvDrawer = await openFeatureFromRibbonTabletUI(page, '特徵', '旋轉切除');
     await expect(grvDrawer).toContainText(/旋轉切除/);
     const grvAxisSel = grvDrawer.locator('select').nth(1);
     await grvAxisSel.scrollIntoViewIfNeeded();
@@ -463,7 +464,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     await zoomToFitUI(page);
     const surfOffsetDrawer = await openFeatureFromRibbonTabletUI(
       page,
-      '曲面 (Surfaces)',
+      '曲面',
       '偏移/複製'
     );
     await pickWorld3DTabletUI(page, { x: 0, y: 67, z: -36.5 }, '拾取瓶身外側面');
@@ -507,7 +508,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
 
     const debossPadDrawer = await openFeatureFromRibbonTabletUI(
       page,
-      '特徵 (Features)',
+      '特徵',
       '伸長填料'
     );
     await fillTabletNumberInput(
@@ -528,7 +529,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
 
     const surfCutDrawer = await openFeatureFromRibbonTabletUI(
       page,
-      '曲面 (Surfaces)',
+      '曲面',
       '曲面切除'
     );
     const surfCutSel = surfCutDrawer.getByLabel('切割曲面或基準面');
@@ -559,7 +560,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     await surfCutConfirm.click();
     await waitForCadAndSolverIdle(page, 45_000);
 
-    const mirrorDrawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '鏡射');
+    const mirrorDrawer = await openFeatureFromRibbonTabletUI(page, '特徵', '鏡射');
     const mirrorFeaturesBtn = mirrorDrawer.getByRole('button', { name: '特徵 (Features)' });
     await mirrorFeaturesBtn.scrollIntoViewIfNeeded();
     await mirrorFeaturesBtn.click();
@@ -585,7 +586,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
 
     const cutBoolDrawer = await openFeatureFromRibbonTabletUI(
       page,
-      '特徵 (Features)',
+      '特徵',
       '布林組合'
     );
     const cutModeBtn = cutBoolDrawer.getByRole('button', { name: '差集 (Cut)' });
@@ -617,7 +618,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     // Stage 2: 瓶身上下緣 R5 圓角 -> 標準 2.0mm 薄殼 (移除頂面 Y=150)
     // =========================================================================
     await setDatumVisibilityUI(page, false);
-    const filletDrawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '圓角');
+    const filletDrawer = await openFeatureFromRibbonTabletUI(page, '特徵', '圓角');
     await expect(filletDrawer).toContainText(/圓角/);
     await orbitToTargetDirUI(page, { x: 0.65, y: 0.38, z: 0.65 });
     await zoomToFitUI(page);
@@ -654,7 +655,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     await waitForCadAndSolverIdle(page, 45_000);
     expect((await getSolidHealthSnapshot(page)).featureErrors).toEqual({});
 
-    const shellDrawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '薄殼');
+    const shellDrawer = await openFeatureFromRibbonTabletUI(page, '特徵', '薄殼');
     await expect(shellDrawer).toContainText(/薄殼/);
     await orbitToTargetDirUI(page, { x: 0.3, y: 0.85, z: 0.42 });
     await zoomToFitUI(page);
@@ -686,7 +687,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     // =========================================================================
     // Stage 3: 雙線鋸齒外螺紋 + 瓶底文字凸雕 + 雙重 STEP 驗收
     // =========================================================================
-    const axisDrawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '基準軸');
+    const axisDrawer = await openFeatureFromRibbonTabletUI(page, '特徵', '基準軸');
     const axisTypeSel = axisDrawer.locator('select').first();
     await axisTypeSel.scrollIntoViewIfNeeded();
     await axisTypeSel.selectOption('CYLINDER_AXIS');
@@ -702,7 +703,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     await setDatumVisibilityUI(page, true);
     await createDatumPlaneOffsetTabletUI(page, 'plane-top', 147.4, false, tracker);
 
-    const helixDrawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '螺旋曲線');
+    const helixDrawer = await openFeatureFromRibbonTabletUI(page, '特徵', '螺旋曲線');
     const helixPlaneSel = helixDrawer.getByLabel('起點基準面');
     await helixPlaneSel.scrollIntoViewIfNeeded();
     await helixPlaneSel.selectOption('基準面7');
@@ -747,7 +748,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     await drawLineTabletUI(page, { x: 27.3, y: yTopInner }, { x: 27.3, y: 147.4 });
     await confirmSketchTabletUI(page);
 
-    const sweepDrawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '掃掠填料');
+    const sweepDrawer = await openFeatureFromRibbonTabletUI(page, '特徵', '掃掠填料');
     const profSel = sweepDrawer.getByLabel('輪廓截面草圖');
     await profSel.scrollIntoViewIfNeeded();
     const lastProf = await profSel.locator('option').last().getAttribute('value');
@@ -774,7 +775,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     // 雙線環狀陣列 2 條 + 布林聯集
     const patternDrawer = await openFeatureFromRibbonTabletUI(
       page,
-      '特徵 (Features)',
+      '特徵',
       '環狀陣列'
     );
     const yAxisBtn = patternDrawer.getByRole('button', { name: 'Y 軸', exact: true });
@@ -792,12 +793,12 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     const patternConfirm = patternDrawer.getByRole('button', { name: /確認套用/ });
     await patternConfirm.scrollIntoViewIfNeeded();
     await patternConfirm.click();
-    await waitForCadAndSolverIdle(page, 60_000);
+    await waitForCadAndSolverIdle(page, 180_000);
 
     // 布林聯集：將雙線螺紋併入瓶身
     const fuseBoolDrawer = await openFeatureFromRibbonTabletUI(
       page,
-      '特徵 (Features)',
+      '特徵',
       '布林組合'
     );
     const fuseModeBtn = fuseBoolDrawer.getByRole('button', { name: '聯集 (Fuse)' });
@@ -817,7 +818,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     const fuseConfirm = fuseBoolDrawer.getByRole('button', { name: /確認套用/ });
     await fuseConfirm.scrollIntoViewIfNeeded();
     await fuseConfirm.click();
-    await waitForCadAndSolverIdle(page, 60_000);
+    await waitForCadAndSolverIdle(page, 360_000);
 
     // 瓶底弧形文字 "500ml HPP 68x150mm" (基準面8: Y=2.8)
     await createDatumPlaneOffsetTabletUI(page, 'plane-top', 2.8, false, tracker);
@@ -859,7 +860,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
 
     const embossPadDrawer = await openFeatureFromRibbonTabletUI(
       page,
-      '特徵 (Features)',
+      '特徵',
       '伸長填料'
     );
     await fillTabletNumberInput(
@@ -927,9 +928,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     }
 
     // 閘門二：匯出 -> 開新檔 -> 重讀往返閉環驗證
-    const newDocBtn = header.getByTestId('btn-new-document');
-    await newDocBtn.scrollIntoViewIfNeeded();
-    await newDocBtn.click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30_000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

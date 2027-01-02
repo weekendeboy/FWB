@@ -68,6 +68,7 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
 
         // SolidWorks 特徵吸收規範 (Auto-Hide Consumed Sketch)：
         // 若新加入之特徵包含 sketchId，且相應之草圖特徵存在於特徵樹中，同步將該草圖之 isVisible 設為 false
+        // 並清除殘留於 selectedIds / activeFeatureId 的已消耗草圖選取，避免後續特徵預設誤選舊草圖
         if ('sketchId' in feature && typeof (feature as { sketchId?: unknown }).sketchId === 'string') {
           const skId = (feature as { sketchId: string }).sketchId;
           for (const body of state.document.bodies) {
@@ -75,6 +76,12 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
             if (skFeat) {
               skFeat.isVisible = false;
             }
+          }
+          if (state.selectedIds.includes(skId)) {
+            state.selectedIds = state.selectedIds.filter((id) => id !== skId);
+          }
+          if (state.activeFeatureId === skId) {
+            state.activeFeatureId = feature.id;
           }
         }
 
@@ -134,6 +141,12 @@ export const createCadFeatureTreeSlice: CadSlice<CadFeatureTreeSlice> = (set, ge
             }
             break;
           }
+        }
+        if (state.selectedIds.includes(sketchId)) {
+          state.selectedIds = state.selectedIds.filter((id) => id !== sketchId);
+        }
+        if (state.activeFeatureId === sketchId) {
+          state.activeFeatureId = null;
         }
       });
     },

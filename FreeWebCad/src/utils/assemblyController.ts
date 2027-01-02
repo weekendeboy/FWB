@@ -300,21 +300,24 @@ export class AssemblyController {
 
     let proto = store.prototypes[contentHash];
     if (!proto) {
-      const worker = workerPool.getCADWorker();
-      if (workerPool.isCADReady() && typeof worker.registerAssemblyPartFromDoc === 'function') {
-        const reg = await worker.registerAssemblyPartFromDoc(contentHash, partId, doc);
-        proto = {
-          partId,
-          contentHash,
-          name: options.name ?? doc.name,
-          sourceFormat: 'ACTIVE_PART',
-          document: doc,
-          boundingBox: reg.boundingBox,
-          entityCatalog: reg.entityCatalog,
-          meshPayload: reg.meshPayload,
-          localMassProps: reg.localMassProps,
-        };
-      } else {
+      if (workerPool.isCADReady()) {
+        const worker = workerPool.getCADWorker();
+        if (typeof worker.registerAssemblyPartFromDoc === 'function') {
+          const reg = await worker.registerAssemblyPartFromDoc(contentHash, partId, doc);
+          proto = {
+            partId,
+            contentHash,
+            name: options.name ?? doc.name,
+            sourceFormat: 'ACTIVE_PART',
+            document: doc,
+            boundingBox: reg.boundingBox,
+            entityCatalog: reg.entityCatalog,
+            meshPayload: reg.meshPayload,
+            localMassProps: reg.localMassProps,
+          };
+        }
+      }
+      if (!proto) {
         proto = {
           partId,
           contentHash,

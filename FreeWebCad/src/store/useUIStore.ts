@@ -10,6 +10,10 @@ import {
   isTabletLayout,
   readCurrentDeviceLayout,
 } from '../utils/deviceProfile';
+import {
+  type StatusSeverity,
+  shouldApplyStatusMessage,
+} from '../utils/sketchToolPrompts';
 
 export type RibbonTab = 'FEATURES' | 'SKETCH' | 'SURFACES' | 'ASSEMBLY' | 'EVALUATE';
 
@@ -41,6 +45,30 @@ export interface PropertyManagerConfig {
   data?: Record<string, unknown>;
 }
 
+export interface ConfirmDialogState {
+  isOpen: boolean;
+  title: string;
+  message: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  destructive?: boolean;
+}
+
+export interface ConfirmDialogConfig {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  onConfirm: () => void;
+  onCancel?: () => void;
+}
+
+export interface SketchPlanePickerState {
+  isOpen: boolean;
+  requestedTool: string;
+}
+
 export interface NumericKeypadState {
   isOpen: boolean;
   label: string;
@@ -68,9 +96,12 @@ export interface UIState {
   activePropertyManager: PropertyManagerConfig | null;
   viewportStyle: ViewportStyle;
   cameraProjection: CameraProjection;
+  projectionBeforeSketch: CameraProjection | null;
   activeDialog: DialogType | null;
   statusCoordinates: Vector3D;
   statusMessage: string;
+  statusSeverity: StatusSeverity;
+  statusLockedUntilMs: number;
   isWaitingForSketchPlane: boolean;
   activeSketchId: string | null;
 
@@ -94,6 +125,7 @@ export interface UIState {
   layoutMode: UILayoutMode;
   layoutModeOverride: UILayoutMode | null;
   isLeftDrawerOpen: boolean;
+  mateBottomSheetHeightPx: number;
   inputPreference: InputPreference;
 
   // 平板觸控修飾狀態（桌機永遠維持預設 false）
@@ -102,6 +134,10 @@ export interface UIState {
 
   // 平板內建浮動 CAD 數字小鍵盤狀態
   numericKeypad: NumericKeypadState | null;
+
+  // 共用防誤觸確認對話框與草圖基準面選擇卡
+  confirmDialog: ConfirmDialogState | null;
+  sketchPlanePicker: SketchPlanePickerState | null;
 }
 
 export interface UIActions {
@@ -140,10 +176,15 @@ export interface UIActions {
   setViewportStyle: (style: ViewportStyle) => void;
   setCameraProjection: (proj: CameraProjection) => void;
   toggleCameraProjection: () => void;
+  enterSketchProjection: () => void;
+  restoreSketchProjection: () => void;
   openDialog: (dialog: DialogType | null) => void;
   closeDialog: () => void;
   setStatusCoordinates: (coords: Vector3D) => void;
-  setStatusMessage: (msg: string) => void;
+  setStatusMessage: (
+    msg: string,
+    options?: { severity?: StatusSeverity; lockMs?: number }
+  ) => void;
   setIsWaitingForSketchPlane: (val: boolean) => void;
   setActiveSketchId: (id: string | null) => void;
 
@@ -152,6 +193,7 @@ export interface UIActions {
   setLayoutModeOverride: (mode: UILayoutMode | null) => void;
   setLeftDrawerOpen: (open: boolean) => void;
   toggleLeftDrawer: () => void;
+  setMateBottomSheetHeightPx: (heightPx: number) => void;
   setInputPreference: (pref: InputPreference) => void;
 
   // 平板觸控修飾 actions
@@ -170,6 +212,15 @@ export interface UIActions {
   confirmNumericKeypad: () => void;
   cancelNumericKeypad: () => void;
   closeNumericKeypad: () => void;
+
+  // 共用防誤觸確認對話框 actions
+  openConfirmDialog: (config: ConfirmDialogConfig) => void;
+  confirmActiveDialog: () => void;
+  cancelActiveDialog: () => void;
+
+  // 草圖基準面選擇卡 actions
+  openSketchPlanePicker: (requestedTool: string) => void;
+  closeSketchPlanePicker: (options?: { keepWaitingForFace?: boolean }) => void;
 }
 
 // 模組作用域非 Immer 凍結回呼容器，徹底杜絕 Object.freeze 導致之 TypeError: Cannot add property onConfirm
@@ -190,6 +241,11 @@ const numericKeypadCallbacks: {
   onRequestSystemKeyboard?: () => void;
 } = {};
 
+const confirmDialogCallbacks: {
+  onConfirm?: () => void;
+  onCancel?: () => void;
+} = {};
+
 const initialLayoutModeOverride = getInitialLayoutModeOverride();
 const initialLayoutMode = readCurrentDeviceLayout(initialLayoutModeOverride);
 
@@ -200,9 +256,12 @@ export const useUIStore = create<UIState & UIActions>()(
     activePropertyManager: null,
     viewportStyle: 'SHADED_EDGES',
     cameraProjection: 'PERSPECTIVE',
+    projectionBeforeSketch: null,
     activeDialog: null,
     statusCoordinates: { x: 0, y: 0, z: 0 },
     statusMessage: 'Ready',
+    statusSeverity: 'info',
+    statusLockedUntilMs: 0,
     isWaitingForSketchPlane: false,
     activeSketchId: null,
 
@@ -224,10 +283,13 @@ export const useUIStore = create<UIState & UIActions>()(
     layoutMode: initialLayoutMode,
     layoutModeOverride: initialLayoutModeOverride,
     isLeftDrawerOpen: !isTabletLayout(initialLayoutMode),
+    mateBottomSheetHeightPx: 0,
     inputPreference: 'AUTO',
     isMultiSelectMode: false,
     isBoxSelectMode: false,
     numericKeypad: null,
+    confirmDialog: null,
+    sketchPlanePicker: null,
 
     setActiveSketchId: (id) =>
       set((state) => {
@@ -274,7 +336,8 @@ export const useUIStore = create<UIState & UIActions>()(
         };
         state.leftPanelMode = 'PROPERTY_MANAGER';
         if (isTabletLayout(state.layoutMode)) {
-          state.isLeftDrawerOpen = true;
+          // 平板／窄螢幕標準結合改用底部精簡結合面板，不強開左側抽屜遮擋視埠
+          state.isLeftDrawerOpen = config.data?.assemblyPanel !== 'MATE';
         }
       });
     },
@@ -285,6 +348,8 @@ export const useUIStore = create<UIState & UIActions>()(
     },
 
     triggerPropertyManagerConfirm: () => {
+      const prevTitle = get().activePropertyManager?.title;
+      const prevStatus = get().statusMessage;
       try {
         if (activePMCallbacks.onConfirm) {
           activePMCallbacks.onConfirm();
@@ -293,10 +358,21 @@ export const useUIStore = create<UIState & UIActions>()(
         }
       } finally {
         get().closePropertyManager();
+        const cur = get();
+        if (
+          prevTitle &&
+          cur.statusMessage === prevStatus &&
+          cur.statusSeverity === 'info' &&
+          Date.now() >= cur.statusLockedUntilMs
+        ) {
+          cur.setStatusMessage(`已完成 ${prevTitle}`);
+        }
       }
     },
 
     triggerPropertyManagerCancel: () => {
+      const prevTitle = get().activePropertyManager?.title;
+      const prevStatus = get().statusMessage;
       try {
         if (activePMCallbacks.onCancel) {
           activePMCallbacks.onCancel();
@@ -305,15 +381,39 @@ export const useUIStore = create<UIState & UIActions>()(
         }
       } finally {
         get().closePropertyManager();
+        const cur = get();
+        if (
+          prevTitle &&
+          cur.statusMessage === prevStatus &&
+          cur.statusSeverity === 'info' &&
+          Date.now() >= cur.statusLockedUntilMs
+        ) {
+          cur.setStatusMessage(`已取消 ${prevTitle}`);
+        }
       }
     },
 
     closePropertyManager: () => {
+      const prevTitle = get().activePropertyManager?.title;
       activePMCallbacks.onConfirm = undefined;
       activePMCallbacks.onCancel = undefined;
       set((state) => {
         state.activePropertyManager = null;
         state.leftPanelMode = 'FEATURE_MANAGER';
+        if (isTabletLayout(state.layoutMode)) {
+          state.isLeftDrawerOpen = false;
+        }
+        // 避免特徵完成後狀態列仍殘留「已完成草圖，可選擇伸長填料…」等過期提示
+        if (
+          prevTitle &&
+          state.statusSeverity === 'info' &&
+          Date.now() >= state.statusLockedUntilMs &&
+          (state.statusMessage.includes('已完成草圖') ||
+            state.statusMessage.includes('請設定') ||
+            state.statusMessage.includes('草圖'))
+        ) {
+          state.statusMessage = `已關閉 ${prevTitle}`;
+        }
       });
     },
 
@@ -400,12 +500,36 @@ export const useUIStore = create<UIState & UIActions>()(
     setCameraProjection: (proj) =>
       set((state) => {
         state.cameraProjection = proj;
+        // 手動切換投影模式後，退出草圖時保留使用者選擇
+        if (state.projectionBeforeSketch !== null) {
+          state.projectionBeforeSketch = null;
+        }
       }),
 
     toggleCameraProjection: () =>
       set((state) => {
         state.cameraProjection =
           state.cameraProjection === 'PERSPECTIVE' ? 'ORTHOGRAPHIC' : 'PERSPECTIVE';
+        // 手動切換投影模式後，退出草圖時保留使用者選擇
+        if (state.projectionBeforeSketch !== null) {
+          state.projectionBeforeSketch = null;
+        }
+      }),
+
+    enterSketchProjection: () =>
+      set((state) => {
+        if (state.projectionBeforeSketch === null) {
+          state.projectionBeforeSketch = state.cameraProjection;
+        }
+        state.cameraProjection = 'ORTHOGRAPHIC';
+      }),
+
+    restoreSketchProjection: () =>
+      set((state) => {
+        if (state.projectionBeforeSketch !== null) {
+          state.cameraProjection = state.projectionBeforeSketch;
+          state.projectionBeforeSketch = null;
+        }
       }),
 
     openDialog: (dialog) =>
@@ -423,20 +547,28 @@ export const useUIStore = create<UIState & UIActions>()(
         state.statusCoordinates = coords;
       }),
 
-    setStatusMessage: (msg) =>
+    setStatusMessage: (msg, options) =>
       set((state) => {
-        // 若處於草圖模式，禁止以幾何核心初始化/載入訊息覆寫狀態列
-        const isInitMsg =
-          msg === '幾何核心已就緒' ||
-          msg.includes('載入 WASM') ||
-          msg.includes('正在初始化') ||
-          msg.includes('幾何核心待命');
-
-        if (state.activeSketchId !== null && isInitMsg) {
+        const nextSeverity: StatusSeverity = options?.severity ?? 'info';
+        const nowMs = Date.now();
+        if (
+          !shouldApplyStatusMessage(
+            {
+              currentSeverity: state.statusSeverity,
+              lockedUntilMs: state.statusLockedUntilMs,
+              activeSketchId: state.activeSketchId,
+            },
+            msg,
+            nextSeverity,
+            nowMs
+          )
+        ) {
           return;
         }
-
         state.statusMessage = msg;
+        state.statusSeverity = nextSeverity;
+        const lockMs = options?.lockMs ?? (nextSeverity !== 'info' ? 5000 : 0);
+        state.statusLockedUntilMs = lockMs > 0 ? nowMs + lockMs : 0;
       }),
 
     setLayoutMode: (mode) =>
@@ -474,6 +606,11 @@ export const useUIStore = create<UIState & UIActions>()(
     toggleLeftDrawer: () =>
       set((state) => {
         state.isLeftDrawerOpen = !state.isLeftDrawerOpen;
+      }),
+
+    setMateBottomSheetHeightPx: (heightPx) =>
+      set((state) => {
+        state.mateBottomSheetHeightPx = Math.max(0, Math.round(heightPx));
       }),
 
     setInputPreference: (pref) =>
@@ -586,5 +723,60 @@ export const useUIStore = create<UIState & UIActions>()(
         state.numericKeypad = null;
       });
     },
+
+    openConfirmDialog: (config) => {
+      confirmDialogCallbacks.onConfirm = config.onConfirm;
+      confirmDialogCallbacks.onCancel = config.onCancel;
+      set((state) => {
+        state.confirmDialog = {
+          isOpen: true,
+          title: config.title,
+          message: config.message,
+          confirmLabel: config.confirmLabel ?? '確定',
+          cancelLabel: config.cancelLabel ?? '取消',
+          destructive: config.destructive ?? false,
+        };
+      });
+    },
+
+    confirmActiveDialog: () => {
+      const onConfirm = confirmDialogCallbacks.onConfirm;
+      confirmDialogCallbacks.onConfirm = undefined;
+      confirmDialogCallbacks.onCancel = undefined;
+      set((state) => {
+        state.confirmDialog = null;
+      });
+      onConfirm?.();
+    },
+
+    cancelActiveDialog: () => {
+      const onCancel = confirmDialogCallbacks.onCancel;
+      confirmDialogCallbacks.onConfirm = undefined;
+      confirmDialogCallbacks.onCancel = undefined;
+      set((state) => {
+        state.confirmDialog = null;
+      });
+      onCancel?.();
+    },
+
+    openSketchPlanePicker: (requestedTool) =>
+      set((state) => {
+        state.sketchPlanePicker = {
+          isOpen: true,
+          requestedTool,
+        };
+      }),
+
+    closeSketchPlanePicker: (options) =>
+      set((state) => {
+        state.sketchPlanePicker = null;
+        if (
+          !options?.keepWaitingForFace &&
+          state.isWaitingForSketchPlane &&
+          state.activeSketchId === null
+        ) {
+          state.isWaitingForSketchPlane = false;
+        }
+      }),
   }))
 );

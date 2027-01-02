@@ -228,7 +228,7 @@ export function handleDrawArcToolsPointerDown(ctx: SketchToolActionContext): boo
             setTangentRefEntityId(foundEntityId);
             setTangentRefSubIndex(foundSubIndex);
             setTangentArcStep(1);
-            setStatusMessage('相切弧：移動滑鼠並單擊指定終點');
+            setStatusMessage('相切弧：點選指定弧終點');
           } else {
             setStatusMessage('相切弧：請點選既有線段或圓弧之端點');
           }
@@ -292,7 +292,7 @@ export function handleDrawArcToolsPointerDown(ctx: SketchToolActionContext): boo
         setArcEndPt(pt);
         setArcEndSnap(activeSnapState ? { ...activeSnapState } : null);
         setArcStep(2);
-        setStatusMessage('三點弧：移動滑鼠並單擊指定弧上經過點');
+        setStatusMessage('三點弧：點選指定弧上經過點');
       } else if (arcStep === 2 && arcStartPt && arcEndPt) {
         const arcData = arcFromStartEndAndPoint(arcStartPt, arcEndPt, pt);
         if (arcData) {
@@ -319,8 +319,8 @@ export function handleDrawArcToolsPointerDown(ctx: SketchToolActionContext): boo
 
           if (autoConstraints.length > 0) {
             addConstraints(autoConstraints);
-            solveSketch().catch(() => {});
           }
+          solveSketch().catch(() => {});
 
           setStatusMessage(`已建立三點弧 (半徑: ${arcData.radius.toFixed(2)} mm)`);
         }

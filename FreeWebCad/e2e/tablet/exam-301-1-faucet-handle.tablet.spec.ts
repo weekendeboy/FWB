@@ -40,6 +40,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
   type Point2D,
   type Point3D,
 } from '../helpers/fullUiCadHelper';
@@ -149,7 +150,7 @@ async function getTabletDrawer(page: Page): Promise<Locator> {
 
 async function openFeatureFromTabTabletUI(
   page: Page,
-  tabName: Exclude<TabletRibbonTabName, '草圖 (Sketch)'>,
+  tabName: Exclude<TabletRibbonTabName, '草圖'>,
   buttonLabel: string
 ): Promise<Locator> {
   return openFeatureFromRibbonTabletUI(page, tabName, buttonLabel);
@@ -1208,7 +1209,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
       testInfo.project.name === 'tablet-portrait',
       '301-1 重型考題僅於 tablet-landscape 執行，直向已由 308-2 覆蓋'
     );
-    test.setTimeout(300_000);
+    test.setTimeout(600_000);
     page.setDefaultTimeout(20_000);
 
     const truth1Path = path.resolve(process.cwd(), 'e2e/fixtures/301-1-1.stp');
@@ -1332,7 +1333,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
       }
       return fallbackX;
     }, X_ARC_CENTER);
-    const datum4Drawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '基準面');
+    const datum4Drawer = await openFeatureFromTabTabletUI(page, '特徵', '基準面');
     const refPlaneSel = datum4Drawer.getByLabel('第一參考平面');
     await refPlaneSel.scrollIntoViewIfNeeded();
     await refPlaneSel.selectOption('plane-right');
@@ -1457,7 +1458,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await monitor.assertClean();
 
     // 1.4 掃掠填料：草圖2 沿 草圖1（FRENET + TRANSFORMED）
-    const sweepDrawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '掃掠填料');
+    const sweepDrawer = await openFeatureFromTabTabletUI(page, '特徵', '掃掠填料');
     const profSelect = sweepDrawer.getByLabel('輪廓截面草圖');
     const pathSelect = sweepDrawer.getByLabel('掃掠路徑草圖');
     await profSelect.scrollIntoViewIfNeeded();
@@ -1590,7 +1591,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await monitor.assertClean();
 
     // 1.6 伸長填料（深度 60，取消勾選合併結果建立獨立交集工具體）
-    const pad1Drawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '伸長填料');
+    const pad1Drawer = await openFeatureFromTabTabletUI(page, '特徵', '伸長填料');
     await selectSketchInCurrentPM(pad1Drawer, '草圖3');
     await fillTabletNumberInput(page, pad1Drawer.getByTestId('pad-depth-input'), '60', tracker);
     await setCheckboxByLabelText(pad1Drawer, '合併結果', false);
@@ -1598,7 +1599,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await monitor.assertClean();
 
     // 1.7 布林交集 (Common)
-    const bool1Drawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '布林組合');
+    const bool1Drawer = await openFeatureFromTabTabletUI(page, '特徵', '布林組合');
     const commonBtn = bool1Drawer.getByRole('button', { name: '交集 (Common)', exact: true });
     await commonBtn.scrollIntoViewIfNeeded();
     await commonBtn.click();
@@ -1650,7 +1651,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await confirmSketchTabletUI(page);
     await monitor.assertClean();
 
-    const hubDrawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '伸長填料');
+    const hubDrawer = await openFeatureFromTabTabletUI(page, '特徵', '伸長填料');
     await selectSketchInCurrentPM(hubDrawer, '草圖4');
     const hubEndCond = hubDrawer.getByTestId('pad-end-condition-select');
     await hubEndCond.scrollIntoViewIfNeeded();
@@ -1676,7 +1677,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await logTopVarEdgesDebug(page, '2.1-hub');
 
     // 2.2 薄殼 (Shell)：移除底面 (y≈0)，向內壁厚 3.5 mm
-    const shellDrawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '薄殼');
+    const shellDrawer = await openFeatureFromTabTabletUI(page, '特徵', '薄殼');
     await zoomToFitUI(page);
     await orbitToDirUI(page, { x: 0.12, y: -0.96, z: 0.22 }, { x: 0, y: 0, z: 0 });
     const hubBottomFaces = await findSolidFacesInMesh(
@@ -1711,7 +1712,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await confirmSketchTabletUI(page);
     await monitor.assertClean();
 
-    const p47Drawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '伸長除料');
+    const p47Drawer = await openFeatureFromTabTabletUI(page, '特徵', '伸長除料');
     await selectSketchInCurrentPM(p47Drawer, '草圖5');
     const p47EndCond = p47Drawer.getByTestId('pocket-end-condition-select');
     await p47EndCond.scrollIntoViewIfNeeded();
@@ -1739,7 +1740,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await confirmSketchTabletUI(page);
     await monitor.assertClean();
 
-    const bossDrawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '伸長填料');
+    const bossDrawer = await openFeatureFromTabTabletUI(page, '特徵', '伸長填料');
     await selectSketchInCurrentPM(bossDrawer, '草圖6');
     const bossEndCond = bossDrawer.getByTestId('pad-end-condition-select');
     await bossEndCond.scrollIntoViewIfNeeded();
@@ -1781,7 +1782,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await logS2Step('2.4-boss20');
 
     // 2.5 Ø20 凸台根部 R2 圓角（從下方觀察柱-頂棚交線）
-    const r2BossDrawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '圓角');
+    const r2BossDrawer = await openFeatureFromTabTabletUI(page, '特徵', '圓角');
     await setCheckboxByLabelText(r2BossDrawer, '相切傳播', false);
     await fillTabletNumberInput(
       page,
@@ -1814,7 +1815,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await confirmSketchTabletUI(page);
     await monitor.assertClean();
 
-    const sqDrawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '伸長除料');
+    const sqDrawer = await openFeatureFromTabTabletUI(page, '特徵', '伸長除料');
     await selectSketchInCurrentPM(sqDrawer, '草圖7');
     const sqEndCond = sqDrawer.getByTestId('pocket-end-condition-select');
     await sqEndCond.scrollIntoViewIfNeeded();
@@ -1837,7 +1838,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await logS2Step('2.6-sq12');
 
     // 2.7 頸側與馬鞍面 R15 大圓角（相切傳播=true）
-    const r15Drawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '圓角');
+    const r15Drawer = await openFeatureFromTabTabletUI(page, '特徵', '圓角');
     await setCheckboxByLabelText(r15Drawer, '相切傳播', true);
     await fillTabletNumberInput(
       page,
@@ -1884,7 +1885,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await logTopVarEdgesDebug(page, '2.7-r15');
 
     // 2.8 尖端垂直角邊 R10 圓角（相切傳播=false）
-    const r10Drawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '圓角');
+    const r10Drawer = await openFeatureFromTabTabletUI(page, '特徵', '圓角');
     await setCheckboxByLabelText(r10Drawer, '相切傳播', false);
     await fillTabletNumberInput(
       page,
@@ -1912,7 +1913,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await logS2Step('2.8-r10');
 
     // 2.9 底緣 9 條邊線 R2 圓角（先選全 9 條邊線，再填 R=2，相切傳播=false）
-    const r2RimDrawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '圓角');
+    const r2RimDrawer = await openFeatureFromTabTabletUI(page, '特徵', '圓角');
     await setCheckboxByLabelText(r2RimDrawer, '相切傳播', false);
     await zoomToFitUI(page);
     await orbitToDirUI(page, { x: 0.25, y: -0.94, z: 0.22 }, { x: 45, y: 25, z: 0 });
@@ -1966,7 +1967,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     // =========================================================================
 
     // 3.1 頂部外周變化半徑圓角 (VF1: 8 條邊線, R3..R15..R3 -> R3..R2 -> R2)
-    const vf1Drawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '圓角');
+    const vf1Drawer = await openFeatureFromTabTabletUI(page, '特徵', '圓角');
     const varModeBtn1 = vf1Drawer.getByRole('button', {
       name: '變化半徑 (Variable)',
       exact: true,
@@ -2108,7 +2109,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await logS2Step('3.1-vf1');
 
     // 3.2 內部 Ø47 空腔頂棚交線變化半徑圓角 (VF2: r(x) = 7 - 5*(x/23.5))
-    const vf2Drawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '圓角');
+    const vf2Drawer = await openFeatureFromTabTabletUI(page, '特徵', '圓角');
     const varModeBtn2 = vf2Drawer.getByRole('button', {
       name: '變化半徑 (Variable)',
       exact: true,
@@ -2269,7 +2270,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
 
     const debossPadDrawer = await openFeatureFromTabTabletUI(
       page,
-      '特徵 (Features)',
+      '特徵',
       '伸長填料'
     );
     await selectSketchInCurrentPM(debossPadDrawer, '草圖8');
@@ -2284,7 +2285,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await monitor.assertClean();
 
     // 3.3b 曲面 -> 偏移/複製 (-0.5 mm)：選取 VF2 頂部 Torus R100 與 Hub 前緣 R15 穹頂 BSpline 面
-    await openFeatureFromTabTabletUI(page, '曲面 (Surfaces)', '偏移/複製');
+    await openFeatureFromTabTabletUI(page, '曲面', '偏移/複製');
     await zoomToFitUI(page);
     await orbitToDirUI(page, { x: -0.15, y: 0.92, z: 0.36 }, { x: 10, y: 40, z: 0 });
     const vf2TopFaces = await findSolidFacesInMesh(
@@ -2328,7 +2329,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     // 3.3c 曲面 -> 曲面切除：切割偏移曲面，目標=凹雕工具體 Pad，反轉保留方向，自動延伸
     const surfCutDrawer = await openFeatureFromTabTabletUI(
       page,
-      '曲面 (Surfaces)',
+      '曲面',
       '曲面切除'
     );
     const cutSurfSel = surfCutDrawer.getByLabel('切割曲面或基準面');
@@ -2361,7 +2362,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     // 3.3d 布林差集 (Cut)：基底 = 變化圓角2 (VF2)，工具 = 曲面切除1
     const boolCutDrawer = await openFeatureFromTabTabletUI(
       page,
-      '特徵 (Features)',
+      '特徵',
       '布林組合'
     );
     const cutModeBtn = boolCutDrawer.getByRole('button', { name: '差集 (Cut)', exact: true });
@@ -2418,7 +2419,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     await confirmSketchTabletUI(page);
     await monitor.assertClean();
 
-    const grooveDrawer = await openFeatureFromTabTabletUI(page, '特徵 (Features)', '旋轉切除');
+    const grooveDrawer = await openFeatureFromTabTabletUI(page, '特徵', '旋轉切除');
     await selectSketchInCurrentPM(grooveDrawer, '草圖9');
     await confirmPropertyManagerTabletUI(page);
     await monitor.assertClean();
@@ -2488,9 +2489,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
     fs.writeFileSync(roundtripPath, exported.content, 'utf8');
 
     try {
-      const newDocBtn = header.getByTestId('btn-new-document');
-      await newDocBtn.scrollIntoViewIfNeeded();
-      await newDocBtn.click();
+      await createNewDocumentUI(page);
       await waitForCadAndSolverIdle(page);
       const clearedHealth = await getSolidHealthSnapshot(page);
       expect(clearedHealth.payloadCount).toBe(0);

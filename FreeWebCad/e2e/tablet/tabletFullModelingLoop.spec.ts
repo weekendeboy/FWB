@@ -223,8 +223,19 @@ test.describe('Tablet Adaptive UI - Phase 5 (Full UI Modeling Loop & WebGL Conte
     await frontPlaneNode.click();
 
     const header = page.locator('header');
-    await header.getByRole('button', { name: '草圖 (Sketch)' }).click();
+    await header.getByRole('button', { name: '草圖', exact: true }).click();
     await header.getByRole('button', { name: '草圖繪製', exact: true }).click();
+
+    const planePicker = page.getByTestId('sketch-plane-picker');
+    if (
+      await planePicker
+        .waitFor({ state: 'visible', timeout: 800 })
+        .then(() => true)
+        .catch(() => false)
+    ) {
+      await page.getByTestId('plane-picker-plane-front').click();
+      await expect(planePicker).toBeHidden({ timeout: 5_000 });
+    }
 
     const confirmCorner = page.getByTestId('confirmation-corner-confirm');
     const sketchActionBar = page.getByTestId('tablet-sketch-action-bar');
@@ -375,7 +386,7 @@ test.describe('Tablet Adaptive UI - Phase 5 (Full UI Modeling Loop & WebGL Conte
     // =========================================================================
     // 3. Pad（拉伸填料）UI 閉環：深度 40 mm -> 體積 192000 mm³、6 面
     // =========================================================================
-    await header.getByRole('button', { name: '特徵 (Features)' }).click();
+    await header.getByRole('button', { name: '特徵', exact: true }).click();
     await header.getByRole('button', { name: '伸長填料', exact: true }).click();
 
     const padDepthInput = page.getByTestId('pad-depth-input');
@@ -531,7 +542,7 @@ test.describe('Tablet Adaptive UI - Phase 5 (Full UI Modeling Loop & WebGL Conte
     await confirmCorner.click();
     await expect(sketchActionBar).toBeHidden({ timeout: 10_000 });
 
-    await header.getByRole('button', { name: '特徵 (Features)' }).click();
+    await header.getByRole('button', { name: '特徵', exact: true }).click();
     await header.getByRole('button', { name: '伸長除料', exact: true }).click();
 
     const pocketDepthInput = page.getByTestId('pocket-depth-input');
@@ -578,7 +589,7 @@ test.describe('Tablet Adaptive UI - Phase 5 (Full UI Modeling Loop & WebGL Conte
     // =========================================================================
     // 5. Fillet（圓角）UI 閉環：選取外側直線邊並設定半徑 R=5 mm
     // =========================================================================
-    await header.getByRole('button', { name: '特徵 (Features)' }).click();
+    await header.getByRole('button', { name: '特徵', exact: true }).click();
     await header.getByRole('button', { name: '圓角', exact: true }).click();
 
     const filletRadiusInput = page.getByTestId('fillet-radius-input');

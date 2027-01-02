@@ -23,7 +23,11 @@ import {
   generateDimId,
   checkLinesParallel,
   calculateLineIntersection,
+  inferLinearPlacementType,
 } from './dimensionMath';
+import { useUIStore } from '../../store/useUIStore';
+import { isTabletLayout } from '../../utils/deviceProfile';
+import { getDimensionPlacementPrompt } from '../../utils/sketchToolPrompts';
 
 export interface DimensionPlacementContext {
   target1: DimensionTargetRef;
@@ -95,13 +99,14 @@ export function handleDimensionPlacement(ctx: DimensionPlacementContext): boolea
       setIsPlacing(true);
       if (l1 && l2) {
         const { isParallel, isHorizontal, isVertical, dist } = checkLinesParallel(l1, l2);
+        const isTouch = isTabletLayout(useUIStore.getState().layoutMode);
         if (isParallel) {
           const pType = isHorizontal ? 'DISTANCE_Y' : (isVertical ? 'DISTANCE_X' : 'DISTANCE');
           setPlacingType(pType);
-          setStatusMessage(`智慧型尺寸：兩平行線距離 (${dist.toFixed(2)} mm) - 移動滑鼠以調整標註位置，點擊空白處確認放置`);
+          setStatusMessage(getDimensionPlacementPrompt('PARALLEL_LINES', isTouch, dist));
         } else {
           setPlacingType('ANGLE');
-          setStatusMessage('智慧型尺寸：移動滑鼠以調整角度標註位置，點擊空白處確認放置');
+          setStatusMessage(getDimensionPlacementPrompt('ANGLE', isTouch));
         }
       }
       return true;
@@ -434,12 +439,15 @@ export function handleDimensionPlacement(ctx: DimensionPlacementContext): boolea
     }
   }
 
-  // Case 4: 單一直線長度標註 (無 target2，依 placingType 決定水平/垂直/對齊)
+  // Case 4: 單一直線長度標註 (無 target2，依落點位置決定水平/垂直/對齊，平板無 hover 亦生效)
   if (target1.type === 'LINE' && !target2) {
     const line1 = ent1 as SketchLineEntity;
-    const chosenType = placingType ?? 'DISTANCE';
     const dx = Math.abs(line1.end.x - line1.start.x);
     const dy = Math.abs(line1.end.y - line1.start.y);
+    const chosenType =
+      dx > 0.5 && dy > 0.5
+        ? inferLinearPlacementType(line1.start, line1.end, pt)
+        : placingType ?? 'DISTANCE';
     const midX = (line1.start.x + line1.end.x) / 2;
     const midY = (line1.start.y + line1.end.y) / 2;
 
@@ -529,6 +537,14 @@ export function handleDimensionPlacement(ctx: DimensionPlacementContext): boolea
       const len = Math.hypot(dx, dy) || 1;
       const dist = Math.abs((pCoords.x - line.start.x) * dy - (pCoords.y - line.start.y) * dx) / len;
 
+      const u = ((pCoords.x - line.start.x) * dx + (pCoords.y - line.start.y) * dy) / (len * len);
+      const proj = { x: line.start.x + u * dx, y: line.start.y + u * dy };
+      const ux = dx / len;
+      const uy = dy / len;
+      const midX = (pCoords.x + proj.x) / 2;
+      const midY = (pCoords.y + proj.y) / 2;
+      const savedOffset = (pt.x - midX) * ux + (pt.y - midY) * uy;
+
       pushSketchSnapshot();
       const newConstraint: SketchConstraint = {
         id: generateDimId('dim-dist-p2l'),
@@ -541,7 +557,6 @@ export function handleDimensionPlacement(ctx: DimensionPlacementContext): boolea
         isDriving: true,
       };
       addConstraint(newConstraint);
-      const savedOffset = 15;
       setDimensionOffsets((prev) => ({ ...prev, [newConstraint.id]: savedOffset }));
       setDimensionOffset(newConstraint.id, savedOffset);
       openDimensionInput({
@@ -577,9 +592,13 @@ export function handleDimensionPlacement(ctx: DimensionPlacementContext): boolea
     if (pt1 && pt2) {
       const dx = Math.abs(pt2.x - pt1.x);
       const dy = Math.abs(pt2.y - pt1.y);
+      if (Math.hypot(dx, dy) <= 1e-4) {
+        return false;
+      }
       const midX = (pt1.x + pt2.x) / 2;
       const midY = (pt1.y + pt2.y) / 2;
-      const chosenType = placingType ?? 'DISTANCE';
+      // 直接以落點 pt 推導水平/垂直/對齊，避免觸控無 hover pointermove 時永遠落回 DISTANCE 斜距
+      const chosenType = inferLinearPlacementType(pt1, pt2, pt);
       let initialVal = Math.hypot(dx, dy);
       let savedOffset = 15;
 

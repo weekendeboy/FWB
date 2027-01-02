@@ -31,14 +31,14 @@ export class PreviewMeshRenderer {
     this.faceMaterial = new THREE.MeshStandardMaterial({
       color: 0xfacc15, // yellow-400
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.58,
       roughness: 0.4,
       metalness: 0.1,
-      side: THREE.FrontSide,
-      depthWrite: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
 
     this.edgeMaterial = new THREE.LineBasicMaterial({

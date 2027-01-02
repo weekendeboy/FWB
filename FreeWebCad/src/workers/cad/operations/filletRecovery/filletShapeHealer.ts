@@ -1119,6 +1119,7 @@ export function healViaStepRoundTrip(
   scope: OCCTScope
 ): TopoDS_Shape | null {
   try {
+    const origSolids = collectSolids(oc, shape, scope).length;
     const stepBytes = exportStepFromShapes(oc, [shape]);
     if (stepBytes.length === 0) return null;
     const rtShape = scope.track(readStepStream(oc, stepBytes));
@@ -1172,9 +1173,22 @@ export function healViaStepRoundTrip(
     if (!candidateValid) {
       return null;
     }
+    const isRoundTripIntegrityOk = (s: TopoDS_Shape): boolean => {
+      if (origSolids > 0 && collectSolids(oc, s, scope).length !== origSolids) {
+        return false;
+      }
+      const maxTol = measureMaxVertexEdgeTolerance(oc, s);
+      return Number.isFinite(maxTol) && maxTol <= 0.5;
+    };
     const sanitized = sanitizeFilletTolerance(oc, candidate, scope, 0.05);
     if (sanitized !== candidate) {
-      return scope.track(sanitized);
+      const trackedSan = scope.track(sanitized);
+      if (isRoundTripIntegrityOk(trackedSan)) {
+        return trackedSan;
+      }
+    }
+    if (!isRoundTripIntegrityOk(candidate)) {
+      return null;
     }
     getActiveImmutableSolidMetricsCache()?.set(oc, candidate, { brepValid: true });
     return candidate;

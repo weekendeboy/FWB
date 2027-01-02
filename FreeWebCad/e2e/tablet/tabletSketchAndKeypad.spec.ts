@@ -38,7 +38,7 @@ async function enterFrontPlaneSketch(page: Page): Promise<void> {
   await frontPlaneNode.click();
 
   const header = page.locator('header');
-  await header.getByRole('button', { name: '草圖 (Sketch)' }).click();
+  await header.getByRole('button', { name: '草圖', exact: true }).click();
   await header.getByRole('button', { name: '草圖繪製', exact: true }).click();
 
   await expect(page.getByTestId('confirmation-corner-confirm')).toBeVisible({ timeout: 5000 });
@@ -341,7 +341,7 @@ test.describe('Tablet Adaptive UI - Phase 3 (2D Sketch Touch & Numeric Keypad)',
     await expect(page.getByTestId('tablet-sketch-action-bar')).toBeHidden({ timeout: 5000 });
 
     // 5. 開啟「伸長填料」面板，點擊深度輸入框開啟 CadNumericKeypad 並輸入 25
-    const extrudeBtn = page.getByRole('button', { name: '伸長填料' });
+    const extrudeBtn = page.locator('header').getByRole('button', { name: '伸長填料', exact: true });
     await expect(extrudeBtn).toBeVisible();
     await extrudeBtn.click();
 

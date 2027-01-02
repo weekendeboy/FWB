@@ -1,10 +1,28 @@
 import {
   SketchSlice,
+  SketchActiveTool,
   SketchToolSelectionSlice,
   getStoredPreference,
   setStoredPreference,
 } from './sketchStoreHelpers';
 import { ConstraintTarget } from '../../types/sketch';
+
+const PURE_DRAWING_TOOLS: ReadonlySet<SketchActiveTool> = new Set<SketchActiveTool>([
+  'LINE',
+  'RECT',
+  'CIRCLE',
+  'ARC',
+  'ELLIPSE',
+  'ARC_OF_ELLIPSE',
+  'PARABOLA',
+  'HYPERBOLA',
+  'ARC_OF_HYPERBOLA',
+  'SLOT',
+  'POLYGON',
+  'BSPLINE',
+  'POINT',
+  'TEXT',
+]);
 
 export const createSketchToolSelectionSlice: SketchSlice<SketchToolSelectionSlice> = (
   set,
@@ -30,7 +48,7 @@ export const createSketchToolSelectionSlice: SketchSlice<SketchToolSelectionSlic
   snapEnabled: getStoredPreference('fwc_sketch_snapEnabled', true),
   showGrid: getStoredPreference('fwc_sketch_showGrid', true),
   gridSnapEnabled: getStoredPreference('fwc_sketch_gridSnapEnabled', false),
-  gridSize: getStoredPreference('fwc_sketch_gridSize', 10),
+  gridSize: getStoredPreference('fwc_sketch_gridSize', 1),
   autoConstraintsEnabled: getStoredPreference('fwc_sketch_autoConstraintsEnabled', true),
   activeSnap: null,
   activeDimensionInput: null,
@@ -40,6 +58,11 @@ export const createSketchToolSelectionSlice: SketchSlice<SketchToolSelectionSlic
     set((state) => {
       state.activeTool = tool;
       state.activeSnap = null;
+      if (tool !== null && PURE_DRAWING_TOOLS.has(tool)) {
+        state.selectedEntityIds = [];
+        state.selectedTargets = [];
+        state.selectedConstraintId = null;
+      }
     }),
 
   selectEntity: (id, multi = false) =>

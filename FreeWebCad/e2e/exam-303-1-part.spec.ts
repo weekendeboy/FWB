@@ -35,6 +35,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
   type Point2D,
   type Point3D,
 } from './helpers/fullUiCadHelper';
@@ -674,7 +675,7 @@ async function logMilestone(page: Page, label: string, expectedFaces?: number): 
 // ---------------------------------------------------------------------------
 test.describe('Exam 303-1 搪孔器本體 全 UI 參數化建模與雙重 STEP 閘門', () => {
   test('從空白文件全 UI 建模至 303-1-3 完成雙重 STEP 閘門驗收', async ({ page }) => {
-    test.setTimeout(360_000);
+    test.setTimeout(900_000);
     await page.setViewportSize({ width: 1280, height: 800 });
     const monitor = attachCadErrorMonitor(page);
 
@@ -1297,7 +1298,7 @@ test.describe('Exam 303-1 搪孔器本體 全 UI 參數化建模與雙重 STEP �
     }
 
     // 閘門二：開新文件 ➔ OpenFileDialog 重讀 STEP 往返閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30_000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

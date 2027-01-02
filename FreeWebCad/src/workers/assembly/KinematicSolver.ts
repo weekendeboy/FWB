@@ -402,8 +402,15 @@ function runLMLoop(
     for (let tryCount = 0; tryCount < 8; tryCount++) {
       const A = new Float64Array(JTJ);
       const rhs = new Float64Array(n);
+      // 維度無因次系統中未約束自由度 (null-space) 的 JTJ 對角元素趨近 0；
+      // 必須使用各向同性下限 (minDiag >= 1)，避免 1e-6 級各向異性阻尼使微擾耦合在自由方向放大 10^6 倍並發散
+      let maxDiag = 1.0;
       for (let j = 0; j < n; j++) {
-        const diag = Math.max(A[j * n + j], 1e-6);
+        if (A[j * n + j] > maxDiag) maxDiag = A[j * n + j];
+      }
+      const minDiag = Math.max(1.0, maxDiag * 1e-3);
+      for (let j = 0; j < n; j++) {
+        const diag = Math.max(A[j * n + j], minDiag);
         A[j * n + j] += lambda * diag;
         rhs[j] = -JTr[j];
       }
@@ -841,11 +848,12 @@ export function solveAssembly(request: AssemblySolveRequest): AssemblySolveRespo
 
     // 2. 預旋同半球 (拖曳模式絕對禁止，避免 360° 連續旋轉跳支)
     if (!solvedFast && !isDragMode) {
+      const alignedBodyIds = new Set<string>();
       for (const m of compMates) {
         if (isAdvancedMateType(m.type)) continue;
         const bA = bodyMap.get(m.entity1.instanceId)!;
         const bB = bodyMap.get(m.entity2.instanceId)!;
-        preAlignMateHemisphere(bA, bB, m);
+        preAlignMateHemisphere(bA, bB, m, alignedBodyIds);
       }
     }
 

@@ -40,6 +40,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 import { measureGroundTruthStepNode } from './helpers/stepTruthNode';
 
@@ -2564,7 +2565,7 @@ test.describe('15200-1060301 2/3 水龍頭底座 — 階段二全 UI 建模與�
     }
 
     // Gate 2: 匯出 -> 開新檔 -> 重讀往返閉環驗證 + 等角截圖
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

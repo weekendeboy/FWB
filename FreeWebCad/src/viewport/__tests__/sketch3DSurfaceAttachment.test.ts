@@ -240,7 +240,8 @@ describe('Task 2.33: 3D Surface Sketch Attachment, Reattach Support & Cross-Sket
       });
       await sketchStore.confirmSketch();
 
-      expect(useHistoryStore.getState().canUndo()).toBe(false);
+      expect(useHistoryStore.getState().canUndo()).toBe(true);
+      const pastCountBeforeReattach = useHistoryStore.getState().past.length;
 
       // Reattach from plane-front to a 3D surface face at Z = 25 with +5mm offset
       const payload = createBoxTopFacePayload('pad-1', 25);
@@ -264,7 +265,8 @@ describe('Task 2.33: 3D Surface Sketch Attachment, Reattach Support & Cross-Sket
         .reattachSketchPlane('sketch-reattach', facePlane.id, facePlane, faceRef, 5, false);
       expect(ok).toBe(true);
 
-      // Verify history snapshot was pushed
+      // Verify history snapshot was pushed for reattach
+      expect(useHistoryStore.getState().past.length).toBeGreaterThan(pastCountBeforeReattach);
       expect(useHistoryStore.getState().canUndo()).toBe(true);
 
       const updatedDoc = useCadStore.getState().document!;

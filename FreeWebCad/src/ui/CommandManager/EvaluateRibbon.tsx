@@ -5,6 +5,7 @@ import {
   SectionViewIcon,
 } from '../../components/icons/CadIcons';
 import { useUIStore } from '../../store/useUIStore';
+import { useMeasureStore } from '../../store/useMeasureStore';
 
 interface RibbonButtonProps {
   label: string;
@@ -27,7 +28,7 @@ const RibbonButton: React.FC<RibbonButtonProps> = ({
     type="button"
     disabled={disabled}
     onClick={onClick}
-    className={`flex flex-col items-center justify-center px-2 py-1 min-w-[54px] h-[60px] rounded transition-colors text-xs select-none relative ${
+    className={`flex flex-col items-center justify-center px-2 py-1 min-w-[54px] h-[60px] shrink-0 rounded transition-colors text-xs select-none relative ${
       disabled
         ? 'opacity-40 cursor-not-allowed text-slate-400'
         : active
@@ -37,7 +38,7 @@ const RibbonButton: React.FC<RibbonButtonProps> = ({
     title={label}
   >
     <div className="w-6 h-6 flex items-center justify-center mb-1">{icon}</div>
-    <span className="leading-tight text-[11px] text-center font-medium line-clamp-1">
+    <span className="leading-tight text-[11px] text-center font-medium whitespace-nowrap">
       {label}
     </span>
     {badge && (
@@ -49,15 +50,39 @@ const RibbonButton: React.FC<RibbonButtonProps> = ({
 );
 
 export const EvaluateRibbon: React.FC = () => {
-  const { openDialog, setStatusMessage, toggleSectionView, isSectionViewActive } = useUIStore();
+  const {
+    activeDialog,
+    openDialog,
+    closeDialog,
+    setStatusMessage,
+    toggleSectionView,
+    isSectionViewActive,
+  } = useUIStore();
+  const clearMeasureTargets = useMeasureStore((s) => s.clearMeasureTargets);
+
+  const isMeasureActive = activeDialog === 'MEASURE';
+  const isMassPropsActive = activeDialog === 'MASS_PROPERTIES';
 
   const handleMeasure = () => {
+    if (isMeasureActive) {
+      clearMeasureTargets();
+      closeDialog();
+      setStatusMessage('已關閉測量工具');
+      return;
+    }
+    clearMeasureTargets();
     openDialog('MEASURE');
-    setStatusMessage('測量工具已啟動：請選取幾何面、邊線或頂點');
+    setStatusMessage('測量工具已啟動：請直接點選 3D 實體表面、邊線、頂點或基準面');
   };
 
   const handleMassProperties = () => {
-    setStatusMessage('質量特性：實體體積、表面積與慣性矩即時計算就緒');
+    if (isMassPropsActive) {
+      closeDialog();
+      setStatusMessage('已關閉質量特性面板');
+      return;
+    }
+    openDialog('MASS_PROPERTIES');
+    setStatusMessage('已開啟零件質量特性分析面板');
   };
 
   const handleSectionAnalysis = () => {
@@ -69,11 +94,13 @@ export const EvaluateRibbon: React.FC = () => {
     <div className="flex items-center gap-0.5">
       <RibbonButton
         label="測量"
+        active={isMeasureActive}
         icon={<EvaluateMeasureIcon className="w-6 h-6" />}
         onClick={handleMeasure}
       />
       <RibbonButton
         label="質量特性"
+        active={isMassPropsActive}
         icon={<EvaluateMassPropsIcon className="w-6 h-6" />}
         onClick={handleMassProperties}
       />

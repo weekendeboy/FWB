@@ -467,7 +467,8 @@ export function useMeshSync({
     (activePropertyManager?.featureType === 'LINEAR_PATTERN' ||
       activePropertyManager?.featureType === 'CIRCULAR_PATTERN' ||
       activePropertyManager?.featureType === 'MIRRORED' ||
-      activePropertyManager?.featureType === 'MOVE_BODY');
+      activePropertyManager?.featureType === 'MOVE_BODY' ||
+      activePropertyManager?.featureType === 'THICK_SOLID');
 
   useEffect(() => {
     const previewRenderer = previewRendererRef.current;
@@ -612,6 +613,19 @@ export function useMeshSync({
     renderer.updatePlanes(datumPlanes, isGlobalVis, combinedBoundingBox);
     requestRenderRef.current?.();
   }, [datumPlanes, visibleItems?.datumPlanes, combinedBoundingBox, datumPlaneRendererRef]);
+
+  // 新建空白文件時重置視角，避免殘留前一份模型的緊密縮放距離
+  const prevDocIdRef = useRef<string | null>(document?.id ?? null);
+  useEffect(() => {
+    const curDocId = document?.id ?? null;
+    if (curDocId && prevDocIdRef.current && curDocId !== prevDocIdRef.current) {
+      if (!activePayloads || activePayloads.length === 0) {
+        controllerRef.current?.resetViewOrientation();
+        requestRenderRef.current?.();
+      }
+    }
+    prevDocIdRef.current = curDocId;
+  }, [document?.id, activePayloads, controllerRef]);
 
   // 3D 視埠基準面選取高亮狀態連動
   useEffect(() => {

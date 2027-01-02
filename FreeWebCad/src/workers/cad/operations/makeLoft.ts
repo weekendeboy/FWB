@@ -902,7 +902,14 @@ export function cutLoftWithCoplanarFallback(
   spineAxis: Vector3D,
   scope: OCCTScope
 ): TopoDS_Shape {
-  const primary = cutShapes(oc, baseShape, toolShape, scope);
+  let primary: TopoDS_Shape | null = null;
+  let primaryError: unknown = null;
+  try {
+    primary = cutShapes(oc, baseShape, toolShape, scope);
+  } catch (err) {
+    primaryError = err;
+  }
+
   const measureScope = new OCCTScope();
   let baseVol = 0;
   let toolVol = 0;
@@ -910,12 +917,14 @@ export function cutLoftWithCoplanarFallback(
   try {
     baseVol = Math.abs(computeSignedVolume(oc, baseShape, measureScope));
     toolVol = Math.abs(computeSignedVolume(oc, toolShape, measureScope));
-    primaryVol = Math.abs(computeSignedVolume(oc, primary, measureScope));
+    if (primary) {
+      primaryVol = Math.abs(computeSignedVolume(oc, primary, measureScope));
+    }
   } finally {
     measureScope.dispose();
   }
 
-  if (toolVol <= 1e-4 || Math.abs(primaryVol - baseVol) >= 1e-3) {
+  if (primary && (toolVol <= 1e-4 || Math.abs(primaryVol - baseVol) >= 1e-3)) {
     return primary;
   }
 
@@ -950,7 +959,9 @@ export function cutLoftWithCoplanarFallback(
         checkScope.dispose();
       }
       if (Math.abs(candVol - baseVol) >= 1e-3) {
-        scope.track(primary);
+        if (primary) {
+          scope.track(primary);
+        }
         return candidate;
       }
       scope.track(candidate);
@@ -978,7 +989,12 @@ export function cutLoftWithCoplanarFallback(
     overlapScope.dispose();
   }
 
-  return primary;
+  if (primary) {
+    return primary;
+  }
+  throw primaryError instanceof Error
+    ? primaryError
+    : new Error('放樣除料失敗：布林差集及共面微偏移皆失敗。');
 }
 
 /**

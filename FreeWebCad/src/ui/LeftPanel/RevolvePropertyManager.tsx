@@ -23,6 +23,7 @@ import {
 } from './components/FeatureScopeSection';
 import { SketchLineEntity } from '../../types/sketch';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
+import { resolveDefaultSketchId } from './defaultSketchResolver';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
 import { resolveSketchContours2D } from '../../utils/contourResolver2D';
 import { useFeaturePreviewSession } from './useFeaturePreviewSession';
@@ -57,12 +58,16 @@ export const RevolvePropertyManager: React.FC = () => {
   }, [editingFeatureId, document]);
 
   // 1. 取得文件中所有可用的草圖清單
-  const availableSketches = useMemo(() => {
+  const activeBodyFeatures = useMemo(() => {
     if (!document) return [];
     const activeBody = document.bodies.find((b) => b.id === document.activeBodyId) ?? document.bodies[0];
-    if (!activeBody) return [];
-    return activeBody.features.filter((f): f is SketchFeature => f.type === 'SKETCH');
+    return activeBody?.features ?? [];
   }, [document]);
+
+  const availableSketches = useMemo(
+    () => activeBodyFeatures.filter((f): f is SketchFeature => f.type === 'SKETCH'),
+    [activeBodyFeatures]
+  );
 
   const { availableDatumLines, availableCoordSystems } = useMemo(() => {
     if (!document) return { availableDatumLines: [], availableCoordSystems: [] };
@@ -78,15 +83,11 @@ export const RevolvePropertyManager: React.FC = () => {
     };
   }, [document]);
 
-  // 2. 初始草圖推斷：優先選中目前被選取的 Sketch，其次為最後一個草圖
-  const defaultSketchId = useMemo(() => {
-    const selectedSketch = availableSketches.find(
-      (s) => selectedIds.includes(s.id) || s.id === activeFeatureId
-    );
-    if (selectedSketch) return selectedSketch.id;
-    if (availableSketches.length > 0) return availableSketches[availableSketches.length - 1].id;
-    return '';
-  }, [availableSketches, selectedIds, activeFeatureId]);
+  // 2. 初始草圖推斷：優先選中最新建立且尚未被消耗的草圖
+  const defaultSketchId = useMemo(
+    () => resolveDefaultSketchId(activeBodyFeatures, selectedIds, activeFeatureId, availableSketches),
+    [activeBodyFeatures, availableSketches, selectedIds, activeFeatureId]
+  );
 
   const [selectedSketchId, setSelectedSketchId] = useState<string>(defaultSketchId);
   const [selectedContourIds, setSelectedContourIds] = useState<string[]>(() =>

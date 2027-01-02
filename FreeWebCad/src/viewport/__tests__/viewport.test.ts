@@ -14,6 +14,7 @@ import {
 import { ViewportController } from '../ViewportController';
 import { CoordinateGizmo } from '../CoordinateGizmo';
 import { SelectionRaycaster } from '../SelectionRaycaster';
+import { computeSceneBoundingBox } from '../utils/viewportBoundingBox';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
 
 function createDummyPayload(id = 'feat-test'): TransferableMeshPayload {
@@ -631,6 +632,137 @@ describe('ViewportController reduced-motion & animation cancellation (Wave 3A)',
     } finally {
       win.window = prevWindow;
       win.requestAnimationFrame = prevRaf;
+    }
+  });
+
+  it('computeSceneBoundingBox ignores hidden ancestor groups and helper overlays, falling back to datum planes', () => {
+    const testScene = new THREE.Scene();
+
+    // Hidden parent containing a visible child mesh (simulates TransformDraggerGizmo_Root)
+    const gizmoRoot = new THREE.Group();
+    gizmoRoot.name = 'TransformDraggerGizmo_Root';
+    gizmoRoot.visible = false;
+    const gizmoChildGeo = new THREE.BoxGeometry(20, 20, 20);
+    const gizmoChildMat = new THREE.MeshBasicMaterial();
+    const gizmoChild = new THREE.Mesh(gizmoChildGeo, gizmoChildMat);
+    gizmoChild.visible = true;
+    gizmoRoot.add(gizmoChild);
+    testScene.add(gizmoRoot);
+
+    // Visible preview mesh group should be excluded
+    const previewGroup = new THREE.Group();
+    previewGroup.name = 'previewMeshGroup';
+    const previewGeo = new THREE.BoxGeometry(5, 5, 5);
+    const previewMat = new THREE.MeshBasicMaterial();
+    const previewMesh = new THREE.Mesh(previewGeo, previewMat);
+    previewGroup.add(previewMesh);
+    testScene.add(previewGroup);
+
+    // Visible helper mesh (selection highlight) should be excluded
+    const helperGeo = new THREE.BoxGeometry(10, 10, 10);
+    const helperMat = new THREE.MeshBasicMaterial();
+    const helperMesh = new THREE.Mesh(helperGeo, helperMat);
+    helperMesh.userData = { isHelper: true };
+    testScene.add(helperMesh);
+
+    // Generic hidden parent with visible child mesh should also be excluded
+    const hiddenParent = new THREE.Group();
+    hiddenParent.visible = false;
+    const hiddenChildGeo = new THREE.BoxGeometry(40, 40, 40);
+    const hiddenChildMat = new THREE.MeshBasicMaterial();
+    const hiddenChild = new THREE.Mesh(hiddenChildGeo, hiddenChildMat);
+    hiddenChild.visible = true;
+    hiddenParent.add(hiddenChild);
+    testScene.add(hiddenParent);
+
+    // Fallback datum plane (100x100)
+    const datumGeo = new THREE.PlaneGeometry(100, 100);
+    const datumMat = new THREE.MeshBasicMaterial();
+    const datumMesh = new THREE.Mesh(datumGeo, datumMat);
+    datumMesh.userData = { isDatumPlaneFace: true };
+    testScene.add(datumMesh);
+
+    try {
+      const fallbackBox = computeSceneBoundingBox(testScene);
+      expect(fallbackBox).not.toBeNull();
+      const fallbackSize = new THREE.Vector3();
+      fallbackBox!.getSize(fallbackSize);
+      expect(fallbackSize.x).toBeCloseTo(100, 4);
+      expect(fallbackSize.y).toBeCloseTo(100, 4);
+
+      // Adding a real visible solid should ignore helpers and return only the solid bounds
+      const solidGeo = new THREE.BoxGeometry(60, 40, 20);
+      solidGeo.translate(0, 20, 0);
+      const solidMat = new THREE.MeshBasicMaterial();
+      const solidMesh = new THREE.Mesh(solidGeo, solidMat);
+      testScene.add(solidMesh);
+      try {
+        const solidBox = computeSceneBoundingBox(testScene);
+        expect(solidBox).not.toBeNull();
+        expect(solidBox!.min.y).toBeCloseTo(0, 4);
+        expect(solidBox!.max.y).toBeCloseTo(40, 4);
+        expect(solidBox!.max.x).toBeCloseTo(30, 4);
+      } finally {
+        testScene.remove(solidMesh);
+        solidGeo.dispose();
+        solidMat.dispose();
+      }
+    } finally {
+      gizmoChildGeo.dispose();
+      gizmoChildMat.dispose();
+      previewGeo.dispose();
+      previewMat.dispose();
+      helperGeo.dispose();
+      helperMat.dispose();
+      hiddenChildGeo.dispose();
+      hiddenChildMat.dispose();
+      datumGeo.dispose();
+      datumMat.dispose();
+    }
+  });
+
+  it('setNormalToPlane resets orthographic zoom to 1 and frames asymmetric solid around plane origin', () => {
+    const testScene = new THREE.Scene();
+    const tallGeo = new THREE.BoxGeometry(40, 134, 40);
+    tallGeo.translate(0, 67, 0); // Y in [0, 134]
+    const tallMat = new THREE.MeshBasicMaterial();
+    const tallMesh = new THREE.Mesh(tallGeo, tallMat);
+    testScene.add(tallMesh);
+
+    const orthoCam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 10000);
+    orthoCam.position.set(0, 0, 50);
+    const domElement = {
+      clientWidth: 1280,
+      clientHeight: 720,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 } as DOMRect),
+    } as unknown as HTMLElement;
+    const ctrl = new ViewportController(orthoCam, domElement, { scene: testScene });
+
+    try {
+      ctrl.setProjectionMode('ORTHOGRAPHIC');
+      ctrl.orthographicCamera.zoom = 3.5;
+      ctrl.orthographicCamera.updateProjectionMatrix();
+
+      const frontPlane = {
+        id: 'plane-front',
+        name: 'Front Plane',
+        origin: { x: 0, y: 0, z: 0 },
+        normal: { x: 0, y: 0, z: 1 },
+        xDir: { x: 1, y: 0, z: 0 },
+        yDir: { x: 0, y: 1, z: 0 },
+      };
+
+      ctrl.setNormalToPlane(frontPlane, false);
+
+      expect(ctrl.orthographicCamera.zoom).toBe(1);
+      expect(ctrl.orthographicCamera.top).toBeGreaterThanOrEqual(134 * 1.35 - 1e-4);
+      expect(ctrl.orthographicCamera.bottom).toBeLessThanOrEqual(-134 * 1.35 + 1e-4);
+    } finally {
+      ctrl.dispose();
+      tallGeo.dispose();
+      tallMat.dispose();
     }
   });
 });

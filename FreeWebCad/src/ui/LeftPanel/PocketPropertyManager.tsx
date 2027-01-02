@@ -23,6 +23,7 @@ import {
 } from '../../types/features';
 import { TopoSubShapeRef } from '../../types/tnp';
 import { TransferableMeshPayload } from '../../types/worker-rpc';
+import { resolveDefaultSketchId } from './defaultSketchResolver';
 import { parseMathExpression } from '../../utils/mathExpressionParser';
 import { resolveSketchContours2D } from '../../utils/contourResolver2D';
 import { useFeaturePreviewSession } from './useFeaturePreviewSession';
@@ -64,22 +65,22 @@ export const PocketPropertyManager: React.FC = () => {
   }, [editingFeatureId, document]);
 
   // 1. 可用草圖清單
-  const availableSketches = useMemo(() => {
+  const activeBodyFeatures = useMemo(() => {
     if (!document) return [];
     const activeBody = document.bodies.find((b) => b.id === document.activeBodyId) ?? document.bodies[0];
-    if (!activeBody) return [];
-    return activeBody.features.filter((f): f is SketchFeature => f.type === 'SKETCH');
+    return activeBody?.features ?? [];
   }, [document]);
 
-  // 2. 預設選中草圖
-  const defaultSketchId = useMemo(() => {
-    const selectedSketch = availableSketches.find(
-      (s) => selectedIds.includes(s.id) || s.id === activeFeatureId
-    );
-    if (selectedSketch) return selectedSketch.id;
-    if (availableSketches.length > 0) return availableSketches[availableSketches.length - 1].id;
-    return '';
-  }, [availableSketches, selectedIds, activeFeatureId]);
+  const availableSketches = useMemo(
+    () => activeBodyFeatures.filter((f): f is SketchFeature => f.type === 'SKETCH'),
+    [activeBodyFeatures]
+  );
+
+  // 2. 預設選中草圖（最新未被消耗草圖優先）
+  const defaultSketchId = useMemo(
+    () => resolveDefaultSketchId(activeBodyFeatures, selectedIds, activeFeatureId, availableSketches),
+    [activeBodyFeatures, availableSketches, selectedIds, activeFeatureId]
+  );
 
   const [selectedSketchId, setSelectedSketchId] = useState<string>(defaultSketchId);
   const [selectedContourIds, setSelectedContourIds] = useState<string[]>(() =>
@@ -428,7 +429,10 @@ export const PocketPropertyManager: React.FC = () => {
           </button>
         </div>
 
-        <div className="font-semibold text-slate-200 text-xs truncate max-w-[170px]">
+        <div
+          className="font-semibold text-slate-200 text-xs min-w-0 flex-1 pl-2 text-right truncate"
+          title={activePropertyManager?.title || '伸長除料 (Cut / Pocket)'}
+        >
           {activePropertyManager?.title || '伸長除料 (Cut / Pocket)'}
         </div>
       </div>

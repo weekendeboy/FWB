@@ -26,6 +26,8 @@ vi.mock('zustand', async (importOriginal) => {
 });
 
 import {
+  copyTextToClipboard,
+  extractHeadlessStepSummaries,
   HeadlessDebugDrawer,
   parseRollbackTarget,
   shouldAutoOpenHeadlessDrawer,
@@ -36,6 +38,8 @@ const REQUIRED_DRAWER_TEST_IDS = [
   'headless-debug-drawer',
   'headless-status-revision',
   'headless-drawer-close',
+  'headless-manifest-summary',
+  'headless-btn-copy-manifest',
   'headless-json-input',
   'headless-btn-init',
   'headless-btn-schema',
@@ -45,6 +49,9 @@ const REQUIRED_DRAWER_TEST_IDS = [
   'headless-btn-batch',
   'headless-btn-rollback',
   'headless-btn-sync',
+  'headless-btn-pattern-example',
+  'headless-btn-asm-example',
+  'headless-btn-asm-schema',
   'headless-view-iso',
   'headless-view-front',
   'headless-view-back',
@@ -52,6 +59,8 @@ const REQUIRED_DRAWER_TEST_IDS = [
   'headless-view-bottom',
   'headless-view-left',
   'headless-view-right',
+  'headless-output-section',
+  'headless-btn-copy-output',
   'headless-json-output',
 ] as const;
 
@@ -78,6 +87,59 @@ describe('HeadlessDebugDrawer helpers & markup', () => {
     expect(parseRollbackTarget('bad value with spaces')).toBeNull();
   });
 
+  it('extracts per-step summaries (instanceId, mateId, DOF, errors) from batch results', () => {
+    const summaries = extractHeadlessStepSummaries({
+      ok: true,
+      startRevision: 'rev-0',
+      finalRevision: 'rev-2',
+      rolledBack: false,
+      results: [
+        {
+          ok: true,
+          mode: 'COMMIT',
+          commandId: 'step1_plate',
+          operationType: 'ASM_INSERT',
+          baseRevision: 'rev-0',
+          newRevision: 'rev-1',
+          rolledBack: false,
+          data: { instanceId: 'prim-box-1', dof: 0 },
+        },
+        {
+          ok: true,
+          mode: 'COMMIT',
+          commandId: 'step2_mate',
+          operationType: 'ASM_ADD_MATE',
+          baseRevision: 'rev-1',
+          newRevision: 'rev-2',
+          rolledBack: false,
+          data: { mateId: 'mate-coincident-1', totalDof: 3 },
+        },
+      ],
+    });
+    expect(summaries).toEqual([
+      {
+        stepIndex: 0,
+        commandId: 'step1_plate',
+        operationType: 'ASM_INSERT',
+        mode: 'COMMIT',
+        ok: true,
+        newRevision: 'rev-1',
+        instanceId: 'prim-box-1',
+        dof: 0,
+      },
+      {
+        stepIndex: 1,
+        commandId: 'step2_mate',
+        operationType: 'ASM_ADD_MATE',
+        mode: 'COMMIT',
+        ok: true,
+        newRevision: 'rev-2',
+        mateId: 'mate-coincident-1',
+        dof: 3,
+      },
+    ]);
+  });
+
   it('renders nothing when closed by default', () => {
     const html = renderToStaticMarkup(<HeadlessDebugDrawer />);
     expect(html).toBe('');
@@ -87,6 +149,69 @@ describe('HeadlessDebugDrawer helpers & markup', () => {
     const html = renderToStaticMarkup(<HeadlessDebugDrawer defaultOpen />);
     for (const id of REQUIRED_DRAWER_TEST_IDS) {
       expect(html, `missing data-testid="${id}"`).toContain(`data-testid="${id}"`);
+    }
+  });
+
+  it('renders output copy button disabled when output JSON is empty', () => {
+    const html = renderToStaticMarkup(<HeadlessDebugDrawer defaultOpen />);
+    expect(html).toMatch(/data-testid="headless-btn-copy-output"[^>]*disabled=""/);
+    expect(html).toContain('複製報告 JSON');
+  });
+
+  it('copies text via navigator.clipboard and falls back cleanly on error or empty input', async () => {
+    const originalNavigator = globalThis.navigator;
+    const originalDocument = globalThis.document;
+    try {
+      expect(await copyTextToClipboard('')).toBe(false);
+
+      const writeText = vi.fn(async () => undefined);
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { clipboard: { writeText } },
+      });
+      expect(await copyTextToClipboard('{"ok":true}')).toBe(true);
+      expect(writeText).toHaveBeenCalledWith('{"ok":true}');
+
+      // Fallback path when clipboard API rejects
+      const failingWriteText = vi.fn(async () => {
+        throw new Error('denied');
+      });
+      const fakeTextarea = {
+        value: '',
+        style: {} as Record<string, string>,
+        setAttribute: vi.fn(),
+        select: vi.fn(),
+      };
+      const execCommand = vi.fn(() => true);
+      const appendChild = vi.fn();
+      const removeChild = vi.fn();
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { clipboard: { writeText: failingWriteText } },
+      });
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          createElement: vi.fn(() => fakeTextarea),
+          body: { appendChild, removeChild },
+          execCommand,
+        },
+      });
+      expect(await copyTextToClipboard('{"faceCount":6}')).toBe(true);
+      expect(fakeTextarea.value).toBe('{"faceCount":6}');
+      expect(fakeTextarea.select).toHaveBeenCalledOnce();
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(appendChild).toHaveBeenCalledWith(fakeTextarea);
+      expect(removeChild).toHaveBeenCalledWith(fakeTextarea);
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: originalNavigator,
+      });
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: originalDocument,
+      });
     }
   });
 

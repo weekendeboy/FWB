@@ -31,6 +31,7 @@ export function useContextToolbarState({
   modelGroupsRef,
 }: UseContextToolbarStateProps) {
   const { isSketching } = useSketchStore();
+  const activeDialog = useUIStore((s) => s.activeDialog);
   const selectedSubShapes = useCadStore((s) => s.selectedSubShapes);
   const selectedIds = useCadStore((s) => s.selectedIds);
 
@@ -47,7 +48,7 @@ export function useContextToolbarState({
   });
 
   useEffect(() => {
-    if (isSketching) {
+    if (isSketching || activeDialog === 'MEASURE') {
       setContextToolbarState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       return;
     }
@@ -62,7 +63,7 @@ export function useContextToolbarState({
       }
       return prev;
     });
-  }, [selectedSubShapes, selectedIds, isSketching]);
+  }, [selectedSubShapes, selectedIds, isSketching, activeDialog]);
 
   // 表面懸浮快捷選單動作：草圖繪製
   const handleStartSketchOnFace = useCallback(

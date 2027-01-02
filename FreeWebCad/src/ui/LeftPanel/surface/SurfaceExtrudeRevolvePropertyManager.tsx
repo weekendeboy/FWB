@@ -10,6 +10,7 @@ import {
 } from '../../../types/features';
 import { parseMathExpression } from '../../../utils/mathExpressionParser';
 import { useFeaturePreviewSession } from '../useFeaturePreviewSession';
+import { resolveDefaultSketchId } from '../defaultSketchResolver';
 
 export const SurfaceExtrudeRevolvePropertyManager: React.FC = () => {
   const {
@@ -47,13 +48,16 @@ export const SurfaceExtrudeRevolvePropertyManager: React.FC = () => {
     return activeBody.features.filter((f): f is DatumLineFeature => f.type === 'DATUM_LINE');
   }, [activeBody]);
 
-  const defaultSketchId = useMemo(() => {
-    const selectedSketch = availableSketches.find(
-      (s) => selectedIds.includes(s.id) || s.id === activeFeatureId
-    );
-    if (selectedSketch) return selectedSketch.id;
-    return availableSketches.length > 0 ? availableSketches[availableSketches.length - 1].id : '';
-  }, [availableSketches, selectedIds, activeFeatureId]);
+  const defaultSketchId = useMemo(
+    () =>
+      resolveDefaultSketchId(
+        activeBody?.features ?? [],
+        selectedIds,
+        activeFeatureId,
+        availableSketches
+      ),
+    [activeBody, availableSketches, selectedIds, activeFeatureId]
+  );
 
   const [selectedSketchId, setSelectedSketchId] = useState<string>(defaultSketchId);
   const [depthExpr, setDepthExpr] = useState<string>('20');

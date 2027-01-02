@@ -8,13 +8,14 @@
  */
 
 import type {
+  FeatureNode,
   HoleCutType,
   HoleDepthType,
   HoleDrillPointType,
   HoleFeature,
   SketchFeature,
 } from '../../../../types/features';
-import type { HeadlessHoleOperation } from '../../../../types/headless';
+import type { HeadlessErrorCode, HeadlessHoleOperation } from '../../../../types/headless';
 import type { OpenCascadeInstance, TopoDS_Shape } from '../../../../types/occ';
 import type { SketchEntity, SketchPlaneDefinition, SketchPointEntity } from '../../../../types/sketch';
 import type { TopoSubShapeRef } from '../../../../types/tnp';
@@ -68,15 +69,16 @@ function buildHoleSketchAndFeature(params: {
   oc?: OpenCascadeInstance;
   baseShape?: TopoDS_Shape | null;
   supportFaceRef?: TopoSubShapeRef;
+  bodyFeatures?: readonly FeatureNode[];
   scope?: OCCTScope;
 }):
   | { ok: true; sketchFeature: SketchFeature; holeFeature: HoleFeature }
   | {
       ok: false;
-      code: 'TOPO_REF_MISSING' | 'TOPO_REF_AMBIGUOUS' | 'PRECHECK_FAILED';
+      code: HeadlessErrorCode;
       message: string;
     } {
-  const { featureId, sketchId, baseFeatureId, operation, oc, baseShape, supportFaceRef, scope } =
+  const { featureId, sketchId, baseFeatureId, operation, oc, baseShape, supportFaceRef, bodyFeatures, scope } =
     params;
 
   if (!operation.centers || operation.centers.length === 0) {
@@ -141,6 +143,7 @@ function buildHoleSketchAndFeature(params: {
     baseShape,
     baseFeatureId,
     supportFaceRef,
+    bodyFeatures,
     scope,
   });
 
@@ -218,7 +221,7 @@ export const holeAdapter: HeadlessOperationAdapter<HeadlessHoleOperation> = {
   evidenceGateRules: HOLE_EVIDENCE_GATE_RULES,
 
   resolveTargets({ oc, baseShape, baseFeatureId, operation }) {
-    if (operation.plane.kind === 'DEFAULT_PLANE') {
+    if (operation.plane.kind === 'DEFAULT_PLANE' || operation.plane.kind === 'DATUM_PLANE') {
       return {
         ok: true,
         refs: [],
@@ -271,7 +274,7 @@ export const holeAdapter: HeadlessOperationAdapter<HeadlessHoleOperation> = {
     };
   },
 
-  preview({ oc, commandId, baseShape, operation, resolvedRefs, namedRefs, scope }) {
+  preview({ oc, commandId, baseShape, operation, resolvedRefs, namedRefs, bodyFeatures, scope }) {
     const featureId = getHoleFeatureId(commandId, operation);
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
@@ -284,6 +287,7 @@ export const holeAdapter: HeadlessOperationAdapter<HeadlessHoleOperation> = {
       oc,
       baseShape,
       supportFaceRef,
+      bodyFeatures,
       scope,
     });
 
@@ -327,7 +331,7 @@ export const holeAdapter: HeadlessOperationAdapter<HeadlessHoleOperation> = {
     }
   },
 
-  buildFeature({ commandId, baseFeatureId, operation, resolvedRefs, namedRefs, oc, baseShape }) {
+  buildFeature({ commandId, baseFeatureId, operation, resolvedRefs, namedRefs, oc, baseShape, bodyFeatures }) {
     const featureId = getHoleFeatureId(commandId, operation);
     const sketchId = getSketchId(featureId, operation);
     const supportFaceRef = namedRefs?.supportFace ?? resolvedRefs[0];
@@ -340,6 +344,7 @@ export const holeAdapter: HeadlessOperationAdapter<HeadlessHoleOperation> = {
       oc,
       baseShape,
       supportFaceRef,
+      bodyFeatures,
     });
 
     if (!built.ok) {

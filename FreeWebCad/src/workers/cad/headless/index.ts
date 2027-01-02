@@ -82,12 +82,46 @@ export {
   draftAdapter,
 } from './adapters/draftAdapter';
 export {
+  LOFT_EVIDENCE_GATE_RULES,
+  loftAdapter,
+} from './adapters/loftAdapter';
+export {
+  SWEEP_EVIDENCE_GATE_RULES,
+  sweepAdapter,
+} from './adapters/sweepAdapter';
+export {
+  PATTERN_EVIDENCE_GATE_RULES,
+  patternAdapter,
+} from './adapters/patternAdapter';
+export { datumPlaneAdapter } from './adapters/datumPlaneAdapter';
+export { datumLineAdapter } from './adapters/datumLineAdapter';
+export { datumPointAdapter } from './adapters/datumPointAdapter';
+export { helixAdapter } from './adapters/helixAdapter';
+export {
+  RIB_EVIDENCE_GATE_RULES,
+  ribAdapter,
+} from './adapters/ribAdapter';
+export {
+  BOOLEAN_EVIDENCE_GATE_RULES,
+  booleanAdapter,
+} from './adapters/booleanAdapter';
+export {
+  SPLIT_EVIDENCE_GATE_RULES,
+  splitAdapter,
+} from './adapters/splitAdapter';
+export {
+  MIRROR_EVIDENCE_GATE_RULES,
+  mirrorAdapter,
+} from './adapters/mirrorAdapter';
+export {
   buildHeadlessSketchFeature,
   buildSketchEntitiesFromProfile,
   resolveHeadlessSketchPlane,
+  resolveReferencedSketchFeature,
   type BuildHeadlessSketchFeatureInput,
   type BuildHeadlessSketchFeatureResult,
   type BuildSketchEntitiesResult,
+  type ResolveReferencedSketchResult,
   type ResolveSketchPlaneResult,
 } from './sketchProfileBuilder';
 export {
@@ -105,6 +139,24 @@ export {
   type HeadlessStlExportResult,
   type HeadlessWcadExportResult,
 } from './exportVerified';
+export {
+  executeClearanceQuery,
+  executeDraftAnalysisQuery,
+  executeMeasureQuery,
+  type HeadlessQueryExecutionContext,
+} from './queryEngine';
+export {
+  evaluateGlobalVariableOperation,
+  validateGlobalVariableName,
+  type GlobalVariableApplyResult,
+  type GlobalVariableRecord,
+} from './globalVariableHelper';
+export {
+  evaluateSketchOperation,
+  type EvaluateSketchOperationParams,
+  type HeadlessSketchSolver,
+  type SketchApplyResult,
+} from './sketchConstraintHelper';
 export {
   HeadlessTransactionEngine,
   type HeadlessRollbackResult,

@@ -82,8 +82,11 @@ export const CadNumericKeypad: React.FC = () => {
     <aside
       data-testid="cad-numeric-keypad"
       aria-label="CAD 數字小鍵盤"
-      className="fixed right-3 bottom-9 z-50 w-[292px] max-w-[calc(100vw-24px)] rounded-xl bg-slate-900/95 backdrop-blur-md border border-slate-600/90 shadow-2xl text-slate-100 select-none overflow-hidden font-sans safe-area-pb"
+      className={`fixed z-50 w-[292px] max-w-[calc(100vw-24px)] rounded-xl bg-slate-900/95 border border-slate-600/90 shadow-2xl text-slate-100 select-none overflow-hidden font-sans safe-area-pb ${
+        layoutMode === 'TABLET_PORTRAIT' ? 'left-1/2 -translate-x-1/2 bottom-9' : 'right-3 bottom-9'
+      }`}
       onPointerDown={stopEvent}
+      onPointerUp={stopEvent}
       onMouseDown={stopEvent}
       onClick={stopEvent}
     >
@@ -210,7 +213,15 @@ export const CadNumericKeypad: React.FC = () => {
         <button
           type="button"
           data-testid="keypad-key-cancel"
-          onClick={cancelNumericKeypad}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            cancelNumericKeypad();
+          }}
           className={`${keyBase} bg-rose-600/90 border-rose-400/90 text-white hover:bg-rose-500`}
           title="取消"
           aria-label="取消"
@@ -234,7 +245,15 @@ export const CadNumericKeypad: React.FC = () => {
         <button
           type="button"
           data-testid="keypad-key-confirm"
-          onClick={confirmNumericKeypad}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            confirmNumericKeypad();
+          }}
           className={`${keyBase} row-span-2 h-full bg-emerald-600/90 border-emerald-400/90 text-white hover:bg-emerald-500`}
           title="確認"
           aria-label="確認"

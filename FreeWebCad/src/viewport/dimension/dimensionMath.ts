@@ -10,6 +10,7 @@ import {
   SketchEntityType,
   SketchLineEntity,
   SketchConstraint,
+  ConstraintTarget,
 } from '../../types/sketch';
 import { arcStartPoint, arcEndPoint } from '../../utils/sketchGeometry';
 import { SketchPlaneDefinition } from '../../utils/sketchPlaneMath';
@@ -88,6 +89,97 @@ export function resolveTargetCoords(
     return target.subIndex === 1 ? ent.center2 : ent.center1;
   }
   return null;
+}
+
+/**
+ * 依兩點與游標（或觸控落點）位置決定尺寸模式：水平 (DISTANCE_X)、垂直 (DISTANCE_Y) 或對齊 (DISTANCE)。
+ * 同時適用於滑鼠即時預覽與平板無 hover 單指點擊落點判斷。
+ */
+export function inferLinearPlacementType(
+  pt1: Point2D,
+  pt2: Point2D,
+  cursor: Point2D
+): 'DISTANCE_X' | 'DISTANCE_Y' | 'DISTANCE' {
+  const dx = Math.abs(pt2.x - pt1.x);
+  const dy = Math.abs(pt2.y - pt1.y);
+
+  // 純水平或純垂直的兩點：只有單一非零投影，直接回傳對齊（或該軸向）
+  if (dx < 0.05 && dy < 0.05) return 'DISTANCE';
+
+  const minX = Math.min(pt1.x, pt2.x);
+  const maxX = Math.max(pt1.x, pt2.x);
+  const minY = Math.min(pt1.y, pt2.y);
+  const maxY = Math.max(pt1.y, pt2.y);
+  const midX = (pt1.x + pt2.x) / 2;
+  const midY = (pt1.y + pt2.y) / 2;
+
+  const inXBand = cursor.x >= minX && cursor.x <= maxX;
+  const inYBand = cursor.y >= minY && cursor.y <= maxY;
+
+  // SolidWorks 區域判斷：落點在兩點 X 範圍內但上方／下方 -> 水平距離；落點在 Y 範圍內但左／右 -> 垂直距離
+  if (inXBand && !inYBand && dx > 0.05) {
+    return 'DISTANCE_X';
+  }
+  if (inYBand && !inXBand && dy > 0.05) {
+    return 'DISTANCE_Y';
+  }
+
+  const diffX = Math.abs(cursor.x - midX);
+  const diffY = Math.abs(cursor.y - midY);
+
+  if (diffY > diffX * 1.25 && dx > 0.05) {
+    return 'DISTANCE_X';
+  }
+  if (diffX > diffY * 1.25 && dy > 0.05) {
+    return 'DISTANCE_Y';
+  }
+  return 'DISTANCE';
+}
+
+export interface PointToLineGeometry {
+  point: Point2D;
+  line: SketchLineEntity;
+  proj: Point2D;
+  u: number;
+  dist: number;
+}
+
+/**
+ * 判斷兩個約束目標是否構成「點至線段」(一個為完整 LINE 且無 subIndex，另一個為點/端點/圓心/原點)，
+ * 並回傳該點投影至線段所在無限直線上的垂足座標與垂直距離。
+ */
+export function resolvePointToLineTargets(
+  targets: ConstraintTarget[],
+  entities: Record<string, SketchEntity>
+): PointToLineGeometry | null {
+  if (targets.length < 2) return null;
+  const [t0, t1] = targets;
+  const isWholeLine0 =
+    entities[t0.entityId]?.type === 'LINE' &&
+    (t0.subIndex === undefined || t0.subIndex === -1);
+  const isWholeLine1 =
+    entities[t1.entityId]?.type === 'LINE' &&
+    (t1.subIndex === undefined || t1.subIndex === -1);
+  if (isWholeLine0 === isWholeLine1) return null;
+
+  const lineTarget = isWholeLine0 ? t0 : t1;
+  const pointTarget = isWholeLine0 ? t1 : t0;
+  const line = entities[lineTarget.entityId] as SketchLineEntity | undefined;
+  const point = resolveTargetCoords(pointTarget, entities);
+  if (!line || !point) return null;
+
+  const dx = line.end.x - line.start.x;
+  const dy = line.end.y - line.start.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-10) return null;
+
+  const u = ((point.x - line.start.x) * dx + (point.y - line.start.y) * dy) / lenSq;
+  const proj: Point2D = {
+    x: line.start.x + u * dx,
+    y: line.start.y + u * dy,
+  };
+  const dist = Math.hypot(point.x - proj.x, point.y - proj.y);
+  return { point, line, proj, u, dist };
 }
 
 /** 判斷兩直線是否幾何平行，並回傳垂直/水平取向與法向距離 */
@@ -187,6 +279,9 @@ export function getDimensionDisplayValue(
         }
         return centerDist;
       }
+      const p2l = resolvePointToLineTargets(c.targets, entities);
+      if (p2l) return p2l.dist;
+
       const p1 = resolveTargetCoords(c.targets[0], entities);
       const p2 = resolveTargetCoords(c.targets[1], entities);
       if (p1 && p2) return Math.hypot(p2.x - p1.x, p2.y - p1.y);

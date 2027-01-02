@@ -61,12 +61,14 @@ import {
   type HeadlessAuditLogEntry,
   type HeadlessBatchOptions,
   type HeadlessBatchResult,
+  type HeadlessErrorCode,
   type HeadlessModelInspection,
   type HeadlessModelInspectionOptions,
   type HeadlessRevisionId,
   type HeadlessRollbackResult,
   type HeadlessTransactionResult,
 } from './headless';
+import { PlaneGCSSolver } from '../sketch/PlaneGCSSolver';
 import { makeWireFaces } from './operations/makeWireFace';
 import {
   ensureCompoundConstructors,
@@ -119,6 +121,26 @@ export function transferMeshPayloads(payloads: TransferableMeshPayload[]): Trans
 
 const dagEngine = new DAGEngine(shapeRegistry);
 let headlessEngine: HeadlessTransactionEngine | null = null;
+let headlessSketchSolver: PlaneGCSSolver | null = null;
+
+async function ensureHeadlessSketchSolver(): Promise<PlaneGCSSolver> {
+  if (!headlessSketchSolver) {
+    headlessSketchSolver = new PlaneGCSSolver();
+  }
+  await headlessSketchSolver.init();
+  return headlessSketchSolver;
+}
+
+function isSketchOperationPayload(item: unknown): boolean {
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) return false;
+  const rec = item as Record<string, unknown>;
+  if (rec.type === 'SKETCH' || rec.type === 'GLOBAL_VARIABLE') return true;
+  if (typeof rec.operation === 'object' && rec.operation !== null && !Array.isArray(rec.operation)) {
+    const opType = (rec.operation as Record<string, unknown>).type;
+    return opType === 'SKETCH' || opType === 'GLOBAL_VARIABLE';
+  }
+  return false;
+}
 
 function createEmptyMeshPayload(featureId: string = ''): TransferableMeshPayload {
   return {
@@ -649,6 +671,7 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
     headlessEngine = new HeadlessTransactionEngine({
       oc: getOC(),
       initialDoc: doc,
+      ...(headlessSketchSolver ? { sketchSolver: headlessSketchSolver } : {}),
     });
     return {
       revision: headlessEngine.getCurrentRevision(),
@@ -689,6 +712,9 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
         rolledBack: false,
       };
     }
+    if (isSketchOperationPayload(rawCommand)) {
+      headlessEngine.setSketchSolver(await ensureHeadlessSketchSolver());
+    }
     return headlessEngine.execute(rawCommand);
   },
 
@@ -711,6 +737,9 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
           message: 'Headless session is not initialized. Call initHeadlessSession() first.',
         },
       };
+    }
+    if (commands.some(isSketchOperationPayload)) {
+      headlessEngine.setSketchSolver(await ensureHeadlessSketchSolver());
     }
     return headlessEngine.executeBatch(commands, options);
   },
@@ -799,6 +828,98 @@ const cadWorkerAPI: ExtendedCADWorkerAPI = {
       result.data.byteOffset + result.data.byteLength
     ) as ArrayBuffer;
     return Comlink.transfer(buf, [buf]);
+  },
+
+  /**
+   * 於完全隔離之臨時 HeadlessTransactionEngine 執行 PART_JSON 操作，回傳產出的 DocumentTree。
+   * 絕不修改全域 headlessEngine 或 UI 主文件，並於 finally 釋放所有臨時 OCCT Shape。
+   */
+  async buildHeadlessPartDocument(
+    baseDoc: DocumentTree,
+    operations: readonly unknown[]
+  ): Promise<
+    | { ok: true; document: DocumentTree }
+    | {
+        ok: false;
+        failedStepIndex?: number;
+        error: {
+          code: HeadlessErrorCode;
+          message: string;
+          issues?: Array<{ path: string; code: string; message: string }>;
+          details?: Record<string, unknown>;
+        };
+      }
+  > {
+    if (!isOCCTLoaded()) {
+      await initOCCT();
+    }
+    const oc = getOC();
+    ensureCompoundConstructors(oc);
+
+    const tempEngine = new HeadlessTransactionEngine({
+      oc,
+      initialDoc: baseDoc,
+      ...(operations.some(isSketchOperationPayload)
+        ? { sketchSolver: await ensureHeadlessSketchSolver() }
+        : {}),
+    });
+    try {
+      const startRev = tempEngine.getCurrentRevision();
+      const envelopes = operations.map((item, idx) => {
+        if (
+          typeof item === 'object' &&
+          item !== null &&
+          !Array.isArray(item) &&
+          'operation' in item
+        ) {
+          const rec = item as Record<string, unknown>;
+          return {
+            ...rec,
+            schemaVersion: rec.schemaVersion ?? '1.0',
+            commandId:
+              typeof rec.commandId === 'string' && rec.commandId.trim().length > 0
+                ? rec.commandId
+                : `part-op-${idx + 1}`,
+            baseRevision: startRev,
+            mode: 'COMMIT',
+          };
+        }
+        return {
+          schemaVersion: '1.0',
+          commandId: `part-op-${idx + 1}`,
+          baseRevision: startRev,
+          mode: 'COMMIT',
+          operation: item,
+        };
+      });
+
+      const batchResult = tempEngine.executeBatch(envelopes, {
+        atomic: true,
+        autoChainRevision: true,
+      });
+
+      if (!batchResult.ok) {
+        const err = batchResult.error ?? {
+          code: 'KERNEL_EXECUTION_FAILED' as const,
+          message: 'Isolated PART_JSON batch failed.',
+        };
+        return {
+          ok: false,
+          failedStepIndex: batchResult.failedStepIndex,
+          error: {
+            code: err.code,
+            message: err.message,
+            ...(err.issues ? { issues: err.issues } : {}),
+            ...(err.details ? { details: err.details } : {}),
+          },
+        };
+      }
+
+      const builtDoc = JSON.parse(JSON.stringify(tempEngine.getCurrentDocument())) as DocumentTree;
+      return { ok: true, document: builtDoc };
+    } finally {
+      tempEngine.dispose();
+    }
   },
 
   // Phase 4A: Assembly PartShapeCache RPC

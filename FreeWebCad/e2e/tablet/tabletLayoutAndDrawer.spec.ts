@@ -53,14 +53,15 @@ test.describe('Tablet Adaptive UI - Phase 1', () => {
     expect(toggleBox!.height).toBeGreaterThanOrEqual(44);
 
     const ribbonTabLabels = [
-      '特徵 (Features)',
-      '草圖 (Sketch)',
-      '曲面 (Surfaces)',
-      '組裝件 (Assembly)',
-      '評估 (Evaluate)',
+      '特徵',
+      '草圖',
+      '曲面',
+      '組裝',
+      '評估',
     ];
+    const header = page.locator('header');
     for (const label of ribbonTabLabels) {
-      const tabBtn = page.getByRole('button', { name: label });
+      const tabBtn = header.getByRole('button', { name: label, exact: true });
       await expect(tabBtn).toBeVisible();
       const box = await tabBtn.boundingBox();
       expect(box).not.toBeNull();
@@ -85,7 +86,7 @@ test.describe('Tablet Adaptive UI - Phase 1', () => {
     await expect(drawerToggle).toBeVisible();
 
     // 7. 點擊 Ribbon「伸長填料」後 PropertyManager 抽屜自動滑出，且 3D 畫布不被遮罩阻擋
-    const extrudeBtn = page.getByRole('button', { name: '伸長填料' });
+    const extrudeBtn = header.getByRole('button', { name: '伸長填料', exact: true });
     await expect(extrudeBtn).toBeVisible();
     await extrudeBtn.click();
 
