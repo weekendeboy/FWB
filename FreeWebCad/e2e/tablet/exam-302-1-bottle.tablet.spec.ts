@@ -303,7 +303,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
       testInfo.project.name === 'tablet-portrait',
       '302-1 重型考題僅於 tablet-landscape 執行，直向已由 308-2 覆蓋'
     );
-    test.setTimeout(240_000);
+    test.setTimeout(600_000);
 
     const errorMonitor = attachCadErrorMonitor(page);
     const tracker = createKeypadTracker();

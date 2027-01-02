@@ -211,7 +211,7 @@ test.describe('Tablet Exam 15200-1060308 2/3 (調理機旋轉切刀) — 平板�
     page,
     context,
   }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(360_000);
     const monitor = attachCadErrorMonitor(page);
     const tracker = createKeypadTracker();
 

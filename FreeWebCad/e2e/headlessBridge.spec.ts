@@ -1,4 +1,9 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+
+async function gotoAndWaitForHeadless(page: Page, url = '/'): Promise<void> {
+  await page.goto(url, { waitUntil: 'networkidle' });
+  await page.waitForFunction(() => Boolean(window.fwcHeadless), { timeout: 60_000 });
+}
 
 const PAD_BOX_COMMAND = {
   schemaVersion: '1.0',
@@ -48,7 +53,7 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto('/');
+    await gotoAndWaitForHeadless(page, '/');
 
     const result = await page.evaluate(
       async ({ padCmd, filletCmd }) => {
@@ -146,7 +151,7 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto('/?headless=1');
+    await gotoAndWaitForHeadless(page, '/?headless=1');
 
     const drawer = page.getByTestId('headless-debug-drawer');
     const output = page.getByTestId('headless-json-output');
@@ -228,7 +233,7 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto('/');
+    await gotoAndWaitForHeadless(page, '/');
 
     const results = await page.evaluate(async () => {
       const api = window.fwcHeadless;
@@ -419,7 +424,7 @@ test.describe('Phase 5 Headless Browser AI Bridge (window.fwcHeadless & DOM Draw
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto('/');
+    await gotoAndWaitForHeadless(page, '/');
 
     const summary = await page.evaluate(
       async ({ padCmd, filletCmd }) => {

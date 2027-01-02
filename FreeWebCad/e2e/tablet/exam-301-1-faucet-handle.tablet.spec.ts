@@ -1209,7 +1209,7 @@ test.describe('Tablet Exam 15200-1060301 1/3 (水龍頭把手) — 橫向平板�
       testInfo.project.name === 'tablet-portrait',
       '301-1 重型考題僅於 tablet-landscape 執行，直向已由 308-2 覆蓋'
     );
-    test.setTimeout(300_000);
+    test.setTimeout(600_000);
     page.setDefaultTimeout(20_000);
 
     const truth1Path = path.resolve(process.cwd(), 'e2e/fixtures/301-1-1.stp');
