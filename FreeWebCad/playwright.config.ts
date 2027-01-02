@@ -67,7 +67,10 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `"${process.execPath}" ./node_modules/vite/bin/vite.js --port 3000 --host 127.0.0.1`,
+    command:
+      process.env.PW_USE_PREVIEW === '1'
+        ? `"${process.execPath}" ./node_modules/vite/bin/vite.js preview --port 3000 --host 127.0.0.1 --strictPort`
+        : `"${process.execPath}" ./node_modules/vite/bin/vite.js --port 3000 --host 127.0.0.1`,
     url: 'http://127.0.0.1:3000',
     reuseExistingServer: !process.env.CI,
     timeout: 120 * 1000, // 至少 2 分鐘 (120000ms)

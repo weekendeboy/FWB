@@ -39,6 +39,13 @@ jobs:
       - name: Production Vite build
         run: npx vite build
 
+      - name: Upload production dist for E2E preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-dist-${{ github.run_id }}
+          path: FreeWebCad/dist
+          retention-days: 1
+
       - name: Unit tests (Vitest)
         run: npx vitest run
 
@@ -75,7 +82,15 @@ jobs:
       - name: Install Playwright Chromium & system deps
         run: npx playwright install --with-deps chromium
 
+      - name: Download production dist
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-dist-${{ github.run_id }}
+          path: FreeWebCad/dist
+
       - name: Run desktop E2E shard ${{ matrix.shard }}/8
+        env:
+          PW_USE_PREVIEW: '1'
         run: npx playwright test --project=chromium --workers=1 --trace=off --shard=${{ matrix.shard }}/8 --reporter=line
 
       - name: Upload Playwright report on failure
@@ -119,7 +134,15 @@ jobs:
       - name: Install Playwright Chromium & system deps
         run: npx playwright install --with-deps chromium
 
+      - name: Download production dist
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-dist-${{ github.run_id }}
+          path: FreeWebCad/dist
+
       - name: Run tablet E2E (${{ matrix.project }})
+        env:
+          PW_USE_PREVIEW: '1'
         run: npx playwright test e2e/tablet/ --project=${{ matrix.project }} --workers=1 --trace=off --reporter=line
 
       - name: Upload Playwright report on failure

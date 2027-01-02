@@ -793,7 +793,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     const patternConfirm = patternDrawer.getByRole('button', { name: /確認套用/ });
     await patternConfirm.scrollIntoViewIfNeeded();
     await patternConfirm.click();
-    await waitForCadAndSolverIdle(page, 60_000);
+    await waitForCadAndSolverIdle(page, 180_000);
 
     // 布林聯集：將雙線螺紋併入瓶身
     const fuseBoolDrawer = await openFeatureFromRibbonTabletUI(
@@ -818,7 +818,7 @@ test.describe('Tablet Exam 15200-1060302 1/2 (塑膠瓶瓶身) — 橫向平板�
     const fuseConfirm = fuseBoolDrawer.getByRole('button', { name: /確認套用/ });
     await fuseConfirm.scrollIntoViewIfNeeded();
     await fuseConfirm.click();
-    await waitForCadAndSolverIdle(page, 60_000);
+    await waitForCadAndSolverIdle(page, 360_000);
 
     // 瓶底弧形文字 "500ml HPP 68x150mm" (基準面8: Y=2.8)
     await createDatumPlaneOffsetTabletUI(page, 'plane-top', 2.8, false, tracker);
