@@ -45,15 +45,15 @@ jobs:
       - name: GitHub Pages subpath Vite build (/FWB/)
         run: npx vite build --base=/FWB/
 
-  desktop-e2e:
-    name: Desktop E2E Shard ${{ matrix.shard }}/8
+  desktop-non-exam-e2e:
+    name: Desktop E2E Non-Exam Shard ${{ matrix.shard }}/4
     needs: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: FreeWebCad
@@ -80,16 +80,84 @@ jobs:
           DISABLE_HMR: 'true'
         run: npx playwright test e2e/smoke.spec.ts --project=chromium --workers=1 --trace=off --reporter=line
 
-      - name: Run desktop E2E shard ${{ matrix.shard }}/8
+      - name: Run desktop non-exam E2E shard ${{ matrix.shard }}/4
         env:
           DISABLE_HMR: 'true'
-        run: npx playwright test --project=chromium --workers=1 --trace=off --shard=${{ matrix.shard }}/8 --reporter=line
+          PW_SKIP_EXAMS: '1'
+        run: npx playwright test --project=chromium --workers=1 --trace=off --shard=${{ matrix.shard }}/4 --reporter=line
 
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-e2e-shard-${{ matrix.shard }}-${{ github.run_id }}
+          name: desktop-non-exam-shard-${{ matrix.shard }}-${{ github.run_id }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            FreeWebCad/playwright-report/
+            FreeWebCad/test-results/
+
+  desktop-exam-e2e:
+    name: Desktop Exam E2E (${{ matrix.group }})
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: 301-1-302-1
+            specs: e2e/exam-301-1-faucet-handle.spec.ts e2e/exam-302-1-bottle.spec.ts
+          - group: 301-2
+            specs: e2e/exam-301-2-faucet-base.spec.ts
+          - group: 301-3-302-2
+            specs: e2e/exam-301-3-shower-head.spec.ts e2e/exam-302-2-part.spec.ts
+          - group: 303-1-303-2
+            specs: e2e/exam-303-1-part.spec.ts e2e/exam-303-2-boring-slider.spec.ts
+          - group: 303-3
+            specs: e2e/exam-303-3-part.spec.ts
+          - group: 304-1
+            specs: e2e/exam-304-1-part.spec.ts
+          - group: 304-3-3-308-1-308-2
+            specs: e2e/exam-304-3-3-rubber-cap.spec.ts e2e/exam-308-1-rotary-base.spec.ts e2e/exam-308-2-blade.spec.ts
+          - group: 308-3
+            specs: e2e/exam-308-3-upper-housing.spec.ts
+    defaults:
+      run:
+        working-directory: FreeWebCad
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: FreeWebCad/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium & system deps
+        run: npx playwright install --with-deps chromium
+
+      - name: Warm up Vite dep-optimizer cache
+        env:
+          DISABLE_HMR: 'true'
+        run: npx playwright test e2e/smoke.spec.ts --project=chromium --workers=1 --trace=off --reporter=line
+
+      - name: Run desktop exam E2E (${{ matrix.group }})
+        env:
+          DISABLE_HMR: 'true'
+        run: npx playwright test ${{ matrix.specs }} --project=chromium --workers=1 --trace=off --reporter=line
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-exam-${{ matrix.group }}-${{ github.run_id }}
           if-no-files-found: ignore
           retention-days: 7
           path: |

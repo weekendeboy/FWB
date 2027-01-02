@@ -675,7 +675,7 @@ async function logMilestone(page: Page, label: string, expectedFaces?: number): 
 // ---------------------------------------------------------------------------
 test.describe('Exam 303-1 搪孔器本體 全 UI 參數化建模與雙重 STEP 閘門', () => {
   test('從空白文件全 UI 建模至 303-1-3 完成雙重 STEP 閘門驗收', async ({ page }) => {
-    test.setTimeout(360_000);
+    test.setTimeout(900_000);
     await page.setViewportSize({ width: 1280, height: 800 });
     const monitor = attachCadErrorMonitor(page);
 

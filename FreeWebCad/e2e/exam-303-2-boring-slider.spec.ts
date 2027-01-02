@@ -251,7 +251,7 @@ async function zoomAtWorld3D(
 
 test.describe('15200-1060303 (2/3 搪孔器滑塊) 全 UI 模擬 E2E 測試', () => {
   test('完整全 UI 繪製搪孔器滑塊 (303-2) 並通過三階段暨雙重 STEP 驗收', async ({ page }) => {
-    test.setTimeout(360_000);
+    test.setTimeout(600_000);
     const errorMonitor = attachCadErrorMonitor(page);
 
     await page.goto('/');

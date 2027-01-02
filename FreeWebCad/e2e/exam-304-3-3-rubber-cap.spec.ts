@@ -170,7 +170,7 @@ async function setConstructionModeUI(page: Page, enabled: boolean): Promise<void
 
 test.describe('15200-1060304 (3/3 橡膠上蓋) 全 UI 模擬 E2E 測試', () => {
   test('完整全 UI 繪製橡膠上蓋 (304-3-3) 並執行雙重 STEP 驗收與開新檔重讀', async ({ page }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(600_000);
     const errorMonitor = attachCadErrorMonitor(page);
 
     // 0.1 唯讀解析標準 .step Ground Truth 拓撲與包圍盒

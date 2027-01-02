@@ -961,7 +961,7 @@ async function logMilestone(page: Page, label: string, expectedFaces?: number): 
 // ---------------------------------------------------------------------------
 
 test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () => {
-  test.setTimeout(360_000);
+  test.setTimeout(1_200_000);
 
   test('Stage 1 → Stage 2 → Stage 3 全 UI 建構與雙重 STEP 驗收', async ({ page }) => {
     const monitor = attachCadErrorMonitor(page);

@@ -42,7 +42,10 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      testIgnore: ['**/tablet/**'],
+      testIgnore:
+        process.env.PW_SKIP_EXAMS === '1'
+          ? ['**/tablet/**', '**/exam-*.spec.ts']
+          : ['**/tablet/**'],
       use: { ...devices['Desktop Chrome'] },
     },
     {

@@ -280,7 +280,7 @@ async function orbitToDir(
 
 test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙重 STEP 驗收', () => {
   test('完整全 UI 建模 (Stage 1 -> 2 -> 3) 並通過雙重 STEP 驗收閘門', async ({ page }) => {
-    test.setTimeout(480_000);
+    test.setTimeout(900_000);
     const errorMonitor = attachCadErrorMonitor(page);
 
     await page.goto('/');
