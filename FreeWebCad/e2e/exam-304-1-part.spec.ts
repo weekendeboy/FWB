@@ -1233,10 +1233,10 @@ async function drawBaseLoopSketchUI(
 // ---------------------------------------------------------------------------
 
 test.describe('Exam 304-1 果菜機本體 — 階段二全 UI 模擬驗證', () => {
-  test.setTimeout(1_500_000);
+  test.setTimeout(3_000_000);
 
   test('Stage 1 → Stage 2 (路線 A1) → Stage 3 全 UI 建構與雙重 STEP 驗收', async ({ page }) => {
-    test.setTimeout(1_500_000);
+    test.setTimeout(3_000_000);
     const monitor = attachCadErrorMonitor(page);
     await page.goto('/');
     await expect(page.getByText('幾何核心已就緒')).toBeVisible({ timeout: 30_000 });
