@@ -22,6 +22,7 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
+import { waitForCadAndSolverIdle } from './helpers/fullUiCadHelper';
 import {
   SketchEllipseEntity,
   SketchArcOfEllipseEntity,
@@ -172,7 +173,7 @@ test.describe('Gate 3.F: 圓錐曲線與自由曲線全量驗收閘門', () => {
     }
 
     await leftDock.getByRole('button', { name: /確認套用/ }).click();
-    await page.waitForTimeout(800);
+    await waitForCadAndSolverIdle(page, 30_000);
 
     // 硬斷言視埠生成合法實體網格，包圍盒 X, Y, Z 與理論體積精確匹配
     const solidAudit = await page.evaluate(() => {
@@ -298,7 +299,7 @@ test.describe('Gate 3.F: 圓錐曲線與自由曲線全量驗收閘門', () => {
       await depthInput.fill('15');
     }
     await leftDock.getByRole('button', { name: /確認套用/ }).click();
-    await page.waitForTimeout(800);
+    await waitForCadAndSolverIdle(page, 30_000);
 
     // 硬斷言成功產出 3D 半橢圓柱，包圍盒與理論體積精確匹配
     const halfCylinderAudit = await page.evaluate(() => {
@@ -440,7 +441,7 @@ test.describe('Gate 3.F: 圓錐曲線與自由曲線全量驗收閘門', () => {
       await depthInput.fill('20');
     }
     await leftDock.getByRole('button', { name: /確認套用/ }).click();
-    await page.waitForTimeout(800);
+    await waitForCadAndSolverIdle(page, 30_000);
 
     // 記錄未除料前長方體初始體積 (100 * 100 * 20 = 200,000)
     const initialBlockVol = await page.evaluate(() => {
@@ -490,7 +491,7 @@ test.describe('Gate 3.F: 圓錐曲線與自由曲線全量驗收閘門', () => {
       await endConditionSelect.selectOption('THROUGH_ALL');
     }
     await leftDock.getByRole('button', { name: /確認套用/ }).click();
-    await page.waitForTimeout(1000);
+    await waitForCadAndSolverIdle(page, 30_000);
 
     // 硬斷言除料成功，體積嚴格減少，貫穿 Z 軸 (0 ~ 20mm) 且 DAG 零報錯
     const pocketAudit = await page.evaluate(() => {
@@ -600,7 +601,7 @@ test.describe('Gate 3.F: 圓錐曲線與自由曲線全量驗收閘門', () => {
       await depthInput.fill('10');
     }
     await leftDock.getByRole('button', { name: /確認套用/ }).click();
-    await page.waitForTimeout(800);
+    await waitForCadAndSolverIdle(page, 30_000);
 
     const padTrimAudit = await page.evaluate(() => {
       const bridge = window.__test_bridge__!;
@@ -744,7 +745,7 @@ test.describe('Gate 3.F: 圓錐曲線與自由曲線全量驗收閘門', () => {
       await depthInput.fill('25');
     }
     await leftDock.getByRole('button', { name: /確認套用/ }).click();
-    await page.waitForTimeout(800);
+    await waitForCadAndSolverIdle(page, 30_000);
 
     const initIds = await page.evaluate(() => {
       const bridge = window.__test_bridge__!;
@@ -823,7 +824,7 @@ test.describe('Gate 3.F: 圓錐曲線與自由曲線全量驗收閘門', () => {
       await radiusInput.fill('2');
     }
     await leftDock.getByRole('button', { name: /確認套用/ }).click();
-    await page.waitForTimeout(800);
+    await waitForCadAndSolverIdle(page, 30_000);
 
     // 驗證圓角實體特徵已成功生成
     const initialVolWithFillet = await page.evaluate(() => {
@@ -865,7 +866,7 @@ test.describe('Gate 3.F: 圓錐曲線與自由曲線全量驗收閘門', () => {
       await sketchStore.confirmSketch();
     });
 
-    await page.waitForTimeout(1000);
+    await waitForCadAndSolverIdle(page, 30_000);
 
     // 4. 硬斷言：DAG 重算無報錯，下游 Fillet 依然穩定附著，實體網格體積顯著增長
     const recomputeAudit = await page.evaluate(() => {

@@ -292,7 +292,8 @@ export function generateModifySurfaceFeaturePreview(
               spacing2: lp.spacing2,
               isReversed2: lp.isReversed2,
               skippedInstances: lp.skippedInstances,
-              mergeSolids: lp.mergeSolids,
+              // 預覽模式改以 TopoDS_Compound 呈現，避免預設 BODY 多實例 Boolean Fuse 阻塞單執行緒 Worker
+              mergeSolids: false,
             },
             previewScope
           );
@@ -339,7 +340,8 @@ export function generateModifySurfaceFeaturePreview(
               totalAngle: cp.totalAngle,
               isEqualSpacing: cp.isEqualSpacing,
               skippedInstances: cp.skippedInstances,
-              mergeSolids: cp.mergeSolids,
+              // 預覽模式改以 TopoDS_Compound 呈現，避免預設 BODY 多實例 Boolean Fuse 阻塞單執行緒 Worker
+              mergeSolids: false,
             },
             previewScope
           );
@@ -391,7 +393,8 @@ export function generateModifySurfaceFeaturePreview(
               toolBodies: toolBodies.length > 0 ? toolBodies : undefined,
               mirrorPlaneOrigin: origin,
               mirrorPlaneNormal: normal,
-              mergeSolids: mf.mergeSolids,
+              // 預覽模式改以 TopoDS_Compound 呈現，避免鏡射 Boolean Fuse 阻塞單執行緒 Worker
+              mergeSolids: false,
             },
             previewScope
           );
