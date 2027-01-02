@@ -19,6 +19,7 @@ import {
 } from '../../utils/deviceProfile';
 import {
   TABLET_IDLE_RENDER_TIMEOUT_MS,
+  detectSoftwareWebGLRenderer,
   isInEdgeSwipeGuardZone,
   resolveWebGLDevicePolicy,
 } from '../webglTabletPolicy';
@@ -63,7 +64,8 @@ export function useThreeScene({ containerRef, canvasRef }: UseThreeSceneProps) {
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 600;
     const policy = resolveWebGLDevicePolicy(
-      readCurrentDeviceLayout(getInitialLayoutModeOverride())
+      readCurrentDeviceLayout(getInitialLayoutModeOverride()),
+      detectSoftwareWebGLRenderer()
     );
     let disposed = false;
 

@@ -101,7 +101,7 @@ jobs:
     name: Desktop Exam E2E (${{ matrix.group }})
     needs: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
