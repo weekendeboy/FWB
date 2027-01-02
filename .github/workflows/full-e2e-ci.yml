@@ -36,11 +36,11 @@ jobs:
       - name: TypeScript type check
         run: npx tsc --noEmit
 
-      - name: Unit tests (Vitest)
-        run: npx vitest run
-
       - name: Production Vite build
         run: npx vite build
+
+      - name: Unit tests (Vitest)
+        run: npx vitest run
 
       - name: GitHub Pages subpath Vite build (/FWB/)
         run: npx vite build --base=/FWB/
