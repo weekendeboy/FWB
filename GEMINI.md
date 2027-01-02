@@ -93,6 +93,7 @@ JavaScript GC **不會**自動回收 Emscripten WASM 線性記憶體中的 C++ �
 1. **Windows 本機工具鏈路徑（PowerShell 5.1）**：
    - Node / Vitest / Playwright / Vite 一律於 `FreeWebCad/` 下透過 `.\node-v24.21.0-win-x64\node.exe` 執行；Git 使用 `C:\Users\RD093\AppData\Local\Programs\Git\cmd\git.exe`（勿假設全域 PATH 已有 `git` 或 `rg`）。
    - **桌機全量 66 支 Playwright E2E 回歸**：一律統一加上 `--project=chromium --workers=1 --trace=off`（避免預設 `retain-on-failure` 對 298 測項全程錄製 Trace 虛增 ~15–35% 耗時），保持與 Wave 3B/3C 基線同條件對照；平板回歸使用 `e2e/tablet/ --project=tablet-landscape --project=tablet-portrait`。
+   - **10 分鐘本地 GPU + 線上 CI 混合全量分工**：本地負責 Gate + 超重圖形考題 `exam-304-1-part.spec.ts`（D3D11 GPU ~6.9m），同時推送 `ci/**` 觸發線上 17 併發 CI（[full-e2e-ci.yml](file:///d:/AI%20test/FWC/.github/workflows/full-e2e-ci.yml)：Gate + 53 非考題 6 分片 + 其餘 12 考題 7 桶 + 平板 3 桶，~8.8m），兩端全綠才合併部署；需要純雲端無人值守全跑時，以 `workflow_dispatch` 開啟 `include_304_1=true`。
    - **GitHub Pages 子路徑打包檢查**：凡修改 `FreeWebCad/index.html`、`FreeWebCad/public/`（含 PWA `manifest.webmanifest`、圖示）或靜態資源載入路徑時，Self-Check Gate 須加跑 `vite build --base=/FWB/` 確認零錯誤與相對路徑相容。
 2. **OCCT 7.6+ WASM 相容層與嚴禁降標**：
    - 凡於瀏覽器 Worker（`OCCTLoader.ts`）、Vitest（`loadRealOCCT.ts`）或 Playwright Node（`stepTruthNode.ts`）載入自編 OCCT WASM，一律呼叫 `installOCCT76CompatLayer(oc)`（`FreeWebCad/src/workers/cad/occtCompat.ts`），統一橋接 `Message_ProgressRange`、`BRep_Tool.Triangulation` 與 `BRepTools.Clean`。

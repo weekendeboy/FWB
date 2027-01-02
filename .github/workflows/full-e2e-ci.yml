@@ -5,6 +5,12 @@ on:
     branches:
       - 'ci/**'
   workflow_dispatch:
+    inputs:
+      include_304_1:
+        description: 'Also run exam-304-1 on cloud SwiftShader (off by default when local GPU runs 304-1)'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -46,14 +52,13 @@ jobs:
         run: npx vite build --base=/FWB/
 
   desktop-non-exam-e2e:
-    name: Desktop E2E Non-Exam Shard ${{ matrix.shard }}/4
-    needs: gate
+    name: Desktop E2E Non-Exam Shard ${{ matrix.shard }}/6
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     defaults:
       run:
         working-directory: FreeWebCad
@@ -80,11 +85,11 @@ jobs:
           DISABLE_HMR: 'true'
         run: npx playwright test e2e/smoke.spec.ts --project=chromium --workers=1 --trace=off --reporter=line
 
-      - name: Run desktop non-exam E2E shard ${{ matrix.shard }}/4
+      - name: Run desktop non-exam E2E shard ${{ matrix.shard }}/6
         env:
           DISABLE_HMR: 'true'
           PW_SKIP_EXAMS: '1'
-        run: npx playwright test --project=chromium --workers=1 --trace=off --shard=${{ matrix.shard }}/4 --reporter=line
+        run: npx playwright test --project=chromium --workers=1 --trace=off --shard=${{ matrix.shard }}/6 --reporter=line
 
       - name: Upload Playwright report on failure
         if: failure()
@@ -99,7 +104,6 @@ jobs:
 
   desktop-exam-e2e:
     name: Desktop Exam E2E (${{ matrix.group }})
-    needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -116,8 +120,6 @@ jobs:
             specs: e2e/exam-303-1-part.spec.ts e2e/exam-303-2-boring-slider.spec.ts
           - group: 303-3
             specs: e2e/exam-303-3-part.spec.ts
-          - group: 304-1
-            specs: e2e/exam-304-1-part.spec.ts
           - group: 304-3-3-308-1-308-2
             specs: e2e/exam-304-3-3-rubber-cap.spec.ts e2e/exam-308-1-rotary-base.spec.ts e2e/exam-308-2-blade.spec.ts
           - group: 308-3
@@ -164,15 +166,11 @@ jobs:
             FreeWebCad/playwright-report/
             FreeWebCad/test-results/
 
-  tablet-e2e:
-    name: Tablet E2E (${{ matrix.project }})
-    needs: gate
+  desktop-exam-304-1:
+    name: Desktop Exam E2E (304-1 optional cloud)
+    if: github.event_name == 'workflow_dispatch' && inputs.include_304_1 == true
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        project: [tablet-landscape, tablet-portrait]
     defaults:
       run:
         working-directory: FreeWebCad
@@ -199,16 +197,75 @@ jobs:
           DISABLE_HMR: 'true'
         run: npx playwright test e2e/smoke.spec.ts --project=chromium --workers=1 --trace=off --reporter=line
 
-      - name: Run tablet E2E (${{ matrix.project }})
+      - name: Run desktop exam E2E (304-1)
         env:
           DISABLE_HMR: 'true'
-        run: npx playwright test e2e/tablet/ --project=${{ matrix.project }} --workers=1 --trace=off --reporter=line
+        run: npx playwright test e2e/exam-304-1-part.spec.ts --project=chromium --workers=1 --trace=off --reporter=line
 
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: tablet-e2e-${{ matrix.project }}-${{ github.run_id }}
+          name: desktop-exam-304-1-${{ github.run_id }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            FreeWebCad/playwright-report/
+            FreeWebCad/test-results/
+
+  tablet-e2e:
+    name: Tablet E2E (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: tablet-landscape-301-1
+            project: tablet-landscape
+            specs: e2e/tablet/exam-301-1-faucet-handle.tablet.spec.ts
+          - group: tablet-landscape-others
+            project: tablet-landscape
+            specs: e2e/tablet/exam-302-1-bottle.tablet.spec.ts e2e/tablet/exam-308-2-blade.tablet.spec.ts e2e/tablet/tabletDimensionAnchorRegression.spec.ts e2e/tablet/tabletFullModelingLoop.spec.ts e2e/tablet/tabletGesturesAndStylus.spec.ts e2e/tablet/tabletLayoutAndDrawer.spec.ts e2e/tablet/tabletPwaAndStability.spec.ts e2e/tablet/tabletSketchAndKeypad.spec.ts
+          - group: tablet-portrait-all
+            project: tablet-portrait
+            specs: e2e/tablet/
+    defaults:
+      run:
+        working-directory: FreeWebCad
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: FreeWebCad/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium & system deps
+        run: npx playwright install --with-deps chromium
+
+      - name: Warm up Vite dep-optimizer cache
+        env:
+          DISABLE_HMR: 'true'
+        run: npx playwright test e2e/smoke.spec.ts --project=chromium --workers=1 --trace=off --reporter=line
+
+      - name: Run tablet E2E (${{ matrix.group }})
+        env:
+          DISABLE_HMR: 'true'
+        run: npx playwright test ${{ matrix.specs }} --project=${{ matrix.project }} --workers=1 --trace=off --reporter=line
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tablet-e2e-${{ matrix.group }}-${{ github.run_id }}
           if-no-files-found: ignore
           retention-days: 7
           path: |
