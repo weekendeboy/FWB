@@ -25,6 +25,7 @@ import {
   exportStepViaUI,
   inspectStepFileContent,
   zoomViewportByWheel,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 
 const SCREENSHOT_DIR = 'test-results/gate3l';
@@ -67,7 +68,7 @@ async function verifyStepRoundTripUI(
   const stepReport = inspectStepFileContent(exported.content);
 
   const header = page.locator('header');
-  await header.getByTestId('btn-new-document').click();
+  await createNewDocumentUI(page);
   await waitForCadAndSolverIdle(page);
   const emptyHealth = await getSolidHealthSnapshot(page);
   expect(emptyHealth.payloadCount).toBe(0);
@@ -377,7 +378,7 @@ test.describe('Gate 3.L: 共用草圖輪廓解析與 OCCT/視埠五大效能引�
     expect(chordStepReport.solids).toBe(1);
 
     // Part B：開新檔建立 Bullseye（同心三圓 R=40 / R=25 / R=10），驗證外環帶內孔面積與中央島嶼個別點選伸長
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page);
 
     await enterSketchOnDatumPlaneUI(page, '前基準面');

@@ -20,12 +20,22 @@ import {
 import { useSketchStore } from '../store/useSketchStore';
 import { useCadStore } from '../store/useCadStore';
 import { useUIStore } from '../store/useUIStore';
+import { useAssemblyStore } from '../store/useAssemblyStore';
 import {
+  MATE_TOUCH_DRAG_THRESHOLD_PX,
   TOUCH_DRAG_THRESHOLD_PX,
   TOUCH_NAV_COOLDOWN_MS,
   computeTwoFingerGesture,
   type ScreenPoint,
 } from './interaction/touchGestureState';
+import {
+  computeFitFrustum,
+  distanceToNormalizedZoom,
+  normalizedZoomToDistance,
+  orthoZoomToNormalized,
+  normalizedToOrthoZoom,
+} from './interaction/touchNavMath';
+import { computeSceneBoundingBox } from './utils/viewportBoundingBox';
 
 export type CameraProjectionMode = 'PERSPECTIVE' | 'ORTHOGRAPHIC';
 
@@ -66,6 +76,9 @@ export class ViewportController {
 
   // 多點觸控指標追蹤（選項 A：單指旋轉 >=10px、雙指縮放平移、嚴禁三指手勢）
   private activeTouchPointers: Map<number, ScreenPoint> = new Map();
+  private touchPointerGen: Map<number, number> = new Map();
+  private touchPointerSeq = 0;
+  private touchCleanupTimers: Set<ReturnType<typeof setTimeout>> = new Set();
   private touchStartPos: ScreenPoint | null = null;
   private isSingleTouchOrbitActive = false;
   private isTwoFingerActive = false;
@@ -81,6 +94,7 @@ export class ViewportController {
   private scene?: THREE.Scene;
 
   private onUpdateCallback?: () => void;
+  private zoomListeners: Set<(normalizedZoom: number) => void> = new Set();
   private boundingBoxProvider: (() => THREE.Box3 | null) | null = null;
   private animationToken = 0;
   private _isAnimating = false;
@@ -252,13 +266,137 @@ export class ViewportController {
 
   private notifyUpdate(): void {
     this.onUpdateCallback?.();
+    if (this.zoomListeners.size > 0) {
+      const norm = this.getNormalizedZoom();
+      this.zoomListeners.forEach((cb) => cb(norm));
+    }
   }
+
+  /**
+   * 訂閱視角縮放比例變化 (0..1 對數正規化)，供獨立縮放滑桿即時同步
+   */
+  public subscribeZoomChange(listener: (normalizedZoom: number) => void): () => void {
+    this.zoomListeners.add(listener);
+    return () => {
+      this.zoomListeners.delete(listener);
+    };
+  }
+
+  /**
+   * 依球座標增量旋轉視角 (供虛擬旋轉搖桿呼叫，自動夾限避免極點萬向鎖)
+   */
+  public orbitByDelta(dAzimuthRad: number, dPolarRad: number): void {
+    this.animationToken += 1;
+    this._isAnimating = false;
+    const offset = new THREE.Vector3().subVectors(this.perspectiveCamera.position, this.target);
+    if (offset.lengthSq() < 1e-6) {
+      offset.set(1, 1, 1);
+    }
+    const spherical = new THREE.Spherical().setFromVector3(offset);
+    spherical.theta += dAzimuthRad;
+    spherical.phi = THREE.MathUtils.clamp(spherical.phi + dPolarRad, 0.08, Math.PI - 0.08);
+    offset.setFromSpherical(spherical);
+    this.perspectiveCamera.position.copy(this.target).add(offset);
+    this.perspectiveCamera.up.set(0, 1, 0);
+    this.perspectiveCamera.lookAt(this.target);
+    this.perspectiveCamera.updateMatrixWorld();
+    this.syncCameras();
+    this.notifyUpdate();
+  }
+
+  /**
+   * 取得目前相機相對於目標點的方位角／極角 (角度制，供搖桿即時顯示)
+   */
+  public getOrbitAnglesDeg(): { azimuth: number; polar: number } {
+    const offset = new THREE.Vector3().subVectors(this.perspectiveCamera.position, this.target);
+    const spherical = new THREE.Spherical().setFromVector3(offset);
+    return {
+      azimuth: Math.round(THREE.MathUtils.radToDeg(spherical.theta)),
+      polar: Math.round(THREE.MathUtils.radToDeg(spherical.phi)),
+    };
+  }
+
+  /**
+   * 取得對數正規化縮放值 (0 = 最遠縮小, 1 = 最近放大)
+   */
+  public getNormalizedZoom(): number {
+    if (this.projectionMode === 'ORTHOGRAPHIC') {
+      return orthoZoomToNormalized(this.orthographicCamera.zoom, 0.1, 12);
+    }
+    const distance = this.perspectiveCamera.position.distanceTo(this.target);
+    return distanceToNormalizedZoom(distance, this.minDistance, this.maxDistance);
+  }
+
+  /**
+   * 設定對數正規化縮放值 (0 = 最遠縮小, 1 = 最近放大)，不改變相機旋轉方向
+   */
+  public setNormalizedZoom(t: number): void {
+    this.animationToken += 1;
+    this._isAnimating = false;
+    if (this.projectionMode === 'ORTHOGRAPHIC') {
+      this.orthographicCamera.zoom = normalizedToOrthoZoom(t, 0.1, 12);
+      this.orthographicCamera.updateProjectionMatrix();
+    } else {
+      const nextDist = normalizedZoomToDistance(t, this.minDistance, this.maxDistance);
+      const dir = new THREE.Vector3().subVectors(this.perspectiveCamera.position, this.target);
+      if (dir.lengthSq() < 1e-6) {
+        dir.set(1, 1, 1);
+      }
+      dir.normalize();
+      this.perspectiveCamera.position.copy(this.target).addScaledVector(dir, nextDist);
+      this.perspectiveCamera.updateMatrixWorld();
+    }
+    this.syncCameras();
+    this.notifyUpdate();
+  }
+
+  /**
+   * 重置視角為標準等角並執行最適大小 (供搖桿雙擊使用)
+   */
+  public resetViewOrientation(): void {
+    this.setOrientation('ISOMETRIC', false);
+    this.zoomToFit();
+  }
+
+  private clearTouchCleanupTimers(): void {
+    this.touchCleanupTimers.forEach((timerId) => clearTimeout(timerId));
+    this.touchCleanupTimers.clear();
+  }
+
+  private onWindowBlur = (): void => {
+    this.clearTouchCleanupTimers();
+    this.activeTouchPointers.clear();
+    this.touchPointerGen.clear();
+    this.touchStartPos = null;
+    this.isSingleTouchOrbitActive = false;
+    this.isTwoFingerActive = false;
+    this.isTouchNavigating = false;
+  };
+
+  // Capture 階段兜底清理：子層浮動面板若呼叫 stopPropagation() 阻止氣泡至 window，
+  // 透過 macrotask (setTimeout 0) 在同一次事件派發完成後再回收殘留 pointerId，
+  // 不影響 React onPointerUp 同步讀取 getActiveTouchCount()，同時徹底杜絕 pointerId 洩漏。
+  private onPointerEndCapture = (e: PointerEvent): void => {
+    if (e.pointerType !== 'touch') return;
+    const pid = e.pointerId;
+    const capturedGen = this.touchPointerGen.get(pid);
+    if (capturedGen === undefined) return;
+    const timerId = setTimeout(() => {
+      this.touchCleanupTimers.delete(timerId);
+      if (this.touchPointerGen.get(pid) !== capturedGen) return;
+      this.endTouchPointer(pid);
+    }, 0);
+    this.touchCleanupTimers.add(timerId);
+  };
 
   private initEventListeners(): void {
     this.domElement.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerCancel);
+    window.addEventListener('pointerup', this.onPointerEndCapture, true);
+    window.addEventListener('pointercancel', this.onPointerEndCapture, true);
+    window.addEventListener('blur', this.onWindowBlur);
     this.domElement.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
   }
@@ -268,9 +406,14 @@ export class ViewportController {
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerCancel);
+    window.removeEventListener('pointerup', this.onPointerEndCapture, true);
+    window.removeEventListener('pointercancel', this.onPointerEndCapture, true);
+    window.removeEventListener('blur', this.onWindowBlur);
     this.domElement.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('keydown', this.onKeyDown);
+    this.clearTouchCleanupTimers();
     this.activeTouchPointers.clear();
+    this.touchPointerGen.clear();
     this.touchStartPos = null;
     this.isSingleTouchOrbitActive = false;
     this.isTwoFingerActive = false;
@@ -448,6 +591,7 @@ export class ViewportController {
   }
 
   private endTouchPointer(pointerId: number): void {
+    this.touchPointerGen.delete(pointerId);
     if (!this.activeTouchPointers.has(pointerId)) return;
     this.activeTouchPointers.delete(pointerId);
 
@@ -486,8 +630,10 @@ export class ViewportController {
       return;
     }
 
-    // 選項 A 多點觸控追蹤（僅 touch）
+    // 選項 A 多點觸控追蹤（僅 touch；草圖模式保留雙指縮放／平移，單指旋轉由 onPointerMove 擋除）
     if (e.pointerType === 'touch') {
+      this.touchPointerSeq += 1;
+      this.touchPointerGen.set(e.pointerId, this.touchPointerSeq);
       this.activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const count = this.activeTouchPointers.size;
 
@@ -562,13 +708,24 @@ export class ViewportController {
       if (this.isTwoFingerActive || this.isTouchNavigating && !this.isSingleTouchOrbitActive) {
         return;
       }
-      if (useSketchStore.getState().isSketching || useUIStore.getState().isBoxSelectMode) {
+      const uiForOrbit = useUIStore.getState();
+      if (useSketchStore.getState().isSketching || uiForOrbit.isBoxSelectMode) {
         return;
       }
       if (!this.isSingleTouchOrbitActive) {
         if (!this.touchStartPos) return;
+        const asmForOrbit = useAssemblyStore.getState();
+        const isSingleFacePicking =
+          uiForOrbit.isWaitingForSketchPlane ||
+          uiForOrbit.activeDialog === 'MEASURE' ||
+          (asmForOrbit.isAssemblyMode &&
+            (uiForOrbit.activePropertyManager?.data?.assemblyPanel === 'MATE' ||
+              asmForOrbit.rebindMateContext !== null));
+        const orbitThreshold = isSingleFacePicking
+          ? MATE_TOUCH_DRAG_THRESHOLD_PX
+          : TOUCH_DRAG_THRESHOLD_PX;
         const dist = Math.hypot(curr.x - this.touchStartPos.x, curr.y - this.touchStartPos.y);
-        if (dist < TOUCH_DRAG_THRESHOLD_PX) {
+        if (dist < orbitThreshold) {
           return;
         }
         this.isSingleTouchOrbitActive = true;
@@ -775,6 +932,7 @@ export class ViewportController {
       if (this.pivotIndicator.visible) {
         this.updatePivotIndicatorScale();
       }
+      this.notifyUpdate();
       return;
     }
 
@@ -832,6 +990,7 @@ export class ViewportController {
     if (this.pivotIndicator.visible) {
       this.updatePivotIndicatorScale();
     }
+    this.notifyUpdate();
   }
 
   /**
@@ -868,13 +1027,23 @@ export class ViewportController {
     }
     dir.normalize();
 
+    const aspect =
+      (this.domElement.clientWidth || 800) /
+      Math.max(this.domElement.clientHeight || 600, 1);
+    const vFovRad = (this.perspectiveCamera.fov * Math.PI) / 180;
+    const frustum = computeFitFrustum({
+      sizeX: size.x,
+      sizeY: size.y,
+      sizeZ: size.z,
+      aspect,
+      vFovRad,
+      margin: 1.3,
+      perspectiveMargin: 1.5,
+    });
+
     if (this.projectionMode === 'ORTHOGRAPHIC') {
-      const margin = 1.3;
-      const aspect =
-        (this.domElement.clientWidth || 800) /
-        Math.max(this.domElement.clientHeight || 600, 1);
-      const h = maxDim * margin;
-      const w = h * aspect;
+      const w = frustum.orthoWidth;
+      const h = frustum.orthoHeight;
 
       this.orthographicCamera.left = -w / 2;
       this.orthographicCamera.right = w / 2;
@@ -885,9 +1054,11 @@ export class ViewportController {
       this.orthographicCamera.lookAt(this.target);
       this.orthographicCamera.updateProjectionMatrix();
     } else {
-      const fov = (this.perspectiveCamera.fov * Math.PI) / 180;
-      let cameraDistance = Math.abs(maxDim / 2 / Math.tan(fov / 2)) * 1.5;
-      cameraDistance = THREE.MathUtils.clamp(cameraDistance, this.minDistance, this.maxDistance);
+      const cameraDistance = THREE.MathUtils.clamp(
+        frustum.perspectiveDistance,
+        this.minDistance,
+        this.maxDistance
+      );
 
       this.perspectiveCamera.position.copy(this.target).addScaledVector(dir, cameraDistance);
       this.perspectiveCamera.lookAt(this.target);
@@ -895,6 +1066,7 @@ export class ViewportController {
     }
 
     this.syncCameras();
+    this.notifyUpdate();
   }
 
   /**
@@ -1006,7 +1178,53 @@ export class ViewportController {
       z: this.camera.position.z,
     };
     // 正視於草圖基準面時，注視焦點與旋轉支點精確錨定於該平面的幾何原點 plane.origin
-    const normalCam = computeNormalToCamera(plane, currentPos, plane.origin);
+    const aspect =
+      (this.domElement.clientWidth || 800) /
+      Math.max(this.domElement.clientHeight || 600, 1);
+    const curDist = Math.hypot(
+      currentPos.x - plane.origin.x,
+      currentPos.y - plane.origin.y,
+      currentPos.z - plane.origin.z
+    );
+
+    let requiredH = 0;
+    const sketchState = useSketchStore.getState();
+    if (sketchState.isSketching && Object.keys(sketchState.entities).length === 0) {
+      requiredH = Math.max(requiredH, 120);
+    }
+
+    if (this.scene) {
+      const sceneBox = computeSceneBoundingBox(this.scene);
+      if (sceneBox && !sceneBox.isEmpty()) {
+        const xs = [sceneBox.min.x, sceneBox.max.x];
+        const ys = [sceneBox.min.y, sceneBox.max.y];
+        const zs = [sceneBox.min.z, sceneBox.max.z];
+        let maxAbsU = 0;
+        let maxAbsV = 0;
+        for (const cx of xs) {
+          for (const cy of ys) {
+            for (const cz of zs) {
+              const dx = cx - plane.origin.x;
+              const dy = cy - plane.origin.y;
+              const dz = cz - plane.origin.z;
+              const u = dx * plane.xDir.x + dy * plane.xDir.y + dz * plane.xDir.z;
+              const v = dx * plane.yDir.x + dy * plane.yDir.y + dz * plane.yDir.z;
+              if (Math.abs(u) > maxAbsU) maxAbsU = Math.abs(u);
+              if (Math.abs(v) > maxAbsV) maxAbsV = Math.abs(v);
+            }
+          }
+        }
+        const safeAspect = Math.max(0.25, aspect);
+        const boxReqH = Math.max(2 * maxAbsV * 1.35, (2 * maxAbsU * 1.35) / safeAspect);
+        requiredH = Math.max(requiredH, boxReqH);
+      }
+    }
+
+    const preferredDistance =
+      requiredH > 0
+        ? Math.max(Math.min(Math.max(curDist, 20), 3000), requiredH / 0.8)
+        : undefined;
+    const normalCam = computeNormalToCamera(plane, currentPos, plane.origin, preferredDistance);
 
     const targetVec = new THREE.Vector3(normalCam.target.x, normalCam.target.y, normalCam.target.z);
     const posVec = new THREE.Vector3(normalCam.position.x, normalCam.position.y, normalCam.position.z);
@@ -1014,16 +1232,17 @@ export class ViewportController {
 
     const updateOrthoFrustum = () => {
       if (this.projectionMode === 'ORTHOGRAPHIC' || this.camera instanceof THREE.OrthographicCamera) {
-        const aspect =
+        const currentAspect =
           (this.domElement.clientWidth || 800) /
           Math.max(this.domElement.clientHeight || 600, 1);
         const distance = posVec.distanceTo(targetVec);
         const h = Math.max(distance * 0.8, 20);
-        const w = h * aspect;
+        const w = h * currentAspect;
         this.orthographicCamera.left = -w / 2;
         this.orthographicCamera.right = w / 2;
         this.orthographicCamera.top = h / 2;
         this.orthographicCamera.bottom = -h / 2;
+        this.orthographicCamera.zoom = 1;
         this.orthographicCamera.updateProjectionMatrix();
       }
     };

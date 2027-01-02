@@ -35,6 +35,20 @@ const MATE_LABELS: Record<MateType, string> = {
   SCREW: '螺桿',
 };
 
+const stopViewportOverlayEvent = (e: React.PointerEvent | React.MouseEvent): void => {
+  e.stopPropagation();
+};
+
+export const MATE_POPUP_OVERLAY_HANDLERS = {
+  onPointerDown: stopViewportOverlayEvent,
+  onPointerUp: stopViewportOverlayEvent,
+  onPointerMove: stopViewportOverlayEvent,
+  onPointerCancel: stopViewportOverlayEvent,
+  onMouseDown: stopViewportOverlayEvent,
+  onMouseUp: stopViewportOverlayEvent,
+  onClick: stopViewportOverlayEvent,
+} as const;
+
 export const MatePopupToolbar: React.FC = () => {
   const isAssemblyMode = useAssemblyStore((s) => s.isAssemblyMode);
   const pendingMateTargets = useAssemblyStore((s) => s.pendingMateTargets);
@@ -122,21 +136,23 @@ export const MatePopupToolbar: React.FC = () => {
     );
     if (result.ok) {
       clearPendingMateTargets();
-    } else {
+    } else if (result.conflictingMateIds.length > 0) {
       setErrorMsg(`結合衝突: ${result.conflictingMateIds.join(', ')}`);
+    } else {
+      setErrorMsg('結合無法收斂，請嘗試翻轉對齊或調整零件位置');
     }
   };
 
   return (
     <div
       data-testid="mate-popup-toolbar"
+      data-viewport-overlay="true"
       className="absolute z-40 bg-slate-800/95 backdrop-blur border border-slate-600 rounded-md shadow-2xl p-1.5 flex flex-col gap-1.5 select-none pointer-events-auto"
       style={{
         left: `${Math.max(12, matePopupPos.x + 12)}px`,
         top: `${Math.max(12, matePopupPos.y + 12)}px`,
       }}
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
+      {...MATE_POPUP_OVERLAY_HANDLERS}
     >
       <div className="flex items-center gap-1">
         {options.slice(0, 5).map((mt) => (

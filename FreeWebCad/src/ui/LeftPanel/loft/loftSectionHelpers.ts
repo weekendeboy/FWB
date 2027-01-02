@@ -44,7 +44,17 @@ export function resolveDefaultLoftSections(
   if (fromSelection.length >= 2) {
     return fromSelection;
   }
+  const consumedSketchIds = collectConsumedSketchIds(bodyFeatures);
+  const unconsumedSketches = availableSketches.filter((sk) => !consumedSketchIds.has(sk.id));
+
   if (fromSelection.length === 1) {
+    if (
+      fromSelection[0].refType === 'SKETCH' &&
+      unconsumedSketches.length >= 2 &&
+      unconsumedSketches.some((sk) => sk.id === fromSelection[0].refId)
+    ) {
+      return unconsumedSketches.map((sk) => ({ refType: 'SKETCH', refId: sk.id }));
+    }
     const selIdx = availableSketches.findIndex((s) => s.id === fromSelection[0].refId);
     if (selIdx > 0) {
       return [
@@ -59,8 +69,6 @@ export function resolveDefaultLoftSections(
     return fromSelection;
   }
 
-  const consumedSketchIds = collectConsumedSketchIds(bodyFeatures);
-  const unconsumedSketches = availableSketches.filter((sk) => !consumedSketchIds.has(sk.id));
   if (unconsumedSketches.length >= 2) {
     return unconsumedSketches.map((sk) => ({ refType: 'SKETCH', refId: sk.id }));
   }

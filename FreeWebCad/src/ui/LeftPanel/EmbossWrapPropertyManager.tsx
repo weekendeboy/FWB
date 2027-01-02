@@ -23,6 +23,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
+import { resolveDefaultSketchId } from './defaultSketchResolver';
 import { useCadStore } from '../../store/useCadStore';
 import {
   EmbossWrapFeature,
@@ -97,15 +98,10 @@ export const EmbossWrapPropertyManager: React.FC = () => {
     [upstreamFeatures]
   );
 
-  const defaultSketchId = useMemo(() => {
-    const sel = availableSketches.find(
-      (s) => selectedIds.includes(s.id) || s.id === activeFeatureId
-    );
-    if (sel) return sel.id;
-    return availableSketches.length > 0
-      ? availableSketches[availableSketches.length - 1].id
-      : '';
-  }, [availableSketches, selectedIds, activeFeatureId]);
+  const defaultSketchId = useMemo(
+    () => resolveDefaultSketchId(upstreamFeatures, selectedIds, activeFeatureId, availableSketches),
+    [upstreamFeatures, availableSketches, selectedIds, activeFeatureId]
+  );
 
   const [sourceSketchId, setSourceSketchId] = useState<string>(defaultSketchId);
   const [targetSolidFeatureId, setTargetSolidFeatureId] = useState<string>('');

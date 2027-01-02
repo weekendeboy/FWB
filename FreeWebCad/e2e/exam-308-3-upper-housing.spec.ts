@@ -19,6 +19,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 import { measureGroundTruthStepNode } from './helpers/stepTruthNode';
 
@@ -968,13 +969,20 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     await frameSketchBoxUI(page, 16, 44, -64, -40);
 
     await drawLineSegmentUI(page, pLB1[0], pLB1[1], pLB2[0], pLB2[1]);
+    const ptRT2 = (r: number, t: number): { x: number; y: number } => {
+      const [x, y] = ptRT(r, t);
+      return { x, y };
+    };
     await drawThreePointArcUI(page, pLB2[0], pLB2[1], pLB3[0], pLB3[1], ...ptRT(62.5, 0));
+    await placeSmartDimensionUI(page, [ptRT2(62.5, 0)], ptRT2(66, 0), '62.5');
     await drawLineSegmentUI(page, pLB3[0], pLB3[1], pLB4[0], pLB4[1]);
     await drawLineSegmentUI(page, pLB4[0], pLB4[1], pLB1[0], pLB1[1]);
 
     await drawThreePointArcUI(page, pLS1[0], pLS1[1], pLS2[0], pLS2[1], ...ptRT(58.5, 0));
+    await placeSmartDimensionUI(page, [ptRT2(58.5, 0)], ptRT2(55.5, 0), '58.5');
     await drawLineSegmentUI(page, pLS2[0], pLS2[1], pLS3[0], pLS3[1]);
     await drawThreePointArcUI(page, pLS3[0], pLS3[1], pLS4[0], pLS4[1], ...ptRT(60.5, 0));
+    await placeSmartDimensionUI(page, [ptRT2(60.5, 0)], ptRT2(64, 0), '60.5');
     await drawLineSegmentUI(page, pLS4[0], pLS4[1], pLS1[0], pLS1[1]);
     await confirmSketchViaUI(page);
     await executePadUI(page, { depth: 2 });
@@ -988,8 +996,10 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
 
     await drawLineSegmentUI(page, pLL1[0], pLL1[1], pLB2[0], pLB2[1]);
     await drawThreePointArcUI(page, pLB2[0], pLB2[1], pLB3[0], pLB3[1], ...ptRT(62.5, 0));
+    await placeSmartDimensionUI(page, [ptRT2(62.5, 0)], ptRT2(66, 0), '62.5');
     await drawLineSegmentUI(page, pLB3[0], pLB3[1], pLL4[0], pLL4[1]);
     await drawThreePointArcUI(page, pLL4[0], pLL4[1], pLL1[0], pLL1[1], ...ptRT(60.5, 0));
+    await placeSmartDimensionUI(page, [ptRT2(60.5, 0)], ptRT2(57, 0), '60.5');
     await confirmSketchViaUI(page);
     await executePadUI(page, { depth: 3 });
 
@@ -1060,7 +1070,7 @@ test.describe('15200-1060308 (308-3 調理機上座) 100% 全 UI 模擬與雙重
     expect(stepReport.toroidalSurfaces).toBeGreaterThanOrEqual(3);
 
     // 閘門二：開新空白檔 ➔ OpenFileDialog 重讀 STEP 往返閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 20000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

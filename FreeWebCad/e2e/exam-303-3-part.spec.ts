@@ -33,6 +33,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
   type Point2D,
   type Point3D,
 } from './helpers/fullUiCadHelper';
@@ -1557,7 +1558,7 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     {
       const box = await getCanvasBox(page);
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      for (let z = 0; z < 5; z++) {
+      for (let z = 0; z < 2; z++) {
         await page.mouse.wheel(0, 220);
         await page.waitForTimeout(50);
       }
@@ -1606,7 +1607,7 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     {
       const box = await getCanvasBox(page);
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      for (let z = 0; z < 4; z++) {
+      for (let z = 0; z < 2; z++) {
         await page.mouse.wheel(0, 220);
         await page.waitForTimeout(50);
       }
@@ -1679,7 +1680,7 @@ test.describe('Exam 303-3 刻度旋轉軸 — 階段二全 UI 模擬驗證', () 
     }
 
     // 閘門二：開新文件 ➔ OpenFileDialog 重讀 STEP 往返閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30_000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

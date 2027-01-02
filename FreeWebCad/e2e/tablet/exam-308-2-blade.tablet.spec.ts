@@ -24,6 +24,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from '../helpers/fullUiCadHelper';
 import { measureGroundTruthStepNode } from '../helpers/stepTruthNode';
 import {
@@ -100,7 +101,7 @@ async function createDatumPlaneOffsetZTabletUI(
   offsetMm: number,
   tracker: TabletKeypadTracker
 ): Promise<void> {
-  const drawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '基準面');
+  const drawer = await openFeatureFromRibbonTabletUI(page, '特徵', '基準面');
   await expect(drawer).toContainText(/基準面|Datum Plane/);
 
   await drawer.locator('select').first().selectOption('plane-front');
@@ -145,7 +146,7 @@ async function executePadTabletUI(
   tracker: TabletKeypadTracker,
   screenshotHook?: FingerScreenshotHook
 ): Promise<void> {
-  const drawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '伸長填料');
+  const drawer = await openFeatureFromRibbonTabletUI(page, '特徵', '伸長填料');
   await expect(drawer).toContainText(/伸長填料|Pad/);
 
   await fillTabletNumberInput(page, drawer.getByTestId('pad-depth-input'), depth, tracker, screenshotHook);
@@ -161,7 +162,7 @@ async function executePocketSymmetricTabletUI(
   depth: number,
   tracker: TabletKeypadTracker
 ): Promise<void> {
-  const drawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '伸長除料');
+  const drawer = await openFeatureFromRibbonTabletUI(page, '特徵', '伸長除料');
   await expect(drawer).toContainText(/伸長除料|Pocket/);
 
   await drawer.locator('select').nth(1).selectOption('MID_PLANE');
@@ -179,7 +180,7 @@ async function executeCircularPatternZTabletUI(
   count: number,
   tracker: TabletKeypadTracker
 ): Promise<void> {
-  const drawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '環狀陣列');
+  const drawer = await openFeatureFromRibbonTabletUI(page, '特徵', '環狀陣列');
   await expect(drawer).toContainText(/環狀陣列|Circular/);
 
   const zAxisBtn = drawer.getByRole('button', { name: 'Z 軸', exact: true });
@@ -390,7 +391,7 @@ test.describe('Tablet Exam 15200-1060308 2/3 (調理機旋轉切刀) — 平板�
     await confirmSketchTabletUI(page);
 
     // 放樣除料
-    const loftDrawer = await openFeatureFromRibbonTabletUI(page, '特徵 (Features)', '放樣除料');
+    const loftDrawer = await openFeatureFromRibbonTabletUI(page, '特徵', '放樣除料');
     await expect(loftDrawer).toContainText(/放樣除料|Loft Cut/);
 
     const sectionPicker = loftDrawer.locator('select[aria-label="加入放樣截面"]');
@@ -586,9 +587,7 @@ test.describe('Tablet Exam 15200-1060308 2/3 (調理機旋轉切刀) — 平板�
     expect(stepReport.bsplineSurfaces).toBe(truthReport.bsplineSurfaces);
 
     // Gate 2: 開新檔 -> OpenFileDialog 重讀閉環驗證（比對體積與面數）
-    const newDocBtn = header.getByTestId('btn-new-document');
-    await newDocBtn.scrollIntoViewIfNeeded();
-    await newDocBtn.click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30_000);
     expect((await getSolidHealthSnapshot(page)).payloadCount).toBe(0);
 

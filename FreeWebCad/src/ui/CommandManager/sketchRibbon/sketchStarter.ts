@@ -13,6 +13,8 @@ import {
 import { TopoSubShapeRef } from '../../../types/tnp';
 import { SketchFeature } from '../../../types/features';
 import { SketchEntity, SketchConstraint } from '../../../types/sketch';
+import { isTabletLayout } from '../../../utils/deviceProfile';
+import { getSketchToolPrompt } from '../../../utils/sketchToolPrompts';
 
 export const resolveSelectedPlaneOrFace = (): {
   planeId: string;
@@ -39,59 +41,82 @@ const scheduleNormalToSketch = (): void => {
 };
 
 export const tryStartSketch = (requestedTool: SketchActiveTool = 'SELECT'): boolean => {
+  const uiState = useUIStore.getState();
+  const isTouch = isTabletLayout(uiState.layoutMode);
   const resolved = resolveSelectedPlaneOrFace();
   if (resolved === 'REJECTED_CURVED') {
-    useUIStore.getState().setStatusMessage('請選取平坦表面或基準面以建立草圖');
+    uiState.setStatusMessage('請選取平坦表面或基準面以建立草圖', { severity: 'warning' });
     return false;
   }
   if (resolved) {
     useSketchStore
       .getState()
       .startSketch(`sketch-${Date.now()}`, resolved.planeId, resolved.planeDef, resolved.supportFaceRef);
-    useUIStore.getState().setIsWaitingForSketchPlane(false);
-    useUIStore.getState().setActiveRibbonTab('SKETCH');
-    if (requestedTool === 'TRIM') {
-      useUIStore.getState().setStatusMessage('剪裁圖元：請按住滑鼠左鍵劃過欲修剪之實體線段 (Power Trim)，或單擊修剪至最近交點');
-    } else if (requestedTool === 'EXTEND') {
-      useUIStore.getState().setStatusMessage('延伸邊線：點選線段或圓弧端點以延伸至鄰近實體邊界');
-    } else {
-      useUIStore.getState().setStatusMessage(`已在 ${resolved.planeDef.name} 建立草圖`);
-    }
+    uiState.setIsWaitingForSketchPlane(false);
+    uiState.setActiveRibbonTab('SKETCH');
     if (requestedTool && requestedTool !== 'SELECT') {
       useSketchStore.getState().setActiveTool(requestedTool);
+      const sketchState = useSketchStore.getState();
+      uiState.setStatusMessage(
+        getSketchToolPrompt(requestedTool, {
+          isTouch,
+          rectMode: sketchState.rectMode,
+          circleMode: sketchState.circleMode,
+        })
+      );
+    } else {
+      uiState.setStatusMessage(`已在 ${resolved.planeDef.name} 建立草圖`);
     }
     scheduleNormalToSketch();
     return true;
   }
 
   // 若未事先選取任何平面：
-  // 防呆體驗最佳化：若當前為無實體模型的空場景，自動預設以「前基準面 (Front Plane)」建立草圖！
   const { meshPayloads, document } = useCadStore.getState();
   if (meshPayloads.length === 0) {
+    // 觸控模式：跳出基準面選擇卡片，避免誤建於預設平面
+    if (isTouch) {
+      uiState.setIsWaitingForSketchPlane(true);
+      uiState.openSketchPlanePicker(requestedTool ?? 'SELECT');
+      uiState.setStatusMessage('草圖繪製：請選擇前／上／右基準面或自訂基準面');
+      return false;
+    }
+
+    // 桌機模式空場景：維持自動以「前基準面」建立草圖（保留既有桌機測試契約）
     const frontPlaneDef = getSketchPlaneFromId('plane-front', document);
     useSketchStore
       .getState()
       .startSketch(`sketch-${Date.now()}`, 'plane-front', frontPlaneDef);
-    useUIStore.getState().setIsWaitingForSketchPlane(false);
-    useUIStore.getState().setActiveRibbonTab('SKETCH');
-    if (requestedTool === 'TRIM') {
-      useUIStore.getState().setStatusMessage('剪裁圖元：請按住滑鼠左鍵劃過欲修剪之實體線段 (Power Trim)，或單擊修剪至最近交點');
-    } else if (requestedTool === 'EXTEND') {
-      useUIStore.getState().setStatusMessage('延伸邊線：點選線段或圓弧端點以延伸至鄰近實體邊界');
-    } else {
-      useUIStore.getState().setStatusMessage(`已自動在「前基準面」建立草圖 (可在左側特徵樹切換其他基準面)`);
-    }
+    uiState.setIsWaitingForSketchPlane(false);
+    uiState.setActiveRibbonTab('SKETCH');
     if (requestedTool && requestedTool !== 'SELECT') {
       useSketchStore.getState().setActiveTool(requestedTool);
+      const sketchState = useSketchStore.getState();
+      uiState.setStatusMessage(
+        getSketchToolPrompt(requestedTool, {
+          isTouch: false,
+          rectMode: sketchState.rectMode,
+          circleMode: sketchState.circleMode,
+        })
+      );
+    } else {
+      uiState.setStatusMessage('已自動在「前基準面」建立草圖');
     }
     scheduleNormalToSketch();
     return true;
   }
 
   // 先按「草圖繪製」再選面：若未選取任何平面且場景有實體模型，進入等待選取提示狀態
-  useUIStore.getState().setIsWaitingForSketchPlane(true);
-  useUIStore.getState().setActiveRibbonTab('SKETCH');
-  useUIStore.getState().setStatusMessage('草圖繪製：請在視埠中點選實體平坦表面，或於左側特徵樹選取基準面');
+  uiState.setIsWaitingForSketchPlane(true);
+  uiState.setActiveRibbonTab('SKETCH');
+  uiState.setStatusMessage(
+    isTouch
+      ? '草圖繪製：請在視埠中點選實體平坦表面，或點選「基準面」選取'
+      : '草圖繪製：請在視埠中點選實體平坦表面，或於左側特徵樹選取基準面'
+  );
+  if (isTouch) {
+    uiState.openSketchPlanePicker(requestedTool ?? 'SELECT');
+  }
   return false;
 };
 

@@ -12,6 +12,20 @@ import type {
 import type { ViewOrientation } from './viewport';
 import type { AI_COMMAND_JSON_SCHEMA } from '../workers/cad/headless/commandSchema';
 import type { WindowFwcHeadlessAssemblyAPI } from '../utils/headlessAssemblyBridge';
+import type { ASSEMBLY_COMMAND_JSON_SCHEMA } from '../utils/headlessAssemblyJsonEngine';
+import type { HeadlessCapabilityManifest } from '../utils/headlessCapabilityManifest';
+
+export interface WindowFwcHeadlessAssemblyBridgeAPI extends WindowFwcHeadlessAssemblyAPI {
+  execute(rawCommand: unknown): Promise<HeadlessTransactionResult>;
+  executeBatch(
+    commands: readonly unknown[],
+    options?: HeadlessBatchOptions
+  ): Promise<HeadlessBatchResult>;
+  rollback(targetRevision: HeadlessRevisionId): HeadlessRollbackResult;
+  getRevision(): HeadlessRevisionId;
+  resetRevision(): void;
+  getSchema(): typeof ASSEMBLY_COMMAND_JSON_SCHEMA;
+}
 
 /**
  * 瀏覽器主執行緒 Headless AI 幾何橋接層（window.fwcHeadless）型別契約
@@ -66,8 +80,30 @@ export interface HeadlessExportBytesResult {
   message?: string;
 }
 
+export interface HeadlessSnapshotOptions {
+  scope?: 'part' | 'assembly' | 'both';
+  bodyId?: string;
+  inspection?: HeadlessModelInspectionOptions;
+}
+
+export interface HeadlessSnapshotResult {
+  ok: true;
+  scope: 'part' | 'assembly' | 'both';
+  part?: HeadlessModelInspection | null;
+  assembly?: ReturnType<WindowFwcHeadlessAssemblyAPI['getStateSnapshot']>;
+}
+
+export type HeadlessLastReport =
+  | HeadlessTransactionResult
+  | HeadlessBatchResult
+  | HeadlessModelInspection
+  | HeadlessSnapshotResult
+  | HeadlessRollbackResult
+  | { revision: HeadlessRevisionId; inspection: HeadlessModelInspection | null };
+
 export interface WindowFwcHeadlessAPI {
   readonly version: '1.0';
+  manifest(): HeadlessCapabilityManifest;
   whenReady(timeoutMs?: number): Promise<boolean>;
   isReady(): boolean;
   getSchema(): typeof AI_COMMAND_JSON_SCHEMA;
@@ -79,7 +115,10 @@ export interface WindowFwcHeadlessAPI {
     bodyId?: string,
     options?: HeadlessModelInspectionOptions
   ): Promise<HeadlessModelInspection | null>;
+  snapshot(options?: HeadlessSnapshotOptions): Promise<HeadlessSnapshotResult>;
   execute(rawCommand: unknown): Promise<HeadlessTransactionResult>;
+  preview(rawCommand: unknown): Promise<HeadlessTransactionResult>;
+  commit(rawCommand: unknown): Promise<HeadlessTransactionResult>;
   executeBatch(
     commands: readonly unknown[],
     options?: HeadlessBatchOptions
@@ -91,7 +130,8 @@ export interface WindowFwcHeadlessAPI {
   exportWCAD(bodyId?: string, options?: { includeMeshCache?: boolean }): Promise<Uint8Array>;
   syncToViewport(options?: SyncToViewportOptions): Promise<SyncToViewportResult>;
   setCameraView(view: HeadlessCameraView, options?: HeadlessCameraViewOptions): Promise<void>;
-  readonly asm: WindowFwcHeadlessAssemblyAPI;
+  lastReport(): HeadlessLastReport | null;
+  readonly asm: WindowFwcHeadlessAssemblyBridgeAPI;
 }
 
 declare global {

@@ -29,6 +29,7 @@ import {
   world3DToSketch2D,
   enterSketchOnDatumPlaneUI,
   selectSketchRibbonToolUI,
+  placeSmartDimensionUI,
   addSketchRelationViaUI,
   confirmSketchViaUI,
   getSolidHealthSnapshot,
@@ -36,6 +37,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
   type Point2D,
   type Point3D,
 } from './helpers/fullUiCadHelper';
@@ -908,11 +910,14 @@ test.describe('Exam 302-2 塑膠瓶旋蓋 (15200-1060302 2/2) 全 UI 驗證', ()
       { x: 0, y: APEX_Y },
     ]);
     await setConstructionModeUI(page, false);
-    // base-wall 含 2° 拔模，終點關閉 Snap 避免被 6px 垂直對齊吸附拉直成 0° 圓柱
+    // 底邊以自動捕捉+約束繪製確保精確水平與 (0,0) 重合；base-wall 含 2° 拔模，起點捕捉終點關閉 Snap 避免被拉直成 0° 圓柱
+    await drawLineSegmentsUI(page, [
+      { x: 0, y: 0 },
+      { x: R_BASE, y: 0 },
+    ]);
     await drawDraftedPolylineUI(
       page,
       [
-        { x: 0, y: 0 },
         { x: R_BASE, y: 0 },
         { x: R_OUTER_TOP, y: H_OUTER },
       ],
@@ -933,6 +938,7 @@ test.describe('Exam 302-2 塑膠瓶旋蓋 (15200-1060302 2/2) 全 UI 驗證', ()
       { x: 0, y: 0 },
     ]);
     await expectSketchEntityCount(page, 5, '草圖1-基底穹頂');
+    await placeSmartDimensionUI(page, [{ x: R_BASE / 2, y: 0 }], { x: R_BASE / 2, y: -5 }, String(R_BASE));
     await confirmSketchViaUI(page);
     await monitor.assertClean();
 
@@ -998,6 +1004,15 @@ test.describe('Exam 302-2 塑膠瓶旋蓋 (15200-1060302 2/2) 全 UI 驗證', ()
       arcMidpoint(cxEnd, 0, rEnd, 23, -24, 23, 24, true)
     );
     await expectSketchEntityCount(page, 4, '草圖2-中央拱帶');
+    // 約束兩對對稱圓弧為等半徑並鎖定精確半徑 107.05 / 38.132353，避免 UI 亞像素偏移導致 pad-band 底面分裂為 13 面
+    const topMid = arcMidpoint(0, 128.55, rSide, 23, 24, -23, 24, false);
+    const botMid = arcMidpoint(0, -128.55, rSide, -23, -24, 23, -24, false);
+    const leftMid = arcMidpoint(-cxEnd, 0, rEnd, -23, 24, -23, -24, true);
+    const rightMid = arcMidpoint(cxEnd, 0, rEnd, 23, -24, 23, 24, true);
+    await addSketchRelationViaUI(page, [topMid, botMid], '等半徑');
+    await addSketchRelationViaUI(page, [leftMid, rightMid], '等半徑');
+    await placeSmartDimensionUI(page, [topMid], { x: 0, y: 26 }, '107.05');
+    await placeSmartDimensionUI(page, [rightMid], { x: 34, y: 0 }, '38.132353');
     await confirmSketchViaUI(page);
     await monitor.assertClean();
 
@@ -1070,10 +1085,11 @@ test.describe('Exam 302-2 塑膠瓶旋蓋 (15200-1060302 2/2) 全 UI 驗證', ()
     await orbitToDirUI(page, { x: 0.2, y: 0.18, z: -0.96 }, { x: 0, y: 8, z: -30 });
     const negZConeFaces = await findSolidFacesInMesh(
       page,
-      'f => f.centroid.z < -20 && f.avgNormal.z < -0.5 && f.centroid.y < 18'
+      'f => f.min.z < -30 && f.max.y <= 17.1 && f.max.y > 10'
     );
     expect(negZConeFaces.length).toBeGreaterThan(0);
-    await pick3DFaceUI(page, negZConeFaces[0]);
+    const negZConePts = negZConeFaces[0].pts.filter((p) => p.z < -20);
+    await pick3DFaceUI(page, negZConePts.length > 0 ? { ...negZConeFaces[0], pts: negZConePts } : negZConeFaces[0]);
     await leftDock.getByTestId('extrude-surface-offset-input').fill('0.6');
     await leftDock.getByTestId('extrude-reverse-offset-btn').click();
     await setCheckboxByLabelText(page, '自動延伸曲面', true);
@@ -1743,7 +1759,7 @@ test.describe('Exam 302-2 塑膠瓶旋蓋 (15200-1060302 2/2) 全 UI 驗證', ()
     expect(Math.abs(exportedSpansAsc[2] - truth4Spans[2])).toBeLessThanOrEqual(0.5);
 
     // 閘門二：開新檔 ➔ OpenFileDialog 重讀 STEP 往返閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 30_000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

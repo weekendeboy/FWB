@@ -33,6 +33,8 @@ import {
 import { BoxSelectionOverlay, BoxSelectionState } from './BoxSelectionOverlay';
 import { FaceContextToolbar } from './FaceContextToolbar';
 import { TabletViewportControls } from './TabletViewportControls';
+import { TouchNavigationCluster } from './TouchNavigationCluster';
+import { MateBottomSheet } from '../ui/LeftPanel/MateBottomSheet';
 import { SketchOverlay } from './SketchOverlay';
 import { SmartDimensionOverlay } from './SmartDimensionOverlay';
 import { DimensionInputPopover } from '../ui/Dialogs/DimensionInputPopover';
@@ -95,6 +97,12 @@ export const CADViewport: React.FC<CADViewportProps> = ({
 
   const { setStatusCoordinates } = useUIStore();
   const activePropertyManager = useUIStore((s) => s.activePropertyManager);
+  const isWaitingForSketchPlane = useUIStore((s) => s.isWaitingForSketchPlane);
+  const sketchPlanePicker = useUIStore((s) => s.sketchPlanePicker);
+  const setIsWaitingForSketchPlane = useUIStore((s) => s.setIsWaitingForSketchPlane);
+  const openSketchPlanePicker = useUIStore((s) => s.openSketchPlanePicker);
+  const setStatusMessage = useUIStore((s) => s.setStatusMessage);
+  const mateBottomSheetHeightPx = useUIStore((s) => s.mateBottomSheetHeightPx);
   const activeContourSketchId = useCadStore((s) => s.activeContourSketchId);
   const candidateContourRegions = useCadStore((s) => s.candidateContourRegions);
   const hoveredContourId = useCadStore((s) => s.hoveredContourId);
@@ -171,6 +179,16 @@ export const CADViewport: React.FC<CADViewportProps> = ({
   const [isGizmoHovered, setIsGizmoHovered] = useState(false);
 
   const gizmoDragSnapshotRef = useRef<GizmoDragSnapshot | null>(null);
+  useEffect(() => {
+    const gizmoBottom = isTablet
+      ? mateBottomSheetHeightPx > 0
+        ? mateBottomSheetHeightPx + 120
+        : 124
+      : 16;
+    gizmoRef.current?.setBottomOffset(gizmoBottom);
+    requestRender();
+  }, [isTablet, mateBottomSheetHeightPx, gizmoRef, requestRender]);
+
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
@@ -594,6 +612,43 @@ export const CADViewport: React.FC<CADViewportProps> = ({
       {/* 3D WebGL Canvas 實體 */}
       <canvas ref={canvasRef} className="w-full h-full block touch-none" />
 
+      {/* 等待點選 3D 模型平坦表面建立草圖之非阻斷橫幅 */}
+      {isWaitingForSketchPlane && !isSketching && !sketchPlanePicker?.isOpen && (
+        <div
+          data-testid="waiting-sketch-plane-banner"
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute inset-x-0 top-14 z-30 flex justify-center px-3"
+        >
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/95 border border-sky-400/70 text-sky-100 text-xs font-medium shadow-xl backdrop-blur-sm"
+          >
+            <span>請直接點選 3D 模型平坦表面（或基準面）以建立草圖</span>
+            <button
+              type="button"
+              data-testid="waiting-plane-open-picker-btn"
+              onClick={() => openSketchPlanePicker('SELECT')}
+              className="min-h-[32px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] text-slate-200 cursor-pointer shrink-0"
+            >
+              選基準面
+            </button>
+            <button
+              type="button"
+              data-testid="waiting-plane-cancel-btn"
+              onClick={() => {
+                setIsWaitingForSketchPlane(false);
+                setStatusMessage('已取消建立草圖');
+              }}
+              className="min-h-[32px] px-2 rounded-lg bg-slate-800 hover:bg-rose-700/80 border border-slate-600 text-[11px] text-slate-300 hover:text-white cursor-pointer shrink-0"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* WebGL Context Lost 恢復中輕量非阻斷橫幅 */}
       {isWebGLContextLost && (
         <div
@@ -668,6 +723,12 @@ export const CADViewport: React.FC<CADViewportProps> = ({
           controllerRef.current?.zoomToFit();
         }}
       />
+
+      {/* 觸控模式左下角獨立虛擬旋轉搖桿與可展開縮放滑桿 */}
+      <TouchNavigationCluster controllerRef={controllerRef} />
+
+      {/* 平板／窄螢幕精簡底部結合面板（展開時同步推升 Gizmo 與搖桿） */}
+      <MateBottomSheet />
     </div>
   );
 };

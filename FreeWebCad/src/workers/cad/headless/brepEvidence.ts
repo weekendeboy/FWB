@@ -43,6 +43,8 @@ export interface EvidenceGateRules {
   requirePositiveVolume?: boolean;
   forbidOpenEdges?: boolean;
   forbidNonManifoldEdges?: boolean;
+  /** 多實體複合體 (solidCount > 1) 時允許相鄰獨立實體共用分割邊界（例如 SPLIT / SLICE_APART / BOOLEAN_FRAGMENTS） */
+  allowSharedSolidBoundaryEdges?: boolean;
   minFaceDelta?: number;
   maxVolumeDelta?: number;
 }
@@ -524,7 +526,10 @@ export function evaluateEvidenceGate(
     failedChecks.push('OPEN_EDGES');
   }
 
-  if (forbidNonManifoldEdges && nonManifoldEdges > 0) {
+  const allowSharedSolidBoundary =
+    rules?.allowSharedSolidBoundaryEdges === true &&
+    (evidence.solidCount ?? evidence.after.solidCount) > 1;
+  if (forbidNonManifoldEdges && nonManifoldEdges > 0 && !allowSharedSolidBoundary) {
     failedChecks.push('NON_MANIFOLD_EDGES');
   }
 

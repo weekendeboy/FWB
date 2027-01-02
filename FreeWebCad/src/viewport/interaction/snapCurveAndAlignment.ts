@@ -381,7 +381,7 @@ export function findCurveAndAlignmentSnap(params: {
   }
 
   if (options.gridSnapEnabled) {
-    const gSize = options.gridSize ?? 10;
+    const gSize = options.gridSize ?? 1;
     if (gSize > 0) {
       const gx = Math.round(rawCursor.x / gSize) * gSize;
       const gy = Math.round(rawCursor.y / gSize) * gSize;

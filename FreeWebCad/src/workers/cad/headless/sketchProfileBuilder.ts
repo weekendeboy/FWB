@@ -8,7 +8,7 @@
  * extractPlaneFromSolidFace 與 applySketchPlaneAttachment。
  */
 
-import type { SketchFeature } from '../../../types/features';
+import type { DatumPlaneFeature, FeatureNode, SketchFeature } from '../../../types/features';
 import type {
   HeadlessErrorCode,
   HeadlessSketchPlaneSpec,
@@ -46,7 +46,10 @@ export type ResolveSketchPlaneResult =
     }
   | {
       ok: false;
-      code: Extract<HeadlessErrorCode, 'TOPO_REF_MISSING' | 'TOPO_REF_AMBIGUOUS' | 'PRECHECK_FAILED'>;
+      code: Extract<
+        HeadlessErrorCode,
+        'TOPO_REF_MISSING' | 'TOPO_REF_AMBIGUOUS' | 'PRECHECK_FAILED' | 'DATUM_REF_NOT_FOUND' | 'REF_RESOLUTION_ERROR'
+      >;
       message: string;
       outcomes: SemanticResolveOutcome[];
     };
@@ -71,6 +74,7 @@ export interface BuildHeadlessSketchFeatureInput {
   oc?: OpenCascadeInstance;
   baseShape?: TopoDS_Shape | null;
   supportFaceRef?: TopoSubShapeRef;
+  bodyFeatures?: readonly FeatureNode[];
   scope?: OCCTScope;
 }
 
@@ -83,7 +87,10 @@ export type BuildHeadlessSketchFeatureResult =
     }
   | {
       ok: false;
-      code: Extract<HeadlessErrorCode, 'TOPO_REF_MISSING' | 'TOPO_REF_AMBIGUOUS' | 'PRECHECK_FAILED'>;
+      code: Extract<
+        HeadlessErrorCode,
+        'TOPO_REF_MISSING' | 'TOPO_REF_AMBIGUOUS' | 'PRECHECK_FAILED' | 'DATUM_REF_NOT_FOUND' | 'REF_RESOLUTION_ERROR'
+      >;
       message: string;
       outcomes: SemanticResolveOutcome[];
     };
@@ -117,9 +124,10 @@ export function resolveHeadlessSketchPlane(params: {
   baseShape?: TopoDS_Shape | null;
   baseFeatureId?: string;
   supportFaceRef?: TopoSubShapeRef;
+  bodyFeatures?: readonly FeatureNode[];
   scope?: OCCTScope;
 }): ResolveSketchPlaneResult {
-  const { planeSpec, oc, baseShape, baseFeatureId = '', supportFaceRef, scope } = params;
+  const { planeSpec, oc, baseShape, baseFeatureId = '', supportFaceRef, bodyFeatures, scope } = params;
   const offset = planeSpec.offset ?? 0;
   const reversed = planeSpec.reversed ?? false;
 
@@ -153,6 +161,51 @@ export function resolveHeadlessSketchPlane(params: {
       ok: true,
       plane,
       supportPlaneId: match.id,
+      outcomes: [],
+    };
+  }
+
+  if (planeSpec.kind === 'DATUM_PLANE') {
+    if (typeof planeSpec.planeId !== 'string') {
+      return {
+        ok: false,
+        code: 'REF_RESOLUTION_ERROR',
+        message: 'DATUM_PLANE planeId contains an unresolved $ref expression.',
+        outcomes: [],
+      };
+    }
+    const defaults = getDefaultDatumPlanes();
+    const featMatchById = (bodyFeatures ?? []).find(
+      (f): f is DatumPlaneFeature =>
+        f.type === 'DATUM_PLANE' && f.id === planeSpec.planeId && !f.isSuppressed
+    );
+    const defaultMatch = defaults.find(
+      (dp) => dp.id === planeSpec.planeId || dp.name === planeSpec.planeId
+    );
+    const featMatchByName =
+      featMatchById ??
+      (bodyFeatures ?? []).find(
+        (f): f is DatumPlaneFeature =>
+          f.type === 'DATUM_PLANE' && f.name === planeSpec.planeId && !f.isSuppressed
+      );
+    const targetPlaneFeature = featMatchById ?? defaultMatch ?? featMatchByName;
+    if (!targetPlaneFeature) {
+      return {
+        ok: false,
+        code: 'DATUM_REF_NOT_FOUND',
+        message: `Datum plane "${planeSpec.planeId}" was not found or is suppressed.`,
+        outcomes: [],
+      };
+    }
+    const basePlane = datumPlaneFeatureToSketchPlane(targetPlaneFeature);
+    const hasAttachment = Math.abs(offset) > 1e-12 || reversed;
+    const plane = hasAttachment
+      ? applySketchPlaneAttachment(basePlane, offset, reversed)
+      : basePlane;
+    return {
+      ok: true,
+      plane,
+      supportPlaneId: targetPlaneFeature.id,
       outcomes: [],
     };
   }
@@ -494,6 +547,14 @@ export function buildSketchEntitiesFromProfile(
     return { ok: true, entities };
   }
 
+  if (profile.kind === 'SKETCH_REF') {
+    return {
+      ok: false,
+      code: 'PRECHECK_FAILED',
+      message: 'SKETCH_REF profile references an existing sketch and cannot generate new entities.',
+    };
+  }
+
   // kind === 'POLYGON'
   if (!Array.isArray(profile.points) || profile.points.length < 3) {
     return {
@@ -572,7 +633,18 @@ export function buildSketchEntitiesFromProfile(
 export function buildHeadlessSketchFeature(
   input: BuildHeadlessSketchFeatureInput
 ): BuildHeadlessSketchFeatureResult {
-  const { sketchId, name, planeSpec, profile, baseFeatureId, oc, baseShape, supportFaceRef, scope } = input;
+  const {
+    sketchId,
+    name,
+    planeSpec,
+    profile,
+    baseFeatureId,
+    oc,
+    baseShape,
+    supportFaceRef,
+    bodyFeatures,
+    scope,
+  } = input;
 
   const entitiesRes = buildSketchEntitiesFromProfile(profile, sketchId);
   if (!entitiesRes.ok) {
@@ -590,6 +662,7 @@ export function buildHeadlessSketchFeature(
     baseShape,
     baseFeatureId,
     supportFaceRef,
+    bodyFeatures,
     scope,
   });
   if (!planeRes.ok) {
@@ -621,3 +694,50 @@ export function buildHeadlessSketchFeature(
     outcomes: planeRes.outcomes,
   };
 }
+
+export type ResolveReferencedSketchResult =
+  | {
+      ok: true;
+      feature: SketchFeature;
+    }
+  | {
+      ok: false;
+      code: 'SKETCH_NOT_FOUND' | 'REF_RESOLUTION_ERROR';
+      message: string;
+    };
+
+/**
+ * 解析 SKETCH_REF 輪廓所參照之既有未抑制 SketchFeature（供 PAD/POCKET/REVOLVE/GROOVE/RIB 共用）。
+ */
+export function resolveReferencedSketchFeature(
+  bodyFeatures: readonly FeatureNode[] | undefined,
+  profile: HeadlessSketchProfile
+): ResolveReferencedSketchResult {
+  if (profile.kind !== 'SKETCH_REF') {
+    return {
+      ok: false,
+      code: 'SKETCH_NOT_FOUND',
+      message: `Expected SKETCH_REF profile, received "${profile.kind}".`,
+    };
+  }
+  if (typeof profile.sketchId !== 'string' || profile.sketchId.trim().length === 0) {
+    return {
+      ok: false,
+      code: 'REF_RESOLUTION_ERROR',
+      message: 'SKETCH_REF sketchId contains an unresolved $ref or empty string.',
+    };
+  }
+  const targetId = profile.sketchId.trim();
+  const match = (bodyFeatures ?? []).find(
+    (f): f is SketchFeature => f.type === 'SKETCH' && f.id === targetId && !f.isSuppressed
+  );
+  if (!match) {
+    return {
+      ok: false,
+      code: 'SKETCH_NOT_FOUND',
+      message: `Referenced sketch "${targetId}" was not found or is suppressed.`,
+    };
+  }
+  return { ok: true, feature: match };
+}
+

@@ -482,5 +482,16 @@ test.describe('Tablet Adaptive UI - Phase 2 (Multi-touch, Stylus, Palm Rejection
     });
     await page.waitForTimeout(100);
     await expect(toolbar).toBeVisible();
+
+    // Switching to Evaluate -> Measure must immediately hide FaceContextToolbar
+    const header = page.locator('header');
+    await header.getByRole('button', { name: '評估', exact: true }).click();
+    await header.getByRole('button', { name: '測量', exact: true }).click();
+    await expect(page.getByTestId('status-bar-message')).toContainText('測量工具已啟動');
+    await expect(toolbar).toBeHidden();
+
+    // Closing Measure must not resurrect the stale FaceContextToolbar
+    await header.getByRole('button', { name: '測量', exact: true }).click();
+    await expect(toolbar).toBeHidden();
   });
 });

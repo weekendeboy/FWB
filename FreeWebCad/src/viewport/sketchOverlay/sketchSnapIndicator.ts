@@ -54,12 +54,36 @@ export function drawSnapIndicator(
       ctx.stroke();
       break;
     case 'CENTER':
-    case 'ORIGIN':
       // 綠色圓形
       ctx.beginPath();
       ctx.arc(scr.x, scr.y, size, 0, Math.PI * 2);
       ctx.stroke();
       break;
+    case 'ORIGIN': {
+      // 醒目橘黃雙環 + 十字準星 + 中心實點，明確區別於一般圓心
+      const outerR = size + 4;
+      const crossR = size + 7;
+      ctx.strokeStyle = '#f97316'; // orange-500
+      ctx.fillStyle = '#f97316';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(scr.x, scr.y, outerR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(scr.x, scr.y, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(scr.x - crossR, scr.y);
+      ctx.lineTo(scr.x + crossR, scr.y);
+      ctx.moveTo(scr.x, scr.y - crossR);
+      ctx.lineTo(scr.x, scr.y + crossR);
+      ctx.stroke();
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textBaseline = 'top';
+      ctx.textAlign = 'left';
+      ctx.fillText('原點', scr.x + outerR + 4, scr.y + 3);
+      break;
+    }
     case 'QUADRANT':
       // SolidWorks 經典黃色菱形 + 十字記號
       ctx.strokeStyle = '#eab308'; // yellow-500

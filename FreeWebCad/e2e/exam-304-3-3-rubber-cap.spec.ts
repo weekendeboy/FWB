@@ -34,10 +34,12 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
   type Point2D,
 } from './helpers/fullUiCadHelper';
 
 const TRUTH_STEP_CANDIDATES = [
+  path.resolve(process.cwd(), 'e2e/fixtures/304-3-3.stp'),
   'd:/繪圖測試/AI繪圖/304/304-3-3.stp',
   'd:/繪圖測試/AI繪圖/304-3-3.stp',
 ];
@@ -211,7 +213,7 @@ test.describe('15200-1060304 (3/3 橡膠上蓋) 全 UI 模擬 E2E 測試', () =>
     expect(truthVolume).toBeGreaterThan(100_000);
 
     // 立即新建空白文件清空狀態
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page);
     const clearedHealth = await getSolidHealthSnapshot(page);
     expect(clearedHealth.payloadCount).toBe(0);
@@ -677,7 +679,7 @@ test.describe('15200-1060304 (3/3 橡膠上蓋) 全 UI 模擬 E2E 測試', () =>
     console.log('[EXPORTED-304-3-3-WCAD]', JSON.stringify({ filePath: wcadFilePath, byteLength: wcadSize }));
 
     // 閘門二：STEP 匯出 -> 開新檔 -> 重讀閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

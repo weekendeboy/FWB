@@ -19,6 +19,7 @@ import { useCadStore } from '../../store/useCadStore';
 import { useUIStore } from '../../store/useUIStore';
 import { useSketchStore } from '../../store/useSketchStore';
 import { useAssemblyStore } from '../../store/useAssemblyStore';
+import { computeMeasureSummary, useMeasureStore, type MeasureTarget } from '../../store/useMeasureStore';
 import { resolveSketchLineEntityIdFromEdge } from '../../workers/cad/operations/tesselate';
 import { getSketchPlaneFromId, extractSketchPlaneFromMeshFace } from '../../utils/sketchPlaneMath';
 import { MeshSolidSubRange } from '../../types/worker-rpc';
@@ -43,9 +44,13 @@ export function getEffectiveSelectionMode(
   baseMode: SelectionMode,
   isWaitingForSketchPlane: boolean,
   featureType?: FeatureType,
-  isPickingScopeSolid = false
+  isPickingScopeSolid = false,
+  isMeasuring = false
 ): SelectionMode {
   if (isWaitingForSketchPlane || isPickingScopeSolid) return 'FACE';
+  if (isMeasuring) {
+    return baseMode === 'EDGE' || baseMode === 'VERTEX' ? baseMode : 'FACE';
+  }
   if (
     baseMode === 'CONTOUR_REGION' &&
     (featureType === 'PAD' ||
@@ -155,32 +160,36 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
           );
 
           const isWaiting = useUIStore.getState().isWaitingForSketchPlane;
+          const isMeasuring = useUIStore.getState().activeDialog === 'MEASURE';
           const activeProp = useUIStore.getState().activePropertyManager;
           const isPickingScopeSolid = useCadStore.getState().isPickingScopeSolid;
           const effectiveMode = getEffectiveSelectionMode(
             selectionMode,
             isWaiting,
             activeProp?.featureType,
-            isPickingScopeSolid
+            isPickingScopeSolid,
+            isMeasuring
           );
 
           // 組合件模式單擊選取與待結合幾何拾取
           if (useAssemblyStore.getState().isAssemblyMode && assemblyRendererRef?.current) {
-            const asmHit = assemblyRendererRef.current.raycast(
-              mouseNDC,
-              activeCam,
-              effectiveMode,
-              rect.height
-            );
             const asmState = useAssemblyStore.getState();
             const isMultiSelectActive = Boolean(
               e.ctrlKey || e.metaKey || useUIStore.getState().isMultiSelectMode
             );
+            const isRebindingMate = asmState.rebindMateContext !== null;
+            const isMatePicking =
+              activeProp?.data?.assemblyPanel === 'MATE' || isRebindingMate || isMultiSelectActive;
+            const asmPickMode: SelectionMode = isMatePicking ? 'FACE' : effectiveMode;
+            const asmHit = assemblyRendererRef.current.raycast(
+              mouseNDC,
+              activeCam,
+              asmPickMode,
+              rect.height
+            );
+            const uiState = useUIStore.getState();
             if (asmHit) {
-              const isMulti = isMultiSelectActive;
-              asmState.selectInstance(asmHit.instanceId, isMulti);
-              const isMatePicking =
-                activeProp?.data?.assemblyPanel === 'MATE' || isMulti;
+              asmState.selectInstance(asmHit.instanceId, isMultiSelectActive);
               if (isMatePicking) {
                 const proto = asmState.prototypes[asmHit.contentHash];
                 const catalogDatum: AssemblyDatumEntity | undefined = proto?.entityCatalog.find(
@@ -207,11 +216,35 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                   subShapeRef: fallbackRef,
                   cachedLocalDatum: catalogDatum,
                 };
-                asmState.pushPendingMateTarget(target, {
+                const pushResult = asmState.pushPendingMateTarget(target, {
                   x: currentPos.x,
                   y: currentPos.y,
                 });
+                const instName = asmState.instances[asmHit.instanceId]?.name ?? asmHit.instanceId;
+                const nextCount = useAssemblyStore.getState().pendingMateTargets.length;
+                if (pushResult === 'DUPLICATE_FACE') {
+                  uiState.setStatusMessage(
+                    `已選取過「${instName}」的同一個幾何面，請點選另一零件上的面`,
+                    { severity: 'warning', lockMs: 2500 }
+                  );
+                } else if (pushResult === 'SAME_INSTANCE') {
+                  uiState.setStatusMessage(
+                    `無法結合同一零件（「${instName}」），請點選另一個零件的幾何面`,
+                    { severity: 'warning', lockMs: 2500 }
+                  );
+                } else {
+                  uiState.setStatusMessage(
+                    nextCount >= 2
+                      ? `已選取 2/2 結合幾何（${instName}），請確認結合類型並點擊 ✓`
+                      : `已選取 ${nextCount}/2 結合幾何（${instName}），請再點選另一零件的面`
+                  );
+                }
               }
+            } else if (isMatePicking) {
+              uiState.setStatusMessage('未點中零件幾何面，請對準零件表面再點擊一次', {
+                severity: 'warning',
+                lockMs: 2000,
+              });
             } else if (!isMultiSelectActive) {
               asmState.clearSelection();
             }
@@ -318,12 +351,126 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
             datumGeoHit && (!hit || (hit.distance !== undefined && datumGeoHit.distance <= hit.distance + geoLineTol))
           );
 
-          // 判定是否命中基準面（無實體模型命中，或基準面距離小於實體模型）
+          // 選面模式（等待選草圖平面／測量／實體面選取）下，實體表面優先於半透明基準面，
+          // 避免巨大預設基準面在視覺前方攔截對 3D 模型表面的點擊；點擊實體外部仍可正常選中基準面。
+          const preferSolidFaceOverDatum = Boolean(
+            hit &&
+            hit.target.type === 'FACE' &&
+            (isWaiting || isMeasuring || effectiveMode === 'FACE')
+          );
+
+          // 判定是否命中基準面（無實體模型命中，或非實體面優先情境且基準面更近）
           const isDatumHit = Boolean(
             !isDatumGeoHit &&
+            !preferSolidFaceOverDatum &&
             datumHit &&
             (!hit || (hit.distance !== undefined && datumHit.distance < hit.distance))
           );
+
+          // 測量工具模式 (Evaluate -> Measure)：收集 1~2 個幾何目標並即時回報距離/面積/夾角
+          if (isMeasuring) {
+            const uiStateMeasure = useUIStore.getState();
+            let measureTarget: MeasureTarget | null = null;
+
+            if (hit && (hit.target.type === 'FACE' || hit.target.type === 'EDGE' || hit.target.type === 'VERTEX')) {
+              const rawParts = hit.target.id.split(':');
+              const featureId = hit.meshGroup?.userData?.featureId || rawParts[0] || 'solid';
+              const subType: 'FACE' | 'EDGE' | 'VERTEX' =
+                hit.target.type === 'FACE'
+                  ? 'FACE'
+                  : hit.target.type === 'EDGE'
+                  ? 'EDGE'
+                  : 'VERTEX';
+              const localIndex =
+                hit.target.subIndex ?? (rawParts.length >= 3 ? parseInt(rawParts[2], 10) : 0);
+              const payload = useCadStore
+                .getState()
+                .meshPayloads.find((p) => p.featureId === featureId);
+              const selectionMeta = computeMeshSubShapeSelectionMetadata(
+                hit.meshGroup,
+                subType,
+                localIndex,
+                {
+                  pickPoint: hit.point,
+                  fallbackNormal: hit.normal,
+                  selectionIntent: 'SINGLE',
+                }
+              );
+              const planarDef =
+                subType === 'FACE' && payload
+                  ? extractSketchPlaneFromMeshFace(payload, localIndex, featureId)
+                  : null;
+              const typeText = subType === 'FACE' ? '實體面' : subType === 'EDGE' ? '邊線' : '頂點';
+              measureTarget = {
+                id: `${featureId}:${subType}:${localIndex}`,
+                label: `${typeText} #${localIndex + 1}`,
+                subType,
+                point: planarDef
+                  ? planarDef.origin
+                  : selectionMeta.fingerprint.centroid ?? {
+                      x: hit.point.x,
+                      y: hit.point.y,
+                      z: hit.point.z,
+                    },
+                normal: planarDef
+                  ? planarDef.normal
+                  : selectionMeta.fingerprint.normalOrDirection ??
+                    (hit.normal ? { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z } : undefined),
+                areaOrLength: selectionMeta.fingerprint.areaOrLength,
+                isPlanar: subType === 'FACE' ? Boolean(planarDef) : undefined,
+              };
+              select(hit.target.id, false);
+            } else if (isDatumHit && datumHit) {
+              const doc = useCadStore.getState().document;
+              const plane = getSketchPlaneFromId(datumHit.planeId, doc);
+              if (plane) {
+                measureTarget = {
+                  id: `datum:${datumHit.planeId}`,
+                  label: `基準面 (${plane.name})`,
+                  subType: 'DATUM_PLANE',
+                  point: plane.origin,
+                  normal: plane.normal,
+                  isPlanar: true,
+                };
+                select(datumHit.planeId, false);
+              }
+            }
+
+            if (measureTarget) {
+              const nextTargets = useMeasureStore.getState().addMeasureTarget(measureTarget);
+              const summary = computeMeasureSummary(nextTargets);
+              if (nextTargets.length === 2) {
+                if (summary.parallelPlaneDistance !== undefined) {
+                  uiStateMeasure.setStatusMessage(
+                    `測量完成：平行面法向間距 ${summary.parallelPlaneDistance.toFixed(2)} mm`
+                  );
+                } else if (summary.pointToPlaneDistance !== undefined) {
+                  uiStateMeasure.setStatusMessage(
+                    `測量完成：點至平面法向距 ${summary.pointToPlaneDistance.toFixed(2)} mm`
+                  );
+                } else if (summary.distance !== undefined) {
+                  const angleSuffix =
+                    summary.angleDeg !== undefined ? `｜夾角 ${summary.angleDeg.toFixed(2)}°` : '';
+                  uiStateMeasure.setStatusMessage(
+                    `測量完成：距離 ${summary.distance.toFixed(2)} mm${angleSuffix}`
+                  );
+                }
+              } else {
+                const areaSuffix =
+                  summary.singleArea !== undefined ? `（面積 ${summary.singleArea.toFixed(2)} mm²）` : '';
+                uiStateMeasure.setStatusMessage(
+                  `測量：已選取 ${measureTarget.label}${areaSuffix}，請再點選第 2 個幾何以計算間距`
+                );
+              }
+            } else {
+              uiStateMeasure.setStatusMessage(
+                '測量模式：未點中幾何面、邊線或頂點，請對準模型表面再點擊',
+                { severity: 'warning', lockMs: 2200 }
+              );
+            }
+            setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
+            return;
+          }
 
           if (isWaiting) {
             if (isDatumHit && datumHit) {
@@ -405,11 +552,22 @@ export function executeViewportClickAndBoxSelect(params: ViewportClickAndBoxSele
                   setContextToolbarState({ visible: false, position: { x: 0, y: 0 }, planeDef: null, featureId: '' });
                   return;
                 } else {
-                  useUIStore.getState().setStatusMessage('請選取平坦表面或基準面以建立草圖');
+                  useUIStore
+                    .getState()
+                    .setStatusMessage('所點表面為曲面，請選取平坦表面或基準面以建立草圖', {
+                      severity: 'warning',
+                      lockMs: 2500,
+                    });
                   return;
                 }
               }
             }
+            useUIStore
+              .getState()
+              .setStatusMessage('未點中實體平坦表面或基準面，請點選模型平面再試一次', {
+                severity: 'warning',
+                lockMs: 2200,
+              });
             return;
           }
 

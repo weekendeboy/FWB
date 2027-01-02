@@ -68,7 +68,11 @@ import {
   type FilletEdgePrecheckTarget,
 } from './setbackFillet/setbackValidation';
 import { makeSetbackFillet } from './makeSetbackFillet';
-import { findEdgeIndexInSubIndex, computeAllEdgeEndpointTangents } from './filletChamfer/filletEdgeRemapper';
+import {
+  findEdgeIndexInSubIndex,
+  computeAllEdgeEndpointTangents,
+  canonicalizeClosedTangentLoopSeedEdges,
+} from './filletChamfer/filletEdgeRemapper';
 
 export { type MakeFilletParams, type MakeChamferParams, type FilletChamferParams };
 
@@ -514,12 +518,14 @@ export function makeFilletChamfer(
       oc.ChFi3d_FilletShape.ChFi3d_QuasiAngular ??
       rationalMode;
 
+    const builderEdges = canonicalizeClosedTangentLoopSeedEdges(oc, subIndex, activeEdges, scope);
+
     try {
-      const built = tryBuildFillet(baseShape, activeEdges, rationalMode);
+      const built = tryBuildFillet(baseShape, builderEdges, rationalMode);
       let result = built;
       const merged = mergeSeamSplitBSplineFilletFaces(oc, baseShape, result, scope);
       if (merged) {
-        const finalizedMerged = finalizeFilletCandidate(baseShape, merged, activeEdges.length);
+        const finalizedMerged = finalizeFilletCandidate(baseShape, merged, builderEdges.length);
         if (finalizedMerged) {
           scope.track(result);
           result = finalizedMerged;
@@ -532,11 +538,26 @@ export function makeFilletChamfer(
       }
       return result;
     } catch (batchErr: unknown) {
+      // 若規範化種子邊失敗，先以原始選取順序重試一次以確保零回歸
+      if (builderEdges !== activeEdges) {
+        try {
+          const origBuilt = tryBuildFillet(baseShape, activeEdges, rationalMode);
+          const cleanedOrig = removeDegenerateZeroAreaFilletFaces(oc, origBuilt, scope);
+          if (cleanedOrig !== origBuilt) {
+            scope.track(origBuilt);
+            return cleanedOrig;
+          }
+          return origBuilt;
+        } catch {
+          // 繼續嘗試多項式、縫線重定位與分治重建
+        }
+      }
+
       // 複合邊界同時圓角失敗（含 WASM 例外或靜默翻轉／塌縮）時，依序退回：
       // 1) Polynomial 模式；2) 週期圓柱縫線重定位恢復；3) 容差預癒合 + SetParams 重試；
       // 4) 前置 UnifySameDomain；5) 4 階段混合圓角重建；6) 逐邊重試
       try {
-        const polyBuilt = tryBuildFillet(baseShape, activeEdges, polyMode);
+        const polyBuilt = tryBuildFillet(baseShape, builderEdges, polyMode);
         const cleanedPoly = removeDegenerateZeroAreaFilletFaces(oc, polyBuilt, scope);
         if (cleanedPoly !== polyBuilt) {
           scope.track(polyBuilt);
@@ -547,34 +568,34 @@ export function makeFilletChamfer(
         // 繼續嘗試縫線重定位、預癒合與分治重建
       }
 
-      const seamRelocated = trySeamRelocatedFillet(oc, baseShape, activeEdges, radius, scope);
+      const seamRelocated = trySeamRelocatedFillet(oc, baseShape, builderEdges, radius, scope);
       if (seamRelocated) {
-        const finalized = finalizeFilletCandidate(baseShape, seamRelocated, activeEdges.length);
+        const finalized = finalizeFilletCandidate(baseShape, seamRelocated, builderEdges.length);
         if (finalized) return finalized;
       }
 
-      const preconditioned = tryPreconditionedNativeFillet(oc, baseShape, activeEdges, radius, scope);
+      const preconditioned = tryPreconditionedNativeFillet(oc, baseShape, builderEdges, radius, scope);
       if (preconditioned) {
-        const finalized = finalizeFilletCandidate(baseShape, preconditioned, activeEdges.length);
+        const finalized = finalizeFilletCandidate(baseShape, preconditioned, builderEdges.length);
         if (finalized) return finalized;
       }
 
       const preUnified = tryPreUnifiedFilletOrChamfer(
         oc,
         baseShape,
-        activeEdges,
+        builderEdges,
         activeRefs,
         { kind: 'FILLET', radius },
         scope
       );
       if (preUnified) {
-        const finalized = finalizeFilletCandidate(baseShape, preUnified, activeEdges.length);
+        const finalized = finalizeFilletCandidate(baseShape, preUnified, builderEdges.length);
         if (finalized) return finalized;
       }
 
-      const hybridRecovered = tryHybridFilletRecovery(oc, baseShape, activeEdges, radius, scope);
+      const hybridRecovered = tryHybridFilletRecovery(oc, baseShape, builderEdges, radius, scope);
       if (hybridRecovered) {
-        const finalized = finalizeFilletCandidate(baseShape, hybridRecovered, activeEdges.length);
+        const finalized = finalizeFilletCandidate(baseShape, hybridRecovered, builderEdges.length);
         if (finalized) return finalized;
       }
 

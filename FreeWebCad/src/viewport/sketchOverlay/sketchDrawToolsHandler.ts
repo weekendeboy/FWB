@@ -220,8 +220,8 @@ export function handleDrawToolsPointerDown(ctx: SketchToolActionContext): boolea
               }
               if (autoConstraints.length > 0) {
                 addConstraints(autoConstraints);
-                solveSketch().catch(() => {});
               }
+              solveSketch().catch(() => {});
 
               const isClosed =
                 polylineFirstPt !== null &&
@@ -346,8 +346,8 @@ export function handleDrawToolsPointerDown(ctx: SketchToolActionContext): boolea
 
             if (autoConstraints.length > 0) {
               addConstraints(autoConstraints);
-              solveSketch().catch(() => {});
             }
+            solveSketch().catch(() => {});
 
             const isClosed =
               polylineFirstPt !== null &&
@@ -707,8 +707,8 @@ export function handleDrawToolsPointerDown(ctx: SketchToolActionContext): boolea
 
           if (autoConstraints.length > 0) {
             addConstraints(autoConstraints);
-            solveSketch().catch(() => {});
           }
+          solveSketch().catch(() => {});
 
           setStatusMessage(`已建立圓形 (半徑 R: ${radius.toFixed(2)} mm)`);
         }

@@ -233,7 +233,10 @@ export class WorkerPool {
     }
 
     instance.onerror = (e) => {
-      console.error('WorkerPool: CAD Worker encountered an error:', e);
+      const detail = e?.message
+        ? `${e.message}${e.filename ? ` (${e.filename}:${e.lineno ?? 0}:${e.colno ?? 0})` : ''}`
+        : 'Worker script failed to load or threw an uncaught module error';
+      console.error(`WorkerPool: CAD Worker encountered an error: ${detail}`, e);
       this.cadErrorListeners.forEach((listener) => listener(e));
     };
 
@@ -351,12 +354,46 @@ export class WorkerPool {
     }
 
     let initPromise!: Promise<boolean>;
-    const runInit = async (): Promise<boolean> => {
+    const runSingleInitAttempt = async (): Promise<boolean> => {
       const proxyCallback = onProgress ? Comlink.proxy(onProgress) : undefined;
+      return await this.runCADTask(async (worker) => {
+        let unsubscribe: () => void = () => {};
+        const workerErrorPromise = new Promise<never>((_resolve, reject) => {
+          unsubscribe = this.onCADError((e) => {
+            const msg = e?.message
+              ? `CAD Worker startup error: ${e.message}`
+              : 'CAD Worker failed to load module script';
+            reject(new Error(msg));
+          });
+        });
+        try {
+          return await Promise.race([
+            worker.initKernel(wasmBinary, proxyCallback),
+            workerErrorPromise,
+          ]);
+        } finally {
+          unsubscribe();
+        }
+      });
+    };
+
+    const runInit = async (): Promise<boolean> => {
       try {
-        const ok = await this.runCADTask((worker) =>
-          worker.initKernel(wasmBinary, proxyCallback)
-        );
+        let ok: boolean;
+        try {
+          ok = await runSingleInitAttempt();
+        } catch (firstErr) {
+          // 單次自動恢復：若瀏覽器首次載入 Worker 遭遇暫態 504/網路抖動，銷毀失效 Worker 並重試一次
+          if (!this.customFactory.createCADWorker && typeof Worker !== 'undefined') {
+            this.releaseWorkerPair(this.cadWorkerInstance, this.cadWorkerRemote);
+            this.cadWorkerInstance = null;
+            this.cadWorkerRemote = null;
+            await new Promise((r) => setTimeout(r, 300));
+            ok = await runSingleInitAttempt();
+          } else {
+            throw firstErr;
+          }
+        }
         if (this.cadInitPromise === initPromise) {
           this.cadReady = ok;
         }

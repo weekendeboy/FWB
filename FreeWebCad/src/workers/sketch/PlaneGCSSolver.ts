@@ -280,6 +280,95 @@ export class PlaneGCSSolver {
               }
             }
           } else if (
+            (c.type === 'DISTANCE_X' || c.type === 'DISTANCE_Y') &&
+            c.targets.length === 2 &&
+            c.value !== undefined &&
+            Number.isFinite(c.value)
+          ) {
+            const axis: 'x' | 'y' = c.type === 'DISTANCE_X' ? 'x' : 'y';
+            const readPt = (t: { entityId: string; subIndex?: number }): { x: number; y: number } | null => {
+              if (t.entityId === 'origin') return { x: 0, y: 0 };
+              const e = conditionedEntities[t.entityId];
+              if (!e) return null;
+              if (e.type === 'POINT') return { x: e.position.x, y: e.position.y };
+              if (e.type === 'LINE') return t.subIndex === 1 ? { ...e.end } : { ...e.start };
+              if (e.type === 'CIRCLE' || e.type === 'ARC') return { ...e.center };
+              return null;
+            };
+            const isEntityFixed = (entityId: string): boolean => {
+              if (entityId === 'origin') return true;
+              return Object.values(compCons).some(
+                (fc) =>
+                  fc.type === 'FIXED' &&
+                  fc.targets.some((ft) => ft.entityId === entityId)
+              );
+            };
+            const isAnchoredToOrigin = (entityId: string, pt: { x: number; y: number }): boolean => {
+              if (entityId === 'origin') return true;
+              if (Math.hypot(pt.x, pt.y) < 1e-4) return true;
+              return Object.values(compCons).some(
+                (fc) =>
+                  fc.type === 'COINCIDENT' &&
+                  fc.targets.some((ft) => ft.entityId === 'origin') &&
+                  fc.targets.some((ft) => ft.entityId === entityId)
+              );
+            };
+            const t0 = c.targets[0];
+            const t1 = c.targets[1];
+            const p0 = readPt(t0);
+            const p1 = readPt(t1);
+            if (p0 && p1) {
+              const curDiff = p1[axis] - p0[axis];
+              const curAbs = Math.abs(curDiff);
+              const targetAbs = Math.abs(c.value);
+              const fixed0 = isEntityFixed(t0.entityId) || isAnchoredToOrigin(t0.entityId, p0);
+              const fixed1 = isEntityFixed(t1.entityId) || isAnchoredToOrigin(t1.entityId, p1);
+              if (!(fixed0 && fixed1) && curAbs > 1e-6 && Math.abs(curAbs - targetAbs) > 1e-3) {
+                // 優先錨定 FIXED / 原點端，否則錨定座標較小側，只平移可動側與其共軸端點
+                const anchorFirst = fixed0
+                  ? true
+                  : fixed1
+                    ? false
+                    : p0[axis] <= p1[axis];
+                const anchorVal = anchorFirst ? p0[axis] : p1[axis];
+                const oldMovVal = anchorFirst ? p1[axis] : p0[axis];
+                const dirSign = oldMovVal >= anchorVal ? 1 : -1;
+                const newMovVal = anchorVal + dirSign * targetAbs;
+                const shift = newMovVal - oldMovVal;
+                const shiftTol = 1e-3;
+                const applyShift = (pt: { x: number; y: number }): { x: number; y: number } =>
+                  Math.abs(pt[axis] - oldMovVal) <= shiftTol
+                    ? { ...pt, [axis]: pt[axis] + shift }
+                    : pt;
+
+                // 僅在受影響子圖未過拘束前才做初值前推
+                for (const [eid, entItem] of Object.entries(conditionedEntities)) {
+                  if (isEntityFixed(eid)) continue;
+                  if (entItem.type === 'LINE') {
+                    const nextStart = applyShift(entItem.start);
+                    const nextEnd = applyShift(entItem.end);
+                    if (nextStart !== entItem.start || nextEnd !== entItem.end) {
+                      conditionedEntities[eid] = {
+                        ...entItem,
+                        start: nextStart,
+                        end: nextEnd,
+                      };
+                    }
+                  } else if (entItem.type === 'POINT') {
+                    const nextPt = applyShift({ x: entItem.position.x, y: entItem.position.y });
+                    if (nextPt.x !== entItem.position.x || nextPt.y !== entItem.position.y) {
+                      conditionedEntities[eid] = { ...entItem, position: nextPt };
+                    }
+                  } else if (entItem.type === 'CIRCLE' || entItem.type === 'ARC') {
+                    const nextCenter = applyShift(entItem.center);
+                    if (nextCenter !== entItem.center) {
+                      conditionedEntities[eid] = { ...entItem, center: nextCenter };
+                    }
+                  }
+                }
+              }
+            }
+          } else if (
             c.type === 'DISTANCE' &&
             c.targets.length === 1 &&
             c.value !== undefined &&
@@ -424,6 +513,38 @@ export class PlaneGCSSolver {
                         };
                       }
                     }
+                  }
+                }
+
+                // 若預調理移動了含 MIDPOINT 約束之線段（例如中心矩形對角線），同步更新未固定之中點初值，防止求解器為消除中點殘差而拉偏垂直高度
+                for (const mCons of Object.values(compCons)) {
+                  if (mCons.type !== 'MIDPOINT' || mCons.targets.length < 2) continue;
+                  const ptTarget = mCons.targets.find(
+                    (t) => conditionedEntities[t.entityId]?.type === 'POINT'
+                  );
+                  const lnTarget = mCons.targets.find(
+                    (t) => conditionedEntities[t.entityId]?.type === 'LINE'
+                  );
+                  if (!ptTarget || !lnTarget) continue;
+                  const ptId = ptTarget.entityId;
+                  const isFixedOrOrigin = Object.values(compCons).some(
+                    (fc) =>
+                      (fc.type === 'FIXED' && fc.targets.some((ft) => ft.entityId === ptId)) ||
+                      (fc.type === 'COINCIDENT' &&
+                        fc.targets.some((ft) => ft.entityId === 'origin') &&
+                        fc.targets.some((ft) => ft.entityId === ptId))
+                  );
+                  if (isFixedOrOrigin) continue;
+                  const ln = conditionedEntities[lnTarget.entityId] as SketchLineEntity;
+                  const ptEnt = conditionedEntities[ptId];
+                  if (ptEnt?.type === 'POINT') {
+                    conditionedEntities[ptId] = {
+                      ...ptEnt,
+                      position: {
+                        x: (ln.start.x + ln.end.x) * 0.5,
+                        y: (ln.start.y + ln.end.y) * 0.5,
+                      },
+                    };
                   }
                 }
               }

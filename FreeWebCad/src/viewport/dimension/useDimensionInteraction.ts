@@ -7,6 +7,8 @@ import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react'
 import * as THREE from 'three';
 import { useSketchStore } from '../../store/useSketchStore';
 import { useUIStore } from '../../store/useUIStore';
+import { isTabletLayout } from '../../utils/deviceProfile';
+import { getDimensionPlacementPrompt } from '../../utils/sketchToolPrompts';
 import {
   SketchPlaneDefinition,
   project2Dto3D,
@@ -26,6 +28,8 @@ import {
   DimensionHitItem,
   distToSegment,
   resolveTargetCoords,
+  resolvePointToLineTargets,
+  inferLinearPlacementType,
   checkLinesParallel,
   calculateLineIntersection,
 } from './dimensionMath';
@@ -109,10 +113,23 @@ export function useDimensionInteraction({
     type: string;
   } | null>(null);
 
+  // 短按編輯 vs 拖曳移動分流狀態 (位移 < 6px 視為短按開啟數值編輯，>= 6px 才推入快照並進入拖曳)
+  const DIMENSION_DRAG_THRESHOLD_PX = 6;
+  const dimGestureRef = useRef<{
+    pointerId: number;
+    id: string;
+    type: string;
+    startX: number;
+    startY: number;
+    isDragging: boolean;
+    snapshotPushed: boolean;
+    viaContainerCapture: boolean;
+  } | null>(null);
+
   // 滑鼠是否正懸浮在任何尺寸標籤或導引線上 (供常態模式下動態接管 pointer-events)
   const [isHoveringDimension, setIsHoveringDimension] = useState<boolean>(false);
 
-  // 記錄已繪製尺寸的螢幕徽章範圍，供雙擊編輯或拖曳偵測
+  // 記錄已繪製尺寸的螢幕徽章範圍，供短按／雙擊編輯或拖曳偵測
   const badgeRectsRef = useRef<DimensionBadgeRect[]>([]);
   // 記錄尺寸可拖曳熱區 (徽章、尺寸線、圓弧)
   const dimensionHitsRef = useRef<DimensionHitItem[]>([]);
@@ -121,6 +138,18 @@ export function useDimensionInteraction({
   const activeTouchPointersRef = useRef<Set<number>>(new Set());
   const isMultiTouchPassThroughRef = useRef<boolean>(false);
   const lastPenActiveMsRef = useRef<number>(-Infinity);
+  const lastEditorCloseAtRef = useRef<number>(-Infinity);
+  const wasEditorOpenRef = useRef<boolean>(false);
+
+  // 追蹤尺寸編輯彈窗關閉時間，防止關閉瞬間誤點標籤重開編輯器
+  const activeDimensionInput = useSketchStore((s) => s.activeDimensionInput);
+  useEffect(() => {
+    const isOpen = Boolean(activeDimensionInput);
+    if (wasEditorOpenRef.current && !isOpen) {
+      lastEditorCloseAtRef.current = performance.now();
+    }
+    wasEditorOpenRef.current = isOpen;
+  }, [activeDimensionInput]);
 
   // 畫布尺寸
   const [dimensions, setDimensions] = useState<{ width: number; height: number }>({
@@ -155,6 +184,99 @@ export function useDimensionInteraction({
     }
   }, [activeTool]);
 
+  // 全域觸控指標清理：防止 SmartDimensionOverlay 內 activeTouchPointersRef 洩漏
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onGlobalEnd = (ev: PointerEvent) => {
+      if (ev.pointerType !== 'touch') return;
+      const pid = ev.pointerId;
+      queueMicrotask(() => {
+        activeTouchPointersRef.current.delete(pid);
+        if (activeTouchPointersRef.current.size === 0) {
+          isMultiTouchPassThroughRef.current = false;
+        }
+      });
+    };
+    const onBlur = () => {
+      activeTouchPointersRef.current.clear();
+      isMultiTouchPassThroughRef.current = false;
+      dimGestureRef.current = null;
+      setDraggingDim(null);
+    };
+    window.addEventListener('pointerup', onGlobalEnd, true);
+    window.addEventListener('pointercancel', onGlobalEnd, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('pointerup', onGlobalEnd, true);
+      window.removeEventListener('pointercancel', onGlobalEnd, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  // 統一命中既有尺寸標籤／尺寸線（觸控模式放大熱區）
+  const hitTestDimensionForPointer = useCallback(
+    (sx: number, sy: number, pointerType: string): DimensionHitItem | null => {
+      let hitExisting = hitTestExistingDimensionItem(dimensionHitsRef.current, sx, sy);
+      if (!hitExisting && pointerType === 'touch') {
+        const touchRadius = getSketchHitPixelRadius('touch');
+        const badgePad = Math.max(8, touchRadius - 6);
+        for (const item of dimensionHitsRef.current) {
+          const b = item.badgeRect;
+          const hitBadge =
+            sx >= b.x - badgePad &&
+            sx <= b.x + b.width + badgePad &&
+            sy >= b.y - badgePad &&
+            sy <= b.y + b.height + badgePad;
+          const hitLine =
+            item.lineSegment &&
+            distToSegment({ x: sx, y: sy }, item.lineSegment.p1, item.lineSegment.p2) <=
+              touchRadius;
+          const hitArc =
+            item.arcCenter &&
+            item.arcRadius &&
+            Math.abs(Math.hypot(sx - item.arcCenter.x, sy - item.arcCenter.y) - item.arcRadius) <=
+              touchRadius;
+          if (hitBadge || hitLine || hitArc) {
+            hitExisting = item;
+            break;
+          }
+        }
+      }
+      return hitExisting;
+    },
+    []
+  );
+
+  // 開啟既有尺寸的數值編輯彈窗（平板會同步喚出 CadNumericKeypad）
+  const openDimensionEditorById = useCallback(
+    (constraintId: string, screenPosition: { x: number; y: number }) => {
+      const matchedBadge = badgeRectsRef.current.find((b) => b.constraintId === constraintId);
+      if (matchedBadge) {
+        openDimensionInput({
+          constraintId: matchedBadge.constraintId,
+          initialValue: matchedBadge.value,
+          unit: matchedBadge.unit,
+          screenPosition,
+          isNew: false,
+        });
+        return true;
+      }
+      const c = useSketchStore.getState().constraints[constraintId];
+      if (!c) return false;
+      const unit: 'mm' | 'deg' = c.type === 'ANGLE' ? 'deg' : 'mm';
+      const initialValue = typeof c.value === 'number' && Number.isFinite(c.value) ? c.value : 0;
+      openDimensionInput({
+        constraintId: c.id,
+        initialValue,
+        unit,
+        screenPosition,
+        isNew: false,
+      });
+      return true;
+    },
+    [openDimensionInput]
+  );
+
   // 監聽 container 滑鼠移動，僅於選取/智慧尺寸模式下在尺寸徽章或導引線上動態接管 pointer-events
   useEffect(() => {
     const container = containerRef?.current;
@@ -170,29 +292,7 @@ export function useDimensionInteraction({
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
 
-      let hit = false;
-      for (const item of dimensionHitsRef.current) {
-        const b = item.badgeRect;
-        if (sx >= b.x - 4 && sx <= b.x + b.width + 4 && sy >= b.y - 4 && sy <= b.y + b.height + 4) {
-          hit = true;
-          break;
-        }
-        if (
-          item.lineSegment &&
-          distToSegment({ x: sx, y: sy }, item.lineSegment.p1, item.lineSegment.p2) <= 8
-        ) {
-          hit = true;
-          break;
-        }
-        if (
-          item.arcCenter &&
-          item.arcRadius &&
-          Math.abs(Math.hypot(sx - item.arcCenter.x, sy - item.arcCenter.y) - item.arcRadius) <= 8
-        ) {
-          hit = true;
-          break;
-        }
-      }
+      const hit = Boolean(hitTestDimensionForPointer(sx, sy, e.pointerType));
       setIsHoveringDimension(hit);
     };
 
@@ -200,7 +300,7 @@ export function useDimensionInteraction({
     return () => {
       container.removeEventListener('pointermove', onContainerMove);
     };
-  }, [containerRef, draggingDim, activeTool]);
+  }, [containerRef, draggingDim, activeTool, hitTestDimensionForPointer]);
 
   // 2D 草圖座標轉螢幕像素
   const sketchToScreen = useCallback(
@@ -296,7 +396,9 @@ export function useDimensionInteraction({
         sketchToScreen,
         touchRadius
       );
-      if (bestPt && (!closest || bestPtDist <= closest.distance + 4)) {
+      // 邊中段點選優先選邊：僅當手指明確貼近端點/圓心（半徑收斂）才選端點，避免短邊中段誤吸端點
+      const strictEndpointRadius = Math.min(12, touchRadius * 0.55);
+      if (bestPt && (!closest || (bestPtDist <= strictEndpointRadius && bestPtDist <= closest.distance + 4))) {
         return bestPt;
       }
       if (closest) {
@@ -306,6 +408,212 @@ export function useDimensionInteraction({
     },
     [entities, sketchToScreen, screenToSketch, target1]
   );
+
+  // 共用更新拖曳中尺寸的偏移與角度
+  const applyDraggedDimensionPosition = useCallback(
+    (dimId: string, pt: Point2D) => {
+      const state = useSketchStore.getState();
+      const curConstraints = state.constraints;
+      const curEntities = state.entities;
+      const c = curConstraints[dimId];
+      if (!c) return;
+
+      if (c.type === 'DISTANCE_X') {
+        setDimensionOffsets((prev) => ({ ...prev, [dimId]: pt.y }));
+        setDimensionOffset(dimId, pt.y);
+      } else if (c.type === 'DISTANCE_Y') {
+        setDimensionOffsets((prev) => ({ ...prev, [dimId]: pt.x }));
+        setDimensionOffset(dimId, pt.x);
+      } else if (c.type === 'DISTANCE') {
+        const isL2L =
+          c.targets.length >= 2 &&
+          curEntities[c.targets[0].entityId]?.type === 'LINE' &&
+          c.targets[0].subIndex === undefined &&
+          curEntities[c.targets[1].entityId]?.type === 'LINE' &&
+          c.targets[1].subIndex === undefined;
+        const p2l = !isL2L ? resolvePointToLineTargets(c.targets, curEntities) : null;
+        if (isL2L) {
+          const l1 = curEntities[c.targets[0].entityId] as SketchLineEntity;
+          const l2 = curEntities[c.targets[1].entityId] as SketchLineEntity;
+          const { isHorizontal, isVertical } = checkLinesParallel(l1, l2);
+          const offsetVal = isHorizontal ? pt.x : isVertical ? pt.y : pt.x;
+          setDimensionOffsets((prev) => ({ ...prev, [dimId]: offsetVal }));
+          setDimensionOffset(dimId, offsetVal);
+        } else if (p2l) {
+          const ldx = p2l.line.end.x - p2l.line.start.x;
+          const ldy = p2l.line.end.y - p2l.line.start.y;
+          const lLen = Math.hypot(ldx, ldy) || 1;
+          const ux = ldx / lLen;
+          const uy = ldy / lLen;
+          const midX = (p2l.point.x + p2l.proj.x) / 2;
+          const midY = (p2l.point.y + p2l.proj.y) / 2;
+          const offsetAlongLine = (pt.x - midX) * ux + (pt.y - midY) * uy;
+          setDimensionOffsets((prev) => ({ ...prev, [dimId]: offsetAlongLine }));
+          setDimensionOffset(dimId, offsetAlongLine);
+        } else {
+          const p1 = resolveTargetCoords(c.targets[0], curEntities);
+          const p2 = c.targets[1] ? resolveTargetCoords(c.targets[1], curEntities) : null;
+          if (p1 && p2) {
+            const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const len = Math.hypot(dx, dy) || 1;
+            const nx = -dy / len;
+            const ny = dx / len;
+            const h = (pt.x - mid.x) * nx + (pt.y - mid.y) * ny;
+            setDimensionOffsets((prev) => ({ ...prev, [dimId]: h }));
+            setDimensionOffset(dimId, h);
+          } else if (c.targets.length === 1 && curEntities[c.targets[0].entityId]?.type === 'LINE') {
+            const l = curEntities[c.targets[0].entityId] as SketchLineEntity;
+            const mid = { x: (l.start.x + l.end.x) / 2, y: (l.start.y + l.end.y) / 2 };
+            const dx = l.end.x - l.start.x;
+            const dy = l.end.y - l.start.y;
+            const len = Math.hypot(dx, dy) || 1;
+            const nx = -dy / len;
+            const ny = dx / len;
+            const h = (pt.x - mid.x) * nx + (pt.y - mid.y) * ny;
+            setDimensionOffsets((prev) => ({ ...prev, [dimId]: h }));
+            setDimensionOffset(dimId, h);
+          } else if (p1) {
+            const r = Math.hypot(pt.x - p1.x, pt.y - p1.y);
+            setDimensionOffsets((prev) => ({ ...prev, [dimId]: Math.max(r, 5) }));
+            setDimensionOffset(dimId, Math.max(r, 5));
+          }
+        }
+      } else if (c.type === 'ANGLE') {
+        const l1 = curEntities[c.targets[0].entityId] as SketchLineEntity | undefined;
+        const l2 = curEntities[c.targets[1].entityId] as SketchLineEntity | undefined;
+        if (l1 && l2) {
+          const V = calculateLineIntersection(l1, l2);
+          if (V) {
+            const r = Math.hypot(pt.x - V.x, pt.y - V.y);
+            setDimensionOffsets((prev) => ({ ...prev, [dimId]: Math.max(r, 8) }));
+            setDimensionOffset(dimId, Math.max(r, 8));
+          }
+        }
+      } else if (
+        curEntities[c.targets[0]?.entityId]?.type === 'CIRCLE' ||
+        curEntities[c.targets[0]?.entityId]?.type === 'ARC' ||
+        curEntities[c.targets[0]?.entityId]?.type === 'SLOT'
+      ) {
+        const ent = curEntities[c.targets[0].entityId];
+        const center =
+          ent.type === 'SLOT'
+            ? (ent as SketchSlotEntity).center2
+            : (ent as { center: Point2D }).center;
+        if (center) {
+          const r = Math.hypot(pt.x - center.x, pt.y - center.y);
+          const ang = Math.atan2(pt.y - center.y, pt.x - center.x);
+          setDimensionOffsets((prev) => ({ ...prev, [dimId]: Math.max(r, 6) }));
+          setDimensionOffset(dimId, Math.max(r, 6));
+          setDimensionAngles((prev) => ({ ...prev, [dimId]: ang }));
+          setDimensionAngle(dimId, ang);
+        }
+      }
+    },
+    [setDimensionOffset, setDimensionAngle]
+  );
+
+  // 選取模式下於 container 捕獲階段偵測對尺寸標籤的觸控／單擊，無需依賴 hover 即可短按編輯或拖曳
+  useEffect(() => {
+    const container = containerRef?.current;
+    if (!container || !isSketching) return;
+    if (activeTool !== 'SELECT' && activeTool !== null) return;
+
+    const onContainerPointerDownCapture = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType !== 'touch') return;
+      // 僅攔截直接點在畫布上的事件，避免吃掉浮動工具列或彈窗按鈕
+      const targetEl = e.target as HTMLElement | null;
+      if (!targetEl || targetEl.tagName !== 'CANVAS') return;
+      if (targetEl === canvasRef.current) return; // 已由 SmartDimensionOverlay 自身處理
+      if (useSketchStore.getState().activeDimensionInput) return;
+      if (performance.now() - lastEditorCloseAtRef.current < 350) return;
+
+      const rect = container.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const hitExisting = hitTestDimensionForPointer(sx, sy, e.pointerType);
+      if (!hitExisting) return;
+
+      e.stopPropagation();
+      dimGestureRef.current = {
+        pointerId: e.pointerId,
+        id: hitExisting.constraintId,
+        type: hitExisting.type,
+        startX: sx,
+        startY: sy,
+        isDragging: false,
+        snapshotPushed: false,
+        viaContainerCapture: true,
+      };
+    };
+
+    const onWindowPointerMove = (e: PointerEvent) => {
+      const g = dimGestureRef.current;
+      if (!g || !g.viaContainerCapture || g.pointerId !== e.pointerId) return;
+      const rect = container.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      if (!g.isDragging) {
+        if (Math.hypot(sx - g.startX, sy - g.startY) >= DIMENSION_DRAG_THRESHOLD_PX) {
+          g.isDragging = true;
+          if (!g.snapshotPushed) {
+            pushSketchSnapshot();
+            g.snapshotPushed = true;
+          }
+          setDraggingDim({ id: g.id, type: g.type });
+        } else {
+          return;
+        }
+      }
+      const pt = screenToSketch(sx, sy);
+      if (pt) {
+        applyDraggedDimensionPosition(g.id, pt);
+      }
+    };
+
+    const onWindowPointerUp = (e: PointerEvent) => {
+      const g = dimGestureRef.current;
+      if (!g || !g.viaContainerCapture || g.pointerId !== e.pointerId) return;
+      const rect = container.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const wasDragging = g.isDragging;
+      const dimId = g.id;
+      dimGestureRef.current = null;
+      setDraggingDim(null);
+      if (!wasDragging) {
+        openDimensionEditorById(dimId, { x: sx, y: sy });
+      }
+    };
+
+    const onWindowPointerCancel = (e: PointerEvent) => {
+      const g = dimGestureRef.current;
+      if (!g || !g.viaContainerCapture || g.pointerId !== e.pointerId) return;
+      dimGestureRef.current = null;
+      setDraggingDim(null);
+    };
+
+    container.addEventListener('pointerdown', onContainerPointerDownCapture, true);
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onWindowPointerCancel);
+    return () => {
+      container.removeEventListener('pointerdown', onContainerPointerDownCapture, true);
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerCancel);
+    };
+  }, [
+    containerRef,
+    isSketching,
+    activeTool,
+    hitTestDimensionForPointer,
+    screenToSketch,
+    pushSketchSnapshot,
+    applyDraggedDimensionPosition,
+    openDimensionEditorById,
+  ]);
 
   // 滑鼠移動處理
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -339,88 +647,29 @@ export function useDimensionInteraction({
       setCurrentCursor(pt);
     }
 
-    // 1. 若正在拖曳既有尺寸 (以模型座標 mm 計算與更新 offset)，無論當前工具為何均處理
-    if (draggingDim && pt) {
-      const c = constraints[draggingDim.id];
-      if (c) {
-        if (c.type === 'DISTANCE_X') {
-          setDimensionOffsets((prev) => ({ ...prev, [draggingDim.id]: pt.y }));
-          setDimensionOffset(draggingDim.id, pt.y);
-        } else if (c.type === 'DISTANCE_Y') {
-          setDimensionOffsets((prev) => ({ ...prev, [draggingDim.id]: pt.x }));
-          setDimensionOffset(draggingDim.id, pt.x);
-        } else if (c.type === 'DISTANCE') {
-          const isL2L =
-            c.targets.length >= 2 &&
-            entities[c.targets[0].entityId]?.type === 'LINE' &&
-            entities[c.targets[1].entityId]?.type === 'LINE';
-          if (isL2L) {
-            const l1 = entities[c.targets[0].entityId] as SketchLineEntity;
-            const l2 = entities[c.targets[1].entityId] as SketchLineEntity;
-            const { isHorizontal, isVertical } = checkLinesParallel(l1, l2);
-            const offsetVal = isHorizontal ? pt.x : (isVertical ? pt.y : pt.x);
-            setDimensionOffsets((prev) => ({ ...prev, [draggingDim.id]: offsetVal }));
-            setDimensionOffset(draggingDim.id, offsetVal);
-          } else {
-            const p1 = resolveTargetCoords(c.targets[0], entities);
-            const p2 = c.targets[1] ? resolveTargetCoords(c.targets[1], entities) : null;
-            if (p1 && p2) {
-              const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
-              const dx = p2.x - p1.x;
-              const dy = p2.y - p1.y;
-              const len = Math.hypot(dx, dy) || 1;
-              const nx = -dy / len;
-              const ny = dx / len;
-              const h = (pt.x - mid.x) * nx + (pt.y - mid.y) * ny;
-              setDimensionOffsets((prev) => ({ ...prev, [draggingDim.id]: h }));
-              setDimensionOffset(draggingDim.id, h);
-            } else if (c.targets.length === 1 && entities[c.targets[0].entityId]?.type === 'LINE') {
-              const l = entities[c.targets[0].entityId] as SketchLineEntity;
-              const mid = { x: (l.start.x + l.end.x) / 2, y: (l.start.y + l.end.y) / 2 };
-              const dx = l.end.x - l.start.x;
-              const dy = l.end.y - l.start.y;
-              const len = Math.hypot(dx, dy) || 1;
-              const nx = -dy / len;
-              const ny = dx / len;
-              const h = (pt.x - mid.x) * nx + (pt.y - mid.y) * ny;
-              setDimensionOffsets((prev) => ({ ...prev, [draggingDim.id]: h }));
-              setDimensionOffset(draggingDim.id, h);
-            } else if (p1) {
-              const r = Math.hypot(pt.x - p1.x, pt.y - p1.y);
-              setDimensionOffsets((prev) => ({ ...prev, [draggingDim.id]: Math.max(r, 5) }));
-              setDimensionOffset(draggingDim.id, Math.max(r, 5));
-            }
+    // 1. 檢查是否正處於既有尺寸的短按/拖曳判定中 (位移 >= 6px 才推入快照並啟動拖曳)
+    const gesture = dimGestureRef.current;
+    if (gesture && !gesture.viaContainerCapture && gesture.pointerId === e.pointerId) {
+      if (!gesture.isDragging) {
+        if (Math.hypot(sx - gesture.startX, sy - gesture.startY) >= DIMENSION_DRAG_THRESHOLD_PX) {
+          gesture.isDragging = true;
+          if (!gesture.snapshotPushed) {
+            pushSketchSnapshot();
+            gesture.snapshotPushed = true;
           }
-        } else if (c.type === 'ANGLE') {
-          const l1 = entities[c.targets[0].entityId] as SketchLineEntity | undefined;
-          const l2 = entities[c.targets[1].entityId] as SketchLineEntity | undefined;
-          if (l1 && l2) {
-            const V = calculateLineIntersection(l1, l2);
-            if (V) {
-              const r = Math.hypot(pt.x - V.x, pt.y - V.y);
-              setDimensionOffsets((prev) => ({ ...prev, [draggingDim.id]: Math.max(r, 8) }));
-              setDimensionOffset(draggingDim.id, Math.max(r, 8));
-            }
-          }
-        } else if (
-          entities[c.targets[0]?.entityId]?.type === 'CIRCLE' ||
-          entities[c.targets[0]?.entityId]?.type === 'ARC' ||
-          entities[c.targets[0]?.entityId]?.type === 'SLOT'
-        ) {
-          const ent = entities[c.targets[0].entityId];
-          const center = ent.type === 'SLOT'
-            ? (ent as SketchSlotEntity).center2
-            : (ent as { center: Point2D }).center;
-          if (center) {
-            const r = Math.hypot(pt.x - center.x, pt.y - center.y);
-            const ang = Math.atan2(pt.y - center.y, pt.x - center.x);
-            setDimensionOffsets((prev) => ({ ...prev, [draggingDim.id]: Math.max(r, 6) }));
-            setDimensionOffset(draggingDim.id, Math.max(r, 6));
-            setDimensionAngles((prev) => ({ ...prev, [draggingDim.id]: ang }));
-            setDimensionAngle(draggingDim.id, ang);
-          }
+          setDraggingDim({ id: gesture.id, type: gesture.type });
+        } else {
+          return;
         }
       }
+      if (pt) {
+        applyDraggedDimensionPosition(gesture.id, pt);
+      }
+      return;
+    }
+
+    if (draggingDim && pt) {
+      applyDraggedDimensionPosition(draggingDim.id, pt);
       return;
     }
 
@@ -480,23 +729,17 @@ export function useDimensionInteraction({
                 ? (entities[target2.entityId] as { position: Point2D }).position
                 : null);
             if (pt1 && pt2) {
-              const midX = (pt1.x + pt2.x) / 2;
-              const midY = (pt1.y + pt2.y) / 2;
-              const diffX = Math.abs(pt.x - midX);
-              const diffY = Math.abs(pt.y - midY);
-
-              if (diffY > diffX * 1.25) {
-                setPlacingType('DISTANCE_X');
+              const inferred = inferLinearPlacementType(pt1, pt2, pt);
+              setPlacingType(inferred);
+              if (inferred === 'DISTANCE_X') {
                 setStatusMessage(
                   `智慧型尺寸：水平距離 (${Math.abs(pt2.x - pt1.x).toFixed(2)} mm) - 點擊確定放置位置`
                 );
-              } else if (diffX > diffY * 1.25) {
-                setPlacingType('DISTANCE_Y');
+              } else if (inferred === 'DISTANCE_Y') {
                 setStatusMessage(
                   `智慧型尺寸：垂直距離 (${Math.abs(pt2.y - pt1.y).toFixed(2)} mm) - 點擊確定放置位置`
                 );
               } else {
-                setPlacingType('DISTANCE');
                 setStatusMessage(
                   `智慧型尺寸：對齊直線距離 (${Math.hypot(pt2.x - pt1.x, pt2.y - pt1.y).toFixed(2)} mm) - 點擊確定放置位置`
                 );
@@ -507,22 +750,17 @@ export function useDimensionInteraction({
           // 單一直線 3 模態判斷 (水平 DISTANCE_X, 垂直 DISTANCE_Y, 對齊 DISTANCE)
           const line = entities[target1.entityId] as SketchLineEntity | undefined;
           if (line) {
-            const midX = (line.start.x + line.end.x) / 2;
-            const midY = (line.start.y + line.end.y) / 2;
-            const diffX = Math.abs(pt.x - midX);
-            const diffY = Math.abs(pt.y - midY);
             const dx = Math.abs(line.end.x - line.start.x);
             const dy = Math.abs(line.end.y - line.start.y);
 
             if (dy > 0.5 && dx > 0.5) {
-              if (diffY > diffX * 1.25) {
-                setPlacingType('DISTANCE_X');
+              const inferred = inferLinearPlacementType(line.start, line.end, pt);
+              setPlacingType(inferred);
+              if (inferred === 'DISTANCE_X') {
                 setStatusMessage(`智慧型尺寸：水平距離 (${dx.toFixed(2)} mm) - 點擊空白處確認放置`);
-              } else if (diffX > diffY * 1.25) {
-                setPlacingType('DISTANCE_Y');
+              } else if (inferred === 'DISTANCE_Y') {
                 setStatusMessage(`智慧型尺寸：垂直距離 (${dy.toFixed(2)} mm) - 點擊空白處確認放置`);
               } else {
-                setPlacingType('DISTANCE');
                 setStatusMessage(
                   `智慧型尺寸：對齊長度 (${Math.hypot(dx, dy).toFixed(2)} mm) - 點擊空白處確認放置`
                 );
@@ -584,37 +822,21 @@ export function useDimensionInteraction({
     const sy = e.clientY - rect.top;
     const pt = screenToSketch(sx, sy);
 
-    // 0. 優先檢查是否點在既有尺寸標籤或尺寸線/弧線上，啟動拖曳 (放置預覽或選取第二目標期間不攔截，避免吞掉點擊)
+    // 0. 優先檢查是否點在既有尺寸標籤或尺寸線/弧線上：
+    // 先進入短按／拖曳分流（移動 < 6px 放開開啟修改彈窗；>= 6px 才推快照並拖曳位置）
     if (!isPlacing && !target1) {
-      let hitExisting = hitTestExistingDimensionItem(dimensionHitsRef.current, sx, sy);
-      if (!hitExisting && e.pointerType === 'touch') {
-        const touchRadius = getSketchHitPixelRadius('touch');
-        const badgePad = Math.max(4, touchRadius - 8);
-        for (const item of dimensionHitsRef.current) {
-          const b = item.badgeRect;
-          const hitBadge =
-            sx >= b.x - badgePad &&
-            sx <= b.x + b.width + badgePad &&
-            sy >= b.y - badgePad &&
-            sy <= b.y + b.height + badgePad;
-          const hitLine =
-            item.lineSegment &&
-            distToSegment({ x: sx, y: sy }, item.lineSegment.p1, item.lineSegment.p2) <=
-              touchRadius;
-          const hitArc =
-            item.arcCenter &&
-            item.arcRadius &&
-            Math.abs(Math.hypot(sx - item.arcCenter.x, sy - item.arcCenter.y) - item.arcRadius) <=
-              touchRadius;
-          if (hitBadge || hitLine || hitArc) {
-            hitExisting = item;
-            break;
-          }
-        }
-      }
+      const hitExisting = hitTestDimensionForPointer(sx, sy, e.pointerType);
       if (hitExisting) {
-        pushSketchSnapshot();
-        setDraggingDim({ id: hitExisting.constraintId, type: hitExisting.type });
+        dimGestureRef.current = {
+          pointerId: e.pointerId,
+          id: hitExisting.constraintId,
+          type: hitExisting.type,
+          startX: sx,
+          startY: sy,
+          isDragging: false,
+          snapshotPushed: false,
+          viaContainerCapture: false,
+        };
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {}
@@ -625,14 +847,31 @@ export function useDimensionInteraction({
     if (activeTool === 'SMART_DIMENSION') {
       const currentTarget = findHoverTarget(sx, sy, e.pointerType);
 
-      // 檢查是否選取第二個實體
-      const isDifferentTarget =
-        currentTarget &&
-        target1 &&
-        (currentTarget.entityId !== target1.entityId ||
-          (currentTarget.subIndex !== undefined &&
-            target1.subIndex !== undefined &&
-            currentTarget.subIndex !== target1.subIndex));
+      // 若已選定兩個目標進入放置狀態，點擊一律執行放置（避免附近圖元吃掉點擊而無反應）
+      const canSelectSecondTarget = !target2;
+      const isSameEntityRef =
+        !currentTarget ||
+        !target1 ||
+        (currentTarget.entityId === target1.entityId &&
+          (currentTarget.subIndex === undefined ||
+            target1.subIndex === undefined ||
+            currentTarget.subIndex === target1.subIndex));
+
+      let isCoincidentPoint = false;
+      if (!isSameEntityRef && target1 && currentTarget && target1.type === 'POINT' && currentTarget.type === 'POINT') {
+        const p1 = resolveTargetCoords(target1, entities);
+        const p2 = resolveTargetCoords(currentTarget, entities);
+        if (p1 && p2 && Math.hypot(p1.x - p2.x, p1.y - p2.y) <= 1e-4) {
+          isCoincidentPoint = true;
+        }
+      }
+
+      if (canSelectSecondTarget && !isSameEntityRef && isCoincidentPoint) {
+        setStatusMessage('智慧型尺寸：與第一點重合，請點選其他參照點或線段');
+        return;
+      }
+
+      const isDifferentTarget = canSelectSecondTarget && !isSameEntityRef && !isCoincidentPoint;
 
       if (isDifferentTarget) {
         if (target1.type === 'LINE' && currentTarget.type === 'LINE') {
@@ -642,13 +881,14 @@ export function useDimensionInteraction({
           setIsPlacing(true);
           if (l1 && l2) {
             const { isParallel, isHorizontal, isVertical, dist } = checkLinesParallel(l1, l2);
+            const isTouch = isTabletLayout(useUIStore.getState().layoutMode);
             if (isParallel) {
               const pType = isHorizontal ? 'DISTANCE_Y' : (isVertical ? 'DISTANCE_X' : 'DISTANCE');
               setPlacingType(pType);
-              setStatusMessage(`智慧型尺寸：兩平行線距離 (${dist.toFixed(2)} mm) - 移動滑鼠以調整標註位置，點擊空白處確認放置`);
+              setStatusMessage(getDimensionPlacementPrompt('PARALLEL_LINES', isTouch, dist));
             } else {
               setPlacingType('ANGLE');
-              setStatusMessage('智慧型尺寸：移動滑鼠以調整角度標註位置，點擊空白處確認放置');
+              setStatusMessage(getDimensionPlacementPrompt('ANGLE', isTouch));
             }
           }
           return;
@@ -660,7 +900,9 @@ export function useDimensionInteraction({
           setTarget2(currentTarget);
           setIsPlacing(true);
           setPlacingType('DISTANCE');
-          setStatusMessage('智慧型尺寸：兩圓/弧間距離 - 移動滑鼠調整位置，點擊空白處確認放置');
+          setStatusMessage(
+            getDimensionPlacementPrompt('TWO_CIRCLES', isTabletLayout(useUIStore.getState().layoutMode))
+          );
           return;
         }
         if (
@@ -669,7 +911,9 @@ export function useDimensionInteraction({
         ) {
           setTarget2(currentTarget);
           setIsPlacing(true);
-          setStatusMessage('智慧型尺寸：移動滑鼠決定水平/垂直/對齊尺寸方向，點擊空白處確認放置');
+          setStatusMessage(
+            getDimensionPlacementPrompt('DIRECTIONAL', isTabletLayout(useUIStore.getState().layoutMode))
+          );
           return;
         }
       }
@@ -713,7 +957,9 @@ export function useDimensionInteraction({
               currentTarget.type === 'LINE'
             ) {
               setIsPlacing(true);
-              setStatusMessage('智慧型尺寸：移動滑鼠以調整標註位置，再次點擊空白處確認放置');
+              setStatusMessage(
+                getDimensionPlacementPrompt('SINGLE', isTabletLayout(useUIStore.getState().layoutMode))
+              );
             } else {
               // 點目標 (POINT、端點 subIndex: 0|1、圓心 subIndex: 2、原點 'ORIGIN')
               // 嚴格鎖定兩點標註狀態機：嚴禁進入 isPlacing = true 放置狀態！
@@ -729,7 +975,7 @@ export function useDimensionInteraction({
     }
   };
 
-  // 放開滑鼠按鈕：結束尺寸拖曳
+  // 放開滑鼠/觸控按鈕：位移 < 6px 短按開啟數值編輯，>= 6px 結束尺寸拖曳
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'touch') {
       activeTouchPointersRef.current.delete(e.pointerId);
@@ -737,11 +983,33 @@ export function useDimensionInteraction({
         try {
           e.currentTarget.releasePointerCapture(e.pointerId);
         } catch {}
+        dimGestureRef.current = null;
         if (activeTouchPointersRef.current.size === 0) {
           isMultiTouchPassThroughRef.current = false;
         }
         return;
       }
+    }
+    const gesture = dimGestureRef.current;
+    if (gesture && !gesture.viaContainerCapture && gesture.pointerId === e.pointerId) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {}
+      const wasDragging = gesture.isDragging;
+      const dimId = gesture.id;
+      dimGestureRef.current = null;
+      setDraggingDim(null);
+      if (!wasDragging) {
+        if (performance.now() - lastEditorCloseAtRef.current < 350) {
+          return;
+        }
+        const canvas = canvasRef.current;
+        const rect = canvas?.getBoundingClientRect();
+        const sx = rect ? e.clientX - rect.left : gesture.startX;
+        const sy = rect ? e.clientY - rect.top : gesture.startY;
+        openDimensionEditorById(dimId, { x: sx, y: sy });
+      }
+      return;
     }
     if (draggingDim) {
       try {
@@ -758,6 +1026,7 @@ export function useDimensionInteraction({
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {}
+    dimGestureRef.current = null;
     if (draggingDim) {
       setDraggingDim(null);
     }

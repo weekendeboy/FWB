@@ -82,7 +82,10 @@ test.describe('Phase 2 Sketch Drawing Tools & PropertyPanels E2E (Task 2.14 ~ 2.
     const header = page.locator('header');
     const statusBar = page.locator('footer');
 
-    await header.getByRole('button', { name: '直線', exact: true }).click();
+    const lineBtn = header.getByRole('button', { name: '直線', exact: true });
+    if (!((await lineBtn.getAttribute('class')) ?? '').includes('bg-blue-600')) {
+      await lineBtn.click();
+    }
 
     const sketchCanvas = page.locator('main canvas').last();
     const box = await sketchCanvas.boundingBox();

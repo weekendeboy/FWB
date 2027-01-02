@@ -331,6 +331,7 @@ export function createHighlightLayers(scene: THREE.Scene): HighlightLayers {
     polygonOffsetUnits: -1,
   });
   const highlightFaceMesh = new THREE.Mesh(new THREE.BufferGeometry(), highlightFaceMaterial);
+  highlightFaceMesh.userData = { isHelper: true };
   highlightFaceMesh.visible = false;
   highlightFaceMesh.renderOrder = 998;
   scene.add(highlightFaceMesh);
@@ -377,6 +378,7 @@ export function createHighlightLayers(scene: THREE.Scene): HighlightLayers {
     polygonOffsetUnits: -2,
   });
   const selectedFaceMesh = new THREE.Mesh(new THREE.BufferGeometry(), selectedFaceMaterial);
+  selectedFaceMesh.userData = { isHelper: true };
   selectedFaceMesh.visible = false;
   selectedFaceMesh.renderOrder = 999;
   scene.add(selectedFaceMesh);
@@ -426,6 +428,7 @@ export function createHighlightLayers(scene: THREE.Scene): HighlightLayers {
     new THREE.BufferGeometry(),
     solidHighlightFaceMaterial
   );
+  solidHighlightFaceMesh.userData = { isHelper: true };
   solidHighlightFaceMesh.visible = false;
   solidHighlightFaceMesh.renderOrder = 997;
   scene.add(solidHighlightFaceMesh);

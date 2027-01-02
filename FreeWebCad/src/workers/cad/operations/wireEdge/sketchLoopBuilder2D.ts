@@ -408,7 +408,8 @@ export function extractOpenProfileDetails(
     if (n < 2) continue;
     const p0 = bsp.poles[0];
     const pLast = bsp.poles[n - 1];
-    if (Math.hypot(pLast.x - p0.x, pLast.y - p0.y) <= TOL) {
+    const closeTol = n >= 3 ? Math.max(TOL, 0.1) : TOL;
+    if (Math.hypot(pLast.x - p0.x, pLast.y - p0.y) <= closeTol) {
       continue;
     }
     addPoint(p0, bsp.id);
@@ -446,9 +447,17 @@ export function buildOCCTBSpline(
   isClosed: boolean;
 } {
   const n = bspline.poles.length;
+  const nearClosedNonPeriodic =
+    !bspline.periodic &&
+    n >= 3 &&
+    Math.hypot(
+      bspline.poles[n - 1].x - bspline.poles[0].x,
+      bspline.poles[n - 1].y - bspline.poles[0].y
+    ) <= 0.1;
   const ocPoles = scope.track(new oc.TColgp_Array1OfPnt_2(1, n));
   for (let i = 0; i < n; i++) {
-    const p3d = project2DPointTo3D(bspline.poles[i], plane);
+    const polePt = nearClosedNonPeriodic && i === n - 1 ? bspline.poles[0] : bspline.poles[i];
+    const p3d = project2DPointTo3D(polePt, plane);
     const pnt = scope.track(new oc.gp_Pnt_3(p3d.x, p3d.y, p3d.z));
     ocPoles.SetValue(i + 1, pnt);
   }
@@ -544,7 +553,10 @@ export function buildOCCTBSpline(
 
   const start = samples[0];
   const end = samples[samples.length - 1];
-  const isClosed = bspline.periodic || Math.hypot(end.x - start.x, end.y - start.y) <= 1e-3;
+  const isClosed =
+    bspline.periodic ||
+    nearClosedNonPeriodic ||
+    Math.hypot(end.x - start.x, end.y - start.y) <= 1e-3;
 
   return { edge, samples, start, end, isClosed };
 }

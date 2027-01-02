@@ -216,7 +216,7 @@ export class DatumPlaneRenderer {
   }
 
   /**
-   * 依據模型包圍盒自適應計算基準面尺寸 (預設 100mm，若模型較大則動態放大 1.25 倍)
+   * 依據模型包圍盒自適應計算基準面尺寸 (空場景預設 100mm；有實體時隨模型比例動態縮放，最小 24mm)
    */
   public computeAdaptiveSize(boundingBox?: BoundingBox3D | null): number {
     if (!boundingBox) return 100;
@@ -224,8 +224,8 @@ export class DatumPlaneRenderer {
     const dy = Math.abs(boundingBox.max.y - boundingBox.min.y);
     const dz = Math.abs(boundingBox.max.z - boundingBox.min.z);
     const maxDim = Math.max(dx, dy, dz);
-    if (maxDim > 10) {
-      return Math.max(100, Math.round(maxDim * 1.25));
+    if (maxDim > 0.5) {
+      return Math.max(24, Math.min(2000, Math.round(maxDim * 1.25)));
     }
     return 100;
   }

@@ -25,6 +25,37 @@ import { matrix4x4ToPlacement, placementToMatrix4x4 } from '../utils/assemblyMat
 
 export type AssemblyTransformTool = 'MOVE' | 'ROTATE' | null;
 
+export type MateTargetPushResult =
+  | 'ADDED'
+  | 'REPLACED'
+  | 'DUPLICATE_FACE'
+  | 'SAME_INSTANCE';
+
+export interface AssemblyHistorySnapshot {
+  instances: Record<string, AssemblyComponentInstance>;
+  subAssemblies: Record<string, AssemblySubAssemblyNode>;
+  mates: Record<string, AssemblyMate>;
+  patterns: Record<string, ComponentPatternNode>;
+}
+
+const MAX_ASSEMBLY_HISTORY = 30;
+
+function cloneHistorySnapshot(state: {
+  instances: Record<string, AssemblyComponentInstance>;
+  subAssemblies: Record<string, AssemblySubAssemblyNode>;
+  mates: Record<string, AssemblyMate>;
+  patterns: Record<string, ComponentPatternNode>;
+}): AssemblyHistorySnapshot {
+  return JSON.parse(
+    JSON.stringify({
+      instances: state.instances,
+      subAssemblies: state.subAssemblies,
+      mates: state.mates,
+      patterns: state.patterns,
+    })
+  ) as AssemblyHistorySnapshot;
+}
+
 export interface AssemblyState {
   isAssemblyMode: boolean;
   assemblyId: string;
@@ -51,13 +82,15 @@ export interface AssemblyState {
   activeExplodedViewId: string | null;
   explodeProgress: number;
   rebindMateContext: { mateId: string; slot: 1 | 2 } | null;
+  assemblyPast: AssemblyHistorySnapshot[];
+  assemblyFuture: AssemblyHistorySnapshot[];
   version: number;
 }
 
 export interface AssemblyActions {
   setAssemblyMode: (enabled: boolean) => void;
   createNewAssembly: (name?: string) => void;
-  resetAssembly: () => void;
+  resetAssembly: (options?: { keepMode?: boolean }) => void;
   loadAssemblyState: (
     doc: AssemblyDocument,
     prototypes: Record<string, AssemblyPartPrototype>
@@ -68,6 +101,7 @@ export interface AssemblyActions {
   addInstance: (instance: AssemblyComponentInstance) => void;
   insertInstance: (instance: AssemblyComponentInstance) => void;
   removeInstance: (instanceId: string) => void;
+  renameInstance: (instanceId: string, name: string) => void;
   updateInstanceTransform: (
     instanceId: string,
     matrix: Matrix4x4,
@@ -105,7 +139,7 @@ export interface AssemblyActions {
   pushPendingMateTarget: (
     target: MateTarget,
     popupPos?: { x: number; y: number } | null
-  ) => void;
+  ) => MateTargetPushResult;
   clearPendingMateTargets: () => void;
   clearSelection: () => void;
   setSectionPlanes: (planes: SectionPlaneConfig[]) => void;
@@ -126,6 +160,11 @@ export interface AssemblyActions {
   setExplodeProgress: (progress: number) => void;
   setRebindMateContext: (ctx: { mateId: string; slot: 1 | 2 } | null) => void;
   applyTnpRepairReport: (report: CrossPartTnpRepairReport) => void;
+  pushAssemblySnapshot: () => void;
+  undoAssembly: () => boolean;
+  redoAssembly: () => boolean;
+  canUndoAssembly: () => boolean;
+  canRedoAssembly: () => boolean;
 }
 
 function createInitialState(): AssemblyState {
@@ -155,6 +194,8 @@ function createInitialState(): AssemblyState {
     activeExplodedViewId: null,
     explodeProgress: 0,
     rebindMateContext: null,
+    assemblyPast: [],
+    assemblyFuture: [],
     version: 0,
   };
 }
@@ -178,11 +219,12 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
         state.version = 1;
       }),
 
-    resetAssembly: () =>
+    resetAssembly: (options) =>
       set((state) => {
+        const keepMode = options?.keepMode ?? true;
         const wasAssemblyMode = state.isAssemblyMode;
         Object.assign(state, createInitialState());
-        state.isAssemblyMode = wasAssemblyMode;
+        state.isAssemblyMode = keepMode ? wasAssemblyMode : false;
       }),
 
     loadAssemblyState: (doc, prototypes) =>
@@ -284,6 +326,11 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
 
     insertInstance: (instance) =>
       set((state) => {
+        state.assemblyPast.push(cloneHistorySnapshot(state));
+        if (state.assemblyPast.length > MAX_ASSEMBLY_HISTORY) {
+          state.assemblyPast.shift();
+        }
+        state.assemblyFuture = [];
         state.instances[instance.instanceId] = {
           isVisible: true,
           isSuppressed: false,
@@ -295,6 +342,12 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
 
     removeInstance: (instanceId) =>
       set((state) => {
+        if (!state.instances[instanceId]) return;
+        state.assemblyPast.push(cloneHistorySnapshot(state));
+        if (state.assemblyPast.length > MAX_ASSEMBLY_HISTORY) {
+          state.assemblyPast.shift();
+        }
+        state.assemblyFuture = [];
         const removed = state.instances[instanceId];
         delete state.instances[instanceId];
         state.selectedInstanceIds = state.selectedInstanceIds.filter((id) => id !== instanceId);
@@ -344,10 +397,29 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
         state.version += 1;
       }),
 
+    renameInstance: (instanceId, name) =>
+      set((state) => {
+        const inst = state.instances[instanceId];
+        const trimmed = name.trim();
+        if (!inst || !trimmed || inst.name === trimmed) return;
+        state.assemblyPast.push(cloneHistorySnapshot(state));
+        if (state.assemblyPast.length > MAX_ASSEMBLY_HISTORY) {
+          state.assemblyPast.shift();
+        }
+        state.assemblyFuture = [];
+        inst.name = trimmed;
+        state.version += 1;
+      }),
+
     toggleFixInstance: (instanceId, fixed) =>
       set((state) => {
         const inst = state.instances[instanceId];
         if (inst) {
+          state.assemblyPast.push(cloneHistorySnapshot(state));
+          if (state.assemblyPast.length > MAX_ASSEMBLY_HISTORY) {
+            state.assemblyPast.shift();
+          }
+          state.assemblyFuture = [];
           inst.isFixed = fixed !== undefined ? fixed : !inst.isFixed;
           inst.dofStatus = inst.isFixed ? 'FIXED' : 'UNDER_DEFINED';
           if (inst.isFixed) {
@@ -399,6 +471,11 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
 
     addMate: (mate) =>
       set((state) => {
+        state.assemblyPast.push(cloneHistorySnapshot(state));
+        if (state.assemblyPast.length > MAX_ASSEMBLY_HISTORY) {
+          state.assemblyPast.shift();
+        }
+        state.assemblyFuture = [];
         state.mates[mate.id] = {
           alignment: mate.isFlipped ? 'ANTI_ALIGNED' : 'ALIGNED',
           status: mate.isSuppressed ? 'SUPPRESSED' : 'OK',
@@ -418,6 +495,12 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
 
     removeMate: (mateId) =>
       set((state) => {
+        if (!state.mates[mateId]) return;
+        state.assemblyPast.push(cloneHistorySnapshot(state));
+        if (state.assemblyPast.length > MAX_ASSEMBLY_HISTORY) {
+          state.assemblyPast.shift();
+        }
+        state.assemblyFuture = [];
         delete state.mates[mateId];
         state.selectedMateIds = state.selectedMateIds.filter((id) => id !== mateId);
         state.conflictingMateIds = state.conflictingMateIds.filter((id) => id !== mateId);
@@ -428,6 +511,11 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
       set((state) => {
         const mate = state.mates[mateId];
         if (!mate) return;
+        state.assemblyPast.push(cloneHistorySnapshot(state));
+        if (state.assemblyPast.length > MAX_ASSEMBLY_HISTORY) {
+          state.assemblyPast.shift();
+        }
+        state.assemblyFuture = [];
         const next = suppressed !== undefined ? suppressed : !mate.isSuppressed;
         mate.isSuppressed = next;
         mate.status = next ? 'SUPPRESSED' : 'OK';
@@ -438,6 +526,11 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
       set((state) => {
         const mate = state.mates[mateId];
         if (!mate) return;
+        state.assemblyPast.push(cloneHistorySnapshot(state));
+        if (state.assemblyPast.length > MAX_ASSEMBLY_HISTORY) {
+          state.assemblyPast.shift();
+        }
+        state.assemblyFuture = [];
         mate.isFlipped = !mate.isFlipped;
         mate.alignment = mate.isFlipped ? 'ANTI_ALIGNED' : 'ALIGNED';
         state.version += 1;
@@ -519,18 +612,38 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
         state.matePopupPos = popupPos;
       }),
 
-    pushPendingMateTarget: (target, popupPos = null) =>
+    pushPendingMateTarget: (target, popupPos = null) => {
+      const current = get().pendingMateTargets;
+      if (current.length === 1) {
+        const existing = current[0];
+        const isSameFace =
+          existing.instanceId === target.instanceId &&
+          existing.subShapeRef.subType === target.subShapeRef.subType &&
+          existing.subShapeRef.localIndex === target.subShapeRef.localIndex;
+        if (isSameFace) {
+          return 'DUPLICATE_FACE';
+        }
+        if (existing.instanceId === target.instanceId) {
+          return 'SAME_INSTANCE';
+        }
+      }
+
+      let result: MateTargetPushResult = 'ADDED';
       set((state) => {
         if (state.pendingMateTargets.length >= 2) {
           state.pendingMateTargets = [target];
           state.matePopupPos = null;
+          result = 'REPLACED';
         } else {
           state.pendingMateTargets.push(target);
           if (state.pendingMateTargets.length === 2 && popupPos) {
             state.matePopupPos = popupPos;
           }
+          result = 'ADDED';
         }
-      }),
+      });
+      return result;
+    },
 
     clearPendingMateTargets: () =>
       set((state) => {
@@ -714,5 +827,69 @@ export const useAssemblyStore = create<AssemblyState & AssemblyActions>()(
         }
         state.version += 1;
       }),
+
+    pushAssemblySnapshot: () =>
+      set((state) => {
+        state.assemblyPast.push(cloneHistorySnapshot(state));
+        if (state.assemblyPast.length > MAX_ASSEMBLY_HISTORY) {
+          state.assemblyPast.shift();
+        }
+        state.assemblyFuture = [];
+      }),
+
+    undoAssembly: () => {
+      if (get().assemblyPast.length === 0) return false;
+      set((state) => {
+        const prev = state.assemblyPast.pop();
+        if (!prev) return;
+        state.assemblyFuture.unshift(cloneHistorySnapshot(state));
+        if (state.assemblyFuture.length > MAX_ASSEMBLY_HISTORY) {
+          state.assemblyFuture.pop();
+        }
+        state.instances = prev.instances;
+        state.subAssemblies = prev.subAssemblies;
+        state.mates = prev.mates;
+        state.patterns = prev.patterns;
+        state.selectedInstanceIds = state.selectedInstanceIds.filter((id) =>
+          Boolean(state.instances[id])
+        );
+        state.selectedMateIds = state.selectedMateIds.filter((id) => Boolean(state.mates[id]));
+        state.pendingMateTargets = state.pendingMateTargets.filter((t) =>
+          Boolean(state.instances[t.instanceId])
+        );
+        state.conflictingMateIds = [];
+        state.version += 1;
+      });
+      return true;
+    },
+
+    redoAssembly: () => {
+      if (get().assemblyFuture.length === 0) return false;
+      set((state) => {
+        const next = state.assemblyFuture.shift();
+        if (!next) return;
+        state.assemblyPast.push(cloneHistorySnapshot(state));
+        if (state.assemblyPast.length > MAX_ASSEMBLY_HISTORY) {
+          state.assemblyPast.shift();
+        }
+        state.instances = next.instances;
+        state.subAssemblies = next.subAssemblies;
+        state.mates = next.mates;
+        state.patterns = next.patterns;
+        state.selectedInstanceIds = state.selectedInstanceIds.filter((id) =>
+          Boolean(state.instances[id])
+        );
+        state.selectedMateIds = state.selectedMateIds.filter((id) => Boolean(state.mates[id]));
+        state.pendingMateTargets = state.pendingMateTargets.filter((t) =>
+          Boolean(state.instances[t.instanceId])
+        );
+        state.conflictingMateIds = [];
+        state.version += 1;
+      });
+      return true;
+    },
+
+    canUndoAssembly: () => get().assemblyPast.length > 0,
+    canRedoAssembly: () => get().assemblyFuture.length > 0,
   }))
 );

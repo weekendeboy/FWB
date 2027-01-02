@@ -14,6 +14,7 @@ import type { InputPreference } from '../../utils/deviceProfile';
 
 export const MOUSE_DRAG_THRESHOLD_PX = 4;
 export const TOUCH_DRAG_THRESHOLD_PX = 10;
+export const MATE_TOUCH_DRAG_THRESHOLD_PX = 16;
 export const PEN_DRAG_THRESHOLD_PX = 5;
 
 export const LONG_PRESS_DELAY_MS = 450;

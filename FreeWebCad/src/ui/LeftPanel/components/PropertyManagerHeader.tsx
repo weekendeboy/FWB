@@ -47,9 +47,11 @@ export const PropertyManagerHeader: React.FC<PropertyManagerHeaderProps> = ({
         </button>
       </div>
 
-      <div className="font-semibold text-slate-200 text-xs truncate max-w-[170px] flex items-center gap-1.5">
+      <div className="font-semibold text-slate-200 text-xs min-w-0 flex-1 pl-2 flex items-center justify-end gap-1.5">
         {icon}
-        <span>{title}</span>
+        <span className="truncate" title={title}>
+          {title}
+        </span>
       </div>
     </div>
   );

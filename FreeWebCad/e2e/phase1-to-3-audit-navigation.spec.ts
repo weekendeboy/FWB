@@ -307,7 +307,7 @@ test.describe('維度三：互動導航全鏈路 Playwright E2E 深度審計', (
 
       // 2. 進入草圖後檢查草圖定義狀態指示與輔助開關
       await enterFrontPlaneSketch(page);
-      await expect(statusBar.getByText(/欠定義|完全定義/)).toBeVisible();
+      await expect(statusBar.getByText(/空白草圖|欠定義|完全定義/)).toBeVisible();
 
       // 3. 測試 Grid, Grid Snap, Snap, Auto-Constrain 切換
       const gridBtn = statusBar.locator('button:has-text("Grid")').first();

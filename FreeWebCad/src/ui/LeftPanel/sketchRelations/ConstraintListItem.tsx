@@ -17,6 +17,7 @@ export interface ConstraintListItemProps {
   handleCommitRename: (id: string) => void;
   handleToggleActive: (id: string) => void;
   handleToggleDriving: (c: SketchConstraint) => void;
+  handleEditDimensionValue?: (c: SketchConstraint) => void;
   handleDeleteConstraint: (id: string) => void;
   onSelect: () => void;
 }
@@ -35,6 +36,7 @@ export const ConstraintListItem: React.FC<ConstraintListItemProps> = ({
   handleCommitRename,
   handleToggleActive,
   handleToggleDriving,
+  handleEditDimensionValue,
   handleDeleteConstraint,
   onSelect,
 }) => {
@@ -122,22 +124,46 @@ export const ConstraintListItem: React.FC<ConstraintListItemProps> = ({
           [{targetLabels}]
         </span>
         {c.expression ? (
-          <span
-            className="px-1.5 py-0.2 rounded bg-purple-950/80 border border-purple-500/50 text-purple-300 font-mono text-[10px] font-semibold shrink-0"
-            title={`動態公式: ${c.expression}`}
+          <button
+            type="button"
+            data-testid={`constraint-edit-value-${c.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleEditDimensionValue?.(c);
+            }}
+            className="px-1.5 py-0.5 rounded bg-purple-950/80 hover:bg-purple-900/90 border border-purple-500/60 text-purple-200 font-mono text-[10px] font-semibold shrink-0 cursor-pointer transition-colors"
+            title={`點擊修改公式尺寸: ${c.expression}`}
           >
             {`fx = ${c.expression.replace(/^=\s*/, '')} (${
               c.value !== undefined ? c.value.toFixed(1) : ''
             })`}
-          </span>
+          </button>
         ) : (
-          c.value !== undefined && (
+          c.value !== undefined &&
+          (isDim && handleEditDimensionValue ? (
+            <button
+              type="button"
+              data-testid={`constraint-edit-value-${c.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleEditDimensionValue(c);
+              }}
+              title="點擊編輯尺寸數值"
+              className="px-1.5 py-0.5 rounded bg-emerald-950/80 hover:bg-emerald-800/80 border border-emerald-500/60 text-emerald-300 hover:text-white font-mono text-[10px] font-semibold shrink-0 cursor-pointer transition-colors"
+            >
+              {(c.type === 'DIAMETER' || c.isDiameter)
+                ? `Ø${c.value.toFixed(1)}`
+                : c.type === 'ANGLE'
+                ? `${c.value.toFixed(1)}°`
+                : `${c.value.toFixed(1)} mm`}
+            </button>
+          ) : (
             <span className="text-emerald-400 font-mono text-[10px] font-semibold shrink-0">
               {(c.type === 'DIAMETER' || c.isDiameter)
                 ? `Ø${c.value.toFixed(1)}`
                 : `${c.value.toFixed(1)}`}
             </span>
-          )
+          ))
         )}
       </div>
 

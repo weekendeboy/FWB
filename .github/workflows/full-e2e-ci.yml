@@ -1,0 +1,134 @@
+name: Full E2E CI Regression (Desktop 66 + Tablet)
+
+on:
+  push:
+    branches:
+      - 'ci/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Self-Check Gate (tsc, vitest, vite builds)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: FreeWebCad
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: FreeWebCad/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npx tsc --noEmit
+
+      - name: Unit tests (Vitest)
+        run: npx vitest run
+
+      - name: Production Vite build
+        run: npx vite build
+
+      - name: GitHub Pages subpath Vite build (/FWB/)
+        run: npx vite build --base=/FWB/
+
+  desktop-e2e:
+    name: Desktop E2E Shard ${{ matrix.shard }}/4
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: FreeWebCad
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: FreeWebCad/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium & system deps
+        run: npx playwright install --with-deps chromium
+
+      - name: Run desktop E2E shard ${{ matrix.shard }}/4
+        run: npx playwright test --project=chromium --workers=1 --trace=off --shard=${{ matrix.shard }}/4 --reporter=line
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-e2e-shard-${{ matrix.shard }}-${{ github.run_id }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            FreeWebCad/playwright-report/
+            FreeWebCad/test-results/
+
+  tablet-e2e:
+    name: Tablet E2E (${{ matrix.project }})
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [tablet-landscape, tablet-portrait]
+    defaults:
+      run:
+        working-directory: FreeWebCad
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: FreeWebCad/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium & system deps
+        run: npx playwright install --with-deps chromium
+
+      - name: Run tablet E2E (${{ matrix.project }})
+        run: npx playwright test e2e/tablet/ --project=${{ matrix.project }} --workers=1 --trace=off --reporter=line
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tablet-e2e-${{ matrix.project }}-${{ github.run_id }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            FreeWebCad/playwright-report/
+            FreeWebCad/test-results/

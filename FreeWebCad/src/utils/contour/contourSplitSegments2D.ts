@@ -403,7 +403,15 @@ export function buildSplitSubSegments(
     if (prim.kind === 'BSPLINE') {
       const startPt = evaluateBSpline(prim.bspline, 0);
       const endPt = evaluateBSpline(prim.bspline, 1);
-      const isClosed = prim.bspline.periodic || dist2D(startPt, endPt) <= tol.vertexTolerance;
+      const poles = prim.bspline.poles;
+      const bsplineCloseTol = Math.max(tol.vertexTolerance, 0.1);
+      const polesClosed =
+        poles.length >= 3 && dist2D(poles[0], poles[poles.length - 1]) <= bsplineCloseTol;
+      const isClosed =
+        prim.bspline.periodic ||
+        dist2D(startPt, endPt) <= tol.vertexTolerance ||
+        (poles.length >= 3 && dist2D(startPt, endPt) <= bsplineCloseTol) ||
+        polesClosed;
       if (isClosed && rawSplits.length <= 1) {
         const steps = Math.max(24, prim.bspline.poles.length * 8);
         const poly: Point2D[] = [];

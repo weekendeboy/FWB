@@ -118,6 +118,9 @@ export function handleSelectPointerDown(params: SketchSelectHandlerParams): bool
     } else if (entity.type === 'CIRCLE') {
       const c = entity as SketchCircleEntity;
       considerHandle(c.center, c.id, 2);
+      if (selectedEntityIds.includes(c.id)) {
+        considerHandle({ x: c.center.x + c.radius, y: c.center.y }, c.id, 3);
+      }
     } else if (entity.type === 'ARC') {
       const a = entity as SketchArcEntity;
       considerHandle(a.center, a.id, 2);
@@ -328,14 +331,31 @@ export function handleSelectPointerDown(params: SketchSelectHandlerParams): bool
         { entityId: dragTarget.entityId, subIndex: dragTarget.subIndex },
         e.shiftKey
       );
+      const hitEntity = entities[dragTarget.entityId];
+      let dragOffset: Point2D | undefined;
+      if (hitEntity && hitEntity.type === 'CIRCLE' && dragTarget.subIndex === -1) {
+        const c = hitEntity as SketchCircleEntity;
+        dragOffset = { x: c.center.x - pt.x, y: c.center.y - pt.y };
+      }
       dragStateRef.current = {
         entityId: dragTarget.entityId,
         subIndex: dragTarget.subIndex,
         startPt: { ...pt },
         startScreen: { x: sx, y: sy },
+        dragOffset,
       };
       setIsDragging(true);
-      setStatusMessage(`選取並拖曳圖元: ${dragTarget.entityId}`);
+      if (hitEntity && hitEntity.type === 'CIRCLE') {
+        if (dragTarget.subIndex === 3) {
+          setStatusMessage('拖曳圓周把手以調整圓形半徑');
+        } else if (dragTarget.subIndex === -1) {
+          setStatusMessage('拖曳圓邊可移動圓心位置（拖曳圓周方塊把手改半徑）');
+        } else {
+          setStatusMessage(`選取並拖曳圖元: ${dragTarget.entityId}`);
+        }
+      } else {
+        setStatusMessage(`選取並拖曳圖元: ${dragTarget.entityId}`);
+      }
     }
   } else {
     if (!e.ctrlKey && !e.shiftKey) {

@@ -5,6 +5,11 @@ import {
 import { cloneEntitiesWithInternalConstraints } from '../../utils/sketchTransformUtils';
 import { SketchEntity, SketchConstraint, Point2D } from '../../types/sketch';
 
+const serializeSketchSnapshot = (
+  entities: Record<string, SketchEntity>,
+  constraints: Record<string, SketchConstraint>
+): string => JSON.stringify({ entities, constraints });
+
 export const createSketchHistoryClipboardSlice: SketchSlice<SketchHistoryClipboardSlice> = (
   set,
   get
@@ -15,6 +20,11 @@ export const createSketchHistoryClipboardSlice: SketchSlice<SketchHistoryClipboa
 
   pushSketchSnapshot: () =>
     set((state) => {
+      const currentSerialized = serializeSketchSnapshot(state.entities, state.constraints);
+      const lastSnap = state.sketchPast[state.sketchPast.length - 1];
+      if (lastSnap && serializeSketchSnapshot(lastSnap.entities, lastSnap.constraints) === currentSerialized) {
+        return;
+      }
       const snap = {
         entities: JSON.parse(JSON.stringify(state.entities)) as Record<string, SketchEntity>,
         constraints: JSON.parse(JSON.stringify(state.constraints)) as Record<string, SketchConstraint>,
@@ -26,12 +36,32 @@ export const createSketchHistoryClipboardSlice: SketchSlice<SketchHistoryClipboa
   undoSketch: () => {
     const { sketchPast, sketchFuture, entities, constraints } = get();
     if (sketchPast.length === 0) return false;
-    const previous = sketchPast[sketchPast.length - 1];
-    const newPast = sketchPast.slice(0, sketchPast.length - 1);
+    const currentSerialized = serializeSketchSnapshot(entities, constraints);
+
+    // 跳過與當前幾何／約束完全相同的空快照（例如僅選取或取消操作留下的無效步驟）
+    let targetIndex = sketchPast.length - 1;
+    while (
+      targetIndex >= 0 &&
+      serializeSketchSnapshot(sketchPast[targetIndex].entities, sketchPast[targetIndex].constraints) ===
+        currentSerialized
+    ) {
+      targetIndex -= 1;
+    }
+
+    if (targetIndex < 0) {
+      set((state) => {
+        state.sketchPast = [];
+      });
+      return false;
+    }
+
+    const previous = sketchPast[targetIndex];
+    const newPast = sketchPast.slice(0, targetIndex);
     const current = {
       entities: JSON.parse(JSON.stringify(entities)) as Record<string, SketchEntity>,
       constraints: JSON.parse(JSON.stringify(constraints)) as Record<string, SketchConstraint>,
     };
+    const isPrevEmpty = Object.keys(previous.entities).length === 0;
     set((state) => {
       state.sketchPast = newPast;
       state.sketchFuture = [current, ...sketchFuture];
@@ -40,19 +70,47 @@ export const createSketchHistoryClipboardSlice: SketchSlice<SketchHistoryClipboa
       state.selectedEntityIds = [];
       state.selectedTargets = [];
       state.selectedConstraintId = null;
+      state.conflictingConstraintIds = [];
+      state.redundantConstraintIds = [];
+      state.partiallyRedundantConstraintIds = [];
+      if (isPrevEmpty) {
+        state.dof = 0;
+        state.solverStatus = 'EMPTY';
+        state.entityDofMap = {};
+      }
     });
+    if (!isPrevEmpty) {
+      void get().solveSketch().catch(() => {});
+    }
     return true;
   },
 
   redoSketch: () => {
     const { sketchFuture, entities, constraints } = get();
     if (sketchFuture.length === 0) return false;
-    const next = sketchFuture[0];
-    const newFuture = sketchFuture.slice(1);
+    const currentSerialized = serializeSketchSnapshot(entities, constraints);
+    let targetIndex = 0;
+    while (
+      targetIndex < sketchFuture.length &&
+      serializeSketchSnapshot(sketchFuture[targetIndex].entities, sketchFuture[targetIndex].constraints) ===
+        currentSerialized
+    ) {
+      targetIndex += 1;
+    }
+    if (targetIndex >= sketchFuture.length) {
+      set((state) => {
+        state.sketchFuture = [];
+      });
+      return false;
+    }
+
+    const next = sketchFuture[targetIndex];
+    const newFuture = sketchFuture.slice(targetIndex + 1);
     const current = {
       entities: JSON.parse(JSON.stringify(entities)) as Record<string, SketchEntity>,
       constraints: JSON.parse(JSON.stringify(constraints)) as Record<string, SketchConstraint>,
     };
+    const isNextEmpty = Object.keys(next.entities).length === 0;
     set((state) => {
       state.sketchPast = [...state.sketchPast, current];
       state.sketchFuture = newFuture;
@@ -61,7 +119,18 @@ export const createSketchHistoryClipboardSlice: SketchSlice<SketchHistoryClipboa
       state.selectedEntityIds = [];
       state.selectedTargets = [];
       state.selectedConstraintId = null;
+      state.conflictingConstraintIds = [];
+      state.redundantConstraintIds = [];
+      state.partiallyRedundantConstraintIds = [];
+      if (isNextEmpty) {
+        state.dof = 0;
+        state.solverStatus = 'EMPTY';
+        state.entityDofMap = {};
+      }
     });
+    if (!isNextEmpty) {
+      void get().solveSketch().catch(() => {});
+    }
     return true;
   },
 

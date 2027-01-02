@@ -278,7 +278,7 @@ export class CadAppPage {
    * 驗證左側關係面板中是否包含指定的 fx 公式徽章文字
    */
   async expectConstraintBadge(expectedBadgeText: string): Promise<void> {
-    const badge = this.leftDock.locator(`span:has-text("${expectedBadgeText}")`).first();
+    const badge = this.leftDock.getByText(expectedBadgeText, { exact: false }).first();
     await expect(badge).toBeVisible();
   }
 

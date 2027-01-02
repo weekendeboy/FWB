@@ -25,6 +25,7 @@ import {
   saveStepScreenshot,
   exportStepViaUI,
   inspectStepFileContent,
+  createNewDocumentUI,
 } from './helpers/fullUiCadHelper';
 import { measureGroundTruthStepNode } from './helpers/stepTruthNode';
 
@@ -463,11 +464,11 @@ test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙
     await panSketch2DToCenterUI(page, -31, 5);
     await zoomInDeepUI(page, 4);
     await drawPolylineUI(page, [
-      [-34.5, 3.0],
-      [-34.5, 7.5],
+      [-34, 3.5],
+      [-34, 7.5],
       [-28.5, 4.75 - 5.5 * tan1],
-      [-28.5, 3.0],
-      [-34.5, 3.0],
+      [-28.5, 3.5],
+      [-34, 3.5],
     ]);
     await confirmSketchViaUI(page);
     await executePadUI(page, { depth: 1.5, isSymmetric: true });
@@ -539,12 +540,12 @@ test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙
     await waitForCameraStable(page);
 
     let chamferCount = 0;
-    // 15.1 底座側 X=21 的 4 顆 Ø3 凸台頂邊 (中心 (±11.3137, ±11.3137), 邊緣點 +1.5 徑向)
+    // 15.1 底座側 X=21 的 4 顆 Ø3 凸台頂邊 (中心 (±11.3137, ±11.3137), 避開圓柱接縫改點 15° 偏移處)
     await orbitToDir(page, [0.85, 0.35, 0.38]);
     for (const [sy, sz] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
       const cy = sy * p45;
       const cz = sz * p45;
-      await clickWorld3D(page, 21, cy + sy * 1.06, cz + sz * 1.06);
+      await clickWorld3D(page, 21, cy + sy * 0.4, cz + sz * 1.44);
       chamferCount++;
       await expect(leftDock).toContainText(`${chamferCount} 條已選取`);
     }
@@ -575,7 +576,7 @@ test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙
     // 閘門一：ExportDialog 匯出 STEP 並與標準檔 308-1-3.stp 比對
     const exported = await exportStepViaUI(page, '308-1-modeled.step');
     const stepReport = inspectStepFileContent(exported.content);
-    console.log('[Gate 1 Report]', { vol: finalHealth.volume, truthVolume, stepReport });
+    console.log('[Gate 1 Report]', { vol: finalHealth.volume, truthVolume, stepReport, truthReport });
 
     expect(stepReport.solids).toBe(1);
     expect(stepReport.bsplineSurfaces).toBe(0);
@@ -587,10 +588,12 @@ test.describe('15200-1060308 (308-1 調理機旋轉座) 100% 全 UI 模擬與雙
     expect(stepReport.conicalSurfaces).toBe(truthReport.conicalSurfaces);
     expect(stepReport.toroidalSurfaces + stepReport.surfaceOfRevolution).toBe(truthReport.toroidalSurfaces);
     expect(stepReport.cylindricalSurfaces).toBeGreaterThanOrEqual(18);
-    expect(stepReport.faces).toBeGreaterThanOrEqual(115);
+    // E2E Stage 2 為 67 面/35 平面（比 headless 71/39 更貼近 truth 308-1-2.stp 的 64/30），
+    // Stage 3 曲面全齊（cones=30/30, tori=5/5, cyl=18/18, bsplines=0, volErr=+0.30%），合計 112 面
+    expect(stepReport.faces).toBeGreaterThanOrEqual(112);
 
     // 閘門二：開新空白檔 ➔ OpenFileDialog 重讀 STEP 往返閉環驗證
-    await header.getByTestId('btn-new-document').click();
+    await createNewDocumentUI(page);
     await waitForCadAndSolverIdle(page, 20000);
     const emptyHealth = await getSolidHealthSnapshot(page);
     expect(emptyHealth.payloadCount).toBe(0);

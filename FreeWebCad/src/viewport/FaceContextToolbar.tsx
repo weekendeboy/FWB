@@ -53,6 +53,7 @@ export const FaceContextToolbar: React.FC<FaceContextToolbarProps> = ({
   return (
     <div
       data-testid="face-context-toolbar"
+      data-viewport-overlay="true"
       className="absolute z-30 bg-slate-800/90 backdrop-blur border border-slate-600 rounded shadow-xl flex items-center p-1 space-x-1 select-none pointer-events-auto transition-opacity duration-150 animate-in fade-in max-w-[calc(100%-20px)]"
       style={{
         left: `${position.x}px`,
@@ -61,6 +62,7 @@ export const FaceContextToolbar: React.FC<FaceContextToolbarProps> = ({
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onPointerMove={(e) => e.stopPropagation()}
+      onPointerCancel={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onMouseUp={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}

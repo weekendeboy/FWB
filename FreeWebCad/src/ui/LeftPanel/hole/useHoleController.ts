@@ -13,6 +13,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useUIStore } from '../../../store/useUIStore';
 import { useCadStore } from '../../../store/useCadStore';
+import { resolveDefaultSketchId } from '../defaultSketchResolver';
 import {
   DatumPointFeature,
   FeatureScopeMode,
@@ -68,28 +69,26 @@ export function useHoleController() {
     );
   }, [editingFeatureId, document]);
 
-  const availableSketches = useMemo(() => {
+  const activeBodyFeatures = useMemo(() => {
     if (!document) return [];
     const activeBody = document.bodies.find((b) => b.id === document.activeBodyId) ?? document.bodies[0];
-    if (!activeBody) return [];
-    return activeBody.features.filter((f): f is SketchFeature => f.type === 'SKETCH');
+    return activeBody?.features ?? [];
   }, [document]);
 
-  const availableDatumPoints = useMemo(() => {
-    if (!document) return [];
-    const activeBody = document.bodies.find((b) => b.id === document.activeBodyId) ?? document.bodies[0];
-    if (!activeBody) return [];
-    return activeBody.features.filter((f): f is DatumPointFeature => f.type === 'DATUM_POINT');
-  }, [document]);
+  const availableSketches = useMemo(
+    () => activeBodyFeatures.filter((f): f is SketchFeature => f.type === 'SKETCH'),
+    [activeBodyFeatures]
+  );
 
-  const defaultSketchId = useMemo(() => {
-    const selectedSketch = availableSketches.find(
-      (s) => selectedIds.includes(s.id) || s.id === activeFeatureId
-    );
-    if (selectedSketch) return selectedSketch.id;
-    if (availableSketches.length > 0) return availableSketches[availableSketches.length - 1].id;
-    return '';
-  }, [availableSketches, selectedIds, activeFeatureId]);
+  const availableDatumPoints = useMemo(
+    () => activeBodyFeatures.filter((f): f is DatumPointFeature => f.type === 'DATUM_POINT'),
+    [activeBodyFeatures]
+  );
+
+  const defaultSketchId = useMemo(
+    () => resolveDefaultSketchId(activeBodyFeatures, selectedIds, activeFeatureId, availableSketches),
+    [activeBodyFeatures, availableSketches, selectedIds, activeFeatureId]
+  );
 
   const [placementMode, setPlacementMode] = useState<PlacementMode>(
     editingFeature?.placementPoints && editingFeature.placementPoints.length > 0 && !editingFeature.sketchId

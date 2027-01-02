@@ -146,7 +146,35 @@ describe('DragKinematics Dynamic Vertex Dragging Tests', () => {
     expect(solveResult.dof).toBe(3); // 圓心自由度 2 + 半徑自由度 1 = 3
   });
 
-  it('drags circle perimeter (subIndex = -1) to dynamically adjust radius', () => {
+  it('drags circle perimeter (subIndex = -1) to translate free circle and keeps fixed center locked', () => {
+    const freeCircle: SketchCircleEntity = {
+      id: 'c1',
+      type: 'CIRCLE',
+      center: { x: 0, y: 0 },
+      radius: 10,
+      isConstruction: false,
+    };
+
+    const moved = solver.dragSolve({ c1: freeCircle }, {}, 'c1', -1, 25, 15);
+    const updatedMoved = moved.entities['c1'] as SketchCircleEntity;
+    expect(updatedMoved.center.x).toBeCloseTo(25, 2);
+    expect(updatedMoved.center.y).toBeCloseTo(15, 2);
+    expect(updatedMoved.radius).toBeCloseTo(10, 2);
+
+    const fixedCenter: SketchConstraint = {
+      id: 'fix_c',
+      type: 'FIXED',
+      targets: [{ entityId: 'c1', subIndex: 2 }],
+      isDriving: true,
+    };
+    const locked = solver.dragSolve({ c1: freeCircle }, { fix_c: fixedCenter }, 'c1', -1, 25, 0);
+    const updatedLocked = locked.entities['c1'] as SketchCircleEntity;
+    expect(updatedLocked.center.x).toBeCloseTo(0, 4);
+    expect(updatedLocked.center.y).toBeCloseTo(0, 4);
+    expect(updatedLocked.radius).toBeCloseTo(10, 2);
+  });
+
+  it('drags circle radius handle (subIndex = 3) to dynamically adjust radius', () => {
     const c1: SketchCircleEntity = {
       id: 'c1',
       type: 'CIRCLE',
@@ -161,8 +189,8 @@ describe('DragKinematics Dynamic Vertex Dragging Tests', () => {
       isDriving: true,
     };
 
-    // 圓心固定在 (0,0)，游標拖曳圓弧至 (25, 0)，目標半徑應變更為 25
-    const result = solver.dragSolve({ c1 }, { fix_c: fixedCenter }, 'c1', -1, 25, 0);
+    // 圓心固定在 (0,0)，拖曳專屬半徑把手 (subIndex = 3) 至 (25, 0)，目標半徑應變更為 25
+    const result = solver.dragSolve({ c1 }, { fix_c: fixedCenter }, 'c1', 3, 25, 0);
     const updated = result.entities['c1'] as SketchCircleEntity;
     expect(updated.center.x).toBeCloseTo(0, 4);
     expect(updated.center.y).toBeCloseTo(0, 4);

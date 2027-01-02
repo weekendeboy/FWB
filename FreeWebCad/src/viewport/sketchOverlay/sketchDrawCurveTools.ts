@@ -169,8 +169,8 @@ export function handleDrawCurveToolsPointerDown(ctx: SketchToolActionContext): b
 
       if (autoConstraints.length > 0) {
         addConstraints(autoConstraints);
-        solveSketch().catch(() => {});
       }
+      solveSketch().catch(() => {});
       setStatusMessage(`已建立草圖點: (${pt.x.toFixed(2)}, ${pt.y.toFixed(2)})`);
       return true;
     }
